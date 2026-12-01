@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "producer": "374cd9c43636af7a4529e57a9915da025d96cf49",
+  "publishImage": false,
+  "repository": "lhajoosten/stream-io",
+  "branch": "main",
+  "baseline": "4e61a1aa252dd047d81299c7b325c3fd5501ff10",
+  "source": "e018bae24e9520012a9f6d56c560e7fdc9a8b1b3",
+  "previousVersion": null,
+  "changes": [
+    {
+      "number": 1,
+      "title": "docs(feasibility): plan Windows hardware video and latency measurement",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 2,
+      "title": "feat(feasibility): validate offline video fixtures",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 3,
+      "title": "docs(governance): establish autonomous verified PR integration",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 5,
+      "title": "feat(measurement): score reconciled frame latency bounds",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 6,
+      "title": "docs(architecture): define Rust engine and C++ reference boundary",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 7,
+      "title": "docs(feasibility): preserve local Windows API probe evidence",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 8,
+      "title": "ci(release): stage an explicitly paused Rolling Release preview",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 9,
+      "title": "feat(feasibility): render synthetic Windows video workload",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 10,
+      "title": "ci(release): add Rolling Release proposal automation",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 11,
+      "title": "feat(feasibility): convert synthetic frames to D3D11 NV12",
+      "author": "lhajoosten",
+      "requiredAction": null
+    }
+  ],
+  "version": "0.1.0",
+  "files": [
+    {
+      "path": "CHANGELOG.md",
+      "sha256": "e6fbc2982185f25e959d17a3d1d416ef5c65dbba3523afdbb7b23a8ee1debbf5"
+    }
+  ]
+}
