@@ -391,6 +391,27 @@ private:
     bool active_ = false;
 };
 
+void reject_inband_events(IMFCollection& events, ID3D11Device& device) {
+    DWORD count = 0;
+    check(events.GetElementCount(&count), "output-event-count", &device);
+    if (count == 0) {
+        return;
+    }
+
+    // This synchronous fixture path accepts no in-band events. Inspect only the first
+    // entry for a diagnostic before rejecting the entire collection.
+    ComPtr<IUnknown> element;
+    check(events.GetElement(0, element.GetAddressOf()), "output-event-element", &device);
+    if (!element.Get()) {
+        check(E_POINTER, "output-event-element", &device);
+    }
+    ComPtr<IMFMediaEvent> event;
+    check(element.As(&event), "output-event-interface", &device);
+    HRESULT event_status = S_OK;
+    check(event->GetStatus(&event_status), "output-event-status", &device);
+    check(FAILED(event_status) ? event_status : E_NOTIMPL, "unexpected-output-events", &device);
+}
+
 struct Decoder {
     IMFTransform& transform;
     Streams streams;
@@ -416,6 +437,12 @@ struct Decoder {
             ComPtr<IMFCollection> events;
             sample.Attach(output.pSample);
             events.Attach(output.pEvents);
+            if (hr != MF_E_TRANSFORM_NEED_MORE_INPUT && hr != MF_E_TRANSFORM_STREAM_CHANGE) {
+                check(hr, "process-output", graphics.device.Get());
+            }
+            if (events.Get()) {
+                reject_inband_events(*events.Get(), *graphics.device.Get());
+            }
             if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
                 if (sample.Get() || status != 0) {
                     throw Failure{"unexpected-need-more-input", Exit::error, hr};
@@ -440,7 +467,6 @@ struct Decoder {
                 set_output_type(transform, streams.output, *graphics.device.Get());
                 continue;
             }
-            check(hr, "process-output", graphics.device.Get());
             if (!sample.Get() || status != 0 ||
                 (output.dwStatus & ~static_cast<DWORD>(MFT_OUTPUT_DATA_BUFFER_INCOMPLETE))) {
                 throw Failure{"unexpected-output", Exit::error, hr};
