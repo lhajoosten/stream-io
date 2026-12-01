@@ -1,0 +1,42 @@
+# Headless synthetic H.264 decode
+
+`video-decode` replays exactly the six samples in the T043 synthetic fixture. It checks the SHA-256 of both the index and compressed stream before starting Media Foundation. The binary consumes the index bytes followed immediately by the stream bytes on standard input, with EOF immediately after the stream. It accepts a pipe or redirected file. T043's [encoder](../encode/README.md) generated the fixture from the same application's color bars and changing counter. Use its original `native-a.csv` and `native-a.h264` or regenerate both and compare their hashes.
+
+| Input | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `native-a.csv` | 413 | `ea7f0d9f9b29b91513cb598a28c99d4c5d9e1fb3153b974b1ad3696507071fb7` |
+| `native-a.h264` | 5,370 | `5d648b6075b94f19717057837872aec4463b6956118fb851603d80ca50d11122` |
+
+## Build and run
+
+From the repository root in Bash, set `toolchain` to the retained MinGW GCC 13-posix toolchain's `usr` directory and set `build` and `fixture` to the output and fixture directories. The build targets x64 Windows and uses Windows system DLLs.
+
+```bash
+src=prototypes/windows-video
+"$toolchain/bin/x86_64-w64-mingw32-g++-posix" -B"$toolchain/bin/" \
+  -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 \
+  -static "$src/decode/main.cpp" "$src/conversion/synthetic_nv12.cpp" \
+  "$src/pattern/pattern.cpp" -o "$build/video-decode.exe" -Wl,--no-insert-timestamp \
+  -ld3d11 -ldxgi -ldxguid -lmfplat -lmfuuid -lwmcodecdspuuid -lole32 -lbcrypt
+```
+
+With local WSL Windows interop available, list the current adapters and select the intended hardware index for each run. The example uses index 0. Keep standard input binary and close it after the fixture. The timeout bounds the caller's wait.
+
+```bash
+"$build/video-decode.exe" --list-adapters
+timeout 15s "$build/video-decode.exe" --probe 0
+set -o pipefail
+cat "$fixture/native-a.csv" "$fixture/native-a.h264" | timeout 15s "$build/video-decode.exe" --adapter 0
+```
+
+`--probe` checks the D3D11 decoder capability and negotiates the initial types. A successful decode concludes with `status=decoded frames=6`. Exit 2 identifies invalid CLI or standard input setup, 3 unsupported selection or decoder path, 4 a fixture or output mismatch, and 1 other errors. Adapter indices and LUIDs are local to the current Windows session.
+
+## Decode and validation
+
+The local Intel Arc B390 reported no adapter-scoped registered H.264 decoder MFT. The harness directly activates the Microsoft inbox H.264 MFT, requires synchronous D3D11-aware operation, and binds the DXGI manager to the D3D11 device created on the selected hardware adapter. It checks for a clear H.264 VLD/NOFGT NV12 configuration at the fixture's coded dimensions. It requires transform-allocated output and keeps the selected manager bound through negotiation, decode and teardown. It never uses the documented software retry with a null manager. [H.264 Video Decoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder) [D3D11 decoder negotiation and allocation](https://learn.microsoft.com/en-us/windows/win32/medfound/supporting-direct3d-11-video-decoding-in-media-foundation)
+
+The pinned index supplies one sample per access unit at the original 100 ns PTS. The harness permits one early output format change, with the original stream IDs and matching NV12 dimensions and aperture. The fixture has 1920 × 1088 coded dimensions and a 1920 × 1080 visible area. The loop drains until the transform needs more input, and requires one output per submitted PTS. [ProcessOutput and format changes](https://learn.microsoft.com/en-us/windows/win32/api/mftransform/nf-mftransform-imftransform-processoutput)
+
+Every returned sample must expose a valid NV12 subresource of a texture with `D3D11_BIND_DECODER` and the selected D3D11 device's COM identity. Each check holds the sample through a single-slice staging readback. UV offsets use the allocated height and mapped row pitch. It compares all three code values at eight interior BT.709 limited-range color bar points and luma at seven interior points in the final digit. The frame-specific digit distinguishes each tick. The check allows an absolute error of up to 12 in each 8-bit code to accommodate lossy compression at these interior points. [DXGI buffer index](https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nf-mfobjects-imfdxgibuffer-getsubresourceindex) [D3D11 decoder bind flag](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_bind_flag)
+
+The run bounds submissions to six samples, holds one application output and staging texture at a time, and checks a ten-second decode and readback deadline between native calls. Started streams attempt flush and end-streaming on error. The manager and D3D11 device survive the MFT's release. Dedicated video-engine attribution, intended-client compatibility, and display presentation require separate measurements.
