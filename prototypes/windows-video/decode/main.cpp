@@ -1,0 +1,590 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include "../conversion/probe.hpp"
+#include "fixture.hpp"
+
+#include <d3d11_4.h>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mftransform.h>
+#include <wmcodecdsp.h>
+
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+using namespace windows_video;
+namespace fixture = decode_fixture;
+using Clock = std::chrono::steady_clock;
+
+constexpr UINT coded_height = 1088;
+constexpr UINT32 h264_main = 77;
+constexpr UINT32 h264_level = 42;
+constexpr auto decode_timeout = std::chrono::seconds(10);
+constexpr int pixel_tolerance = 12;
+// DXVA_NoEncrypt from dxva.h. Retained MinGW has its declaration without an import.
+constexpr GUID no_encryption{
+    0x1b81bed0, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}
+};
+
+struct ComApartment {
+    ComApartment() { check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "com-mta"); }
+    ComApartment(const ComApartment&) = delete;
+    ComApartment& operator=(const ComApartment&) = delete;
+    ~ComApartment() { CoUninitialize(); }
+};
+
+struct MediaFoundation {
+    MediaFoundation() { check(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET), "mf-startup"); }
+    MediaFoundation(const MediaFoundation&) = delete;
+    MediaFoundation& operator=(const MediaFoundation&) = delete;
+    ~MediaFoundation() { MFShutdown(); }
+};
+
+void require_decoder_config(ID3D11Device& device) {
+    ComPtr<ID3D11VideoDevice> video;
+    check(device.QueryInterface(IID_PPV_ARGS(video.GetAddressOf())), "video-device", &device);
+    const auto& profile = D3D11_DECODER_PROFILE_H264_VLD_NOFGT;
+    BOOL nv12 = FALSE;
+    check(video->CheckVideoDecoderFormat(&profile, DXGI_FORMAT_NV12, &nv12),
+          "check-h264-decoder-format", &device);
+    if (!nv12) {
+        throw Failure{"h264-decoder-nv12", Exit::unsupported};
+    }
+    const D3D11_VIDEO_DECODER_DESC desc{profile, pattern_width, coded_height, DXGI_FORMAT_NV12};
+    UINT count = 0;
+    check(video->GetVideoDecoderConfigCount(&desc, &count), "h264-decoder-config-count", &device);
+    for (UINT i = 0; i < count; ++i) {
+        D3D11_VIDEO_DECODER_CONFIG config{};
+        check(video->GetVideoDecoderConfig(&desc, i, &config), "h264-decoder-config", &device);
+        if (config.guidConfigBitstreamEncryption == no_encryption &&
+            config.guidConfigMBcontrolEncryption == no_encryption &&
+            config.guidConfigResidDiffEncryption == no_encryption &&
+            (config.ConfigBitstreamRaw == 1 || config.ConfigBitstreamRaw == 2)) {
+            std::printf("d3d11_capability=H264_VLD_NOFGT format=NV12 width=%d coded_height=%u "
+                        "config_count=%u clear_config_index=%u bitstream_raw=%u\n",
+                        pattern_width, coded_height, count, i, config.ConfigBitstreamRaw);
+            return;
+        }
+    }
+    throw Failure{"h264-clear-vld-config", Exit::unsupported};
+}
+
+struct Streams {
+    DWORD input = 0;
+    DWORD output = 0;
+};
+
+Streams decoder_streams(IMFTransform& transform) {
+    DWORD inputs = 0;
+    DWORD outputs = 0;
+    check(transform.GetStreamCount(&inputs, &outputs), "mft-stream-count");
+    if (inputs != 1 || outputs != 1) {
+        throw Failure{"mft-stream-layout", Exit::unsupported};
+    }
+    Streams streams;
+    const auto hr = transform.GetStreamIDs(1, &streams.input, 1, &streams.output);
+    if (hr == E_NOTIMPL) {
+        return {};
+    }
+    check(hr, "mft-stream-ids");
+    return streams;
+}
+
+void set_input_type(IMFTransform& transform, DWORD input, ID3D11Device& device) {
+    ComPtr<IMFMediaType> type;
+    check(MFCreateMediaType(type.GetAddressOf()), "create-input-type");
+    check(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "set-input-major");
+    check(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264), "set-input-subtype");
+    check(type->SetUINT64(MF_MT_FRAME_SIZE, Pack2UINT32AsUINT64(pattern_width, pattern_height)),
+          "set-input-size");
+    check(type->SetUINT64(MF_MT_FRAME_RATE, Pack2UINT32AsUINT64(pattern_rate, 1)),
+          "set-input-rate");
+    check(type->SetUINT64(MF_MT_PIXEL_ASPECT_RATIO, Pack2UINT32AsUINT64(1, 1)), "set-input-par");
+    check(type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_MixedInterlaceOrProgressive),
+          "set-input-interlace");
+    check(type->SetUINT32(MF_MT_MPEG2_PROFILE, h264_main), "set-input-profile");
+    check(type->SetUINT32(MF_MT_MPEG2_LEVEL, h264_level), "set-input-level");
+    check(transform.SetInputType(input, type.Get(), 0), "negotiate-h264-input", &device);
+    std::printf("input=H264 profile=%u level=%u size=%dx%d nominal_rate=%u/1\n",
+                h264_main, h264_level, pattern_width, pattern_height, pattern_rate);
+}
+
+bool matching_aperture(IMFMediaType& type, UINT32 height) {
+    bool found = false;
+    for (const auto* key : {&MF_MT_GEOMETRIC_APERTURE, &MF_MT_MINIMUM_DISPLAY_APERTURE}) {
+        MFVideoArea area{};
+        UINT32 size = 0;
+        const auto hr = type.GetBlob(*key, reinterpret_cast<UINT8*>(&area), sizeof(area), &size);
+        if (hr == MF_E_ATTRIBUTENOTFOUND) {
+            continue;
+        }
+        check(hr, "output-display-aperture");
+        if (size != sizeof(area) || area.OffsetX.value != 0 || area.OffsetX.fract != 0 ||
+            area.OffsetY.value != 0 || area.OffsetY.fract != 0 ||
+            area.Area.cx != pattern_width || area.Area.cy != pattern_height) {
+            return false;
+        }
+        found = true;
+    }
+    return height == pattern_height || found;
+}
+
+void set_output_type(IMFTransform& transform, DWORD stream, ID3D11Device& device) {
+    constexpr DWORD max_types = 32;
+    for (DWORD i = 0; i < max_types; ++i) {
+        ComPtr<IMFMediaType> type;
+        const auto hr = transform.GetOutputAvailableType(stream, i, type.GetAddressOf());
+        if (hr == MF_E_NO_MORE_TYPES) {
+            break;
+        }
+        check(hr, "mft-output-type", &device);
+        GUID major{}, subtype{};
+        check(type->GetGUID(MF_MT_MAJOR_TYPE, &major), "output-major");
+        check(type->GetGUID(MF_MT_SUBTYPE, &subtype), "output-subtype");
+        if (major != MFMediaType_Video || subtype != MFVideoFormat_NV12) {
+            continue;
+        }
+        UINT64 size = 0;
+        check(type->GetUINT64(MF_MT_FRAME_SIZE, &size), "output-size");
+        const auto width = static_cast<UINT32>(size >> 32);
+        const auto height = static_cast<UINT32>(size);
+        std::printf("offered_output=NV12 index=%lu width=%u height=%u\n", i, width, height);
+        if (width != pattern_width || (height != pattern_height && height != coded_height) ||
+            !matching_aperture(*type.Get(), height)) {
+            continue;
+        }
+        check(transform.SetOutputType(stream, type.Get(), 0), "negotiate-nv12-output", &device);
+        MFT_OUTPUT_STREAM_INFO info{};
+        check(transform.GetOutputStreamInfo(stream, &info), "mft-output-stream-info", &device);
+        std::printf("output=NV12 width=%u height=%u visible=%dx%d stream_flags=0x%lx\n",
+                    width, height, pattern_width, pattern_height, info.dwFlags);
+        if (!(info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
+                             MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES))) {
+            throw Failure{"mft-must-provide-output-surface", Exit::unsupported};
+        }
+        return;
+    }
+    throw Failure{"matching-nv12-output-required", Exit::unsupported};
+}
+
+ComPtr<IMFSample> input_sample(const fixture::Stream& stream, std::size_t index) {
+    const auto& entry = fixture::samples[index];
+    const auto end = index + 1 == fixture::samples.size() ? fixture::end_pts
+                                                         : fixture::samples[index + 1].pts;
+    ComPtr<IMFMediaBuffer> buffer;
+    check(MFCreateMemoryBuffer(entry.length, buffer.GetAddressOf()), "create-input-buffer");
+    BYTE* bytes = nullptr;
+    DWORD capacity = 0;
+    check(buffer->Lock(&bytes, &capacity, nullptr), "lock-input-buffer");
+    // All bounds are known after the exact fixture check. No throwing calls before Unlock.
+    const bool copy = bytes && capacity >= entry.length;
+    if (copy) {
+        std::memcpy(bytes, stream.data() + entry.offset, entry.length);
+    }
+    check(buffer->Unlock(), "unlock-input-buffer");
+    if (!copy) {
+        throw Failure{"input-buffer-capacity", Exit::error};
+    }
+    check(buffer->SetCurrentLength(entry.length), "input-buffer-length");
+    ComPtr<IMFSample> sample;
+    check(MFCreateSample(sample.GetAddressOf()), "create-input-sample");
+    check(sample->AddBuffer(buffer.Get()), "add-input-buffer");
+    check(sample->SetSampleTime(entry.pts), "set-input-pts");
+    check(sample->SetSampleDuration(end - entry.pts), "set-input-duration");
+    if (index == 0) {
+        check(sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE), "input-clean-point");
+    }
+    return sample;
+}
+
+class MappedRead {
+public:
+    MappedRead(const VideoDevice& graphics, ID3D11Texture2D& staging, Clock::time_point deadline)
+        : context_(*graphics.context.Get()), staging_(staging) {
+        for (;;) {
+            if (Clock::now() >= deadline) {
+                throw Failure{"staging-map-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
+            }
+            const auto hr = context_.Map(&staging_, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT,
+                                         &data);
+            if (hr != DXGI_ERROR_WAS_STILL_DRAWING) {
+                check(hr, "map-staging-nv12", graphics.device.Get());
+                return;
+            }
+            Sleep(1);
+        }
+    }
+    MappedRead(const MappedRead&) = delete;
+    MappedRead& operator=(const MappedRead&) = delete;
+    ~MappedRead() { context_.Unmap(&staging_, 0); }
+
+    D3D11_MAPPED_SUBRESOURCE data{};
+
+private:
+    ID3D11DeviceContext& context_;
+    ID3D11Texture2D& staging_;
+};
+
+int code_error(int actual, int expected) {
+    return actual > expected ? actual - expected : expected - actual;
+}
+
+void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFrame& pattern,
+                   std::size_t index) {
+    if (!map.pData || map.RowPitch < static_cast<UINT>(pattern_width)) {
+        throw Failure{"invalid-nv12-map", Exit::error};
+    }
+    const auto* pixels = static_cast<const BYTE*>(map.pData);
+    const auto pitch = static_cast<std::size_t>(map.RowPitch);
+    int worst = 0;
+    for (const auto& reference : bar_samples) {
+        const auto x = reference.x;
+        const auto y = reference.y;
+        const auto* uv = pixels + pitch * (height + y / 2) + (x & ~1);
+        const auto luma = pixels[pitch * y + x];
+        worst = std::max({worst, code_error(luma, reference.codes.y),
+                          code_error(uv[0], reference.codes.u), code_error(uv[1], reference.codes.v)});
+    }
+
+    // Interior points of segments A–G of the final digit. All six fixture ticks differ here.
+    constexpr std::array<POINT, 7> digit = {{
+        {1454, 376}, {1520, 426}, {1520, 525}, {1454, 574},
+        {1388, 525}, {1388, 426}, {1454, 475}
+    }};
+    pattern.draw(static_cast<std::uint32_t>(index));
+    unsigned mask = 0;
+    for (std::size_t i = 0; i < digit.size(); ++i) {
+        const auto [x, y] = digit[i];
+        const bool white = pattern.pixels()[y * pattern_width + x] == 0x00ffffff;
+        const auto luma = pixels[pitch * y + x];
+        const int expected = white ? 235 : 16;
+        worst = std::max(worst, code_error(luma, expected));
+        mask |= static_cast<unsigned>(luma >= 126) << i;
+    }
+    std::printf("content frame_id=%zu bars=8 digit_mask=0x%02x max_code_error=%d tolerance=%d\n",
+                index + 1, mask, worst, pixel_tolerance);
+    if (worst > pixel_tolerance) {
+        throw Failure{"decoded-content-mismatch", Exit::mismatch};
+    }
+}
+
+void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame& pattern,
+                    std::size_t index, Clock::time_point deadline) {
+    DWORD count = 0;
+    check(sample.GetBufferCount(&count), "output-buffer-count");
+    if (count != 1) {
+        throw Failure{"output-buffer-layout", Exit::unsupported};
+    }
+    UINT32 interlaced = FALSE;
+    const auto interlace = sample.GetUINT32(MFSampleExtension_Interlaced, &interlaced);
+    if (interlace != MF_E_ATTRIBUTENOTFOUND) {
+        check(interlace, "output-interlace-flag");
+    }
+    if (interlaced) {
+        throw Failure{"interlaced-output", Exit::mismatch};
+    }
+    ComPtr<IMFMediaBuffer> buffer;
+    check(sample.GetBufferByIndex(0, buffer.GetAddressOf()), "output-buffer");
+    ComPtr<IMFDXGIBuffer> dxgi;
+    check(buffer.As(&dxgi), "output-not-dxgi");
+    ComPtr<ID3D11Texture2D> texture;
+    check(dxgi->GetResource(IID_PPV_ARGS(texture.GetAddressOf())), "output-not-d3d11-texture");
+    UINT subresource = 0;
+    check(dxgi->GetSubresourceIndex(&subresource), "output-subresource");
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    std::printf("surface frame_id=%zu subresource=%u array_size=%u width=%u height=%u "
+                "format=%u bind_flags=0x%x\n", index + 1, subresource, desc.ArraySize, desc.Width,
+                desc.Height, static_cast<unsigned>(desc.Format), desc.BindFlags);
+    if (desc.Format != DXGI_FORMAT_NV12 || !(desc.BindFlags & D3D11_BIND_DECODER) ||
+        desc.Usage != D3D11_USAGE_DEFAULT || desc.Width != pattern_width ||
+        (desc.Height != pattern_height && desc.Height != coded_height) ||
+        desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || subresource >= desc.ArraySize) {
+        throw Failure{"output-decoder-surface-required", Exit::unsupported};
+    }
+
+    ComPtr<ID3D11Device> actual;
+    texture->GetDevice(actual.GetAddressOf());
+    if (!actual.Get()) {
+        throw Failure{"output-device-missing", Exit::error};
+    }
+    ComPtr<IUnknown> expected_identity, actual_identity;
+    check(graphics.device.As(&expected_identity), "selected-device-identity", graphics.device.Get());
+    check(actual.As(&actual_identity), "output-device-identity", graphics.device.Get());
+    if (expected_identity.Get() != actual_identity.Get()) {
+        throw Failure{"output-device-mismatch", Exit::mismatch};
+    }
+    std::puts("output_device=matched");
+
+    // Only copy the validated decoder array slice. Hold its sample through readback.
+    D3D11_TEXTURE2D_DESC staging_desc{};
+    staging_desc.Width = desc.Width;
+    staging_desc.Height = desc.Height;
+    staging_desc.MipLevels = 1;
+    staging_desc.ArraySize = 1;
+    staging_desc.Format = DXGI_FORMAT_NV12;
+    staging_desc.SampleDesc.Count = 1;
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    check(graphics.device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf()),
+          "create-staging-nv12", graphics.device.Get());
+    graphics.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(),
+                                             subresource, nullptr);
+    graphics.context->Flush();
+    const MappedRead mapping(graphics, *staging.Get(), deadline);
+    verify_pixels(mapping.data, desc.Height, pattern, index);
+}
+
+class Streaming {
+public:
+    Streaming(IMFTransform& transform, ID3D11Device& device)
+        : transform_(transform), device_(device) {}
+    Streaming(const Streaming&) = delete;
+    Streaming& operator=(const Streaming&) = delete;
+
+    ~Streaming() {
+        if (active_) {
+            cleanup(MFT_MESSAGE_COMMAND_FLUSH, "flush");
+            cleanup(MFT_MESSAGE_NOTIFY_END_STREAMING, "end-streaming");
+        }
+    }
+
+    void start() {
+        message(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0, "begin-streaming");
+        active_ = true;
+        message(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0, "start-of-stream");
+        std::puts("stream=started");
+    }
+
+    void start_drain(DWORD input) {
+        message(MFT_MESSAGE_NOTIFY_END_OF_STREAM, input, "end-of-stream");
+        message(MFT_MESSAGE_COMMAND_DRAIN, 0, "drain");
+        std::puts("stream=draining");
+    }
+
+    void finish() {
+        message(MFT_MESSAGE_NOTIFY_END_STREAMING, 0, "end-streaming");
+        active_ = false;
+        std::puts("stream=ended");
+    }
+
+private:
+    void message(MFT_MESSAGE_TYPE command, ULONG_PTR value, const char* stage) {
+        check(transform_.ProcessMessage(command, value), stage, &device_);
+    }
+
+    void cleanup(MFT_MESSAGE_TYPE command, const char* stage) {
+        const auto hr = transform_.ProcessMessage(command, 0);
+        std::fprintf(stderr, "cleanup stage=%s hr=0x%08x\n", stage, static_cast<unsigned>(hr));
+    }
+
+    IMFTransform& transform_;
+    ID3D11Device& device_;
+    bool active_ = false;
+};
+
+struct Decoder {
+    IMFTransform& transform;
+    Streams streams;
+    const VideoDevice& graphics;
+    PatternFrame pattern{pattern_width, pattern_height};
+    const Clock::time_point deadline = Clock::now() + decode_timeout;
+    std::array<bool, fixture::samples.size()> seen{};
+    std::size_t submitted = 0;
+    std::size_t received = 0;
+    bool changed = false;
+
+    void pull() {
+        for (;;) {
+            if (Clock::now() >= deadline) {
+                throw Failure{"decode-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
+            }
+            MFT_OUTPUT_DATA_BUFFER output{};
+            output.dwStreamID = streams.output;
+            DWORD status = 0;
+            const auto hr = transform.ProcessOutput(0, 1, &output, &status);
+            // ProcessOutput transfers any returned sample and event collection to this caller.
+            ComPtr<IMFSample> sample;
+            ComPtr<IMFCollection> events;
+            sample.Attach(output.pSample);
+            events.Attach(output.pEvents);
+            if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
+                if (sample.Get() || status != 0) {
+                    throw Failure{"unexpected-need-more-input", Exit::error, hr};
+                }
+                return;
+            }
+            if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
+                std::printf("stream_change hr=0x%08x output_flags=0x%lx status=0x%lx\n",
+                            static_cast<unsigned>(hr), output.dwStatus, status);
+                if (changed || received != 0 || sample.Get() ||
+                    (status & ~static_cast<DWORD>(MFT_PROCESS_OUTPUT_STATUS_NEW_STREAMS)) ||
+                    output.dwStatus != MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE) {
+                    throw Failure{"unexpected-stream-change", Exit::unsupported, hr};
+                }
+                changed = true;
+                events.Reset();
+                const auto current = decoder_streams(transform);
+                if (current.input != streams.input || current.output != streams.output) {
+                    throw Failure{"changed-stream-ids", Exit::unsupported, hr};
+                }
+                std::printf("stream_ids=retained input=%lu output=%lu\n", streams.input, streams.output);
+                set_output_type(transform, streams.output, *graphics.device.Get());
+                continue;
+            }
+            check(hr, "process-output", graphics.device.Get());
+            if (!sample.Get() || status != 0 ||
+                (output.dwStatus & ~static_cast<DWORD>(MFT_OUTPUT_DATA_BUFFER_INCOMPLETE))) {
+                throw Failure{"unexpected-output", Exit::error, hr};
+            }
+            const auto index = frame_index(*sample.Get());
+            verify_surface(*sample.Get(), graphics, pattern, index, deadline);
+            seen[index] = true;
+            ++received;
+        }
+    }
+
+private:
+    std::size_t frame_index(IMFSample& sample) const {
+        LONGLONG pts = 0;
+        check(sample.GetSampleTime(&pts), "output-pts");
+        for (std::size_t i = 0; i < submitted; ++i) {
+            if (fixture::samples[i].pts == pts && !seen[i]) {
+                std::printf("output frame_id=%zu pts=%lld\n", i + 1, pts);
+                return i;
+            }
+        }
+        std::fprintf(stderr, "unexpected_pts=%lld\n", pts);
+        throw Failure{"output-pts-mismatch", Exit::mismatch};
+    }
+};
+
+void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphics,
+            const fixture::Stream& fixture_bytes) {
+    // MFT references its submitted samples by contract. Keep each sample immutable.
+    Streaming streaming(transform, *graphics.device.Get());
+    Decoder decoder{transform, streams, graphics};
+    streaming.start();
+    for (std::size_t i = 0; i < fixture::samples.size(); ++i) {
+        const auto sample = input_sample(fixture_bytes, i);
+        const auto& entry = fixture::samples[i];
+        check(transform.ProcessInput(streams.input, sample.Get(), 0), "process-input",
+              graphics.device.Get());
+        ++decoder.submitted;
+        std::printf("submitted frame_id=%zu offset=%zu bytes=%lu pts=%lld\n",
+                    i + 1, entry.offset, entry.length, entry.pts);
+        decoder.pull();
+    }
+    const auto before_drain = decoder.received;
+    streaming.start_drain(streams.input);
+    decoder.pull();
+    std::printf("stream=drained submitted=%zu output=%zu during_drain=%zu\n",
+                decoder.submitted, decoder.received, decoder.received - before_drain);
+    if (decoder.received != decoder.submitted) {
+        throw Failure{"incomplete-drain", Exit::mismatch};
+    }
+    streaming.finish();
+}
+
+void run(const SelectedAdapter& selected, const fixture::Stream* fixture_bytes) {
+    const ComApartment apartment;
+    const MediaFoundation foundation;
+    const auto graphics = create_video_device(selected);
+    auto& device = *graphics.device.Get();
+    require_decoder_config(device);
+
+    ComPtr<ID3D11Multithread> threading;
+    check(graphics.context.As(&threading), "d3d11-multithread", &device);
+    threading->SetMultithreadProtected(TRUE);
+    if (!threading->GetMultithreadProtected()) {
+        throw Failure{"d3d11-multithread-protection", Exit::unsupported};
+    }
+    ComPtr<IMFDXGIDeviceManager> manager;
+    UINT token = 0;
+    check(MFCreateDXGIDeviceManager(&token, manager.GetAddressOf()), "create-dxgi-manager", &device);
+    check(manager->ResetDevice(&device, token), "set-dxgi-device", &device);
+
+    // Direct activation owns one transform. The device manager and MF outlive its release.
+    ComPtr<IMFTransform> transform;
+    check(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER,
+                           IID_PPV_ARGS(transform.GetAddressOf())), "activate-inbox-h264-decoder");
+    std::puts("mft=inbox_h264 clsid={62CE7E72-4C71-4D20-B15D-452831A87D9D}");
+    ComPtr<IMFAttributes> attrs;
+    check(transform->GetAttributes(attrs.GetAddressOf()), "mft-attributes");
+    UINT32 d3d11_aware = FALSE;
+    check(attrs->GetUINT32(MF_SA_D3D11_AWARE, &d3d11_aware), "mft-d3d11-aware");
+    UINT32 async = FALSE;
+    const auto async_hr = attrs->GetUINT32(MF_TRANSFORM_ASYNC, &async);
+    if (async_hr != MF_E_ATTRIBUTENOTFOUND) {
+        check(async_hr, "mft-async");
+    }
+    std::printf("mft_mode=%s d3d11_aware=%u\n", async ? "async" : "sync", d3d11_aware);
+    if (!d3d11_aware || async) {
+        throw Failure{"inbox-sync-d3d11-mft-required", Exit::unsupported};
+    }
+    attrs.Reset();
+    check(transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+                                    reinterpret_cast<ULONG_PTR>(static_cast<IUnknown*>(manager.Get()))),
+          "bind-mft-dxgi-manager", &device);
+    std::puts("d3d_manager=bound");
+    const auto streams = decoder_streams(*transform.Get());
+    set_input_type(*transform.Get(), streams.input, device);
+    set_output_type(*transform.Get(), streams.output, device);
+    if (fixture_bytes) {
+        decode(*transform.Get(), streams, graphics, *fixture_bytes);
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    const bool list = argc == 2 && std::string_view(argv[1]) == "--list-adapters";
+    std::uint32_t index = 0;
+    const bool probe = argc == 3 && std::string_view(argv[1]) == "--probe" &&
+                       parse_adapter_index(argv[2], index);
+    const bool decode_frames = argc == 3 && std::string_view(argv[1]) == "--adapter" &&
+                               parse_adapter_index(argv[2], index);
+    if (!list && !probe && !decode_frames) {
+        std::fputs("usage: video-decode --list-adapters | --probe <index> | "
+                   "--adapter <index> < pinned-csv-then-h264\n", stderr);
+        return static_cast<int>(Exit::usage);
+    }
+    try {
+        ComPtr<IDXGIFactory1> factory;
+        check(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())), "dxgi-factory");
+        if (list) {
+            list_adapters(*factory.Get());
+            return 0;
+        }
+        const auto selected = select_adapter(*factory.Get(), index);
+        if (!factory->IsCurrent()) {
+            throw Failure{"adapter-topology-changed", Exit::unsupported};
+        }
+        if (probe) {
+            run(selected, nullptr);
+            std::puts("status=negotiated");
+        } else {
+            const auto bytes = fixture::read();
+            run(selected, &bytes);
+            std::printf("status=decoded frames=%zu\n", fixture::samples.size());
+        }
+        return 0;
+    } catch (const Failure& error) {
+        std::fprintf(stderr, "category=%s stage=%s hr=0x%08x removed_reason=0x%08x\n",
+                     category(error.code), error.stage, static_cast<unsigned>(error.result),
+                     static_cast<unsigned>(error.removed_reason));
+        return static_cast<int>(error.code);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "category=error stage=decode-probe detail=%s\n", error.what());
+        return static_cast<int>(Exit::error);
+    }
+}
