@@ -1,0 +1,24 @@
+# Changelog
+
+## v0.1.0
+
+### ✨ Features
+
+- validate offline video fixtures ([#2](https://github.com/lhajoosten/stream-io/pull/2)) by [@lhajoosten](https://github.com/lhajoosten)
+- score reconciled frame latency bounds ([#5](https://github.com/lhajoosten/stream-io/pull/5)) by [@lhajoosten](https://github.com/lhajoosten)
+- render synthetic Windows video workload ([#9](https://github.com/lhajoosten/stream-io/pull/9)) by [@lhajoosten](https://github.com/lhajoosten)
+- convert synthetic frames to D3D11 NV12 ([#11](https://github.com/lhajoosten/stream-io/pull/11)) by [@lhajoosten](https://github.com/lhajoosten)
+- encode synthetic NV12 with Windows hardware MFT ([#13](https://github.com/lhajoosten/stream-io/pull/13)) by [@lhajoosten](https://github.com/lhajoosten)
+- decode synthetic H.264 to Windows decoder surfaces ([#14](https://github.com/lhajoosten/stream-io/pull/14)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 📚 Documentation
+
+- plan Windows hardware video and latency measurement ([#1](https://github.com/lhajoosten/stream-io/pull/1)) by [@lhajoosten](https://github.com/lhajoosten)
+- establish autonomous verified PR integration ([#3](https://github.com/lhajoosten/stream-io/pull/3)) by [@lhajoosten](https://github.com/lhajoosten)
+- define Rust engine and C++ reference boundary ([#6](https://github.com/lhajoosten/stream-io/pull/6)) by [@lhajoosten](https://github.com/lhajoosten)
+- preserve local Windows API probe evidence ([#7](https://github.com/lhajoosten/stream-io/pull/7)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- stage an explicitly paused Rolling Release preview ([#8](https://github.com/lhajoosten/stream-io/pull/8)) by [@lhajoosten](https://github.com/lhajoosten)
+- add Rolling Release proposal automation ([#10](https://github.com/lhajoosten/stream-io/pull/10)) by [@lhajoosten](https://github.com/lhajoosten)
