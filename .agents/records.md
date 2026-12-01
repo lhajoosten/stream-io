@@ -23,6 +23,8 @@ Create directories when used. Only the lock holder writes state and task records
 
 Status transitions are `queued` → `active` → `ready for verification` → `accepted`. Use `blocked` or `cancelled` when appropriate and preserve the reason. A failed gate returns the producer to `queued` for a new attempt or `blocked` if a prerequisite is missing. Verification tasks finish when their result is recorded and the Chief of Staff checks its provenance and completeness. A completed verification task can report a failed producer criterion and requires no recursive review task.
 
+For integration work, record branch, base and PR URL, current PR head SHA, independent verification reference, required checks and rules, open findings and dependency PRs. Record PR opened, under review, remediation required, independently verified, merge authorized, merged and integration verified as applicable. Include the landing SHA, branch verification and unresolved risks. These events accompany the existing task states. Product acceptance still requires its specified evidence, including native and hardware evidence where applicable.
+
 ## Attempt receipt · `.swarm/attempts/<task-id>/<attempt-id>/receipt.md`
 
 - Task and attempt IDs, agent alias, role, start/end UTC, result and candidate identity.
