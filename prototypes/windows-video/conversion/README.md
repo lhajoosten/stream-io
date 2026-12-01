@@ -21,7 +21,7 @@ set "pattern_src=%CD%\prototypes\windows-video\pattern"
 set "conversion_build=%TEMP%\stream-io-video-conversion"
 if not exist "%conversion_build%" mkdir "%conversion_build%"
 pushd "%conversion_build%"
-cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-conversion.exe "%conversion_src%\main.cpp" "%pattern_src%\pattern.cpp" d3d11.lib dxgi.lib dxguid.lib
+cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-conversion.exe "%conversion_src%\main.cpp" "%conversion_src%\synthetic_nv12.cpp" "%pattern_src%\pattern.cpp" d3d11.lib dxgi.lib dxguid.lib
 popd
 ```
 
@@ -36,7 +36,7 @@ pattern_src=prototypes/windows-video/pattern
 conversion_build=$(mktemp -d)
 "$conversion_toolchain/bin/x86_64-w64-mingw32-g++-posix" -B"$conversion_toolchain/bin/" \
   -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 \
-  -static "$conversion_src/main.cpp" "$pattern_src/pattern.cpp" \
+  -static "$conversion_src/main.cpp" "$conversion_src/synthetic_nv12.cpp" "$pattern_src/pattern.cpp" \
   -o "$conversion_build/video-conversion.exe" -Wl,--no-insert-timestamp -ld3d11 -ldxgi -ldxguid
 sha256sum "$conversion_build/video-conversion.exe"
 ```
