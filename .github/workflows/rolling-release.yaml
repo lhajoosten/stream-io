@@ -1,22 +1,43 @@
-name: Rolling Release preview
+name: Rolling Release
+run-name: release:${{ github.event.pull_request.number || inputs.retry-pr || 'preview' }}
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  pull_request_target:
+    branches: [main]
+    types: [closed]
   workflow_dispatch:
+    inputs:
+      retry-pr:
+        description: Merged release PR number for an authorized publication retry (leave empty for preview)
+        type: string
+        required: false
 
 permissions: {}
 
 jobs:
+  proposal-check:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@374cd9c43636af7a4529e57a9915da025d96cf49
+    with:
+      bot: ${{ vars.ROLLING_RELEASE_BOT }}
+      start-sha: ${{ vars.ROLLING_RELEASE_START_SHA }}
+
   release:
     if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main' &&
-      github.ref_protected &&
       github.event.repository.default_branch == 'main' &&
-      vars.RELEASE_LOG_WRITE_ENABLED == 'false' &&
       vars.RELEASE_APP_ID != '' &&
       vars.ROLLING_RELEASE_BOT != '' &&
-      vars.ROLLING_RELEASE_START_SHA != ''
-    # Ceilings required by the pinned reusable cycle. The preview runner uses read permissions.
+      vars.ROLLING_RELEASE_START_SHA != '' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected) ||
+       (github.event_name == 'pull_request_target' && github.event.pull_request.merged &&
+        vars.RELEASE_LOG_WRITE_ENABLED == 'true'))
+    # Permission ceilings for nested jobs. The preview runner uses read permissions.
     permissions:
       actions: read
       contents: write
@@ -24,7 +45,8 @@ jobs:
       packages: write
     uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@374cd9c43636af7a4529e57a9915da025d96cf49
     with:
-      write-enabled: "false"
+      retry-pr: ${{ inputs.retry-pr }}
+      write-enabled: ${{ vars.RELEASE_LOG_WRITE_ENABLED == 'true' && 'true' || 'false' }}
       image-enabled: "false"
       bot: ${{ vars.ROLLING_RELEASE_BOT }}
       start-sha: ${{ vars.ROLLING_RELEASE_START_SHA }}
