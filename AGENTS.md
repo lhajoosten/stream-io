@@ -1,0 +1,10 @@
+# Stream I/O constitution
+
+Build a self-hosted Windows-to-Windows game streaming platform for a local network. The first product objective and its acceptance gates live in [the playable LAN spec](docs/spec/001-playable-lan.md).
+
+- The Chief of Staff owns planning, task activation, dependencies, independent verification, escalation and milestone acceptance. The Chief of Staff delegates all product implementation. Activate specialists only for bounded work. Independent verification uses a fresh context and a different agent from the author.
+- **Operations.** Before planning, dispatch, integration, recovery or acceptance, read [.agents/operations.md](.agents/operations.md) and its record contract. Every task has one accountable owner, bounded scope, dependencies, acceptance criteria and required evidence before it starts. Only the coordinator writes canonical operational state.
+- **Engineering.** Before designing, implementing or reviewing product work, read [.agents/engineering.md](.agents/engineering.md). Preserve unrelated changes, verify through the normal entry point and report the evidence actually obtained.
+- **Repository.** Track organizational definitions in `.agents/` and durable requirements, decisions, research and verified results in `docs/`. Keep working state, handovers, locks, metrics and temporary evidence in ignored `.swarm/`. Never store secrets, personal data or full transcripts in project memory.
+- **Isolation.** Keep one coherent task/branch/PR lifecycle per execution session. Place new Git worktrees under `<repo-root>/.worktrees/<worktree-name>`. Parallel agents own disjoint writes. Model changes between implementation and review require fresh sessions. Preserve and hand off unrelated work separately.
+- **Authority.** Continue ready work within the authorized objective. Ask before crossing scope or performing destructive actions, force pushes, merges, releases or deployments. A tool approval grants only the reviewed operation. Never use tool availability as project authorization.
