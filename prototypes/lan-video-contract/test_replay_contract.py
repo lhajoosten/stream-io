@@ -1,0 +1,196 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+import ssl
+import subprocess
+import tempfile
+from threading import Event
+import time
+import unittest
+
+import replay_contract as replay
+
+
+def openssl(*args):
+    subprocess.run(
+        ["openssl", *map(str, args)], check=True, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, timeout=20,
+    )
+
+
+def test_ca(root):
+    key, cert = root / "ca.key", root / "ca.pem"
+    openssl("req", "-new", "-x509", "-newkey", "ec",
+            "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+            "-subj", "/CN=stream-io-loopback-test-ca",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-keyout", key, "-out", cert)
+    return key, cert
+
+
+def issue_identity(root, ca, name, serial, server=False):
+    key, cert = root / f"{name}.key", root / f"{name}.pem"
+    csr, extensions = root / f"{name}.csr", root / f"{name}.ext"
+    openssl("req", "-new", "-newkey", "ec",
+            "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "-subj", f"/CN={name}", "-keyout", key, "-out", csr)
+    purpose = "serverAuth" if server else "clientAuth"
+    san = "subjectAltName=IP:127.0.0.1\n" if server else ""
+    extensions.write_text(
+        f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+        f"extendedKeyUsage={purpose}\n{san}", encoding="ascii",
+    )
+    openssl("x509", "-req", "-in", csr, "-CAkey", ca[0], "-CA", ca[1],
+            "-set_serial", serial, "-days", "1", "-sha256",
+            "-extfile", extensions, "-out", cert)
+    return cert, key
+
+
+class LoopbackReplay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory(prefix="stream-io-loopback-test-")
+        cls.addClassCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        ca = test_ca(root)
+        server = issue_identity(root, ca, "fixture-host", 1, server=True)
+        client = issue_identity(root, ca, "fixture-laptop", 2)
+        other = issue_identity(root, ca, "not-enrolled", 3)
+        cls.ca = ca[1]
+        cls.server = replay.tls_context(True, cls.ca, *server)
+        cls.client = replay.tls_context(False, cls.ca, *client)
+        cls.other = replay.tls_context(False, cls.ca, *other)
+        cls.server_pin = replay.fingerprint(server[0])
+        cls.client_pin = replay.fingerprint(client[0])
+
+    @contextmanager
+    def host(self, callback):
+        with replay.loopback_listener() as listener:
+            self.assertEqual(listener.getsockname()[0], "127.0.0.1")
+            with ThreadPoolExecutor(max_workers=1) as work:
+                def run_host():
+                    with replay.accept_enrolled(listener, self.server, self.client_pin) as tls:
+                        self.assertEqual(tls.getpeername()[0], "127.0.0.1")
+                        self.assertEqual(tls.getsockname()[0], "127.0.0.1")
+                        self.assertEqual(tls.version(), "TLSv1.3")
+                        callback(tls)
+                future = work.submit(run_host)
+                yield listener.getsockname()[1], future
+
+    def test_verified_stub_sample_arrives_while_sender_is_open_before_end(self):
+        first_verified, end_started, host_finished = Event(), Event(), Event()
+        verified = []
+
+        def hold_host():
+            self.assertTrue(first_verified.wait(replay.TIMEOUT), "no verified client sample")
+
+        def host_send(tls):
+            try:
+                replay.send_stub(tls, hold_host, end_started.set)
+            finally:
+                host_finished.set()
+
+        def client_sink(unit):
+            if not verified:
+                self.assertFalse(end_started.is_set(), "host already sent END")
+                self.assertFalse(host_finished.is_set(), "host already finished sending")
+                first_verified.set()
+            verified.append(unit)
+
+        with self.host(host_send) as (port, future):
+            with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                self.assertEqual(tls.version(), "TLSv1.3")
+                self.assertEqual(replay.receive_stub(tls, client_sink), len(replay.STUB))
+            future.result(timeout=replay.TIMEOUT)
+        self.assertTrue(end_started.is_set())
+        self.assertEqual(verified, list(replay.STUB))
+
+    def test_same_ca_but_unenrolled_client_is_rejected(self):
+        reached = Event()
+        with self.host(lambda _: reached.set()) as (port, future):
+            with replay.connect_enrolled(port, self.other, self.server_pin):
+                with self.assertRaisesRegex(replay.ContractError, "not enrolled"):
+                    future.result(timeout=replay.TIMEOUT)
+        self.assertFalse(reached.is_set())
+
+    def test_missing_client_certificate_is_rejected_by_tls(self):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.maximum_version = ssl.TLSVersion.TLSv1_3
+        context.load_verify_locations(cafile=str(self.ca))
+        reached = Event()
+        with self.host(lambda _: reached.set()) as (port, future):
+            with self.assertRaises(ssl.SSLError):
+                with replay.connect_enrolled(port, context, self.server_pin) as tls:
+                    tls.recv(1)
+            with self.assertRaises(ssl.SSLError):
+                future.result(timeout=replay.TIMEOUT)
+        self.assertFalse(reached.is_set())
+
+    def test_host_certificate_must_match_exact_pin_before_subscribe(self):
+        with self.host(replay.require_subscription) as (port, future):
+            with self.assertRaisesRegex(replay.ContractError, "not enrolled"):
+                replay.connect_enrolled(port, self.client, bytes(32))
+            with self.assertRaisesRegex(replay.ContractError, "EOF"):
+                future.result(timeout=replay.TIMEOUT)
+
+    def test_paired_client_cannot_invoke_a_non_video_operation(self):
+        for kind, body in ((0x40, b"not-a-video-request"),
+                           (replay.SUBSCRIBE, b"unapproved-session")):
+            with self.subTest(kind=kind, body=body):
+                with self.host(replay.send_stub) as (port, future):
+                    with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                        replay.send_frame(tls, kind, body)
+                        with self.assertRaisesRegex(replay.ContractError, "read-only"):
+                            future.result(timeout=replay.TIMEOUT)
+                        self.assertEqual(tls.recv(1), b"")
+
+    def require_rejection(self, emit, error, expected=(), timeout=replay.TIMEOUT):
+        observed = []
+
+        def host_send(tls):
+            replay.require_subscription(tls)
+            emit(tls)
+
+        with self.host(host_send) as (port, future):
+            with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                with self.assertRaisesRegex(replay.ContractError, error):
+                    replay.receive_stub(tls, observed.append, timeout=timeout)
+            future.result(timeout=replay.TIMEOUT)
+        self.assertEqual(observed, list(expected))
+
+    def test_tampered_timestamp_payload_or_order_is_not_delivered(self):
+        first, second = replay.STUB[:2]
+        for unit in (replay.Unit(1, 1, first.payload),
+                     replay.Unit(1, 0, first.payload + b"x"), second):
+            with self.subTest(unit=unit):
+                self.require_rejection(
+                    lambda tls: replay.send_frame(tls, replay.AU, replay.unit_body(unit)),
+                    "identity or digest",
+                )
+
+    def test_duplicate_unit_is_not_redelivered(self):
+        first = replay.STUB[0]
+
+        def duplicate(tls):
+            for _ in range(2):
+                replay.send_frame(tls, replay.AU, replay.unit_body(first))
+
+        self.require_rejection(duplicate, "identity or digest", expected=(first,))
+
+    def test_rejects_oversize_truncated_and_premature_end_frames(self):
+        for send_bytes, error in (
+            (replay.HEADER.pack(replay.AU, replay.MAX_BODY + 1), "frame length"),
+            (replay.HEADER.pack(replay.AU, 17) + b"short", "EOF"),
+            (replay.HEADER.pack(replay.END, 0), "complete replay"),
+        ):
+            with self.subTest(error=error):
+                self.require_rejection(lambda tls: tls.sendall(send_bytes), error)
+
+    def test_shared_read_deadline_bounds_idle_peer(self):
+        self.require_rejection(lambda _: time.sleep(0.5), "deadline", timeout=0.1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,63 @@
+# Loopback-only authenticated stub replay
+
+This contract harness isolates pairing, read-only replay framing and early
+delivery from Windows and media codecs. A laptop-role client initiates one
+mutually authenticated TLS 1.3 connection, asks for the one approved video
+fixture, and receives three **stub access-unit markers**, not H.264. Both
+endpoints are hard-coded to IPv4 `127.0.0.1`; the host's listening port and
+client's source port are assigned by the OS. There is no server executable,
+runtime setting, public bind, firewall change, input channel, device call,
+or external network use.
+
+The tests create a new CA and host, enrolled-client and otherwise CA-valid
+but unenrolled-client identities per suite using OpenSSL. Temporary private
+keys stay in a private temporary directory and are removed after the suite.
+TLS verifies the certificate chain and the client verifies the host loopback
+IP SAN. Both endpoints additionally require their exact locally enrolled
+peer certificate SHA-256 pin before any application message. These are test
+credentials, not a pairing service or a production provisioning design.
+See [Python SSL](https://docs.python.org/3/library/ssl.html#security-considerations)
+and [OpenSSL request tooling](https://docs.openssl.org/3.0/man1/openssl-req/).
+
+## Run
+
+From the repository root with Python 3.10+ and an OpenSSL 1.1.1+ CLI and
+Python SSL built with TLS 1.3 support:
+
+```sh
+python3 -B prototypes/lan-video-contract/test_replay_contract.py
+```
+
+The positive test pauses the sender after its first unit, and confirms the
+first identity/PTS/payload-verified marker reaches the stub sink before the
+sender attempts protocol END or finishes. It then releases the sender and
+checks the entire ordered fixture. This is a delivery assertion, not
+decoded frames, a latency measurement or desktop playback.
+
+Negative tests reject missing client certificates, a same-CA but
+unenrolled client, a host pin mismatch, unauthorized requests, corrupt or
+out-of-order units, duplicate IDs, oversized/truncated messages, early END
+and an idle peer. A length-over-limit header is rejected before receiving
+its body. After the one read-only subscription, the sender accepts no
+further client messages or operations.
+
+## Bounded contract
+
+Messages use an unsigned type byte and network-order 32-bit length, capped
+at 1,024 bytes. The fixed subscription must match byte-for-byte; each unit
+marker contains a 16-bit ID, 64-bit 100 ns nominal PTS, and a nonempty
+payload. The client already owns the ordered ID/PTS/payload-digest table;
+it never learns trust from the sender. Only a verified marker reaches the
+stub sink. END must be empty and follow all three markers. One monotonic
+deadline bounds replay reads, not just individual socket reads.
+
+## Limits
+
+This does not replace the software FFmpeg loopback experiment or prove
+anything on the Windows host/laptop. The native pre-EOS fixture mode in
+[#28](https://github.com/lhajoosten/stream-io/pull/28) authenticates the
+entire startup fixture and requires stdin EOF before Media Foundation;
+the definitions of stdin EOF, protocol END and Media Foundation EOS/drain
+are deliberately separate. Using a real private LAN, pairing actual
+devices, native incremental decode, presentation and granting input
+permissions would be separate authorized steps.
