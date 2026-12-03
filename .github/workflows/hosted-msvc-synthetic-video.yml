@@ -43,7 +43,7 @@ jobs:
         run: |
           @echo off
           setlocal
-          set "out=%RUNNER_TEMP%\stream-io-synthetic-video"
+          set "out=%RUNNER_TEMP%\stream-io synthetic video"
           set "src=%GITHUB_WORKSPACE%\prototypes\windows-video"
           mkdir "%out%" || exit /b 1
           git rev-parse HEAD || exit /b 1
@@ -59,8 +59,21 @@ jobs:
           set "failed=0"
           call :build conversion "d3d11.lib dxgi.lib dxguid.lib" || set "failed=1"
           call :build encode "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib" || set "failed=1"
-          call :build decode "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib ole32.lib bcrypt.lib" || set "failed=1"
+          call :reject_decoder_environment VSCMD_ARG_HOST_ARCH x86 || set "failed=1"
+          call :reject_decoder_environment VSCMD_ARG_TGT_ARCH x86 || set "failed=1"
+          call :reject_decoder_environment VCToolsVersion 14.43.0 || set "failed=1"
+          call :reject_decoder_environment WindowsSDKVersion 10.0.22621.0 || set "failed=1"
+          call "%src%\decode\build_target.cmd" "%out%\decode" || set "failed=1"
           exit /b %failed%
+
+          :reject_decoder_environment
+          setlocal
+          set "%~1=%~2"
+          call "%src%\decode\build_target.cmd" "%out%\unexpected decoder output"
+          if not "%ERRORLEVEL%"=="2" (endlocal & exit /b 1)
+          if exist "%out%\unexpected decoder output" (endlocal & exit /b 1)
+          echo decoder build correctly rejected %~1=%~2
+          endlocal & exit /b 0
 
           :build
           setlocal
@@ -68,9 +81,7 @@ jobs:
           set "libs=%~2"
           mkdir "%out%\%target%" || exit /b 1
           pushd "%out%\%target%" || exit /b 1
-          set "fixture_reader="
-          if "%target%"=="decode" set fixture_reader="%src%\fixture_index.cpp"
-          cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-%target%.exe "%src%\%target%\main.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" %fixture_reader% /link /MACHINE:X64 %libs%
+          cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-%target%.exe "%src%\%target%\main.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 %libs%
           set "build_exit=%ERRORLEVEL%"
           echo target=%target% compile_exit=%build_exit%
           if "%build_exit%"=="0" (
@@ -85,7 +96,7 @@ jobs:
         env:
           COMPILE_OUTCOME: ${{ steps.build.outcome }}
         run: |
-          $out = Join-Path $env:RUNNER_TEMP 'stream-io-synthetic-video'
+          $out = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video'
           foreach ($target in 'conversion','encode','decode') {
             $binary = Join-Path $out "$target/video-$target.exe"
             $headersFile = Join-Path $out "$target/headers.txt"
@@ -106,7 +117,7 @@ jobs:
       - name: Reject malformed pre-EOS fixture inputs before device selection
         shell: pwsh
         run: |
-          $out = Join-Path $env:RUNNER_TEMP 'stream-io-synthetic-video'
+          $out = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video'
           $probe = Join-Path $out 'decode/video-decode.exe'
           # Use an impossible adapter index as a second safeguard against device creation.
           $cases = @(

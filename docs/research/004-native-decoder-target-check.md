@@ -32,14 +32,26 @@ mechanism, if needed; do not check it in.
 
 ## 2. Run on the approved laptop
 
-Build the x64 decoder from that revision using the
-[decoder build recipe](../../prototypes/windows-video/decode/README.md#build-and-run)
-or use the x64 **decode** build command from the
-[MSVC workflow](../../.github/workflows/hosted-msvc-synthetic-video.yml)
-with local source and output paths. Record compiler, SDK or MinGW version,
-and binary SHA-256. Hosted CI does not publish the binary; an MSVC green
-run establishes build and malformed-input rejection, not successful
-native decode. Use an x64-oriented build only if suitable for the target.
+Build the x64 decoder from the reviewed revision. The
+[shared Windows build entry point](../../prototypes/windows-video/decode/build_target.cmd)
+is also used by the hosted MSVC workflow. In Command Prompt, the desktop
+C++ tools (MSVC 14.44) and Windows SDK 10.0.26100.0 must already be
+installed. Call your Visual Studio installation's
+`VC\Auxiliary\Build\vcvarsall.bat` with
+`x64 10.0.26100.0 -vcvars_ver=14.44`. Stop if it fails. Then, from the
+repository root, build into a **new** output directory:
+
+```bat
+call prototypes\windows-video\decode\build_target.cmd "%TEMP%\stream-io decoder"
+```
+
+A successful build produces `video-decode.exe` and `headers.txt` in
+that directory. Alternatively use the
+[MinGW build recipe](../../prototypes/windows-video/decode/README.md#build-and-run).
+Record compiler, SDK or MinGW version, and binary SHA-256. Hosted CI does
+not publish the binary; a green run establishes build and malformed-input
+rejection, not successful native decode. Use an x64-oriented build only
+if suitable for the target.
 
 ### Native Windows without WSL
 
