@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdio>
+#include <limits>
 
 namespace windows_video::decode_fixture {
 
@@ -47,6 +48,14 @@ constexpr bool valid_sample_ranges() {
 }
 static_assert(valid_sample_ranges());
 
+// BCryptHash and ReadFile both take 32-bit Windows byte counts.
+template <std::size_t Size>
+constexpr ULONG windows_byte_count() noexcept {
+    static_assert(Size <= (std::numeric_limits<ULONG>::max)(),
+                  "fixture array does not fit in a Windows byte count");
+    return static_cast<ULONG>(Size);
+}
+
 class Sha256 {
 public:
     Sha256() {
@@ -58,10 +67,13 @@ public:
     Sha256& operator=(const Sha256&) = delete;
     ~Sha256() { BCryptCloseAlgorithmProvider(algorithm_, 0); }
 
-    bool matches(BYTE* data, ULONG size, const char (&expected)[65]) const {
-        std::array<BYTE, 32> digest{};
-        const auto status = BCryptHash(algorithm_, nullptr, 0, data, size,
-                                       digest.data(), digest.size());
+    template <std::size_t Size>
+    bool matches(std::array<BYTE, Size>& data, const char (&expected)[65]) const {
+        constexpr std::size_t digest_size = 32;
+        std::array<BYTE, digest_size> digest{};
+        const auto status = BCryptHash(algorithm_, nullptr, 0, data.data(),
+                                       windows_byte_count<Size>(),
+                                       digest.data(), windows_byte_count<digest_size>());
         check(HRESULT_FROM_NT(status), "fixture-sha256");
         constexpr char hex[] = "0123456789abcdef";
         for (std::size_t i = 0; i < digest.size(); ++i) {
@@ -91,9 +103,10 @@ inline DWORD read_input(HANDLE input, BYTE* bytes, DWORD size) {
 
 template <std::size_t Size>
 void read_exact(HANDLE input, std::array<BYTE, Size>& bytes) {
+    constexpr DWORD size = windows_byte_count<Size>();
     DWORD offset = 0;
-    while (offset != Size) {
-        const auto count = read_input(input, bytes.data() + offset, Size - offset);
+    while (offset != size) {
+        const auto count = read_input(input, bytes.data() + offset, size - offset);
         if (!count) {
             throw Failure{"fixture-length", Exit::mismatch};
         }
@@ -122,10 +135,10 @@ inline Stream read() {
         throw Failure{"fixture-length", Exit::mismatch};
     }
     const Sha256 hash;
-    if (!hash.matches(index.data(), index.size(), index_sha)) {
+    if (!hash.matches(index, index_sha)) {
         throw Failure{"fixture-index-sha256", Exit::mismatch};
     }
-    if (!hash.matches(stream.data(), stream.size(), stream_sha)) {
+    if (!hash.matches(stream, stream_sha)) {
         throw Failure{"fixture-stream-sha256", Exit::mismatch};
     }
     std::printf("fixture=index_sha256:%s stream_sha256:%s bytes=%zu samples=%zu\n",
