@@ -1,0 +1,56 @@
+name: Hosted MSVC synthetic presenter
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/hosted-msvc-synthetic-present.yml
+      - prototypes/windows-video/present/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/hosted-msvc-synthetic-present.yml
+      - prototypes/windows-video/present/**
+
+permissions:
+  contents: read
+
+jobs:
+  presenter-contract:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Compile strict x64 presenter and CPU vectors
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io presenter"
+          set "src=%GITHUB_WORKSPACE%\prototypes\windows-video\present"
+          mkdir "%out%" || exit /b 1
+          git rev-parse HEAD || exit /b 1
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          if /i not "%VSCMD_ARG_HOST_ARCH%"=="x64" exit /b 1
+          if /i not "%VSCMD_ARG_TGT_ARCH%"=="x64" exit /b 1
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          set "CL="
+          set "_CL_="
+          set "LINK="
+          set "_LINK_="
+          pushd "%out%" || exit /b 1
+          cl /Bv /nologo /std:c++17 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-present.exe "%src%\main.cpp" /link /MACHINE:X64 user32.lib gdi32.lib || exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MT /W4 /WX /Fetest-present-contract.exe "%src%\test_nv12_reference.cpp" /link /MACHINE:X64 || exit /b 1
+          dumpbin /headers video-present.exe > headers.txt || exit /b 1
+          findstr /C:"8664 machine (x64)" headers.txt >nul || exit /b 1
+          call test-present-contract.exe || exit /b 1
+          popd
+      - name: Exercise only headless success and no-window rejection paths
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io presenter/video-present.exe'
+          python -B prototypes/windows-video/present/test_present.py $bin
