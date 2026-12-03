@@ -9,6 +9,8 @@ on:
       - prototypes/windows-video/encode/**
       - prototypes/windows-video/decode/**
       - prototypes/windows-video/present/nv12_reference.hpp
+      - prototypes/windows-video/present/owned_window.hpp
+      - prototypes/windows-video/present/preview_policy.hpp
       - prototypes/windows-video/fixture_index.cpp
       - prototypes/windows-video/fixture_index.hpp
       - prototypes/windows-video/pattern/pattern.*
@@ -20,6 +22,8 @@ on:
       - prototypes/windows-video/encode/**
       - prototypes/windows-video/decode/**
       - prototypes/windows-video/present/nv12_reference.hpp
+      - prototypes/windows-video/present/owned_window.hpp
+      - prototypes/windows-video/present/preview_policy.hpp
       - prototypes/windows-video/fixture_index.cpp
       - prototypes/windows-video/fixture_index.hpp
       - prototypes/windows-video/pattern/pattern.*
@@ -142,13 +146,15 @@ jobs:
             @{name='extra'; length=23170; stage='fixture-length'},
             @{name='bad-index'; length=23169; stage='fixture-index-sha256'}
           )
-          foreach ($mode in '--pre-eos60', '--reference-bgra60') {
+          foreach ($mode in '--pre-eos60', '--reference-bgra60', '--show-reference-bgra60') {
+            $arguments = @($mode, '4294967295')
+            if ($mode -eq '--show-reference-bgra60') { $arguments += '100' }
             foreach ($case in $cases) {
               $inputFile = Join-Path $out "$($case.name).stdin"
               $stdoutFile = Join-Path $out "$($case.name).stdout"
               $stderrFile = Join-Path $out "$($case.name).stderr"
               [IO.File]::WriteAllBytes($inputFile, [byte[]]::new($case.length))
-              $process = Start-Process -FilePath $probe -ArgumentList @($mode, '4294967295') `
+              $process = Start-Process -FilePath $probe -ArgumentList $arguments `
                 -RedirectStandardInput $inputFile -RedirectStandardOutput $stdoutFile `
                 -RedirectStandardError $stderrFile -NoNewWindow -Wait -PassThru
               $err = Get-Content -Raw -LiteralPath $stderrFile
@@ -159,3 +165,19 @@ jobs:
               Write-Output "mode=$mode case=$($case.name) $($err.Trim())"
             }
           }
+
+      - name: Reject malformed preview duration and pipe input without a device
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/decode/video-decode.exe'
+          @'
+          import subprocess
+          import sys
+          for duration, stage in (("100", b"stage=preview-requires-disk-stdin"),
+                                  ("99", b"usage:"), ("5001", b"usage:"), ("0500", b"usage:")):
+              child = subprocess.run([sys.argv[1], "--show-reference-bgra60", "4294967295", duration],
+                                     input=b"", capture_output=True, timeout=5)
+              if child.returncode != 2 or child.stdout or stage not in child.stderr:
+                  raise SystemExit(f"unexpected early preview rejection: {duration}, {child.returncode}")
+              print(f"preview duration={duration}: pre-device guard passed")
+          '@ | python -B - $bin
