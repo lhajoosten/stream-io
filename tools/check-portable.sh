@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Run only portable checks; this does not prove Windows API or GPU behavior.
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+build="$(mktemp -d)"
+trap 'rm -rf -- "$build"' EXIT
+cxx="${CXX:-c++}"
+flags=(-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror)
+video="$root/prototypes/windows-video"
+
+printf '\n== Pattern and frame scheduler ==\n'
+"$cxx" "${flags[@]}" "$video/pattern/pattern_test.cpp" "$video/pattern/pattern.cpp" -o "$build/pattern-test"
+"$build/pattern-test"
+
+printf '\n== Portable conversion model ==\n'
+"$cxx" "${flags[@]}" "$video/conversion/probe_test.cpp" "$video/pattern/pattern.cpp" -o "$build/conversion-test"
+"$build/conversion-test"
+
+printf '\n== Fixture index CLI ==\n'
+"$cxx" "${flags[@]}" "$video/main.cpp" "$video/fixture_index.cpp" -o "$build/fixture-check"
+python3 -B "$video/test_fixture_index.py" "$build/fixture-check"
+
+printf '\n== Latency scoring CLI ==\n'
+python3 -B "$root/tools/latency-score/test_score.py"
