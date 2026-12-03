@@ -289,6 +289,20 @@ Fixture load_fixture(const std::filesystem::path& index_path,
     return fixture;
 }
 
+Fixture load_fixture_bytes(std::string_view index_bytes, std::vector<char> annex_b) {
+    if (index_bytes.empty() || index_bytes.size() > max_index_bytes) {
+        throw std::runtime_error("index size must be 1..262144 bytes");
+    }
+    if (annex_b.empty() || annex_b.size() > max_fixture_bytes) {
+        throw std::runtime_error("fixture size must be 1..33554432 bytes");
+    }
+    IndexLines index(index_bytes);
+    auto fixture = parse_header(index);
+    parse_frames(index, fixture, bytes_view(annex_b));
+    fixture.annex_b = std::move(annex_b);
+    return fixture;
+}
+
 std::string format_fixture_index(const Fixture& fixture) {
     if (!valid_run_id(fixture.run_id)) {
         throw std::runtime_error("run_id must contain 1..64 ASCII letters, digits, underscores or hyphens");

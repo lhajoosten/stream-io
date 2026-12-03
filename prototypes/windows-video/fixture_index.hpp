@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace windows_video {
@@ -30,6 +31,9 @@ struct Fixture {
 // Returns the validated bytes and index together, or throws std::runtime_error.
 Fixture load_fixture(const std::filesystem::path& index_path,
                      const std::filesystem::path& annex_b_path);
+
+// Validates already-read bytes without opening paths or copying the media payload.
+Fixture load_fixture_bytes(std::string_view index_bytes, std::vector<char> annex_b);
 
 // Returns a canonical LF-terminated v1 index for this complete in-memory fixture.
 // Validates the rows and media together like load_fixture; throws std::runtime_error

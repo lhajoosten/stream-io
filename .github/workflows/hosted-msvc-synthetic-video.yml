@@ -8,6 +8,8 @@ on:
       - prototypes/windows-video/conversion/**
       - prototypes/windows-video/encode/**
       - prototypes/windows-video/decode/**
+      - prototypes/windows-video/fixture_index.cpp
+      - prototypes/windows-video/fixture_index.hpp
       - prototypes/windows-video/pattern/pattern.*
   push:
     branches: [main]
@@ -16,6 +18,8 @@ on:
       - prototypes/windows-video/conversion/**
       - prototypes/windows-video/encode/**
       - prototypes/windows-video/decode/**
+      - prototypes/windows-video/fixture_index.cpp
+      - prototypes/windows-video/fixture_index.hpp
       - prototypes/windows-video/pattern/pattern.*
 
 permissions:
@@ -61,7 +65,9 @@ jobs:
           set "libs=%~2"
           mkdir "%out%\%target%" || exit /b 1
           pushd "%out%\%target%" || exit /b 1
-          cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-%target%.exe "%src%\%target%\main.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 %libs%
+          set "fixture_reader="
+          if "%target%"=="decode" set fixture_reader="%src%\fixture_index.cpp"
+          cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-%target%.exe "%src%\%target%\main.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" %fixture_reader% /link /MACHINE:X64 %libs%
           set "build_exit=%ERRORLEVEL%"
           echo target=%target% compile_exit=%build_exit%
           if "%build_exit%"=="0" (
@@ -93,4 +99,30 @@ jobs:
             }
             $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
             Write-Output "target=$target machine=x64 subsystem=console sha256=$hash"
+          }
+      - name: Reject malformed pre-EOS fixture inputs before device selection
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'stream-io-synthetic-video'
+          $probe = Join-Path $out 'decode/video-decode.exe'
+          # Use an impossible adapter index as a second safeguard against device creation.
+          $cases = @(
+            @{name='short'; length=23168; stage='fixture-length'},
+            @{name='extra'; length=23170; stage='fixture-length'},
+            @{name='bad-index'; length=23169; stage='fixture-index-sha256'}
+          )
+          foreach ($case in $cases) {
+            $inputFile = Join-Path $out "$($case.name).stdin"
+            $stdoutFile = Join-Path $out "$($case.name).stdout"
+            $stderrFile = Join-Path $out "$($case.name).stderr"
+            [IO.File]::WriteAllBytes($inputFile, [byte[]]::new($case.length))
+            $process = Start-Process -FilePath $probe -ArgumentList @('--pre-eos60', '4294967295') `
+              -RedirectStandardInput $inputFile -RedirectStandardOutput $stdoutFile `
+              -RedirectStandardError $stderrFile -NoNewWindow -Wait -PassThru
+            $err = Get-Content -Raw -LiteralPath $stderrFile
+            if ($process.ExitCode -ne 4 -or $err -notmatch "stage=$($case.stage)" -or
+                (Get-Item -LiteralPath $stdoutFile).Length -ne 0) {
+              throw "Unexpected rejection for $($case.name): exit=$($process.ExitCode) $err"
+            }
+            Write-Output "case=$($case.name) $($err.Trim())"
           }

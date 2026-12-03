@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "../conversion/probe.hpp"
 #include "fixture.hpp"
+#include "pre_eos_fixture.hpp"
 
 #include <d3d11_4.h>
 #include <mfapi.h>
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <optional>
 
 namespace {
 
@@ -174,10 +176,17 @@ void set_output_type(IMFTransform& transform, DWORD stream, ID3D11Device& device
     throw Failure{"matching-nv12-output-required", Exit::unsupported};
 }
 
-ComPtr<IMFSample> input_sample(const fixture::Stream& stream, std::size_t index) {
-    const auto& entry = fixture::samples[index];
-    const auto end = index + 1 == fixture::samples.size() ? fixture::end_pts
-                                                         : fixture::samples[index + 1].pts;
+struct DecodeInput {
+    const BYTE* bytes;
+    const fixture::Sample* entries;
+    std::size_t count;
+    LONGLONG end_pts;
+    bool require_pre_eos;
+};
+
+ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index) {
+    const auto& entry = input.entries[index];
+    const auto end = index + 1 == input.count ? input.end_pts : input.entries[index + 1].pts;
     ComPtr<IMFMediaBuffer> buffer;
     check(MFCreateMemoryBuffer(entry.length, buffer.GetAddressOf()), "create-input-buffer");
     BYTE* bytes = nullptr;
@@ -186,7 +195,7 @@ ComPtr<IMFSample> input_sample(const fixture::Stream& stream, std::size_t index)
     // All bounds are known after the exact fixture check. No throwing calls before Unlock.
     const bool copy = bytes && capacity >= entry.length;
     if (copy) {
-        std::memcpy(bytes, stream.data() + entry.offset, entry.length);
+        std::memcpy(bytes, input.bytes + entry.offset, entry.length);
     }
     check(buffer->Unlock(), "unlock-input-buffer");
     if (!copy) {
@@ -413,14 +422,16 @@ void reject_inband_events(IMFCollection& events, ID3D11Device& device) {
 }
 
 struct Decoder {
+    Decoder(IMFTransform& source, Streams ids, const VideoDevice& device, const DecodeInput& data)
+        : transform(source), streams(ids), graphics(device), input(data), progress(data.count) {}
+
     IMFTransform& transform;
     Streams streams;
     const VideoDevice& graphics;
+    const DecodeInput& input;
     PatternFrame pattern{pattern_width, pattern_height};
     const Clock::time_point deadline = Clock::now() + decode_timeout;
-    std::array<bool, fixture::samples.size()> seen{};
-    std::size_t submitted = 0;
-    std::size_t received = 0;
+    fixture::ReplayProgress progress;
     bool changed = false;
 
     void pull() {
@@ -452,7 +463,7 @@ struct Decoder {
             if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
                 std::printf("stream_change hr=0x%08x output_flags=0x%lx status=0x%lx\n",
                             static_cast<unsigned>(hr), output.dwStatus, status);
-                if (changed || received != 0 || sample.Get() ||
+                if (changed || progress.verified() != 0 || sample.Get() ||
                     (status & ~static_cast<DWORD>(MFT_PROCESS_OUTPUT_STATUS_NEW_STREAMS)) ||
                     output.dwStatus != MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE) {
                     throw Failure{"unexpected-stream-change", Exit::unsupported, hr};
@@ -473,8 +484,11 @@ struct Decoder {
             }
             const auto index = frame_index(*sample.Get());
             verify_surface(*sample.Get(), graphics, pattern, index, deadline);
-            seen[index] = true;
-            ++received;
+            progress.verified_one(index);
+            if (input.require_pre_eos && !progress.draining() && progress.early() == 1) {
+                std::printf("first_verified_pre_eos frame_id=%zu pts=%lld after_inputs=%zu\n",
+                            index + 1, input.entries[index].pts, progress.first_early_after_inputs());
+            }
         }
     }
 
@@ -482,8 +496,8 @@ private:
     std::size_t frame_index(IMFSample& sample) const {
         LONGLONG pts = 0;
         check(sample.GetSampleTime(&pts), "output-pts");
-        for (std::size_t i = 0; i < submitted; ++i) {
-            if (fixture::samples[i].pts == pts && !seen[i]) {
+        for (std::size_t i = 0; i < progress.submitted(); ++i) {
+            if (input.entries[i].pts == pts && progress.eligible(i)) {
                 std::printf("output frame_id=%zu pts=%lld\n", i + 1, pts);
                 return i;
             }
@@ -494,33 +508,42 @@ private:
 };
 
 void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphics,
-            const fixture::Stream& fixture_bytes) {
+            const DecodeInput& input) {
     // MFT references its submitted samples by contract. Keep each sample immutable.
     Streaming streaming(transform, *graphics.device.Get());
-    Decoder decoder{transform, streams, graphics};
+    Decoder decoder(transform, streams, graphics, input);
+    auto& progress = decoder.progress;
     streaming.start();
-    for (std::size_t i = 0; i < fixture::samples.size(); ++i) {
-        const auto sample = input_sample(fixture_bytes, i);
-        const auto& entry = fixture::samples[i];
+    for (std::size_t i = 0; i < input.count; ++i) {
+        const auto sample = input_sample(input, i);
+        const auto& entry = input.entries[i];
         check(transform.ProcessInput(streams.input, sample.Get(), 0), "process-input",
               graphics.device.Get());
-        ++decoder.submitted;
+        progress.submitted_one();
         std::printf("submitted frame_id=%zu offset=%zu bytes=%lu pts=%lld\n",
                     i + 1, entry.offset, entry.length, entry.pts);
         decoder.pull();
     }
-    const auto before_drain = decoder.received;
+    if (input.require_pre_eos) {
+        std::printf("pre_eos_summary verified=%zu submitted=%zu eos_sent=0 drain_sent=0\n",
+                    progress.early(), progress.submitted());
+        std::puts("begin_eos_drain");
+    }
+    progress.begin_drain();
     streaming.start_drain(streams.input);
     decoder.pull();
     std::printf("stream=drained submitted=%zu output=%zu during_drain=%zu\n",
-                decoder.submitted, decoder.received, decoder.received - before_drain);
-    if (decoder.received != decoder.submitted) {
+                progress.submitted(), progress.verified(), progress.verified() - progress.early());
+    if (progress.result() == fixture::ReplayResult::incomplete) {
         throw Failure{"incomplete-drain", Exit::mismatch};
     }
     streaming.finish();
+    if (input.require_pre_eos && progress.result() == fixture::ReplayResult::drain_only) {
+        throw Failure{"no-verified-output-before-eos", Exit::mismatch};
+    }
 }
 
-void run(const SelectedAdapter& selected, const fixture::Stream* fixture_bytes) {
+void run(const SelectedAdapter& selected, const DecodeInput* input) {
     const ComApartment apartment;
     const MediaFoundation foundation;
     const auto graphics = create_video_device(selected);
@@ -564,8 +587,8 @@ void run(const SelectedAdapter& selected, const fixture::Stream* fixture_bytes) 
     const auto streams = decoder_streams(*transform.Get());
     set_input_type(*transform.Get(), streams.input, device);
     set_output_type(*transform.Get(), streams.output, device);
-    if (fixture_bytes) {
-        decode(*transform.Get(), streams, graphics, *fixture_bytes);
+    if (input) {
+        decode(*transform.Get(), streams, graphics, *input);
     }
 }
 
@@ -579,12 +602,20 @@ int main(int argc, char** argv) {
                        parse_adapter_index(argv[2], index);
     const bool decode_frames = argc == 3 && std::string_view(argv[1]) == "--adapter" &&
                                parse_adapter_index(argv[2], index);
-    if (!list && !probe && !decode_frames) {
+    const bool pre_eos = argc == 3 && std::string_view(argv[1]) == "--pre-eos60" &&
+                         parse_adapter_index(argv[2], index);
+    if (!list && !probe && !decode_frames && !pre_eos) {
         std::fputs("usage: video-decode --list-adapters | --probe <index> | "
-                   "--adapter <index> < pinned-csv-then-h264\n", stderr);
+                   "--adapter <index> < pinned-csv-then-h264 | "
+                   "--pre-eos60 <index> < pinned-synthetic60-csv-then-h264\n", stderr);
         return static_cast<int>(Exit::usage);
     }
     try {
+        std::optional<fixture::PreEosInput> early_input;
+        if (pre_eos) {
+            // Complete length/hash/metadata checks before any DXGI or device work.
+            early_input.emplace(fixture::read_pre_eos());
+        }
         ComPtr<IDXGIFactory1> factory;
         check(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())), "dxgi-factory");
         if (list) {
@@ -598,9 +629,17 @@ int main(int argc, char** argv) {
         if (probe) {
             run(selected, nullptr);
             std::puts("status=negotiated");
+        } else if (early_input) {
+            const DecodeInput data{reinterpret_cast<const BYTE*>(early_input->annex_b.data()),
+                                   early_input->entries.data(), early_input->entries.size(),
+                                   static_cast<LONGLONG>(fixture::pre_eos_end_pts), true};
+            run(selected, &data);
+            std::printf("status=decoded_pre_eos frames=%zu\n", data.count);
         } else {
             const auto bytes = fixture::read();
-            run(selected, &bytes);
+            const DecodeInput data{bytes.data(), fixture::samples.data(), fixture::samples.size(),
+                                   fixture::end_pts, false};
+            run(selected, &data);
             std::printf("status=decoded frames=%zu\n", fixture::samples.size());
         }
         return 0;
