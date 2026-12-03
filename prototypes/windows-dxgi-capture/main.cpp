@@ -5,6 +5,8 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include "host_routing.hpp"
+
 #include <charconv>
 #include <cstdio>
 #include <string_view>
@@ -140,7 +142,7 @@ int observe(IDXGIOutputDuplication& duplication) {
     }
 }
 
-int probe(UINT adapter_index, UINT output_index) {
+int probe(UINT adapter_index, UINT output_index, const host_routing::Expected* expected) {
     ComPtr<IDXGIFactory1> factory;
     auto result = CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
     if (FAILED(result)) {
@@ -159,7 +161,17 @@ int probe(UINT adapter_index, UINT output_index) {
     if (FAILED(result)) {
         return api_error("read-adapter-descriptor", result);
     }
-    if ((adapter_info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
+    const host_routing::Adapter route_adapter{
+        adapter_info.VendorId, adapter_info.DeviceId,
+        {static_cast<std::uint32_t>(adapter_info.AdapterLuid.HighPart),
+         static_cast<std::uint32_t>(adapter_info.AdapterLuid.LowPart)},
+        (adapter_info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0,
+    };
+    if (expected) {
+        if (const auto* stage = host_routing::adapter_rejection(route_adapter, *expected)) {
+            return error(unavailable, stage);
+        }
+    } else if (route_adapter.software) {
         return error(unavailable, "software-adapter");
     }
 
@@ -175,6 +187,21 @@ int probe(UINT adapter_index, UINT output_index) {
     result = output->GetDesc(&output_info);
     if (FAILED(result)) {
         return api_error("read-output-descriptor", result);
+    }
+    if (expected) {
+        const auto& bounds = output_info.DesktopCoordinates;
+        if (const auto* stage = host_routing::output_rejection(
+                output_info.AttachedToDesktop != FALSE,
+                bounds.right > bounds.left && bounds.bottom > bounds.top,
+                factory->IsCurrent() != FALSE)) {
+            return error(unavailable, stage);
+        }
+        std::printf("ok scope=routing-only adapter=%u output=%u vendor=0x%04X device=0x%04X "
+                    "luid=%08X:%08X desktop=%ld,%ld,%ld,%ld\n",
+                    adapter_index, output_index, route_adapter.vendor, route_adapter.device,
+                    route_adapter.luid.high, route_adapter.luid.low,
+                    bounds.left, bounds.top, bounds.right, bounds.bottom);
+        return ok;
     }
     if (!output_info.AttachedToDesktop) {
         return error(unavailable, "output-detached");
@@ -205,10 +232,16 @@ int probe(UINT adapter_index, UINT output_index) {
 int main(int argc, char** argv) {
     UINT adapter = 0;
     UINT output = 0;
-    if (argc != 4 || std::string_view(argv[1]) != "--confirm-clean-output" ||
-        !parse_index(argv[2], adapter) || !parse_index(argv[3], output)) {
-        std::fprintf(stderr, "usage: dxgi-capture-probe --confirm-clean-output <adapter-index> <output-index>\n");
+    host_routing::Expected expected{};
+    const bool capture = argc == 4 && std::string_view(argv[1]) == "--confirm-clean-output";
+    const bool routing = argc == 6 && std::string_view(argv[1]) == "--check-host-routing";
+    if ((!capture && !routing) ||
+        !parse_index(argv[2], adapter) || !parse_index(argv[3], output) ||
+        (routing && !host_routing::parse_expected(argv[4], argv[5], expected))) {
+        std::fprintf(stderr, "usage: dxgi-capture-probe --confirm-clean-output <adapter-index> <output-index>\n"
+                             "       dxgi-capture-probe --check-host-routing <adapter-index> <output-index> "
+                             "<0xDEVICE> <LLLLLLLL:LLLLLLLL>\n");
         return usage;
     }
-    return probe(adapter, output);
+    return probe(adapter, output, routing ? &expected : nullptr);
 }

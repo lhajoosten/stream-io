@@ -34,6 +34,28 @@ checks an impossible adapter index. These invocations stop before opening a
 desktop duplication session. The job does not run an acquisition or upload
 the executable.
 
+## Metadata-only NVIDIA host routing check
+
+From the same boot and desktop session, use the
+[API probe inventory](../windows-api-probe/README.md#target-console-checks)
+to identify the GPU and attached test output. Match the NVIDIA hardware to
+your known target model using independent local inventory; vendor ID
+`0x10DE` by itself does not identify an RTX 4080. Supply the inventory's
+explicit indices, four-digit PCI device ID, and eight-digit LUID halves:
+
+```text
+dxgi-capture-probe --check-host-routing <adapter-index> <output-index> <0xDEVICE> <HIGH8:LOW8>
+```
+
+This opt-in path only reads DXGI metadata. It fails on a software or
+wrong-vendor adapter, an ID or LUID mismatch, a missing/detached output or
+empty bounds, or a stale DXGI factory. On success it prints
+`scope=routing-only` with indices, PCI IDs, boot-local LUID and desktop
+bounds. It does not create a D3D11 device, request a desktop frame, or
+invoke an encoder. Recheck after a topology change or reboot. Use it only
+after approved target access; it does not confirm video hardware use,
+the RTX model, Media Foundation encode or NVENC.
+
 ## Qualified native run
 
 Windows target runs remain separate. Use the existing
