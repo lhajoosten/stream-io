@@ -9,11 +9,12 @@ permissions:
 
 jobs:
   titles:
-    name: Conventional PR and commit titles
+    name: ${{ (github.event.action == 'edited' || github.event.action == 'ready_for_review') && 'Conventional PR title' || 'Conventional PR and new commit titles' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: ${{ github.event.action != 'edited' && github.event.action != 'ready_for_review' }}
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -33,10 +34,13 @@ jobs:
           )
           SHA = re.compile(r"[0-9a-f]{40}")
           MAX_COMMITS = 250
+          # ECMAScript String.trim() white space and line terminators, not
+          # Python's wider strip() set (which also omits the BOM).
+          JS_TRIM = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
           def valid_title(value):
               match = TITLE.fullmatch(value) if isinstance(value, str) else None
-              return match is not None and bool(match[3].strip())
+              return match is not None and bool(match[3].strip(JS_TRIM))
 
           def git(*args):
               return subprocess.check_output(["git", *args], timeout=30)
@@ -89,7 +93,11 @@ jobs:
               if not valid_sha(sha) or int(git("cat-file", "-s", sha)) > 1_048_576:
                   raise SystemExit("Cannot safely read a commit message in the submitted range.")
               subject = git("show", "-s", "--format=%B", sha).split(b"\n", 1)[0]
-              if not valid_title(subject.decode("utf-8", errors="replace")):
+              try:
+                  title = subject.decode("utf-8")
+              except UnicodeDecodeError:
+                  title = None
+              if not valid_title(title):
                   invalid.append(sha[:12])
           if invalid:
               raise SystemExit("Nonconventional commit subject(s): " + ", ".join(invalid))
