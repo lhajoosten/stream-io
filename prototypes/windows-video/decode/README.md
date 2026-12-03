@@ -81,3 +81,9 @@ binary and fixture hashes, device/driver and OS build. Do not claim pre-stdin
 EOF, actual hardware engine use, GPU presentation, or real-time streaming
 from this experiment alone. Hosted checks compile both modes and reject
 malformed new-mode input; they never run a successful decode.
+
+### Headless decoded frame handoff
+
+The opt-in `video-decode --reference-bgra60 <index>` mode accepts exactly the same hash-pinned synthetic CSV and H.264 stdin as `--pre-eos60`. After the normal decoded-surface and pixel checks, it converts the validated mapped NV12 array slice to owned CPU BGRA, checks exact fixture frame ID and PTS in order, and reports only `reference_bgra_frames=60` on complete replay. No frame bytes are written or displayed. It keeps at most one BGRA frame and does not retain decoder pointers; the originating sample and mapping remain held synchronously until the copy completes or fails. Other modes do not allocate or convert BGRA.
+
+Hosted Windows builds the decoder and exercises CPU-only stride, crop and identity vectors plus malformed input rejection before device selection. It does not run the valid native decode path. This is a fixed 1080p correctness reference, not a 1440p, performance, hardware, or presentation result.

@@ -37,25 +37,46 @@ inline std::array<std::uint8_t, 4> bgra(Color color) {
             channel(y + 459 * v), 255};
 }
 
-inline bool convert(const std::vector<std::uint8_t>& input,
-                    std::vector<std::uint8_t>& output) {
-    if (&input == &output || input.size() != nv12_size) {
+// Bound size arithmetic and reject unexpected layout before reading or allocating.
+constexpr std::size_t max_pitch = 16'384;
+
+inline std::size_t nv12_span(std::size_t pitch, std::size_t source_rows) {
+    if (pitch < frame_width || pitch > max_pitch ||
+        (source_rows != visible_rows && source_rows != coded_rows)) {
+        return 0;
+    }
+    return pitch * (source_rows + source_rows / 2);
+}
+
+// The caller owns a read-only input span disjoint from output.
+inline bool convert_rows(const std::uint8_t* input, std::size_t input_size,
+                         std::size_t pitch, std::size_t source_rows,
+                         std::vector<std::uint8_t>& output) {
+    const auto needed = nv12_span(pitch, source_rows);
+    if (!input || input == output.data() || !needed || input_size != needed) {
         return false;
     }
     output.resize(bgra_size);
     for (std::size_t row = 0; row < visible_rows; ++row) {
-        const auto y = row * frame_width;
-        const auto uv = y_size + (row / 2) * frame_width;
+        const auto y = row * pitch;
+        const auto output_row = row * frame_width * 4;
+        const auto uv = pitch * (source_rows + row / 2);
         for (std::size_t x = 0; x < frame_width; ++x) {
             const auto pair = uv + (x & ~std::size_t{1});
             const auto pixel = bgra({input[y + x], input[pair], input[pair + 1]});
-            const auto dst = (y + x) * pixel.size();
+            const auto dst = output_row + x * pixel.size();
             for (std::size_t i = 0; i < pixel.size(); ++i) {
                 output[dst + i] = pixel[i];
             }
         }
     }
     return true;
+}
+
+inline bool convert(const std::vector<std::uint8_t>& input,
+                    std::vector<std::uint8_t>& output) {
+    return &input != &output && convert_rows(input.data(), input.size(), frame_width,
+                                            coded_rows, output);
 }
 
 inline Color fixture_color(std::size_t row, std::size_t x) {

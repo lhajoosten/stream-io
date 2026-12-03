@@ -8,6 +8,7 @@ on:
       - prototypes/windows-video/conversion/**
       - prototypes/windows-video/encode/**
       - prototypes/windows-video/decode/**
+      - prototypes/windows-video/present/nv12_reference.hpp
       - prototypes/windows-video/fixture_index.cpp
       - prototypes/windows-video/fixture_index.hpp
       - prototypes/windows-video/pattern/pattern.*
@@ -18,6 +19,7 @@ on:
       - prototypes/windows-video/conversion/**
       - prototypes/windows-video/encode/**
       - prototypes/windows-video/decode/**
+      - prototypes/windows-video/present/nv12_reference.hpp
       - prototypes/windows-video/fixture_index.cpp
       - prototypes/windows-video/fixture_index.hpp
       - prototypes/windows-video/pattern/pattern.*
@@ -64,7 +66,16 @@ jobs:
           call :reject_decoder_environment VCToolsVersion 14.43.0 || set "failed=1"
           call :reject_decoder_environment WindowsSDKVersion 10.0.22621.0 || set "failed=1"
           call "%src%\decode\build_target.cmd" "%out%\decode" || set "failed=1"
+          call :bridge_vectors || set "failed=1"
           exit /b %failed%
+
+          :bridge_vectors
+          pushd "%out%" || exit /b 1
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /Fetest-presentation-bridge.exe "%src%\decode\test_presentation_bridge.cpp"
+          set "bridge_exit=%ERRORLEVEL%"
+          echo target=bridge-vectors compile_exit=%bridge_exit%
+          popd
+          exit /b %bridge_exit%
 
           :reject_decoder_environment
           setlocal
@@ -114,6 +125,12 @@ jobs:
             $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
             Write-Output "target=$target machine=x64 subsystem=console sha256=$hash"
           }
+      - name: Run CPU-only decoded presentation bridge vectors
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/test-presentation-bridge.exe'
+          & $bin
+          if ($LASTEXITCODE -ne 0) { throw "Bridge vectors failed: $LASTEXITCODE" }
       - name: Reject malformed pre-EOS fixture inputs before device selection
         shell: pwsh
         run: |
@@ -125,18 +142,20 @@ jobs:
             @{name='extra'; length=23170; stage='fixture-length'},
             @{name='bad-index'; length=23169; stage='fixture-index-sha256'}
           )
-          foreach ($case in $cases) {
-            $inputFile = Join-Path $out "$($case.name).stdin"
-            $stdoutFile = Join-Path $out "$($case.name).stdout"
-            $stderrFile = Join-Path $out "$($case.name).stderr"
-            [IO.File]::WriteAllBytes($inputFile, [byte[]]::new($case.length))
-            $process = Start-Process -FilePath $probe -ArgumentList @('--pre-eos60', '4294967295') `
-              -RedirectStandardInput $inputFile -RedirectStandardOutput $stdoutFile `
-              -RedirectStandardError $stderrFile -NoNewWindow -Wait -PassThru
-            $err = Get-Content -Raw -LiteralPath $stderrFile
-            if ($process.ExitCode -ne 4 -or $err -notmatch "stage=$($case.stage)" -or
-                (Get-Item -LiteralPath $stdoutFile).Length -ne 0) {
-              throw "Unexpected rejection for $($case.name): exit=$($process.ExitCode) $err"
+          foreach ($mode in '--pre-eos60', '--reference-bgra60') {
+            foreach ($case in $cases) {
+              $inputFile = Join-Path $out "$($case.name).stdin"
+              $stdoutFile = Join-Path $out "$($case.name).stdout"
+              $stderrFile = Join-Path $out "$($case.name).stderr"
+              [IO.File]::WriteAllBytes($inputFile, [byte[]]::new($case.length))
+              $process = Start-Process -FilePath $probe -ArgumentList @($mode, '4294967295') `
+                -RedirectStandardInput $inputFile -RedirectStandardOutput $stdoutFile `
+                -RedirectStandardError $stderrFile -NoNewWindow -Wait -PassThru
+              $err = Get-Content -Raw -LiteralPath $stderrFile
+              if ($process.ExitCode -ne 4 -or $err -notmatch "stage=$($case.stage)" -or
+                  (Get-Item -LiteralPath $stdoutFile).Length -ne 0) {
+                throw "Unexpected rejection for $($case.name): exit=$($process.ExitCode) $err"
+              }
+              Write-Output "mode=$mode case=$($case.name) $($err.Trim())"
             }
-            Write-Output "case=$($case.name) $($err.Trim())"
           }
