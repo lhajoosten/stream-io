@@ -1,0 +1,105 @@
+name: Conventional titles
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  titles:
+    name: ${{ (github.event.action == 'edited' || github.event.action == 'ready_for_review') && 'Conventional PR title' || 'Conventional PR and new commit titles' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: ${{ github.event.action != 'edited' && github.event.action != 'ready_for_review' }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate PR title and new commit subjects
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          TITLE = re.compile(
+              r"(feat|fix|perf|revert|docs|build|chore|ci|refactor|style|test)"
+              r"(?:\([^()\r\n]+\))?(!)?: ([^\r\n]+)"
+          )
+          SHA = re.compile(r"[0-9a-f]{40}")
+          MAX_COMMITS = 250
+          # ECMAScript String.trim() white space and line terminators, not
+          # Python's wider strip() set (which also omits the BOM).
+          JS_TRIM = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+
+          def valid_title(value):
+              match = TITLE.fullmatch(value) if isinstance(value, str) else None
+              return match is not None and bool(match[3].strip(JS_TRIM))
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], timeout=30)
+
+          def valid_sha(value):
+              return isinstance(value, str) and SHA.fullmatch(value) is not None
+
+          def is_ancestor(old, new):
+              result = subprocess.run(
+                  ["git", "merge-base", "--is-ancestor", old, new],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+                  timeout=30,
+              )
+              return result.returncode == 0
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          pull = event["pull_request"]
+          action = event["action"]
+          if not valid_title(pull["title"]):
+              raise SystemExit("PR title must use type(scope): subject or type: subject.")
+
+          if action in ("edited", "ready_for_review"):
+              print("PR title valid. Commit subjects are checked on open, reopen, or synchronization.")
+              raise SystemExit(0)
+
+          base, head = pull["base"]["sha"], pull["head"]["sha"]
+          if action not in ("opened", "reopened", "synchronize") or not all(
+              valid_sha(value) for value in (base, head)
+          ):
+              raise SystemExit("Cannot identify the exact pull request commit range.")
+
+          # On a normal update, keep prior history intact and check all commits
+          # reachable from the new head but not the exact base or previous head.
+          # Missing or replaced prior history fails closed; do not infer a range.
+          exclude = [base]
+          before = event.get("before")
+          if action == "synchronize":
+              if not valid_sha(before) or not is_ancestor(before, head):
+                  raise SystemExit("Cannot verify the previous pull request head. Use a fast-forward update.")
+              exclude.append(before)
+
+          commits = git("rev-list", f"--max-count={MAX_COMMITS + 1}", head, "--not", *exclude)
+          commits = commits.decode("ascii").splitlines()
+          if len(commits) > MAX_COMMITS:
+              raise SystemExit("Commit title check is limited to 250 commits; split the pull request.")
+
+          invalid = []
+          for sha in commits:
+              if not valid_sha(sha) or int(git("cat-file", "-s", sha)) > 1_048_576:
+                  raise SystemExit("Cannot safely read a commit message in the submitted range.")
+              subject = git("show", "-s", "--format=%B", sha).split(b"\n", 1)[0]
+              try:
+                  title = subject.decode("utf-8")
+              except UnicodeDecodeError:
+                  title = None
+              if not valid_title(title):
+                  invalid.append(sha[:12])
+          if invalid:
+              raise SystemExit("Nonconventional commit subject(s): " + ", ".join(invalid))
+          print(f"PR title and {len(commits)} newly submitted commit subject(s) are valid.")
+          PY
