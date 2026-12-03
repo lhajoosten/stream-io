@@ -4,7 +4,10 @@ A repository-local React/TypeScript control-surface prototype. Select a demo
 host, open the local scene, then disconnect. The offline example shows the
 unavailable state. Device names, availability and the SVG scene are fixtures:
 there is no discovery, pairing, video playback, telemetry, network back end,
-deployment. The Windows shell below is a separate build-only check.
+deployment. The Windows shell is a separate check.
+
+See the [laptop client style guide](STYLE_GUIDE.md) for components, states,
+colors, spacing, responsive behavior, and conventions for new controls.
 
 Use Node and npm versions from `.nvmrc` and `package.json`, then from this
 directory run:
@@ -31,7 +34,7 @@ Future native composition can replace the preview with a renderer surface.
 This prototype does not move frames through the React UI, and establishes no
 Windows, RTX, network latency or playback quality claim.
 
-## Windows shell build-only check
+## Windows shell checks
 
 From this directory, build the existing UI as above, then use an x64 Visual
 Studio developer prompt with MSVC 14.44, SDK 10.0.26100.0 and the Rust version
@@ -44,6 +47,8 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 ```
 
 The tests inspect the production assets and shell policy without creating a
-window or starting WebView2. Windows CI links and inspects a GUI executable but
-does not run, package or upload it. The shell still contains only the offline
+window or starting WebView2. Windows CI links and inspects a GUI executable,
+and can also run the [optional startup smoke](https://github.com/lhajoosten/stream-io/pull/69)
+when hosted prerequisites are available; it publishes no installer or artifact.
+The shell still contains only the offline
 demo, with no native commands exposed to the UI and no renderer integration.
