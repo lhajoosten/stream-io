@@ -41,8 +41,9 @@ jobs:
           echo MSVC %VCToolsVersion% / Windows SDK %WindowsSDKVersion%
           if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
           if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
-          rustc -vV || exit /b 1
-          rustc -vV | findstr /x /c:"host: x86_64-pc-windows-msvc" || exit /b 1
+          rustc -vV > "%out%\rust-toolchain.txt" 2>&1 || exit /b 1
+          type "%out%\rust-toolchain.txt"
+          findstr /b /l /c:"host: x86_64-pc-windows-msvc" "%out%\rust-toolchain.txt" || exit /b 1
           set "CL="
           set "_CL_="
           set "LINK="
