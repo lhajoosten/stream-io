@@ -30,22 +30,29 @@ def require_subscription(sock):
 def send_fixture(sock, payload, before_end):
     verify_fixture(payload)
     require_subscription(sock)
-    for offset in range(0, len(payload), replay.MAX_BODY):
-        replay.send_frame(sock, CHUNK, payload[offset:offset + replay.MAX_BODY])
+    send_chunks(sock, payload)
     before_end()
     replay.send_frame(sock, replay.END, b"")
 
 
-def receive_fixture(sock, on_verified):
-    replay.send_frame(sock, replay.SUBSCRIBE, SUBSCRIPTION)
-    deadline = time.monotonic() + replay.TIMEOUT
+def send_chunks(sock, payload):
+    for offset in range(0, len(payload), replay.MAX_BODY):
+        replay.send_frame(sock, CHUNK, payload[offset:offset + replay.MAX_BODY])
+
+
+def receive_chunks(sock, count, deadline):
     payload = bytearray()
-    while len(payload) < FIXTURE_SIZE:
+    while len(payload) < count:
         kind, chunk = replay._recv_frame(sock, deadline)
-        if kind != CHUNK or not chunk or len(chunk) > FIXTURE_SIZE - len(payload):
+        if kind != CHUNK or not chunk or len(chunk) > count - len(payload):
             raise replay.ContractError("unexpected chunk or incomplete synthetic replay")
         payload.extend(chunk)
-    ready = bytes(payload)
+    return bytes(payload)
+
+
+def receive_fixture(sock, on_verified):
+    replay.send_frame(sock, replay.SUBSCRIBE, SUBSCRIPTION)
+    ready = receive_chunks(sock, FIXTURE_SIZE, time.monotonic() + replay.TIMEOUT)
     verify_fixture(ready)
     receipt = on_verified(ready)
     deadline = time.monotonic() + replay.TIMEOUT

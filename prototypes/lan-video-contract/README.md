@@ -73,7 +73,7 @@ bytes then closes FFmpeg stdin, verifies 60 decoded outputs with FFmpeg
 progress, checks the host has not attempted END, and only then releases
 the host. The short and wrong-byte tests verify neither input reaches the
 decode callback. Default runs do not need FFmpeg or fixture files and skip
-the two optional positive media cases.
+the three optional positive media cases.
 
 This proves whole-fixture software decode before **transport END**, not
 incremental decode or output before decoder stdin EOF. There is no
@@ -98,6 +98,25 @@ This check deliberately does not hold transport END; that is the
 separate test above. The full fixture is already in memory when the pipe
 experiment starts. This is not incremental transport, a claim about
 Media Foundation EOS/drain, or native hardware evidence.
+
+## Combined decoder and transport boundary check
+
+The same opt-in command also runs a distinct staged replay. The host
+sends only the first half of the pinned synthetic H.264 bytes and waits
+before sending either the rest or transport END. The receiver checks the
+prefix SHA-256 against its independently verified local fixture before
+starting FFmpeg. One matching decoded frame hash with decoder stdin open
+unlocks the host. The receiver then checks the whole fixture size and
+SHA-256 plus empty transport END before feeding any tail to FFmpeg.
+All 60 software frame hashes must match the offline reference.
+
+The host and receiver use an in-process test event for the gate, not a
+new wire acknowledgement. Corrupt or short prefixes neither invoke the
+decoder callback nor release the sender; short or corrupt tails are
+rejected before delivery to the callback. This verifies early output for
+one fixed pinned test fixture and boundary, not a production streaming
+protocol, codec latency, native Windows decode, hardware, real LAN,
+presentation or input.
 
 ## Limits
 
