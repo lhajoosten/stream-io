@@ -1,8 +1,8 @@
 # Offline 60-picture synthetic H.264 fixture
 
-This fixture is for a future pre-EOS Media Foundation experiment. It is not
-the pinned six-picture Intel fixture and the current native decoder does not
-accept it. It makes no native decode, GPU, presentation, or real-time
+This fixture is for the opt-in [pre-EOS Media Foundation experiment](../decode/README.md#opt-in-pre-eos-60-picture-experiment).
+Only the exact independently pinned output bytes are accepted by that mode.
+This generator makes no native decode, GPU, presentation, or real-time
 delivery claim. There is no transport and no desktop or camera capture.
 
 The emitter pipes the existing 1920×1080 C++ PatternFrame color bars and

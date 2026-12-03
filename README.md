@@ -25,7 +25,8 @@ The [fixture recipe](prototypes/windows-video/fixture-gen/README.md) also uses
 FFmpeg, FFprobe, and libx264. It generates test media locally; no generated
 media is needed for the portable suite. Native Windows build and run steps
 are in the individual prototype guides. Use only a dedicated clean test
-output on an approved device for a capture experiment.
+output on an approved device for a capture experiment. For a headless
+laptop test, start with the [native decoder target check](docs/research/004-native-decoder-target-check.md).
 
 ## First playable milestone
 
