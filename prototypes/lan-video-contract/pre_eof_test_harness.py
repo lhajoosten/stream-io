@@ -45,9 +45,17 @@ def offline_hashes(payload):
 def check_first_before_stdin_eof(payload, reference):
     """Feed only the first half until the first decoded hash matches."""
     media.verify_fixture(payload)
+    boundary = len(payload) // 2
+    return check_verified_prefix(payload[:boundary], reference, lambda: payload[boundary:])
+
+
+def check_verified_prefix(prefix, reference, finish):
+    """Feed an already authenticated prefix, then request the tail after a matching hash."""
+    if len(prefix) != media.FIXTURE_SIZE // 2:
+        raise ContractError("unexpected synthetic prefix size")
     if len(reference) != media.FRAME_COUNT:
         raise ContractError("expected 60 reference hashes")
-    boundary = len(payload) // 2
+    boundary = len(prefix)
     written = 0
     receipt = bytearray()
     deadline = time.monotonic() + media.DECODE_TIMEOUT
@@ -76,12 +84,14 @@ def check_first_before_stdin_eof(payload, reference):
                         break
                 if writable:
                     written += os.write(decoder.stdin.fileno(),
-                                        payload[written:min(boundary, written + 4096)])
+                                        prefix[written:min(boundary, written + 4096)])
 
+            tail = finish()
+            media.verify_fixture(prefix + tail)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ContractError("decoder deadline expired before feeding the withheld tail")
-            tail_receipt, _ = decoder.communicate(payload[written:], timeout=remaining)
+            tail_receipt, _ = decoder.communicate(prefix[written:] + tail, timeout=remaining)
             if decoder.returncode != 0:
                 raise ContractError("software decoder failed after feeding withheld bytes")
             if _hashes(receipt + tail_receipt) != reference:

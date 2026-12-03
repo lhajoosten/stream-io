@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import hashlib
 from os import environ
 from pathlib import Path
 import ssl
@@ -12,6 +13,7 @@ import unittest
 import media_replay_test_harness as media
 import pre_eof_test_harness as pre_eof
 import replay_contract as replay
+import staged_replay_test_harness as staged
 
 
 def openssl(*args):
@@ -274,6 +276,80 @@ class LoopbackReplay(unittest.TestCase):
             with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
                 self.assertGreater(media.receive_fixture(tls, decode), 0)
             future.result(timeout=replay.TIMEOUT)
+
+    def test_staged_fixture_rejects_bad_prefix_or_tail(self):
+        prefix = bytes(staged.PREFIX_BYTES)
+        prefix_digest = hashlib.sha256(prefix).digest()
+        tail = bytes(media.FIXTURE_SIZE - len(prefix))
+        for stage, payload, expected in (
+            ("prefix", prefix[:-1], "incomplete"),
+            ("prefix", b"x" + prefix[1:], "prefix digest mismatch"),
+            ("tail", tail[:-1], "incomplete"),
+            ("tail", tail, "fixture size or digest mismatch"),
+        ):
+            with self.subTest(stage=stage, expected=expected):
+                decoder_called, gate_released = Event(), Event()
+                accepted_tail = []
+
+                def host_send(tls):
+                    staged.require_subscription(tls)
+                    if stage == "tail":
+                        media.send_chunks(tls, prefix)
+                        self.assertTrue(gate_released.wait(replay.TIMEOUT))
+                    media.send_chunks(tls, payload)
+                    if expected == "incomplete":
+                        replay.send_frame(tls, replay.END, b"")
+
+                def decode_prefix(authenticated, finish):
+                    self.assertEqual(authenticated, prefix)
+                    decoder_called.set()
+                    accepted_tail.append(finish())
+
+                with self.host(host_send) as (port, future):
+                    with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                        with self.assertRaisesRegex(replay.ContractError, expected):
+                            staged.receive_fixture(tls, prefix_digest, decode_prefix, gate_released.set)
+                    future.result(timeout=replay.TIMEOUT)
+                self.assertEqual(decoder_called.is_set(), stage == "tail")
+                self.assertEqual(gate_released.is_set(), stage == "tail")
+                self.assertEqual(accepted_tail, [])
+
+    @unittest.skipUnless(environ.get("STREAM_IO_TEST_SYNTHETIC_60_DIR"),
+                         "set STREAM_IO_TEST_SYNTHETIC_60_DIR to the verified offline fixture")
+    def test_staged_media_decodes_before_host_releases_tail_or_end(self):
+        path = Path(environ["STREAM_IO_TEST_SYNTHETIC_60_DIR"]) / media.FIXTURE_NAME
+        self.assertTrue(path.is_file())
+        with path.open("rb") as source:
+            fixture = source.read(media.FIXTURE_SIZE + 1)
+        reference = pre_eof.offline_hashes(fixture)
+        prefix_digest = staged.trusted_prefix_digest(fixture)
+        gate_released, tail_started, host_finished = Event(), Event(), Event()
+
+        def wait_before_tail():
+            self.assertTrue(gate_released.wait(replay.TIMEOUT + media.DECODE_TIMEOUT),
+                            "decoder did not release the host before the gate deadline")
+            tail_started.set()
+
+        def host_send(tls):
+            try:
+                staged.send_fixture(tls, fixture, wait_before_tail)
+            finally:
+                host_finished.set()
+
+        def release_sender():
+            self.assertFalse(tail_started.is_set(), "host started its tail or END before decode")
+            self.assertFalse(host_finished.is_set(), "host finished before decode")
+            gate_released.set()
+
+        def decode_prefix(authenticated, finish):
+            return pre_eof.check_verified_prefix(authenticated, reference, finish)
+
+        with self.host(host_send) as (port, future):
+            with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                self.assertGreater(
+                    staged.receive_fixture(tls, prefix_digest, decode_prefix, release_sender), 0)
+            future.result(timeout=replay.TIMEOUT)
+        self.assertTrue(tail_started.is_set() and host_finished.is_set())
 
 
 if __name__ == "__main__":
