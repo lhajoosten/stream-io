@@ -53,3 +53,5 @@ a window. This establishes a color/crop and software-window baseline; the
 [separate Windows feasibility plan](../../../docs/research/001-windows-video-feasibility.md)
 still requires native decode-to-presentation, video-engine attribution, and
 the real laptop/desktop run.
+
+The shared owned-window helper is also used by the decoder’s separately enabled synthetic final-frame preview. Its window receives only completed owned CPU pixels; neither entry point opens a window during hosted CI.

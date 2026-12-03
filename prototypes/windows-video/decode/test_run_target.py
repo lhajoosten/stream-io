@@ -95,5 +95,25 @@ class NativeOperator(unittest.TestCase):
                                                       call(path, ["--pre-eos60", "2"], b"pinned pair")])
 
 
+    def test_preview_validates_arguments_and_uses_one_pinned_watchdog_child(self):
+        with tempfile.TemporaryDirectory() as root, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            path = (Path(root) / "not-a-decoder.exe").resolve()
+            path.touch()
+            invocation = ["--decoder", str(path), "--adapter-index", "2", "--fixture-dir", root]
+            with (patch.object(target.sys, "platform", "win32"),
+                  patch.object(target, "read_pinned_bundle", return_value=b"pinned pair") as read,
+                  patch.object(target, "run_native", return_value=0) as run):
+                for invalid in ("99", "0500", "5001", "\u0663\u0660\u0660"):
+                    with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                        target.main([*invocation, "--show-final-ms", invalid])
+                with self.assertRaises(SystemExit):
+                    target.main(["--decoder", str(path), "--list-adapters", "--show-final-ms", "100"])
+                read.assert_not_called()
+                run.assert_not_called()
+                self.assertEqual(target.main([*invocation, "--show-final-ms", "5000"]), 0)
+                run.assert_called_once_with(path, ["--show-reference-bgra60", "2", "5000"],
+                                            b"pinned pair", timeout=target.PREVIEW_DEADLINE)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
