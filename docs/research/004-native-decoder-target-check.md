@@ -46,7 +46,10 @@ to the built executable. Run `timeout -k 5s 15s "$decoder" --list-adapters`.
 Select the intended hardware adapter from **that** list and set
 `adapter_index` to its index. If the adapter cannot be identified, stop.
 Run the probe before replay. Set `fixture` to the verified directory from
-step 1. Keep the resulting transcript local.
+step 1. Keep the resulting transcript local. WSL's timeout bounds the
+caller's wait, not Windows process cleanup. If it expires, stop and check
+that the launched Windows decoder process is no longer running before
+repeating any step.
 
 ```bash
 (
