@@ -82,6 +82,86 @@ class LoopbackReplay(unittest.TestCase):
         self.assertTrue(end_started.is_set())
         self.assertEqual(verified, list(replay.STUB))
 
+    def test_laptop_cleanly_closes_idle_subscription_and_reconnects(self):
+        # The listener stays open across both connections. Only the laptop
+        # initiates TLS close; the host responds after observing EOF.
+        close_timeout = replay.TIMEOUT / 2
+        subscribed = (Event(), Event())
+        released = (Event(), Event())
+
+        def close_owned(tls):
+            tls.settimeout(close_timeout)
+            with tls.unwrap() as raw:
+                self.assertNotEqual(raw.fileno(), -1)
+            self.assertEqual(raw.fileno(), -1)
+            self.assertEqual(tls.fileno(), -1)
+
+        def serve(listener):
+            peers = []
+            for ready, closed in zip(subscribed, released):
+                with replay.accept_enrolled(listener, self.server, self.client_pin) as tls:
+                    self.assertEqual(tls.version(), "TLSv1.3")
+                    self.assertFalse(tls.session_reused)
+                    peers.append(tls.getpeername())
+                    replay.require_subscription(tls)
+                    tls.settimeout(replay.TIMEOUT)  # Deliberately idle; send no media.
+                    ready.set()
+                    self.assertEqual(tls.recv(1), b"", "application data after subscription")
+                    close_owned(tls)
+                closed.set()
+            return peers
+
+        # On an assertion failure, close the listener before joining the
+        # worker. Every accept, handshake, read, and close is also bounded.
+        with ThreadPoolExecutor(max_workers=1) as work, replay.loopback_listener() as listener:
+            port = listener.getsockname()[1]
+            future = work.submit(serve, listener)
+
+            def wait_for(event, timeout, message):
+                if not event.wait(timeout):
+                    if future.done():
+                        future.result()
+                    self.fail(message)
+
+            sockets = []
+            peers = []
+            for ready, closed in zip(subscribed, released):
+                with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                    self.assertEqual(tls.version(), "TLSv1.3")
+                    self.assertFalse(tls.session_reused)
+                    sockets.append(tls)
+                    peers.append(tls.getsockname())
+                    replay.send_subscription(tls)
+                    wait_for(ready, replay.TIMEOUT, "host did not consume the subscription")
+                    self.assertFalse(closed.is_set(), "host closed before laptop requested it")
+                    close_owned(tls)
+                wait_for(closed, close_timeout, "host did not release its socket")
+
+            self.assertEqual(future.result(timeout=close_timeout), peers)
+            self.assertIsNot(sockets[0], sockets[1])
+            self.assertEqual([tls.fileno() for tls in sockets], [-1, -1])
+        self.assertEqual(listener.fileno(), -1)
+
+    def test_abrupt_laptop_disconnect_is_not_a_clean_tls_close(self):
+        subscribed = Event()
+
+        def await_clean_close(tls):
+            replay.require_subscription(tls)
+            tls.settimeout(replay.TIMEOUT)
+            subscribed.set()
+            # Ragged EOF may read as b""; successful unwrap is the gate.
+            self.assertEqual(tls.recv(1), b"")
+            with tls.unwrap():
+                self.fail("abrupt TCP close completed TLS shutdown")
+
+        with self.host(await_clean_close) as (port, future):
+            with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                replay.send_subscription(tls)
+                self.assertTrue(subscribed.wait(replay.TIMEOUT))
+                # Normal socket close deliberately omits TLS close-notify.
+            with self.assertRaises(ssl.SSLError):
+                future.result(timeout=replay.TIMEOUT)
+
     def test_same_ca_but_unenrolled_client_is_rejected(self):
         reached = Event()
         with self.host(lambda _: reached.set()) as (port, future):

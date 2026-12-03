@@ -40,6 +40,17 @@ and an idle peer. A length-over-limit header is rejected before receiving
 its body. After the one read-only subscription, the sender accepts no
 further client messages or operations.
 
+## Laptop-initiated clean transport close
+
+The always-on close/reconnect check accepts one read-only subscription,
+sends no media, and waits for the laptop role to initiate TLS close. Both
+socket owners must complete close-notify and release their sockets before a
+fresh, non-resumed TLS 1.3 connection on the same host listener. The second
+connection independently authenticates both peers and repeats the subscription.
+A separate regression rejects abrupt TCP EOF as evidence of graceful TLS
+shutdown. This is a loopback transport lifecycle check, not interruption of a
+running receiver, media teardown, UI integration, or a reconnect timing claim.
+
 ## Bounded contract
 
 Messages use an unsigned type byte and network-order 32-bit length, capped
