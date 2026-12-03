@@ -1,0 +1,33 @@
+name: Loopback replay contract
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/loopback-replay-contract.yml'
+      - 'prototypes/lan-video-contract/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/loopback-replay-contract.yml'
+      - 'prototypes/lan-video-contract/**'
+
+permissions:
+  contents: read
+
+jobs:
+  loopback-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Report test toolchain
+        run: |
+          python3 --version
+          python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'
+          openssl version
+      - name: Run authenticated loopback replay tests
+        run: python3 -B prototypes/lan-video-contract/test_replay_contract.py
