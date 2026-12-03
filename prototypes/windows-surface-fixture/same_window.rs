@@ -1,0 +1,241 @@
+//! Test-only example compiled against the separately pinned Wry source and lock.
+use std::{
+    cell::Cell,
+    error::Error,
+    num::NonZeroIsize,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::Gdi::MapWindowPoints,
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::*,
+    },
+    core::{PCWSTR, w},
+};
+use wry::{
+    NewWindowResponse, PageLoadEvent, PermissionResponse, Rect, WebContext, WebView,
+    WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
+    dpi::{PhysicalPosition, PhysicalSize},
+    raw_window_handle::{HandleError, HasWindowHandle, WindowHandle, Win32WindowHandle},
+};
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+const CLASS: PCWSTR = w!("StreamIOFixtureWindow");
+const CARD: &str = r#"<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Stream I/O fixture</title><p>Embedded controls fixture</p>
+<button type="button">Sample control (no action)</button>"#;
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+struct OwnedWindow(HWND);
+impl Drop for OwnedWindow {
+    fn drop(&mut self) {
+        unsafe { let _ = DestroyWindow(self.0); }
+    }
+}
+impl HasWindowHandle for OwnedWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let handle = NonZeroIsize::new(self.0.0 as isize).ok_or(HandleError::Unavailable)?;
+        Ok(unsafe { WindowHandle::borrow_raw(Win32WindowHandle::new(handle).into()) })
+    }
+}
+
+fn pump() {
+    let mut msg = MSG::default();
+    // This dedicated GUI thread only owns fixture and WebView2 windows.
+    for _ in 0..64 {
+        unsafe {
+            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                break;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn wait_for(mut condition: impl FnMut() -> bool) -> TestResult {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        pump();
+        if condition() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("window predicate timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn owned_panel(panel: HWND, parent: HWND) -> bool {
+    let mut owner = 0;
+    unsafe {
+        GetWindowThreadProcessId(panel, Some(&mut owner)) != 0
+            && owner == std::process::id()
+            && GetAncestor(panel, GA_PARENT) == parent
+    }
+}
+
+fn client(parent: HWND) -> TestResult<(i32, i32)> {
+    let mut rect = RECT::default();
+    unsafe { GetClientRect(parent, &mut rect)?; }
+    Ok((rect.right, rect.bottom))
+}
+
+fn bounds(panel: HWND, parent: HWND) -> TestResult<[i32; 4]> {
+    let mut screen = RECT::default();
+    unsafe { GetWindowRect(panel, &mut screen)?; }
+    let mut corners = [
+        POINT { x: screen.left, y: screen.top },
+        POINT { x: screen.right, y: screen.bottom },
+    ];
+    unsafe { MapWindowPoints(None, Some(parent), &mut corners); }
+    Ok([corners[0].x, corners[0].y, corners[1].x, corners[1].y])
+}
+
+fn layout(
+    stage: &str,
+    parent: HWND,
+    web_child: HWND,
+    swatch: HWND,
+    webview: &WebView,
+) -> TestResult<(i32, i32)> {
+    let (width, height) = client(parent)?;
+    if width < 100 || height < 100 || web_child == swatch
+        || !owned_panel(web_child, parent) || !owned_panel(swatch, parent)
+    {
+        return Err("invalid or unowned fixture geometry".into());
+    }
+    let midpoint = width / 2;
+    let left = [0, 0, midpoint - 4, height];
+    let right = [midpoint + 4, 0, width, height];
+    webview.set_bounds(Rect {
+        position: PhysicalPosition::new(0, 0).into(),
+        size: PhysicalSize::new((midpoint - 4) as u32, height as u32).into(),
+    })?;
+    unsafe {
+        SetWindowPos(swatch, None, right[0], 0, width - right[0], height,
+                     SWP_NOACTIVATE | SWP_NOZORDER)?;
+    }
+    wait_for(|| unsafe {
+        IsWindowVisible(web_child).as_bool() && IsWindowVisible(swatch).as_bool()
+            && bounds(web_child, parent).is_ok_and(|v| v == left)
+            && bounds(swatch, parent).is_ok_and(|v| v == right)
+    })?;
+    println!("geometry {stage} parent={width}x{height} web={left:?} swatch={right:?}");
+    Ok((width, height))
+}
+
+fn run(profile: PathBuf) -> TestResult {
+    let module = unsafe { GetModuleHandleW(None)? }.into();
+    let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: module,
+                            lpszClassName: CLASS, ..Default::default() };
+    if unsafe { RegisterClassW(&class) } == 0 {
+        return Err("cannot register fixture class".into());
+    }
+    let parent = OwnedWindow(unsafe {
+        CreateWindowExW(WINDOW_EX_STYLE::default(), CLASS, w!("Stream I/O geometry fixture"),
+                        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, 60, 60, 760, 500,
+                        None, None, Some(module), None)?
+    });
+    let parent_handle = parent.0;
+    // The native STATIC black-rectangle style paints one synthetic solid fill.
+    const SS_BLACKRECT: WINDOW_STYLE = WINDOW_STYLE(0x0004);
+    let swatch = OwnedWindow(unsafe {
+        CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), PCWSTR::null(),
+                        WS_CHILD | WS_VISIBLE | SS_BLACKRECT, 1, 1, 10, 10,
+                        Some(parent_handle), None, Some(module), None)?
+    });
+    let swatch_handle = swatch.0;
+    let mut context = WebContext::new(Some(profile));
+    let loaded = Rc::new(Cell::new(false));
+    let load_flag = Rc::clone(&loaded);
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_html(CARD)
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_default_context_menus(false)
+        .with_permission_handler(|_| PermissionResponse::Deny)
+        .with_on_page_load_handler(move |event, url| {
+            if matches!(event, PageLoadEvent::Finished) && url == "about:blank" {
+                load_flag.set(true);
+            }
+        })
+        .with_focused(false)
+        .with_navigation_handler(|url| url == "about:blank")
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_download_started_handler(|_, _| false)
+        .build_as_child(&parent)?;
+    let mut web_child = HWND::default();
+    unsafe {
+        webview.controller().ParentWindow(&mut web_child)?;
+        let _ = ShowWindow(parent_handle, SW_SHOWNOACTIVATE);
+    }
+    wait_for(|| loaded.get())?;
+    println!("geometry literal card loaded");
+    let initial = layout("initial", parent_handle, web_child, swatch_handle, &webview)?;
+    unsafe {
+        SetWindowPos(parent_handle, None, 0, 0, 840, 560,
+                     SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER)?;
+    }
+    let resized = layout("resized", parent_handle, web_child, swatch_handle, &webview)?;
+    if initial.0 == resized.0 || initial.1 == resized.1 {
+        return Err("expected two distinct client extents".into());
+    }
+    unsafe { let _ = ShowWindow(parent_handle, SW_MINIMIZE); }
+    wait_for(|| unsafe { IsIconic(parent_handle).as_bool() })?;
+    println!("geometry minimized");
+    unsafe { let _ = ShowWindow(parent_handle, SW_RESTORE); }
+    wait_for(|| unsafe { !IsIconic(parent_handle).as_bool() })?;
+    // Deliberately perturb the two children after restore so success requires
+    // actual reapplication, not just observing rectangles left by the resize.
+    webview.set_bounds(Rect {
+        position: PhysicalPosition::new(0, 0).into(),
+        size: PhysicalSize::new(12, 12).into(),
+    })?;
+    unsafe { SetWindowPos(swatch_handle, None, 20, 20, 12, 12, SWP_NOACTIVATE | SWP_NOZORDER)?; }
+    wait_for(|| bounds(web_child, parent_handle).is_ok_and(|r| r == [0, 0, 12, 12])
+        && bounds(swatch_handle, parent_handle).is_ok_and(|r| r == [20, 20, 32, 32]))?;
+    let restored = layout("restored", parent_handle, web_child, swatch_handle, &webview)?;
+    if restored != resized {
+        return Err("restored parent did not recover its post-resize client size".into());
+    }
+    drop(webview);
+    drop(swatch);
+    drop(parent);
+    wait_for(|| unsafe {
+        !IsWindow(Some(web_child)).as_bool() && !IsWindow(Some(swatch_handle)).as_bool()
+            && !IsWindow(Some(parent_handle)).as_bool()
+    })?;
+    unsafe { UnregisterClassW(CLASS, Some(module))?; }
+    println!("PASS: same-window geometry and owned handle teardown");
+    Ok(())
+}
+
+fn main() -> TestResult {
+    // The runner provides a new disposable profile and a hard child watchdog.
+    let profile = std::env::var_os("STREAM_IO_GEOMETRY_PROFILE")
+        .map(PathBuf::from).ok_or("missing disposable fixture profile")?;
+    let runtime = match wry::webview_version() {
+        Ok(runtime) if !runtime.is_empty() => runtime,
+        _ => {
+            println!("NOT RUN: WebView2 runtime unavailable");
+            return Ok(());
+        }
+    };
+    println!("WebView2 {runtime}");
+    run(profile)
+}

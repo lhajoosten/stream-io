@@ -1,0 +1,62 @@
+name: Hosted Wry surface geometry fixture
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/hosted-wry-surface-fixture.yml"
+      - "prototypes/windows-surface-fixture/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/hosted-wry-surface-fixture.yml"
+      - "prototypes/windows-surface-fixture/**"
+
+permissions:
+  contents: read
+
+jobs:
+  geometry:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: tauri-apps/wry
+          ref: 77a538dbd176c31ea3f354ff0c80d1b698862106 # wry-v0.58.2
+          path: .wry-geometry-source
+          persist-credentials: false
+      - name: Prepare isolated fixture against the pinned source and lock
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          $wry = Join-Path $env:GITHUB_WORKSPACE '.wry-geometry-source'
+          if ((git -C $wry rev-parse HEAD) -cne '77a538dbd176c31ea3f354ff0c80d1b698862106') {
+            throw 'Unexpected Wry source.'
+          }
+          if (!(Select-String -Path (Join-Path $wry 'Cargo.toml') -SimpleMatch 'version = "0.58.2"')) {
+            throw 'Unexpected Wry release.'
+          }
+          Copy-Item -LiteralPath 'prototypes/windows-surface-fixture/same_window.rs' -Destination (Join-Path $wry 'examples/stream_io_geometry.rs')
+      - name: Compile the Windows test-only fixture
+        working-directory: .wry-geometry-source
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-wry-geometry"
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal || exit /b 1
+          cargo +1.100.1-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
+          cargo +1.100.1-x86_64-pc-windows-msvc build --frozen --target x86_64-pc-windows-msvc --example stream_io_geometry || exit /b 1
+          git diff --exit-code -- Cargo.lock Cargo.toml || exit /b 1
+      - name: Measure owned rectangles and teardown on the hosted Windows desktop
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io-wry-geometry/x86_64-pc-windows-msvc/debug/examples/stream_io_geometry.exe'
+          & 'prototypes/windows-surface-fixture/run-hosted.ps1' -Binary $bin
