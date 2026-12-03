@@ -59,11 +59,12 @@ inline bool convert_rows(const std::uint8_t* input, std::size_t input_size,
     output.resize(bgra_size);
     for (std::size_t row = 0; row < visible_rows; ++row) {
         const auto y = row * pitch;
+        const auto output_row = row * frame_width * 4;
         const auto uv = pitch * (source_rows + row / 2);
         for (std::size_t x = 0; x < frame_width; ++x) {
             const auto pair = uv + (x & ~std::size_t{1});
             const auto pixel = bgra({input[y + x], input[pair], input[pair + 1]});
-            const auto dst = (y + x) * pixel.size();
+            const auto dst = output_row + x * pixel.size();
             for (std::size_t i = 0; i < pixel.size(); ++i) {
                 output[dst + i] = pixel[i];
             }

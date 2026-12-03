@@ -29,6 +29,7 @@ int main() {
         std::fill_n(nv12.data() + (coded_rows + row) * pitch, frame_width, std::uint8_t{128});
     }
     nv12[0] = 63;
+    nv12[pitch + frame_width - 1] = 235;
     nv12[coded_rows * pitch] = 102;
     nv12[coded_rows * pitch + 1] = 240;
 
@@ -48,6 +49,7 @@ int main() {
     const auto red = bgra({63, 102, 240});
     require(bridge.frame().size() == bgra_size &&
             std::equal(red.begin(), red.end(), bridge.frame().begin()));
+    require(bridge.frame()[(frame_width * 2 - 1) * 4] == 255);
     require(bridge.frame()[bgra_size - 4] == 0 && bridge.frame()[bgra_size - 1] == 255);
     require(!test(1, 0, nv12.size(), pitch, coded_rows));
     nv12[0] = 235;
