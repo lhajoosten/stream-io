@@ -1,0 +1,166 @@
+param(
+    [string] $Image,
+    [string] $ExpectedSha,
+    [long] $Hwnd = 0,
+    [int] $OwnedPid = 0
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:RUNNER_OS -ne 'Windows') {
+    throw 'The startup smoke is restricted to disposable GitHub-hosted Windows runners.'
+}
+Add-Type -Path (Join-Path $PSScriptRoot 'DesktopSmokeNative.cs')
+
+if ($Hwnd -ne 0) {
+    # Separate worker: UI Automation's out-of-process provider can block.
+    if (![DesktopSmokeNative]::OwnsWindow($Hwnd, $OwnedPid)) { exit 21 }
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr] $Hwnd)
+    if (!$root -or $root.Current.ProcessId -ne $OwnedPid) { exit 21 }
+    $scope = [Windows.Automation.TreeScope]::Descendants
+    $documentCondition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [Windows.Automation.ControlType]::Document)
+    $hasDocument = $false
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($deadline.Elapsed.TotalSeconds -lt 12) {
+        if (![DesktopSmokeNative]::OwnsWindow($Hwnd, $OwnedPid)) { exit 21 }
+        $document = $root.FindFirst($scope, $documentCondition)
+        if ($document) {
+            $hasDocument = $true
+            $present = $true
+            foreach ($text in 'Connect to a host', 'Demo hosts', 'Connect to demo') {
+                $condition = [Windows.Automation.PropertyCondition]::new(
+                    [Windows.Automation.AutomationElement]::NameProperty, $text)
+                if ($text -eq 'Connect to demo') {
+                    $button = [Windows.Automation.PropertyCondition]::new(
+                        [Windows.Automation.AutomationElement]::ControlTypeProperty,
+                        [Windows.Automation.ControlType]::Button)
+                    $condition = [Windows.Automation.AndCondition]::new($condition, $button)
+                }
+                if (!$document.FindFirst($scope, $condition)) { $present = $false }
+            }
+            if ($present) { exit 0 }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($hasDocument) { exit 22 } # provider responded but content was wrong
+    exit 20                      # document accessibility unavailable
+}
+
+function Report([string] $line) {
+    Write-Output $line
+    if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $line }
+}
+
+if (![DesktopSmokeNative]::InteractiveDesktop()) {
+    Report 'NOT RUN: runner has no accessible current interactive input desktop.'
+    exit 0
+}
+
+# Microsoft's published Evergreen presence keys for 64-bit Windows. Only read
+# the installer version; do not inspect any browser or existing app profile.
+$runtime = $null
+foreach ($key in @(
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+)) {
+    $pv = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
+    if ($pv -match '^\d+\.\d+\.\d+\.\d+$' -and [version] $pv -gt [version] '0.0.0.0') {
+        $runtime = $pv
+        break
+    }
+}
+if (!$runtime) {
+    Report 'NOT RUN: installed Evergreen WebView2 runtime version could not be verified.'
+    exit 0
+}
+
+if (!$env:RUNNER_TEMP -or $ExpectedSha -cnotmatch '^[A-F0-9]{64}$') {
+    throw 'Missing verified hosted PE receipt.'
+}
+$resolved = (Resolve-Path -LiteralPath $Image).Path
+$expected = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe'
+if ($resolved -ne $expected -or (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash -cne $ExpectedSha) {
+    throw 'Refusing to launch a binary outside the verified release build.'
+}
+foreach ($override in 'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', 'WEBVIEW2_USER_DATA_FOLDER',
+    'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'WEBVIEW2_RELEASE_CHANNEL_PREFERENCE',
+    'WEBVIEW2_CHANNEL_SEARCH_KIND', 'WEBVIEW2_RELEASE_CHANNELS', 'WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER',
+    'WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER') {
+    if ([Environment]::GetEnvironmentVariable($override)) {
+        Report 'NOT RUN: preexisting WebView2 override would make the smoke ambiguous.'
+        exit 0
+    }
+}
+
+$temp = Join-Path $env:RUNNER_TEMP ('stream-io-shell-smoke-' + [Guid]::NewGuid().ToString('N'))
+$profile = Join-Path $temp 'profile'
+$childJob = [DesktopSmokeNative]::new()
+$ax = $null
+try {
+    New-Item -ItemType Directory -Path $temp | Out-Null
+    $env:WEBVIEW2_USER_DATA_FOLDER = $profile
+    $childJob.Start($resolved, $temp)
+    Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER
+
+    $child = $childJob.Child
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $child.Refresh()
+        if ($child.HasExited) { throw 'Verified shell exited before an owned window appeared.' }
+        $window = $child.MainWindowHandle.ToInt64()
+        if ([DesktopSmokeNative]::OwnsWindow($window, $child.Id)) { break }
+        Start-Sleep -Milliseconds 250
+    } while ($timer.Elapsed.TotalSeconds -lt 20)
+    if (![DesktopSmokeNative]::OwnsWindow($window, $child.Id)) {
+        throw 'Verified shell did not create an owned window before the deadline.'
+    }
+
+    $worker = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $self = '"' + $PSCommandPath + '"'
+    $ax = Start-Process -FilePath $worker -ArgumentList "-NoLogo -NoProfile -NonInteractive -File $self -Hwnd $window -OwnedPid $($child.Id)" -WindowStyle Hidden -PassThru
+    $code = 20
+    if ($ax.WaitForExit(17000)) { $code = $ax.ExitCode }
+
+    # Never close a stale or unrelated HWND. Require normal process exit even
+    # when the accessibility capability could not be demonstrated.
+    if (![DesktopSmokeNative]::OwnsWindow($window, $child.Id) -or
+        !$child.CloseMainWindow() -or !$child.WaitForExit(8000) -or $child.ExitCode -ne 0) {
+        throw 'Verified shell did not close normally.'
+    }
+    if (!(Test-Path -LiteralPath $profile -PathType Container)) {
+        throw 'Temporary WebView2 profile was not observed.'
+    }
+    $timer.Restart()
+    while ($childJob.ActiveProcesses() -ne 0 -and $timer.Elapsed.TotalSeconds -lt 8) {
+        Start-Sleep -Milliseconds 200
+    }
+    if ($childJob.ActiveProcesses() -ne 0) { throw 'Owned WebView2 processes did not exit normally.' }
+
+    if ($code -eq 20) {
+        $result = "NOT RUN: owned shell closed, but WebView2 document accessibility was unavailable (Evergreen $runtime)."
+    } elseif ($code -eq 0) {
+        $result = "PASS: exact release PE opened its bundled demo controls and closed normally (Evergreen $runtime)."
+    } else {
+        throw 'Scoped accessibility probe failed or did not match the offline demo.'
+    }
+} finally {
+    if (Test-Path Env:WEBVIEW2_USER_DATA_FOLDER) { Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER }
+    try {
+        if ($ax) {
+            if (!$ax.HasExited) { $ax.Kill(); $null = $ax.WaitForExit(3000) }
+            $ax.Dispose()
+        }
+    } finally { $childJob.Dispose() }
+    if (Test-Path -LiteralPath $temp) {
+        # The job can still be releasing file handles on a failure path.
+        for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $temp); $i++) {
+            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $temp) { Start-Sleep -Milliseconds 300 }
+        }
+        if (Test-Path -LiteralPath $temp) { throw 'Temporary profile cleanup did not complete.' }
+    }
+}
+Report $result

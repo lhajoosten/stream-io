@@ -61,6 +61,7 @@ jobs:
           git diff --exit-code -- Cargo.lock || exit /b 1
           dumpbin /headers "%out%\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe"
       - name: Verify the GUI subsystem and record the PE hash
+        id: pe
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'stream-io-tauri'
@@ -77,4 +78,22 @@ jobs:
           $unexpected = Get-ChildItem -LiteralPath $out -Recurse |
             Where-Object { $_.Name -eq 'bundle' -or $_.Extension -in '.msi', '.msix' }
           if ($unexpected) { throw 'Build must not produce an installer or bundle' }
-          Get-FileHash -LiteralPath $binary -Algorithm SHA256
+          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+          Write-Output "SHA-256 $hash"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "sha=$hash"
+      - name: Optional hosted WebView2 startup, bundled content, and close
+        id: smoke
+        if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          EXPECTED_SHELL_SHA: ${{ steps.pe.outputs.sha }}
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe'
+          .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $env:EXPECTED_SHELL_SHA
+      - name: Surface an optional smoke failure explicitly
+        if: always() && steps.smoke.outcome == 'failure'
+        shell: pwsh
+        run: |
+          Write-Warning 'Windows shell startup/content/close smoke failed. This does not invalidate build-only evidence.'
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'FAIL: optional Windows shell startup/content/close smoke. See the smoke step.'
