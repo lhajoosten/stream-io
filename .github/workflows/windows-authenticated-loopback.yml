@@ -28,14 +28,20 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Verify the runner's native Python and OpenSSL
+      - name: Verify runner-native tools and five no-media TLS cases
         run: |
           $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue
           if (!$python) { throw 'The Windows runner does not provide native python.exe.' }
+          $expected = @(
+            (Join-Path $env:ProgramFiles 'OpenSSL\bin\openssl.exe'),
+            (Join-Path $env:ProgramFiles 'OpenSSL-Win64\bin\openssl.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (!$expected) { throw 'The runner does not have a known native OpenSSL installation.' }
+          # Select the installed native binary only for this process and its children.
+          $env:PATH = "$(Split-Path -Parent $expected);$env:PATH"
           $openssl = Get-Command openssl.exe -CommandType Application -ErrorAction SilentlyContinue
-          $expected = Join-Path $env:ProgramFiles 'OpenSSL\bin\openssl.exe'
           if (!$openssl -or $openssl.Source -ne $expected) {
-            throw 'The Windows runner native OpenSSL executable is not first on PATH.'
+            throw 'Could not select the runner-native OpenSSL executable for this step.'
           }
           $env:STREAM_IO_EXPECTED_OPENSSL = $expected
           Write-Output "Runner Python: $($python.Source)"
@@ -60,8 +66,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native Python TLS prerequisites were not met.' }
           & $openssl.Source version
           if ($LASTEXITCODE -ne 0) { throw 'The native OpenSSL CLI could not start.' }
-      - name: Verify native loopback TLS close, reconnect, and pinned identities (no media)
-        run: |
           $cases = @(
             'test_laptop_cleanly_closes_idle_subscription_and_reconnects',
             'test_abrupt_laptop_disconnect_is_not_a_clean_tls_close',
@@ -69,5 +73,5 @@ jobs:
             'test_same_ca_but_unenrolled_client_is_rejected',
             'test_host_certificate_must_match_exact_pin_before_subscribe'
           ) | ForEach-Object { "test_replay_contract.LoopbackReplay.$_" }
-          python.exe -E -B -m unittest -v @cases
+          & $python.Source -E -B -m unittest -v @cases
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
