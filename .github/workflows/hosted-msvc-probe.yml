@@ -1,0 +1,69 @@
+name: Hosted MSVC probe
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/hosted-msvc-probe.yml
+      - prototypes/windows-api-probe/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/hosted-msvc-probe.yml
+      - prototypes/windows-api-probe/**
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-inspect:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the x64 probe
+        shell: cmd
+        working-directory: prototypes/windows-api-probe
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-msvc-probe"
+          mkdir "%out%" || exit /b 1
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          echo MSVC %VCToolsVersion% / Windows SDK %WindowsSDKVersion%
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          where cl.exe || exit /b 1
+          where link.exe || exit /b 1
+          set "CL="
+          set "_CL_="
+          set "LINK="
+          set "_LINK_="
+          cl /nologo /Bv /std:c++20 /EHsc /W4 /WX /O2 /MT windows_preflight.cpp /Fo"%out%\windows_preflight.obj" /Fe"%out%\windows_preflight.exe" /link /MACHINE:X64 /VERSION:0.1 dxgi.lib d3d11.lib mfplat.lib ole32.lib || exit /b 1
+          dumpbin /headers "%out%\windows_preflight.exe" > "%out%\headers.txt" || exit /b 1
+          dumpbin /imports "%out%\windows_preflight.exe" > "%out%\imports.txt" || exit /b 1
+      - name: Verify the PE and record build evidence
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'stream-io-msvc-probe'
+          $headers = Get-Content -Raw (Join-Path $out 'headers.txt')
+          $imports = Get-Content -Raw (Join-Path $out 'imports.txt')
+          $headers
+          $imports
+          if ($headers -notmatch '(?im)^\s*8664 machine \(x64\)' -or
+              $headers -notmatch '(?im)^\s*0\.01 image version' -or
+              $headers -notmatch '(?im)^\s*3 subsystem \(Windows CUI\)') {
+            throw 'Unexpected PE machine, image version, or subsystem.'
+          }
+          foreach ($symbol in 'CreateDXGIFactory1','D3D11CreateDevice','MFStartup','MFShutdown','CoInitializeEx','CoUninitialize') {
+            if ($imports -notmatch "\b$symbol\b") { throw "Missing import: $symbol" }
+          }
+          if ($imports -match '(?im)^\s*(vcruntime\S*|msvcp\S*|ucrtbase|api-ms-win-crt-\S*)\.dll\s*$') {
+            throw 'Unexpected dynamic C/C++ runtime import from a /MT build.'
+          }
+          git rev-parse HEAD
+          git rev-parse HEAD:prototypes/windows-api-probe/windows_preflight.cpp
+          Get-FileHash -LiteralPath 'prototypes/windows-api-probe/windows_preflight.cpp','prototypes/windows-api-probe/README.md',(Join-Path $out 'windows_preflight.exe') -Algorithm SHA256 | Format-List
