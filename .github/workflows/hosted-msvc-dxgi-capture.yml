@@ -1,0 +1,62 @@
+name: Hosted MSVC DXGI capture probe
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/hosted-msvc-dxgi-capture.yml
+      - prototypes/windows-dxgi-capture/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/hosted-msvc-dxgi-capture.yml
+      - prototypes/windows-dxgi-capture/**
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-test-rejections:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the x64 probe
+        shell: cmd
+        working-directory: prototypes/windows-dxgi-capture
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-dxgi-capture"
+          mkdir "%out%" || exit /b 1
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          echo MSVC %VCToolsVersion% / Windows SDK %WindowsSDKVersion%
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          set "CL="
+          set "_CL_="
+          set "LINK="
+          set "_LINK_="
+          cl /nologo /Bv /std:c++17 /EHsc /W4 /WX /O2 /MT main.cpp /Fo"%out%\dxgi-capture-probe.obj" /Fe"%out%\dxgi-capture-probe.exe" /link /MACHINE:X64 dxgi.lib d3d11.lib || exit /b 1
+      - name: Exercise rejection paths that cannot acquire a frame
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $probe = Join-Path $env:RUNNER_TEMP 'stream-io-dxgi-capture/dxgi-capture-probe.exe'
+          function Check-Rejection($ExpectedExit, $ExpectedMessage, $ProbeArguments) {
+            $output = & $probe @ProbeArguments 2>&1 | Out-String
+            if ($LASTEXITCODE -ne $ExpectedExit -or $output -notmatch $ExpectedMessage -or $output -match '(?m)^ok ') {
+              throw "Unexpected rejection result: exit=$LASTEXITCODE output=$output"
+            }
+            $output
+          }
+          Check-Rejection 2 'usage:' @()
+          Check-Rejection 2 'usage:' @('0', '0')
+          Check-Rejection 2 'usage:' @('--confirm-clean-output', '-1', '0')
+          Check-Rejection 2 'usage:' @('--confirm-clean-output', '0', '4294967296')
+          Check-Rejection 3 'stage=adapter-unavailable' @('--confirm-clean-output', '4294967295', '0')
+          git rev-parse HEAD:prototypes/windows-dxgi-capture/main.cpp
+          Get-FileHash -LiteralPath $probe -Algorithm SHA256
