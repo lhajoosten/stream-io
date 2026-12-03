@@ -1,0 +1,75 @@
+name: Hosted Windows inbox software H.264
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/hosted-msvc-inbox-h264.yml'
+      - 'prototypes/windows-video/inbox-h264/**'
+      - 'prototypes/windows-video/pattern/pattern.*'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/hosted-msvc-inbox-h264.yml'
+      - 'prototypes/windows-video/inbox-h264/**'
+      - 'prototypes/windows-video/pattern/pattern.*'
+
+permissions:
+  contents: read
+
+jobs:
+  inbox-software-round-trip:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and inspect the isolated x64 software probe
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io inbox h264"
+          set "src=%GITHUB_WORKSPACE%\prototypes\windows-video"
+          mkdir "%out%" || exit /b 1
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          echo MSVC %VCToolsVersion% / Windows SDK %WindowsSDKVersion%
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          set "CL="
+          set "_CL_="
+          set "LINK="
+          set "_LINK_="
+          pushd "%out%" || exit /b 1
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fepattern-mf-software-four.exe "%src%\inbox-h264\main.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 mfplat.lib mf.lib mfuuid.lib ole32.lib || exit /b 1
+          dumpbin /imports pattern-mf-software-four.exe > imports.txt || exit /b 1
+          findstr /r /i /c:"^[ ]*d3d[0-9][0-9]*\.dll" /c:"^[ ]*dxgi\.dll" imports.txt && exit /b 1
+          exit /b 0
+      - name: Run actual inbox software transforms under a child deadline
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io inbox h264\pattern-mf-software-four.exe'
+          @'
+          import subprocess
+          import sys
+
+          try:
+              result = subprocess.run(
+                  [sys.argv[1]], stdin=subprocess.DEVNULL, capture_output=True,
+                  text=True, timeout=15, check=False,
+              )
+          except subprocess.TimeoutExpired:
+              raise SystemExit("FAIL: owned probe exceeded 15 seconds and was stopped")
+          if result.stderr:
+              print(result.stderr, end="")
+          if result.returncode == 77:
+              raise SystemExit("UNAVAILABLE: exact synchronous inbox codec not registered or loadable")
+          if result.returncode != 0:
+              raise SystemExit(f"FAIL: probe exited {result.returncode}")
+          expected = "PASS clip=pattern-mf-software-four encoded=4 decoded=4 ordered_pts=4 counter_probes=28"
+          if result.stdout.strip() != expected or result.stderr:
+              raise SystemExit("FAIL: unexpected software-probe receipt")
+          print(expected)
+          '@ | python.exe -E -B - $bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
