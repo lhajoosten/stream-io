@@ -76,10 +76,10 @@ CaptureReceipt FixtureAccumulator::observe(CaptureKind kind, std::uint64_t start
     last_update_ = update;
     last_pts_ = pts;
     if (pending_size_ == pending_.size()) {
-        return {CaptureDisposition::dropped_capacity, id};
+        return {CaptureDisposition::dropped_capacity, CaptureStamp{id, pts}};
     }
     pending_[pending_size_++] = {id, 0, 0, start, finish, update, pts};
-    return {CaptureDisposition::queued, id};
+    return {CaptureDisposition::queued, CaptureStamp{id, pts}};
 }
 
 const Frame& FixtureAccumulator::oldest(std::uint64_t id) const {

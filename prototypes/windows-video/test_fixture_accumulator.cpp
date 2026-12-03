@@ -36,7 +36,7 @@ void rejects(Work work) {
 std::uint64_t enqueue(FixtureAccumulator& state, std::uint64_t timestamp) {
     const auto receipt = state.observe(CaptureKind::desktop_image, timestamp, timestamp, timestamp);
     expect(receipt.disposition == CaptureDisposition::queued, "expected queued image");
-    return receipt.frame_id.value();
+    return receipt.frame.value().id;
 }
 
 void write(const std::filesystem::path& path, std::string_view bytes) {
@@ -53,14 +53,19 @@ void exercise_handoff(const std::filesystem::path& scratch) {
     FixtureAccumulator state("capture", 2, 3, 10);
     const auto timeout = state.observe(CaptureKind::timeout, 8, 9, 0);
     const auto pointer = state.observe(CaptureKind::pointer_only, 9, 10, 0);
-    expect(timeout.disposition == CaptureDisposition::no_image && !timeout.frame_id &&
-               pointer.disposition == CaptureDisposition::no_image && !pointer.frame_id,
+    expect(timeout.disposition == CaptureDisposition::no_image && !timeout.frame &&
+               pointer.disposition == CaptureDisposition::no_image && !pointer.frame,
            "non-image acquisition consumed an ID");
     for (std::uint64_t tick = 10; tick != 14; ++tick) {
-        expect(enqueue(state, tick) == tick - 9, "wrong capture ID");
+        const auto result = state.observe(CaptureKind::desktop_image, tick, tick, tick);
+        const auto stamp = result.frame.value();
+        expect(result.disposition == CaptureDisposition::queued && stamp.id == tick - 9 &&
+                   stamp.pts_100ns == (tick - 10) * 10'000'000 / 3,
+               "wrong capture ID or encoder-input PTS");
     }
     const auto full = state.observe(CaptureKind::desktop_image, 14, 14, 14);
-    expect(full.disposition == CaptureDisposition::dropped_capacity && full.frame_id == 5,
+    expect(full.disposition == CaptureDisposition::dropped_capacity && full.frame &&
+               full.frame->id == 5 && full.frame->pts_100ns == 13'333'333,
            "saturation did not record the dropped ID");
     rejects<std::invalid_argument>([&] { state.append_annex_b(2, slice); });
     rejects<std::invalid_argument>([&] { state.drop(5); });
@@ -95,7 +100,7 @@ void exercise_failures() {
     rejects<std::invalid_argument>([&] { state.observe(CaptureKind::desktop_image, 998, 999, 999); });
     rejects<std::invalid_argument>([&] { state.observe(CaptureKind::desktop_image, 998, 999, 1000); });
     rejects<std::invalid_argument>([&] { enqueue(state, 200'001'001); });
-    expect(state.observe(CaptureKind::desktop_image, 1001, 1002, 1000).frame_id == 1,
+    expect(state.observe(CaptureKind::desktop_image, 1001, 1002, 1000).frame.value().id == 1,
            "invalid timing advanced state or buffered updates were rejected");
     rejects<std::invalid_argument>([&] { state.observe(CaptureKind::desktop_image, 1002, 1003, 1000); });
     rejects<std::invalid_argument>([&] { enqueue(state, 1001); });

@@ -11,9 +11,15 @@ namespace windows_video {
 enum class CaptureKind { timeout, pointer_only, desktop_image };
 enum class CaptureDisposition { no_image, queued, dropped_capacity };
 
+struct CaptureStamp {
+    std::uint64_t id;
+    std::uint64_t pts_100ns;
+};
+
 struct CaptureReceipt {
     CaptureDisposition disposition;
-    std::optional<std::uint64_t> frame_id;
+    // The encoder uses this exact PTS rather than recalculating it.
+    std::optional<CaptureStamp> frame;
 };
 
 struct FixtureHandoff {
