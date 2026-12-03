@@ -25,5 +25,10 @@ printf '\n== Fixture index writer ==\n'
 "$cxx" "${flags[@]}" "$video/test_fixture_writer.cpp" "$video/fixture_index.cpp" -o "$build/fixture-writer-test"
 "$build/fixture-writer-test"
 
+printf '\n== Fixture capture accumulator ==\n'
+"$cxx" "${flags[@]}" "$video/test_fixture_accumulator.cpp" \
+  "$video/fixture_accumulator.cpp" "$video/fixture_index.cpp" -o "$build/fixture-accumulator-test"
+"$build/fixture-accumulator-test" "$build"
+
 printf '\n== Latency scoring CLI ==\n'
 python3 -B "$root/tools/latency-score/test_score.py"
