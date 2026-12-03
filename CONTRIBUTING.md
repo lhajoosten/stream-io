@@ -1,0 +1,70 @@
+# Contributing to Stream I/O
+
+Use one issue and one focused pull request for a change that can be reviewed
+and reproduced on its own. The first product objective and its acceptance
+criteria are in the [playable LAN spec](docs/spec/001-playable-lan.md).
+
+## Before editing
+
+1. Read [AGENTS.md](AGENTS.md), the [engineering gates](.agents/engineering.md)
+   and the [operating procedure](.agents/operations.md). Coordinate the
+   objective, base revision, allowed write paths, and required evidence
+   before starting. The [ownership guide](OWNERS.md) explains who makes
+   scope and acceptance decisions.
+2. Use a scoped branch and preserve unrelated changes. Put new worktrees
+   under `.worktrees/` and never reuse a worktree with an active writer.
+   For a new O001 task, for example:
+
+   ```bash
+   git fetch origin
+   mkdir -p .worktrees
+   git worktree add -b o001/my-task .worktrees/my-task origin/main
+   ```
+
+3. Keep the change within the approved experiment. Treat capture, media
+   transport, pairing and remote input as separate capabilities. Ask before
+   expanding device access, collecting real desktop content or changing
+   network exposure.
+
+## Verify the change
+
+Run the repository's portable suite from the root of your worktree:
+
+```bash
+bash tools/check-portable.sh
+```
+
+Then run the smallest check that exercises the changed entry point. The
+[offline fixture guide](prototypes/windows-video/fixture-gen/README.md) has a
+software-decode and reproducibility recipe. The
+[Windows preflight](prototypes/windows-api-probe/README.md) and
+[DXGI metadata probe](prototypes/windows-dxgi-capture/README.md) describe their
+own native build and run steps.
+
+Report the exact revision, commands, environment and observed result.
+Separate portable or simulated outcomes, hosted compile results, native
+observations and target-hardware evidence. A native device claim needs an
+approved run on the intended hardware with the OS build, adapter and driver,
+relevant display or topology settings, and enough detail to repeat it.
+Record which checks could not run. Use the
+[evidence labels](.agents/engineering.md#evidence-labels) consistently.
+
+Use synthetic media and approved clean interactive outputs. Do not commit
+credentials, raw desktop captures, personal data or full transcripts. Keep
+temporary local evidence out of Git; add only durable methods and approved,
+sanitized results to `docs/`. The coordinator owns canonical operational
+records under `.swarm/`.
+
+## Open and review a pull request
+
+Use the [PR template](.github/pull_request_template.md). Link the issue, give
+the smallest summary of what changed, and describe exclusions, risks and
+actual verification. If any acceptance gate is still open, say which one
+and what evidence is missing. Do not link a follow-up issue as closed by a
+change that leaves its outcome unverified.
+
+Have a different reviewer verify the exact PR head. Resolve blocking findings
+and recheck meaningful changes. Follow the [integration procedure](.agents/operations.md#5-integrate-through-pull-requests)
+and branch protection, including applicable checks and approvals. Do not
+force-push shared branches or treat a green build as permission to publish
+a release. Releases and deployments have separate owner approval.
