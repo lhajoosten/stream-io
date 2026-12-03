@@ -2,7 +2,7 @@
 use std::{
     cell::Cell,
     error::Error,
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::Write,
     num::NonZeroIsize,
     path::PathBuf,
@@ -142,7 +142,13 @@ fn layout(
     Ok((width, height))
 }
 
-fn run(profile: PathBuf, receipt: &mut Vec<String>) -> TestResult {
+fn mark(journal: &mut File, phase: &'static [u8]) -> TestResult {
+    // All call sites supply one fixed LF-terminated label. File is unbuffered.
+    journal.write_all(phase)?;
+    Ok(())
+}
+
+fn run(profile: PathBuf, receipt: &mut Vec<String>, journal: &mut File) -> TestResult {
     let module = unsafe { GetModuleHandleW(None)? }.into();
     let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: module,
                             lpszClassName: CLASS, ..Default::default() };
@@ -163,9 +169,11 @@ fn run(profile: PathBuf, receipt: &mut Vec<String>) -> TestResult {
                         Some(parent_handle), None, Some(module), None)?
     });
     let swatch_handle = swatch.0;
+    mark(journal, b"native_windows_ready\n")?;
     let mut context = WebContext::new(Some(profile));
     let loaded = Rc::new(Cell::new(false));
     let load_flag = Rc::clone(&loaded);
+    mark(journal, b"webview_build_entered\n")?;
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_html(CARD)
         .with_incognito(true)
@@ -182,14 +190,18 @@ fn run(profile: PathBuf, receipt: &mut Vec<String>) -> TestResult {
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false)
         .build_as_child(&parent)?;
+    mark(journal, b"webview_built\n")?;
     let mut web_child = HWND::default();
     unsafe {
         webview.controller().ParentWindow(&mut web_child)?;
         let _ = ShowWindow(parent_handle, SW_SHOWNOACTIVATE);
     }
+    mark(journal, b"card_wait_entered\n")?;
     wait_for(|| loaded.get())?;
+    mark(journal, b"card_ready\n")?;
     receipt.push("geometry literal card loaded".to_owned());
     let initial = layout("initial", parent_handle, web_child, swatch_handle, &webview, receipt)?;
+    mark(journal, b"initial_layout_ready\n")?;
     unsafe {
         SetWindowPos(parent_handle, None, 0, 0, 840, 560,
                      SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER)?;
@@ -198,9 +210,11 @@ fn run(profile: PathBuf, receipt: &mut Vec<String>) -> TestResult {
     if initial.0 == resized.0 || initial.1 == resized.1 {
         return Err("expected two distinct client extents".into());
     }
+    mark(journal, b"resized_layout_ready\n")?;
     unsafe { let _ = ShowWindow(parent_handle, SW_MINIMIZE); }
     wait_for(|| unsafe { IsIconic(parent_handle).as_bool() })?;
     receipt.push("geometry minimized".to_owned());
+    mark(journal, b"minimized\n")?;
     unsafe { let _ = ShowWindow(parent_handle, SW_RESTORE); }
     wait_for(|| unsafe { !IsIconic(parent_handle).as_bool() })?;
     // Deliberately perturb the two children after restore so success requires
@@ -216,7 +230,10 @@ fn run(profile: PathBuf, receipt: &mut Vec<String>) -> TestResult {
     if restored != resized {
         return Err("restored parent did not recover its post-resize client size".into());
     }
+    mark(journal, b"restored_layout_ready\n")?;
+    mark(journal, b"webview_drop_entered\n")?;
     drop(webview);
+    mark(journal, b"webview_dropped\n")?;
     drop(swatch);
     drop(parent);
     wait_for(|| unsafe {
@@ -224,6 +241,7 @@ fn run(profile: PathBuf, receipt: &mut Vec<String>) -> TestResult {
             && !IsWindow(Some(parent_handle)).as_bool()
     })?;
     unsafe { UnregisterClassW(CLASS, Some(module))?; }
+    mark(journal, b"owned_handles_closed\n")?;
     receipt.push("PASS: same-window geometry and owned handle teardown".to_owned());
     Ok(())
 }
@@ -232,16 +250,21 @@ fn main() -> TestResult {
     // All paths derive from the runner's new scratch directory.
     let root = std::env::var_os("STREAM_IO_GEOMETRY_ROOT")
         .map(PathBuf::from).ok_or("missing disposable fixture root")?;
+    let mut journal = OpenOptions::new().write(true).create_new(true).open(root.join("phase"))?;
+    mark(&mut journal, b"entered\n")?;
     let runtime = wry::webview_version()?;
     if runtime.len() > 32 || runtime.split('.').count() != 4 ||
         !runtime.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err("unexpected WebView2 version".into());
     }
+    mark(&mut journal, b"runtime_ready\n")?;
     let mut receipt = vec![format!("WebView2 {runtime}")];
-    run(root.join("profile"), &mut receipt)?;
+    run(root.join("profile"), &mut receipt, &mut journal)?;
     // No success bytes exist until both owned child windows and the parent are gone.
     let mut file = OpenOptions::new().write(true).create_new(true).open(root.join("receipt"))?;
     writeln!(file, "{}", receipt.join("\n"))?;
+    drop(file);
+    mark(&mut journal, b"receipt_written\n")?;
     Ok(())
 }

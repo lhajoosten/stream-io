@@ -11,6 +11,76 @@ function Report([string] $line) {
     Write-Output $line
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $line }
 }
+$phaseLabels = @(
+    'entered', 'runtime_ready', 'native_windows_ready', 'webview_build_entered',
+    'webview_built', 'card_wait_entered', 'card_ready', 'initial_layout_ready',
+    'resized_layout_ready', 'minimized', 'restored_layout_ready', 'webview_drop_entered',
+    'webview_dropped', 'owned_handles_closed', 'receipt_written'
+)
+
+function Get-PhaseDiagnostic([string] $Journal) {
+    $missing = 'Diagnostic phase: no complete child marker.'
+    if (!$Journal) { return $missing }
+    if ($Journal.Length -gt 512 -or !$Journal.EndsWith("`n")) {
+        return 'Diagnostic phase: invalid journal.'
+    }
+    $phases = @($Journal.Substring(0, $Journal.Length - 1) -csplit "`n")
+    if ($phases.Count -gt $phaseLabels.Count) { return 'Diagnostic phase: invalid journal.' }
+    for ($i = 0; $i -lt $phases.Count; $i++) {
+        if ($phases[$i] -cne $phaseLabels[$i]) { return 'Diagnostic phase: invalid journal.' }
+    }
+    $last = $phaseLabels[$phases.Count - 1]
+    if ($phases.Count -eq $phaseLabels.Count) {
+        return "Diagnostic phase: last=$last; next=process_exit."
+    }
+    return "Diagnostic phase: last=$last; next=$($phaseLabels[$phases.Count])."
+}
+
+# Parser checks run before the desktop gate. Never echo test input or a journal.
+$validPrefix = "entered`nruntime_ready`n"
+if ((Get-PhaseDiagnostic '') -cne 'Diagnostic phase: no complete child marker.' -or
+    (Get-PhaseDiagnostic $validPrefix) -cne 'Diagnostic phase: last=runtime_ready; next=native_windows_ready.' -or
+    (Get-PhaseDiagnostic "runtime_ready`n") -cne 'Diagnostic phase: invalid journal.' -or
+    (Get-PhaseDiagnostic ("x" * 513)) -cne 'Diagnostic phase: invalid journal.' -or
+    (Get-PhaseDiagnostic "entered") -cne 'Diagnostic phase: invalid journal.' -or
+    (Get-PhaseDiagnostic (($phaseLabels -join "`n") + "`n")) -cne 'Diagnostic phase: last=receipt_written; next=process_exit.') {
+    throw 'Phase parser self-check failed.'
+}
+
+function Read-OwnedPhaseDiagnostic([string] $Root) {
+    try {
+        $dir = Get-Item -LiteralPath $Root -ErrorAction Stop
+        if (!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return 'Diagnostic phase: invalid scratch directory.'
+        }
+        $file = Get-Item -LiteralPath (Join-Path $Root 'phase') -ErrorAction SilentlyContinue
+        if (!$file) { return Get-PhaseDiagnostic '' }
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $file.Length -gt 512) {
+            return 'Diagnostic phase: invalid journal.'
+        }
+        if ($file.Length -eq 0) { return Get-PhaseDiagnostic '' }
+        return Get-PhaseDiagnostic (Get-Content -LiteralPath $file.FullName -Raw -Encoding ascii)
+    } catch { return 'Diagnostic phase: owned journal unavailable.' }
+}
+
+function Report-FailedOwnedPhase($Job, [string] $Root) {
+    try {
+        # Keep the Job handle to prove the entire owned process set is empty.
+        # If terminating the direct child cannot drain its descendants, do not read.
+        if (!$Job.Child.HasExited) { $Job.Child.Kill() }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ($Job.ActiveProcesses() -ne 0 -and $timer.Elapsed.TotalSeconds -lt 8) {
+            Start-Sleep -Milliseconds 200
+        }
+        if ($Job.ActiveProcesses() -ne 0) {
+            Report 'Diagnostic phase withheld: owned Job did not drain.'
+            return
+        }
+        Report (Read-OwnedPhaseDiagnostic $Root)
+    } catch { Report 'Diagnostic phase unavailable: could not verify owned Job drain.' }
+}
+
 if (![DesktopSmokeNative]::InteractiveDesktop()) {
     Report 'NOT RUN: runner has no accessible current interactive input desktop.'
     exit 0
@@ -47,11 +117,13 @@ if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -cne $ExpectedSha
 $root = Join-Path $env:RUNNER_TEMP ('stream-io-geometry-' + [guid]::NewGuid().ToString('N'))
 $profile = Join-Path $root 'profile'
 $childJob = [DesktopSmokeNative]::new()
+$started = $false
 try {
     New-Item -ItemType Directory -Path $root | Out-Null
     $env:STREAM_IO_GEOMETRY_ROOT = $root
     $env:WEBVIEW2_USER_DATA_FOLDER = $profile
     $childJob.Start($binary, $root)
+    $started = $true
     Remove-Item Env:STREAM_IO_GEOMETRY_ROOT, Env:WEBVIEW2_USER_DATA_FOLDER
 
     if (!$childJob.Child.WaitForExit(20000)) {
@@ -83,6 +155,10 @@ try {
     for ($i = 0; $i -lt $patterns.Count; $i++) {
         if ($lines[$i] -cnotmatch $patterns[$i]) { throw "Invalid fixture evidence at row $i." }
     }
+} catch {
+    $failure = $_
+    if ($started) { Report-FailedOwnedPhase $childJob $root }
+    throw $failure
 } finally {
     try {
         Remove-Item Env:STREAM_IO_GEOMETRY_ROOT, Env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue
