@@ -11,9 +11,12 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{CO_E_NOTINITIALIZED, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::MapWindowPoints,
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            Com::{APTTYPE, APTTYPE_MAINSTA, APTTYPE_STA, APTTYPEQUALIFIER, CoGetApartmentType},
+            LibraryLoader::GetModuleHandleW,
+        },
         UI::WindowsAndMessaging::*,
     },
     core::{PCWSTR, w},
@@ -214,6 +217,17 @@ pub(crate) fn reset_child_rects(
     Ok(())
 }
 
+// Observe the caller's COM state without initializing or changing its apartment.
+fn apartment_label() -> &'static str {
+    let (mut apartment, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+    match unsafe { CoGetApartmentType(&mut apartment, &mut qualifier) } {
+        Ok(()) if apartment == APTTYPE_STA || apartment == APTTYPE_MAINSTA => "sta",
+        Ok(()) => "non_sta",
+        Err(error) if error.code() == CO_E_NOTINITIALIZED => "not_initialized",
+        Err(_) => "query_failed",
+    }
+}
+
 fn run(profile: PathBuf, receipt: &mut Vec<String>, journal: &mut File) -> TestResult {
     let (parent, module) = create_parent()?;
     let parent_handle = parent.0;
@@ -228,9 +242,9 @@ fn run(profile: PathBuf, receipt: &mut Vec<String>, journal: &mut File) -> TestR
     mark(journal, b"native_windows_ready\n")?;
     let mut context = WebContext::new(Some(profile));
     let loaded = Rc::new(Cell::new(false));
-    mark(journal, b"webview_build_entered\n")?;
+    journal.write_all(format!("webview_build_entered:{}\n", apartment_label()).as_bytes())?;
     let webview = build_card(&parent, &mut context, Rc::clone(&loaded))?;
-    mark(journal, b"webview_built\n")?;
+    journal.write_all(format!("webview_built:{}\n", apartment_label()).as_bytes())?;
     let mut web_child = HWND::default();
     unsafe {
         webview.controller().ParentWindow(&mut web_child)?;
