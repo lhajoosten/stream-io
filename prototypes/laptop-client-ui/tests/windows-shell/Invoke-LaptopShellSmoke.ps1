@@ -122,14 +122,23 @@ try {
     $self = '"' + $PSCommandPath + '"'
     $ax = Start-Process -FilePath $worker -ArgumentList "-NoLogo -NoProfile -NonInteractive -File $self -Hwnd $window -OwnedPid $($child.Id)" -WindowStyle Hidden -PassThru
     $code = 20
-    if ($ax.WaitForExit(17000)) { $code = $ax.ExitCode }
-
-    # Never close a stale or unrelated HWND. Require normal process exit even
-    # when the accessibility capability could not be demonstrated.
-    if (![DesktopSmokeNative]::OwnsWindow($window, $child.Id) -or
-        !$child.CloseMainWindow() -or !$child.WaitForExit(8000) -or $child.ExitCode -ne 0) {
-        throw 'Verified shell did not close normally.'
+    if ($ax.WaitForExit(17000)) {
+        $code = $ax.ExitCode
+        Write-Output "Scoped accessibility worker exited with status $code."
+    } else {
+        # Release an unresponsive provider call before asking the app to close.
+        $ax.Kill()
+        if (!$ax.WaitForExit(3000)) { throw 'Owned accessibility worker did not stop.' }
+        Write-Output 'Scoped accessibility worker timed out before the close request.'
     }
+
+    # Close only the same owned HWND and separate close failures from absent AX.
+    if (![DesktopSmokeNative]::OwnsWindow($window, $child.Id)) {
+        throw 'Verified shell no longer owns its original window before close.'
+    }
+    if (!$child.CloseMainWindow()) { throw 'Could not request close of the owned window.' }
+    if (!$child.WaitForExit(8000)) { throw 'Owned shell timed out after the normal close request.' }
+    if ($child.ExitCode -ne 0) { throw "Owned shell exited with status $($child.ExitCode) after close." }
     if (!(Test-Path -LiteralPath $profile -PathType Container)) {
         throw 'Temporary WebView2 profile was not observed.'
     }

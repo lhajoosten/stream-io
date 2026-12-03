@@ -142,6 +142,8 @@ public sealed class DesktopSmokeNative : IDisposable
         try {
             if (!AssignProcessToJobObject(job, info.Process)) throw new Win32Exception();
             Child = Process.GetProcessById((int)info.Pid);
+            // Retain the process handle before a fast normal exit can race observation.
+            if (Child.SafeHandle.IsInvalid) throw new InvalidOperationException("Could not hold the owned process handle.");
             if (ResumeThread(info.Thread) == uint.MaxValue) throw new Win32Exception();
         } catch {
             TerminateProcess(info.Process, 1);
