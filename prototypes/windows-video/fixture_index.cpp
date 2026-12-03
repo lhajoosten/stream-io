@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace windows_video {
 namespace {
@@ -18,6 +19,11 @@ constexpr std::uint64_t max_qpc = std::numeric_limits<std::int64_t>::max();
 constexpr std::uint64_t max_qpc_frequency = 1'000'000'000'000;
 constexpr std::uint64_t units_per_second = 10'000'000;
 constexpr std::uint64_t max_seconds = 20;
+constexpr std::string_view index_version = "stream-io-fixture-index,1";
+constexpr std::string_view metadata_header = "run_id,stream_epoch,qpc_frequency,pattern_start_qpc";
+constexpr std::string_view frame_header =
+    "frame_id,byte_offset,byte_length,acquire_start_qpc,acquire_return_qpc,"
+    "source_update_qpc,pts_100ns";
 
 std::vector<char> read_bounded(const std::filesystem::path& path, std::size_t limit,
                                const std::string& kind) {
@@ -183,7 +189,8 @@ void validate_access_unit(std::string_view bytes, bool first, const IndexLines& 
     }
 }
 
-Frame parse_frame(IndexLines& index, const Fixture& fixture, std::size_t offset) {
+Frame parse_frame(IndexLines& index, const Fixture& fixture,
+                  std::size_t offset, std::size_t fixture_size) {
     const auto fields = index.fields<7>();
     const auto id = index.number(fields[0], "frame_id");
     const auto byte_offset = index.number(fields[1], "byte_offset");
@@ -196,7 +203,7 @@ Frame parse_frame(IndexLines& index, const Fixture& fixture, std::size_t offset)
     if (byte_offset != offset) {
         index.reject("byte_offset must immediately follow the previous access unit, starting at zero");
     }
-    if (length == 0 || length > fixture.annex_b.size() - offset) {
+    if (length == 0 || length > fixture_size - offset) {
         index.reject("byte_length exceeds the remaining fixture or is zero");
     }
     if (id == 0) {
@@ -232,14 +239,9 @@ Frame parse_frame(IndexLines& index, const Fixture& fixture, std::size_t offset)
     return {id, offset, static_cast<std::size_t>(length), start, finish, update, pts};
 }
 
-}  // namespace
-
-Fixture load_fixture(const std::filesystem::path& index_path,
-                     const std::filesystem::path& annex_b_path) {
-    const auto index_bytes = read_bounded(index_path, max_index_bytes, "index");
-    IndexLines index(std::string_view(index_bytes.data(), index_bytes.size()));
-    index.expect("stream-io-fixture-index,1");
-    index.expect("run_id,stream_epoch,qpc_frequency,pattern_start_qpc");
+Fixture parse_header(IndexLines& index) {
+    index.expect(index_version);
+    index.expect(metadata_header);
     const auto metadata = index.fields<4>();
     if (!valid_run_id(metadata[0])) {
         index.reject("run_id must contain 1..64 ASCII letters, digits, underscores or hyphens");
@@ -250,26 +252,85 @@ Fixture load_fixture(const std::filesystem::path& index_path,
     if (frequency == 0 || frequency > max_qpc_frequency || origin > max_qpc) {
         index.reject("invalid QPC frequency or pattern start");
     }
-    index.expect("frame_id,byte_offset,byte_length,acquire_start_qpc,acquire_return_qpc,"
-                 "source_update_qpc,pts_100ns");
+    index.expect(frame_header);
+    return {std::string(metadata[0]), epoch, frequency, origin, {}, {}};
+}
 
-    Fixture fixture{std::string(metadata[0]), epoch, frequency, origin, {},
-                    read_bounded(annex_b_path, max_fixture_bytes, "fixture")};
+void parse_frames(IndexLines& index, Fixture& fixture, std::string_view annex_b) {
     std::size_t offset = 0;
     while (index.has_next()) {
         if (fixture.frames.size() == max_frames) {
             throw std::runtime_error("index contains more than 1200 access units");
         }
-        const auto frame = parse_frame(index, fixture, offset);
-        const std::string_view access_unit(fixture.annex_b.data() + offset, frame.length);
-        validate_access_unit(access_unit, fixture.frames.empty(), index);
+        const auto frame = parse_frame(index, fixture, offset, annex_b.size());
+        validate_access_unit(annex_b.substr(offset, frame.length), fixture.frames.empty(), index);
         fixture.frames.push_back(frame);
         offset += frame.length;
     }
-    if (fixture.frames.empty() || offset != fixture.annex_b.size()) {
+    if (fixture.frames.empty() || offset != annex_b.size()) {
         throw std::runtime_error("index must cover the entire fixture with at least one access unit");
     }
+}
+
+std::string_view bytes_view(const std::vector<char>& bytes) {
+    return {bytes.data(), bytes.size()};
+}
+
+}  // namespace
+
+Fixture load_fixture(const std::filesystem::path& index_path,
+                     const std::filesystem::path& annex_b_path) {
+    const auto index_bytes = read_bounded(index_path, max_index_bytes, "index");
+    IndexLines index(bytes_view(index_bytes));
+    auto fixture = parse_header(index);
+    auto annex_b = read_bounded(annex_b_path, max_fixture_bytes, "fixture");
+    parse_frames(index, fixture, bytes_view(annex_b));
+    fixture.annex_b = std::move(annex_b);
     return fixture;
+}
+
+std::string format_fixture_index(const Fixture& fixture) {
+    if (!valid_run_id(fixture.run_id)) {
+        throw std::runtime_error("run_id must contain 1..64 ASCII letters, digits, underscores or hyphens");
+    }
+    if (fixture.frames.empty() || fixture.frames.size() > max_frames) {
+        throw std::runtime_error("index must contain 1..1200 access units");
+    }
+    if (fixture.annex_b.empty() || fixture.annex_b.size() > max_fixture_bytes) {
+        throw std::runtime_error("fixture size must be 1..33554432 bytes");
+    }
+
+    std::string result(index_version);
+    result += '\n';
+    result += metadata_header;
+    result += '\n';
+    result += fixture.run_id;
+    for (const auto value : {fixture.stream_epoch, fixture.qpc_frequency,
+                             fixture.pattern_start_qpc}) {
+        result += ',';
+        result += std::to_string(value);
+    }
+    result += '\n';
+    result += frame_header;
+    result += '\n';
+    for (const auto& frame : fixture.frames) {
+        const std::array<std::uint64_t, 7> values{
+            frame.id, frame.offset, frame.length, frame.acquire_start_qpc,
+            frame.acquire_return_qpc, frame.source_update_qpc, frame.pts_100ns};
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (i != 0) {
+                result += ',';
+            }
+            result += std::to_string(values[i]);
+        }
+        result += '\n';
+    }
+
+    // Validate the exact output with reader rules; do not copy the large payload.
+    IndexLines index(result);
+    auto parsed = parse_header(index);
+    parse_frames(index, parsed, bytes_view(fixture.annex_b));
+    return result;
 }
 
 }  // namespace windows_video
