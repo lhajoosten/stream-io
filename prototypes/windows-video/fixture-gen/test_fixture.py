@@ -120,6 +120,49 @@ class FixtureContract(unittest.TestCase):
                     fixture.verify(path, "fixture-check", "ffprobe", "ffmpeg")
             run.assert_not_called()
 
+
+    def test_qhd_has_separate_identity_and_requires_exact_coded_geometry(self):
+        qhd = fixture.QHD
+        lines = fixture.fixture_index(packets(), 300, qhd).decode("ascii").splitlines()
+        self.assertEqual(lines[0], "stream-io-fixture-index,1")
+        self.assertEqual(lines[2], "synthetic-1440p60,0,60,1")
+        self.assertEqual(lines[-1], "60,295,5,60,60,60,9833333")
+        coded = (
+            b"[trace_headers] 50 pic_width_in_mbs_minus1 00000001 = 159\n"
+            b"[trace_headers] 51 pic_height_in_map_units_minus1 00000001 = 89\n"
+            b"[trace_headers] 55 frame_cropping_flag 0 = 0\n"
+        )
+        fixture.validate_timing(TRACE_60HZ + coded, qhd)
+        for trace in (TRACE_60HZ, TRACE_60HZ + coded.replace(b"= 159", b"= 119"),
+                      TRACE_60HZ + coded.replace(b"= 89", b"= 67"),
+                      TRACE_60HZ + coded.replace(b"frame_cropping_flag 0 = 0",
+                                                 b"frame_cropping_flag 1 = 1")):
+            with self.subTest(trace=trace):
+                with self.assertRaisesRegex(ValueError, "timing field"):
+                    fixture.validate_timing(trace, qhd)
+
+    def test_each_profile_rejects_the_other_profiles_manifest_and_frames(self):
+        for trusted, wrong in ((fixture.BASELINE, fixture.QHD), (fixture.QHD, fixture.BASELINE)):
+            with self.subTest(trusted=trusted.run_id):
+                wrong_frames = [dict(frame, width=wrong.width, height=wrong.height)
+                                for frame in frames()]
+                with self.assertRaisesRegex(ValueError, "unexpected decoded picture"):
+                    fixture.validate_frames(wrong_frames, trusted)
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp)
+                    # Rename the files to the expected names to exercise manifest
+                    # rejection rather than merely missing filenames.
+                    for profile in (trusted, wrong):
+                        (path / profile.index_name).write_bytes(b"index")
+                        (path / profile.stream_name).write_bytes(b"stream")
+                    proof = fixture.describe_pair(path, wrong)
+                    (path / fixture.MANIFEST_NAME).write_text(
+                        json.dumps({**proof, "tools": {}}), encoding="utf-8")
+                    with patch.object(fixture, "run_tool") as run:
+                        with self.assertRaisesRegex(ValueError, "does not match"):
+                            fixture.verify(path, "fixture-check", "ffprobe", "ffmpeg", trusted)
+                    run.assert_not_called()
+
     def test_generate_wont_reuse_destination(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

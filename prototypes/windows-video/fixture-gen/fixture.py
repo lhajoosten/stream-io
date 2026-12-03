@@ -1,6 +1,7 @@
 """Author and verify the offline, synthetic O001 decode fixture (not a capture)."""
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -33,6 +34,36 @@ EXPECTED_VIDEO = {
 EXPECTED_FRAME_FIELDS = {"width": WIDTH, "height": HEIGHT}
 
 
+@dataclass(frozen=True)
+class FixtureProfile:
+    run_id: str
+    width: int
+    height: int
+    level: int
+    schema: str
+    source: str
+
+    @property
+    def stream_name(self):
+        return f"{self.run_id}.h264"
+
+    @property
+    def index_name(self):
+        return f"{self.run_id}.csv"
+
+    @property
+    def video(self):
+        return {**EXPECTED_VIDEO, "width": self.width, "height": self.height, "level": self.level}
+
+
+BASELINE = FixtureProfile(RUN_ID, WIDTH, HEIGHT, 42, SCHEMA,
+                          "synthetic PatternFrame, never desktop capture")
+QHD = FixtureProfile("synthetic-1440p60", 2560, 1440, 51,
+                     "stream-io-synthetic-h264-1440p-v1",
+                     "synthetic 1920x1080 PatternFrame upscaled to 2560x1440, never desktop capture")
+PROFILES = {"1080p60": BASELINE, "1440p60": QHD}
+
+
 def run_tool(args, *, stdin=None, read_trace_log=False):
     """Run one bounded local tool, with stderr allowed for trace_headers only."""
     result = subprocess.run(
@@ -62,14 +93,14 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def fixture_index(packets, stream_size):
+def fixture_index(packets, stream_size, profile=BASELINE):
     """Make canonical v1 metadata; timestamps are synthetic, never QPC observations."""
     if len(packets) != FRAME_COUNT:
         raise ValueError(f"expected exactly {FRAME_COUNT} access units")
     lines = [
         "stream-io-fixture-index,1",
         "run_id,stream_epoch,qpc_frequency,pattern_start_qpc",
-        f"{RUN_ID},0,{RATE},{ORIGIN}",
+        f"{profile.run_id},0,{RATE},{ORIGIN}",
         "frame_id,byte_offset,byte_length,acquire_start_qpc,acquire_return_qpc,"
         "source_update_qpc,pts_100ns",
     ]
@@ -93,12 +124,13 @@ def fixture_index(packets, stream_size):
     return ("\n".join(lines) + "\n").encode("ascii")
 
 
-def validate_frames(frames):
+def validate_frames(frames, profile=BASELINE):
     if len(frames) != FRAME_COUNT:
         raise ValueError(f"software decoder did not produce exactly {FRAME_COUNT} frames")
     for tick, frame in enumerate(frames):
         expected = {
-            **EXPECTED_FRAME_FIELDS, "key_frame": 1 if tick == 0 else 0,
+            "width": profile.width, "height": profile.height,
+            "key_frame": 1 if tick == 0 else 0,
             "pict_type": "I" if tick == 0 else "P",
         }
         if (not isinstance(frame, dict)
@@ -106,39 +138,43 @@ def validate_frames(frames):
             raise ValueError(f"unexpected decoded picture at tick {tick}: {frame}")
 
 
-def validate_timing(trace):
+def validate_timing(trace, profile=BASELINE):
     # Raw H.264 demuxer rates can be guesses. Check the actual progressive SPS VUI.
     expected = {"frame_mbs_only_flag": 1, "num_units_in_tick": 1,
                 "time_scale": 2 * RATE, "fixed_frame_rate_flag": 1}
+    if profile == QHD:
+        expected.update(pic_width_in_mbs_minus1=159, pic_height_in_map_units_minus1=89,
+                        frame_cropping_flag=0)
     for field, value in expected.items():
         matches = re.findall(rb"\b" + field.encode("ascii") + rb"\s+[01]+\s+=\s+(\d+)", trace)
         if not matches or any(int(found) != value for found in matches):
             raise ValueError(f"unexpected coded 60 Hz timing field: {field}")
 
 
-def inspect_stream(path, ffprobe, ffmpeg):
+def inspect_stream(path, ffprobe, ffmpeg, profile=BASELINE):
     size = bounded_file(path, MAX_STREAM_BYTES)
     common = [ffprobe, "-v", "error", "-f", "h264", "-i", str(path),
               "-select_streams", "v:0", "-of", "json"]
-    entries = "stream=" + ",".join(EXPECTED_VIDEO) + ":packet=pos,size,flags"
+    video = profile.video
+    entries = "stream=" + ",".join(video) + ":packet=pos,size,flags"
     probe = json.loads(run_tool([
         *common, "-read_intervals", "%+#61", "-show_streams", "-show_packets", "-show_entries", entries,
     ]))
     streams = probe.get("streams", [])
     if (len(streams) != 1
-        or any(streams[0].get(key) != value for key, value in EXPECTED_VIDEO.items())):
+        or any(streams[0].get(key) != value for key, value in video.items())):
         raise ValueError(f"unexpected H.264 stream attributes: {streams}")
-    index = fixture_index(probe.get("packets", []), size)
+    index = fixture_index(probe.get("packets", []), size, profile)
     decoded = json.loads(run_tool([
         *common, "-err_detect", "explode", "-show_frames", "-show_entries",
         "frame=width,height,key_frame,pict_type",
     ]))
-    validate_frames(decoded.get("frames", []))
+    validate_frames(decoded.get("frames", []), profile)
     trace = run_tool([
         ffmpeg, "-nostdin", "-v", "info", "-xerror", "-f", "h264", "-i", str(path),
         "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "trace_headers", "-f", "null", "-",
     ], read_trace_log=True)
-    validate_timing(trace)
+    validate_timing(trace, profile)
     # Decode the entire stream via the software H.264 decoder without retaining pixels.
     run_tool([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-err_detect", "explode",
               "-hwaccel", "none", "-c:v", "h264", "-threads", "1",
@@ -146,16 +182,16 @@ def inspect_stream(path, ffprobe, ffmpeg):
     return index
 
 
-def describe_pair(folder):
-    stream = folder / STREAM_NAME
-    index = folder / INDEX_NAME
+def describe_pair(folder, profile=BASELINE):
+    stream = folder / profile.stream_name
+    index = folder / profile.index_name
     return {
-        "schema": SCHEMA, "source": "synthetic PatternFrame, never desktop capture",
-        "frame_count": FRAME_COUNT, "video": EXPECTED_VIDEO, "encoded_fps": RATE,
+        "schema": profile.schema, "source": profile.source,
+        "frame_count": FRAME_COUNT, "video": profile.video, "encoded_fps": RATE,
         "clock": {"kind": "synthetic", "ticks_per_second": RATE, "origin": ORIGIN},
-        "stream": {"name": STREAM_NAME, "bytes": bounded_file(stream, MAX_STREAM_BYTES),
+        "stream": {"name": profile.stream_name, "bytes": bounded_file(stream, MAX_STREAM_BYTES),
                    "sha256": sha256(stream)},
-        "index": {"name": INDEX_NAME, "bytes": bounded_file(index, MAX_INDEX_BYTES),
+        "index": {"name": profile.index_name, "bytes": bounded_file(index, MAX_INDEX_BYTES),
                   "sha256": sha256(index)},
     }
 
@@ -164,11 +200,11 @@ def valid_digest(value):
     return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
 
 
-def verify(folder, fixture_check, ffprobe, ffmpeg):
+def verify(folder, fixture_check, ffprobe, ffmpeg, profile=BASELINE):
     manifest_path = folder / MANIFEST_NAME
     bounded_file(manifest_path, MAX_MANIFEST_BYTES)
     manifest = json.loads(manifest_path.read_bytes())
-    proof = describe_pair(folder)
+    proof = describe_pair(folder, profile)
     if not isinstance(manifest, dict) or set(manifest) != {*proof, "tools"}:
         raise ValueError("invalid manifest fields")
     if any(manifest[key] != value for key, value in proof.items()):
@@ -183,24 +219,27 @@ def verify(folder, fixture_check, ffprobe, ffmpeg):
             raise ValueError("invalid FFmpeg tool provenance")
     if not valid_digest(tools["pattern_sha256"]):
         raise ValueError("invalid pattern executable fingerprint")
-    index = folder / INDEX_NAME
-    media = folder / STREAM_NAME
-    if inspect_stream(media, ffprobe, ffmpeg) != index.read_bytes():
+    index = folder / profile.index_name
+    media = folder / profile.stream_name
+    if inspect_stream(media, ffprobe, ffmpeg, profile) != index.read_bytes():
         raise ValueError("v1 index differs from independently derived access unit metadata")
     run_tool([fixture_check, str(index), str(media)])
     return proof["stream"]["sha256"]
 
 
-def encode(media, pattern_emitter, ffmpeg):
+def encode(media, pattern_emitter, ffmpeg, profile=BASELINE):
+    # The emitter and raw input stay 1080p. Only the opt-in profile resizes.
+    geometry = "2560:1440:" if profile == QHD else ""
+    level = f"{profile.level // 10}.{profile.level % 10}"
     command = [
         ffmpeg, "-nostdin", "-v", "error", "-xerror", "-n",
         "-f", "rawvideo", "-pixel_format", "bgr0", "-video_size", f"{WIDTH}x{HEIGHT}",
         "-framerate", str(RATE), "-i", "pipe:0",
-        "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p",
+        "-vf", f"scale={geometry}in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p",
         "-filter_threads", "1", "-threads", "1",
         "-frames:v", str(FRAME_COUNT), "-an", "-c:v", "libx264",
         "-preset", "veryfast", "-tune", "zerolatency", "-profile:v", "main",
-        "-level:v", "4.2", "-crf", "18", "-g", str(FRAME_COUNT), "-bf", "0",
+        "-level:v", level, "-crf", "18", "-g", str(FRAME_COUNT), "-bf", "0",
         "-x264-params", "cabac=1:scenecut=0:repeat-headers=1:aud=1:"
         "colorprim=bt709:transfer=bt709:colormatrix=bt709",
         "-colorspace", "bt709", "-color_range", "tv", "-color_trc", "bt709",
@@ -229,18 +268,18 @@ def tool_path(command):
     return Path(path).resolve(strict=True)
 
 
-def generate(folder, fixture_check, ffprobe, ffmpeg, pattern_emitter):
+def generate(folder, fixture_check, ffprobe, ffmpeg, pattern_emitter, profile=BASELINE):
     if folder.exists() or folder.is_symlink():
         raise ValueError("output bundle path must not already exist")
     with tempfile.TemporaryDirectory(prefix=".stream-io-fixture-", dir=folder.parent) as temp:
         staging = Path(temp)
-        stream = staging / STREAM_NAME
-        index = staging / INDEX_NAME
-        encode(stream, pattern_emitter, ffmpeg)
-        index.write_bytes(inspect_stream(stream, ffprobe, ffmpeg))
+        stream = staging / profile.stream_name
+        index = staging / profile.index_name
+        encode(stream, pattern_emitter, ffmpeg, profile)
+        index.write_bytes(inspect_stream(stream, ffprobe, ffmpeg, profile))
         run_tool([fixture_check, str(index), str(stream)])
         manifest = {
-            **describe_pair(staging),
+            **describe_pair(staging, profile),
             "tools": {
                 "ffmpeg": tool_provenance(ffmpeg),
                 "ffprobe": tool_provenance(ffprobe),
@@ -254,7 +293,7 @@ def generate(folder, fixture_check, ffprobe, ffmpeg, pattern_emitter):
         moved = []
         try:
             # The manifest is the completion marker, published after both other files.
-            for name in (STREAM_NAME, INDEX_NAME, MANIFEST_NAME):
+            for name in (profile.stream_name, profile.index_name, MANIFEST_NAME):
                 target = folder / name
                 with (staging / name).open("rb") as source, target.open("xb") as destination:
                     moved.append(target)
@@ -276,6 +315,7 @@ def main():
     parser.add_argument("--pattern-emitter", type=Path)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
+    parser.add_argument("--profile", choices=PROFILES, default="1080p60")
     args = parser.parse_args()
     if args.mode == "generate" and args.pattern_emitter is None:
         parser.error("generate requires --pattern-emitter")
@@ -286,9 +326,9 @@ def main():
         ffmpeg, ffprobe = tool_path(args.ffmpeg), tool_path(args.ffprobe)
         if args.mode == "generate":
             emitter = args.pattern_emitter.resolve(strict=True)
-            result = generate(folder, checker, ffprobe, ffmpeg, emitter)
+            result = generate(folder, checker, ffprobe, ffmpeg, emitter, PROFILES[args.profile])
         else:
-            result = verify(folder, checker, ffprobe, ffmpeg)
+            result = verify(folder, checker, ffprobe, ffmpeg, PROFILES[args.profile])
         print(f"ok synthetic_aus={FRAME_COUNT} sha256={result}")
         return 0
     except (OSError, ValueError, UnicodeError, subprocess.SubprocessError) as error:
