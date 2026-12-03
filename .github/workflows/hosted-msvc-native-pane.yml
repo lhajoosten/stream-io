@@ -1,0 +1,78 @@
+name: Hosted Windows native software pane
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/hosted-msvc-native-pane.yml'
+      - 'prototypes/windows-video/native-pane-four/**'
+      - 'prototypes/windows-video/inbox-h264/main.cpp'
+      - 'prototypes/windows-video/pattern/pattern.*'
+      - 'prototypes/laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/hosted-msvc-native-pane.yml'
+      - 'prototypes/windows-video/native-pane-four/**'
+      - 'prototypes/windows-video/inbox-h264/main.cpp'
+      - 'prototypes/windows-video/pattern/pattern.*'
+      - 'prototypes/laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs'
+
+permissions:
+  contents: read
+
+jobs:
+  native-only-pane:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the private C ABI and standalone Rust Windows fixture
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-native-pane-build"
+          set "src=%GITHUB_WORKSPACE%\prototypes\windows-video"
+          mkdir "%out%" || exit /b 1
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          echo MSVC %VCToolsVersion% / Windows SDK %WindowsSDKVersion%
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          rustc -vV > "%out%\rust-toolchain.txt" 2>&1 || exit /b 1
+          type "%out%\rust-toolchain.txt"
+          findstr /b /l /c:"host: x86_64-pc-windows-msvc" "%out%\rust-toolchain.txt" || exit /b 1
+          set "CL="
+          set "_CL_="
+          set "LINK="
+          set "_LINK_="
+          pushd "%out%" || exit /b 1
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MD /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DSTREAM_IO_TEST_PANE_ABI /c "%src%\inbox-h264\main.cpp" "%src%\pattern\pattern.cpp" || exit /b 1
+          lib /nologo /OUT:verified_clip.lib main.obj pattern.obj || exit /b 1
+          rustc --edition=2024 --target x86_64-pc-windows-msvc -C opt-level=2 -L native=. -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib "%src%\native-pane-four\main.rs" -o native-pane-four.exe || exit /b 1
+          dumpbin /imports native-pane-four.exe > imports.txt || exit /b 1
+          findstr /r /i /c:"^[ ]*d3d[0-9][0-9]*\.dll" /c:"^[ ]*dxgi\.dll" /c:"^[ ]*webview2.*\.dll" imports.txt && exit /b 1
+          exit /b 0
+      - name: Record the AMD64 build receipt
+        id: fixture
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io-native-pane-build/native-pane-four.exe'
+          $pe = [IO.File]::ReadAllBytes($bin)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
+              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
+              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664) {
+              throw 'Expected an AMD64 PE fixture.'
+          }
+          $hash = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
+          Write-Output "Fixture SHA-256 $hash"
+          "sha=$hash" >> $env:GITHUB_OUTPUT
+      - name: Verify native-only software decode and four owned paints
+        shell: pwsh
+        env:
+          FIXTURE_SHA: ${{ steps.fixture.outputs.sha }}
+        run: |
+          & 'prototypes/windows-video/native-pane-four/run-hosted.ps1' -ExpectedSha $env:FIXTURE_SHA

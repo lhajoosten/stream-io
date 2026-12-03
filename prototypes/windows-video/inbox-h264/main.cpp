@@ -9,6 +9,8 @@
 #include <wmcodecdsp.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -247,7 +249,7 @@ void convert(IMFTransform& mft, bool decoded,
             LONGLONG time = 0;
             check(sample->GetSampleTime(&time), "output-pts");
             expect(time == pts(count), "ordered-output-pts");
-            sink(count++, copy_out(*sample.Get(), decoded));
+            sink(count++, time, copy_out(*sample.Get(), decoded));
         }
         throw Failure{"output-iteration-limit", E_UNEXPECTED, 1};
     };
@@ -299,7 +301,13 @@ bool has_nal(const std::vector<BYTE>& bytes, BYTE type) {
     return false;
 }
 
-void run() {
+constexpr std::size_t plane_bytes = width * height;
+struct VerifiedClip {
+    std::array<BYTE, plane_bytes * ticks.size()> luma{};
+    std::array<LONGLONG, ticks.size()> times{};
+};
+
+void run(VerifiedClip* verified) {
     const Apartment apartment;
     const Foundation foundation;
     const auto encoder = software_transform(MFT_CATEGORY_VIDEO_ENCODER,
@@ -314,7 +322,7 @@ void run() {
     check(encoder->SetInputType(0, video(MFVideoFormat_NV12).Get(), 0), "encoder-input");
 
     std::array<std::vector<BYTE>, ticks.size()> encoded;
-    convert(*encoder.Get(), false, clip, [&](std::size_t i, std::vector<BYTE> bytes) {
+    convert(*encoder.Get(), false, clip, [&](std::size_t i, LONGLONG, std::vector<BYTE> bytes) {
         encoded[i] = std::move(bytes);
     });
 
@@ -336,16 +344,48 @@ void run() {
     // No Source Reader, codec fallback, manager, device, or GPU-backed input.
     check(decoder->SetInputType(0, decoder_input.Get(), 0), "decoder-input");
     decoder_output(*decoder.Get());
-    convert(*decoder.Get(), true, encoded, [&](std::size_t i, const auto& decoded_frame) {
+    convert(*decoder.Get(), true, encoded, [&](std::size_t i, LONGLONG time, const auto& decoded_frame) {
         compare_counter(clip[i], decoded_frame);
+        if (verified) {
+            verified->times[i] = time;
+            std::copy_n(decoded_frame.data(), plane_bytes, verified->luma.data() + i * plane_bytes);
+        }
     });
 }
 } // namespace
 
+#ifdef STREAM_IO_TEST_PANE_ABI
+// Private static-library seam. Never compiled into the headless executable.
+extern "C" int stream_io_verified_luma(BYTE* pixels, std::size_t bytes,
+                                       LONGLONG* times, std::size_t count) noexcept {
+    constexpr auto frames_bytes = plane_bytes * ticks.size();
+    constexpr auto times_bytes = sizeof(LONGLONG) * ticks.size();
+    const auto p = reinterpret_cast<std::uintptr_t>(pixels);
+    const auto t = reinterpret_cast<std::uintptr_t>(times);
+    if (!pixels || !times || bytes != frames_bytes || count != ticks.size() ||
+        t % alignof(LONGLONG) != 0 ||
+        (p <= t ? t - p < frames_bytes : p - t < times_bytes)) return 2;
+
+    static std::atomic_flag issued = ATOMIC_FLAG_INIT;
+    if (issued.test_and_set()) return 3;
+
+    try {
+        VerifiedClip staged;
+        run(&staged); // Transform and apartment owners are released before copying.
+        std::memcpy(pixels, staged.luma.data(), frames_bytes);
+        std::memcpy(times, staged.times.data(), times_bytes);
+        return 0;
+    } catch (const Failure& error) {
+        return error.exit;
+    } catch (...) {
+        return 1;
+    }
+}
+#else
 int main(int argc, char**) {
     if (argc != 1) return 2;
     try {
-        run();
+        run(nullptr);
         std::puts("PASS clip=pattern-mf-software-four encoded=4 decoded=4 ordered_pts=4 counter_probes=28");
         return 0;
     } catch (const Failure& error) {
@@ -358,3 +398,4 @@ int main(int argc, char**) {
         return 1;
     }
 }
+#endif
