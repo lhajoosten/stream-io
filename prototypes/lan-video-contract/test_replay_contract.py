@@ -1,55 +1,26 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
+import json
 from os import environ
 from pathlib import Path
+import signal
 import ssl
 import subprocess
+import sys
 import tempfile
 from threading import Event
 import time
 import unittest
+from unittest.mock import patch
 
 import media_replay_test_harness as media
 import pre_eof_test_harness as pre_eof
 import replay_contract as replay
 import staged_replay_test_harness as staged
-
-
-def openssl(*args):
-    subprocess.run(
-        ["openssl", *map(str, args)], check=True, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, timeout=20,
-    )
-
-
-def test_ca(root):
-    key, cert = root / "ca.key", root / "ca.pem"
-    openssl("req", "-new", "-x509", "-newkey", "ec",
-            "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
-            "-subj", "/CN=stream-io-loopback-test-ca",
-            "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-            "-keyout", key, "-out", cert)
-    return key, cert
-
-
-def issue_identity(root, ca, name, serial, server=False):
-    key, cert = root / f"{name}.key", root / f"{name}.pem"
-    csr, extensions = root / f"{name}.csr", root / f"{name}.ext"
-    openssl("req", "-new", "-newkey", "ec",
-            "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-            "-subj", f"/CN={name}", "-keyout", key, "-out", csr)
-    purpose = "serverAuth" if server else "clientAuth"
-    san = "subjectAltName=IP:127.0.0.1\n" if server else ""
-    extensions.write_text(
-        f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
-        f"extendedKeyUsage={purpose}\n{san}", encoding="ascii",
-    )
-    openssl("x509", "-req", "-in", csr, "-CAkey", ca[0], "-CA", ca[1],
-            "-set_serial", serial, "-days", "1", "-sha256",
-            "-extfile", extensions, "-out", cert)
-    return cert, key
+from run_staged_processes import EventReader, MAX_RECORD, run, worker
+from unittest.mock import patch
+from test_identities import issue_identity, test_ca
 
 
 class LoopbackReplay(unittest.TestCase):
@@ -381,6 +352,51 @@ class LoopbackReplay(unittest.TestCase):
                                            profile=profile), 0)
             future.result(timeout=replay.TIMEOUT)
         self.assertTrue(tail_started.is_set() and host_finished.is_set())
+
+
+@unittest.skipUnless(sys.platform == "linux", "the subprocess harness requires Linux")
+class SeparateProcesses(unittest.TestCase):
+    def test_worker_stall_is_stopped_and_reaped(self):
+        with self.assertRaisesRegex(replay.ContractError, "worker deadline"):
+            with worker([sys.executable, "-c", "import time; time.sleep(30)"]) as child:
+                EventReader(child).read(time.monotonic() + 0.1)
+        self.assertEqual(child.poll(), -signal.SIGKILL)
+
+    def test_worker_rejects_oversized_control_output(self):
+        command = [sys.executable, "-c", f"print('x' * {MAX_RECORD + 1}, flush=True)"]
+        with self.assertRaisesRegex(replay.ContractError, "exceeded its limit"):
+            with worker(command) as child:
+                EventReader(child).read(time.monotonic() + 2.0)
+
+    def test_bad_fixture_does_not_prepare_test_identities_or_launch_workers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / media.FIXTURE_NAME).write_bytes(b"not the pinned fixture")
+            with (patch("run_staged_processes.test_ca") as ca,
+                  patch("run_staged_processes.worker") as process):
+                with self.assertRaisesRegex(replay.ContractError, "size or digest mismatch"):
+                    run(folder)
+                ca.assert_not_called()
+                process.assert_not_called()
+
+    @unittest.skipUnless(environ.get("STREAM_IO_TEST_SYNTHETIC_60_DIR"),
+                         "set STREAM_IO_TEST_SYNTHETIC_60_DIR to the verified offline fixture")
+    def test_entrypoint_runs_staged_replay_in_distinct_processes(self):
+        entrypoint = Path(__file__).with_name("run_staged_processes.py")
+        result = subprocess.run(
+            [sys.executable, "-B", str(entrypoint), "--fixture-dir",
+             environ["STREAM_IO_TEST_SYNTHETIC_60_DIR"]],
+            check=True, capture_output=True, timeout=30,
+        )
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["scenario"], "synthetic-1080p60-staged-loopback")
+        self.assertEqual(receipt["tls"], "1.3")
+        self.assertEqual(receipt["gate"], "local-test-ipc")
+        self.assertEqual(receipt["fixture_sha256"], media.FIXTURE_SHA256)
+        self.assertRegex(receipt["first_frame_sha256"], r"^[a-f0-9]{64}$")
+        self.assertGreater(receipt["verified_before_tail"], 0)
+        self.assertEqual(receipt["matching_frames"], media.FRAME_COUNT)
+        self.assertNotEqual(receipt["sender_pid"], receipt["receiver_pid"])
 
 
 if __name__ == "__main__":

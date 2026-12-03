@@ -5,9 +5,8 @@ delivery from Windows and media codecs. A laptop-role client initiates one
 mutually authenticated TLS 1.3 connection, asks for the one approved video
 fixture, and receives three **stub access-unit markers**, not H.264. Both
 endpoints are hard-coded to IPv4 `127.0.0.1`; the host's listening port and
-client's source port are assigned by the OS. There is no server executable,
-runtime setting, public bind, firewall change, input channel, device call,
-or external network use.
+client's source port are assigned by the OS. There is no production server executable, runtime setting, public bind,
+firewall change, input channel, device call, or external network use.
 
 The tests create a new CA and host, enrolled-client and otherwise CA-valid
 but unenrolled-client identities per suite using OpenSSL. Temporary private
@@ -73,7 +72,7 @@ bytes then closes FFmpeg stdin, verifies 60 decoded outputs with FFmpeg
 progress, checks the host has not attempted END, and only then releases
 the host. The short and wrong-byte tests verify neither input reaches the
 decode callback. Default runs do not need FFmpeg or fixture files and skip
-the four optional positive media cases.
+the five optional positive media cases.
 
 This proves whole-fixture software decode before **transport END**, not
 incremental decode or output before decoder stdin EOF. There is no
@@ -137,6 +136,28 @@ The receiver derives its trusted prefix from the locally verified pair's
 H.264 file, not metadata from the peer. Neither subscription accepts the
 other profile. QHD input is an upscaled synthetic pattern, not a Windows
 or RTX 4080 capture; the test does not qualify QHD on native hardware.
+
+## Separate-process 1080p60 check (Linux)
+
+With the verified **default** 1080p60 fixture, start the supervisor:
+
+```sh
+python3 -B prototypes/lan-video-contract/run_staged_processes.py \
+  --fixture-dir "$build/first"
+```
+
+The supervisor checks the fixture pin before starting a sender and a
+receiver in separate child processes. Each run creates fresh test
+certificates in a private temporary directory. The receiver initiates
+the enrolled TLS 1.3 connection on IPv4 loopback; the staged framing
+and byte pins are the same as above. Only a local parent/child pipe
+signals the sender to release its verified tail and END, not a wire
+operation. The compact JSON receipt records distinct worker IDs, the
+fixture and first-frame SHA-256, and the final count of matching hashes.
+A deadline bounds worker execution; on failure the supervisor stops its
+own worker process groups and reaps its direct children. Test keys are
+not retained. This is not a two-device test, native decode, or latency
+measurement.
 
 ## Limits
 
