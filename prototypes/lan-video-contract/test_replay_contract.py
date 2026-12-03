@@ -177,11 +177,16 @@ class LoopbackReplay(unittest.TestCase):
         context.load_verify_locations(cafile=str(self.ca))
         reached = Event()
         with self.host(lambda _: reached.set()) as (port, future):
-            with self.assertRaises(ssl.SSLError):
+            # The client may observe an alert or an empty read. Neither alone
+            # establishes why the host rejected the connection.
+            try:
                 with replay.connect_enrolled(port, context, self.server_pin) as tls:
-                    tls.recv(1)
-            with self.assertRaises(ssl.SSLError):
+                    self.assertEqual(tls.recv(1), b"")
+            except ssl.SSLError:
+                pass
+            with self.assertRaises(ssl.SSLError) as rejected:
                 future.result(timeout=replay.TIMEOUT)
+            self.assertEqual(rejected.exception.reason, "PEER_DID_NOT_RETURN_A_CERTIFICATE")
         self.assertFalse(reached.is_set())
 
     def test_host_certificate_must_match_exact_pin_before_subscribe(self):
