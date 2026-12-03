@@ -278,9 +278,15 @@ class LoopbackReplay(unittest.TestCase):
             future.result(timeout=replay.TIMEOUT)
 
     def test_staged_fixture_rejects_bad_prefix_or_tail(self):
-        prefix = bytes(staged.PREFIX_BYTES)
+        self.check_staged_rejects_bad_prefix_or_tail(staged.HD)
+
+    def test_staged_qhd_fixture_rejects_bad_prefix_or_tail(self):
+        self.check_staged_rejects_bad_prefix_or_tail(staged.QHD)
+
+    def check_staged_rejects_bad_prefix_or_tail(self, profile):
+        prefix = bytes(profile.prefix_bytes)
         prefix_digest = hashlib.sha256(prefix).digest()
-        tail = bytes(media.FIXTURE_SIZE - len(prefix))
+        tail = bytes(profile.pin.size - len(prefix))
         for stage, payload, expected in (
             ("prefix", prefix[:-1], "incomplete"),
             ("prefix", b"x" + prefix[1:], "prefix digest mismatch"),
@@ -292,7 +298,7 @@ class LoopbackReplay(unittest.TestCase):
                 accepted_tail = []
 
                 def host_send(tls):
-                    staged.require_subscription(tls)
+                    staged.require_subscription(tls, profile=profile)
                     if stage == "tail":
                         media.send_chunks(tls, prefix)
                         self.assertTrue(gate_released.wait(replay.TIMEOUT))
@@ -308,21 +314,45 @@ class LoopbackReplay(unittest.TestCase):
                 with self.host(host_send) as (port, future):
                     with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
                         with self.assertRaisesRegex(replay.ContractError, expected):
-                            staged.receive_fixture(tls, prefix_digest, decode_prefix, gate_released.set)
+                            staged.receive_fixture(tls, prefix_digest, decode_prefix,
+                                                   gate_released.set, profile=profile)
                     future.result(timeout=replay.TIMEOUT)
                 self.assertEqual(decoder_called.is_set(), stage == "tail")
                 self.assertEqual(gate_released.is_set(), stage == "tail")
                 self.assertEqual(accepted_tail, [])
 
+    def test_staged_rejects_the_other_profile_subscription(self):
+        for host_profile, requested_profile in ((staged.HD, staged.QHD), (staged.QHD, staged.HD)):
+            with self.subTest(host_profile=host_profile.subscription):
+                def host_check(tls):
+                    with self.assertRaisesRegex(replay.ContractError, "only the staged"):
+                        staged.require_subscription(tls, profile=host_profile)
+
+                with self.host(host_check) as (port, future):
+                    with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                        replay.send_frame(tls, replay.SUBSCRIBE, requested_profile.subscription)
+                        future.result(timeout=replay.TIMEOUT)
+
     @unittest.skipUnless(environ.get("STREAM_IO_TEST_SYNTHETIC_60_DIR"),
                          "set STREAM_IO_TEST_SYNTHETIC_60_DIR to the verified offline fixture")
     def test_staged_media_decodes_before_host_releases_tail_or_end(self):
-        path = Path(environ["STREAM_IO_TEST_SYNTHETIC_60_DIR"]) / media.FIXTURE_NAME
+        self.check_staged_media(staged.HD, environ["STREAM_IO_TEST_SYNTHETIC_60_DIR"])
+
+    @unittest.skipUnless(environ.get("STREAM_IO_TEST_SYNTHETIC_1440P60_DIR"),
+                         "set STREAM_IO_TEST_SYNTHETIC_1440P60_DIR to the verified QHD fixture")
+    def test_staged_qhd_media_decodes_before_host_releases_tail_or_end(self):
+        self.check_staged_media(staged.QHD, environ["STREAM_IO_TEST_SYNTHETIC_1440P60_DIR"])
+
+    def check_staged_media(self, profile, folder):
+        path = Path(folder) / profile.pin.filename
         self.assertTrue(path.is_file())
         with path.open("rb") as source:
-            fixture = source.read(media.FIXTURE_SIZE + 1)
-        reference = pre_eof.offline_hashes(fixture)
-        prefix_digest = staged.trusted_prefix_digest(fixture)
+            fixture = source.read(profile.pin.size + 1)
+        reference = pre_eof.offline_hashes(fixture, pin=profile.pin)
+        other = staged.HD if profile is staged.QHD else staged.QHD
+        with self.assertRaisesRegex(replay.ContractError, "size or digest mismatch"):
+            staged.trusted_prefix_digest(fixture, profile=other)
+        prefix_digest = staged.trusted_prefix_digest(fixture, profile=profile)
         gate_released, tail_started, host_finished = Event(), Event(), Event()
 
         def wait_before_tail():
@@ -332,7 +362,7 @@ class LoopbackReplay(unittest.TestCase):
 
         def host_send(tls):
             try:
-                staged.send_fixture(tls, fixture, wait_before_tail)
+                staged.send_fixture(tls, fixture, wait_before_tail, profile=profile)
             finally:
                 host_finished.set()
 
@@ -342,12 +372,13 @@ class LoopbackReplay(unittest.TestCase):
             gate_released.set()
 
         def decode_prefix(authenticated, finish):
-            return pre_eof.check_verified_prefix(authenticated, reference, finish)
+            return pre_eof.check_verified_prefix(authenticated, reference, finish, pin=profile.pin)
 
         with self.host(host_send) as (port, future):
             with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
                 self.assertGreater(
-                    staged.receive_fixture(tls, prefix_digest, decode_prefix, release_sender), 0)
+                    staged.receive_fixture(tls, prefix_digest, decode_prefix, release_sender,
+                                           profile=profile), 0)
             future.result(timeout=replay.TIMEOUT)
         self.assertTrue(tail_started.is_set() and host_finished.is_set())
 

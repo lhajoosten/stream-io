@@ -1,4 +1,4 @@
-"""Bounded FFmpeg stdin experiment for only the pinned synthetic fixture."""
+"""Bounded FFmpeg stdin experiment for pinned synthetic fixtures."""
 
 import os
 import re
@@ -31,8 +31,8 @@ def _hashes(receipt):
     return tuple(output)
 
 
-def offline_hashes(payload):
-    media.verify_fixture(payload)
+def offline_hashes(payload, *, pin=media.PIN_1080P60):
+    media.verify_fixture(payload, pin)
     result = subprocess.run(
         COMMAND, input=payload, capture_output=True, check=True, timeout=media.DECODE_TIMEOUT,
     )
@@ -49,9 +49,9 @@ def check_first_before_stdin_eof(payload, reference):
     return check_verified_prefix(payload[:boundary], reference, lambda: payload[boundary:])
 
 
-def check_verified_prefix(prefix, reference, finish):
+def check_verified_prefix(prefix, reference, finish, *, pin=media.PIN_1080P60):
     """Feed an already authenticated prefix, then request the tail after a matching hash."""
-    if len(prefix) != media.FIXTURE_SIZE // 2:
+    if len(prefix) != pin.size // 2:
         raise ContractError("unexpected synthetic prefix size")
     if len(reference) != media.FRAME_COUNT:
         raise ContractError("expected 60 reference hashes")
@@ -87,7 +87,7 @@ def check_verified_prefix(prefix, reference, finish):
                                         prefix[written:min(boundary, written + 4096)])
 
             tail = finish()
-            media.verify_fixture(prefix + tail)
+            media.verify_fixture(prefix + tail, pin)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ContractError("decoder deadline expired before feeding the withheld tail")
