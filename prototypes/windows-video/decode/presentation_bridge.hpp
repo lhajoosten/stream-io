@@ -3,6 +3,8 @@
 #include "../present/nv12_reference.hpp"
 #include "pre_eos_contract.hpp"
 
+#include <utility>
+
 namespace windows_video::decode_fixture {
 
 // Synchronous correctness sink for the pinned synthetic-60 replay only.
@@ -22,6 +24,7 @@ public:
 
     std::size_t count() const { return count_; }
     const std::vector<std::uint8_t>& frame() const { return frame_; }
+    std::vector<std::uint8_t> take_frame() && { return std::move(frame_); }
 
 private:
     std::vector<std::uint8_t> frame_;

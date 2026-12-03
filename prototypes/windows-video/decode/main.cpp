@@ -4,6 +4,7 @@
 #include "fixture.hpp"
 #include "pre_eos_fixture.hpp"
 #include "presentation_bridge.hpp"
+#include "../present/owned_window.hpp"
 
 #include <d3d11_4.h>
 #include <mfapi.h>
@@ -184,6 +185,7 @@ struct DecodeInput {
     LONGLONG end_pts;
     bool require_pre_eos;
     bool reference_bridge;
+    Clock::time_point deadline = Clock::time_point::max();
 };
 
 ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index) {
@@ -450,7 +452,7 @@ struct Decoder {
     const VideoDevice& graphics;
     const DecodeInput& input;
     PatternFrame pattern{pattern_width, pattern_height};
-    const Clock::time_point deadline = Clock::now() + decode_timeout;
+    const Clock::time_point deadline = std::min(Clock::now() + decode_timeout, input.deadline);
     fixture::ReplayProgress progress;
     std::optional<fixture::PresentationBridge> bridge;
     bool changed = false;
@@ -530,7 +532,7 @@ private:
 };
 
 void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphics,
-            const DecodeInput& input) {
+            const DecodeInput& input, std::vector<std::uint8_t>* final_frame) {
     // MFT references its submitted samples by contract. Keep each sample immutable.
     Streaming streaming(transform, *graphics.device.Get());
     Decoder decoder(transform, streams, graphics, input);
@@ -568,12 +570,20 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
             throw Failure{"reference-frame-count", Exit::mismatch};
         }
         std::printf("reference_bgra_frames=%zu\n", decoder.bridge->count());
+        if (final_frame) {
+            *final_frame = std::move(*decoder.bridge).take_frame();
+        }
     }
 }
 
-void run(const SelectedAdapter& selected, const DecodeInput* input) {
+void run(const SelectedAdapter& selected, const DecodeInput* input,
+         std::vector<std::uint8_t>* final_frame = nullptr) {
     const ComApartment apartment;
     const MediaFoundation foundation;
+    if (input && input->deadline != Clock::time_point::max() &&
+        !present_reference::preparation_open(Clock::now(), input->deadline)) {
+        throw Failure{"preview-preparation-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
+    }
     const auto graphics = create_video_device(selected);
     auto& device = *graphics.device.Get();
     require_decoder_config(device);
@@ -616,7 +626,7 @@ void run(const SelectedAdapter& selected, const DecodeInput* input) {
     set_input_type(*transform.Get(), streams.input, device);
     set_output_type(*transform.Get(), streams.output, device);
     if (input) {
-        decode(*transform.Get(), streams, graphics, *input);
+        decode(*transform.Get(), streams, graphics, *input, final_frame);
     }
 }
 
@@ -630,49 +640,76 @@ int main(int argc, char** argv) {
                        parse_adapter_index(argv[2], index);
     const bool decode_frames = argc == 3 && std::string_view(argv[1]) == "--adapter" &&
                                parse_adapter_index(argv[2], index);
+    std::uint32_t duration = 0;
+    const bool preview = argc == 4 && std::string_view(argv[1]) == "--show-reference-bgra60" &&
+                         parse_adapter_index(argv[2], index) &&
+                         present_reference::parse_duration(std::string_view(argv[3]), duration);
     const bool reference_bridge = argc == 3 && std::string_view(argv[1]) == "--reference-bgra60" &&
                                   parse_adapter_index(argv[2], index);
-    const bool pre_eos = reference_bridge ||
+    const bool pre_eos = preview || reference_bridge ||
                          (argc == 3 && std::string_view(argv[1]) == "--pre-eos60" &&
                           parse_adapter_index(argv[2], index));
     if (!list && !probe && !decode_frames && !pre_eos) {
         std::fputs("usage: video-decode --list-adapters | --probe <index> | "
                    "--adapter <index> < pinned-csv-then-h264 | "
                    "--pre-eos60 <index> < pinned-synthetic60-csv-then-h264 | "
-                   "--reference-bgra60 <index> < pinned-synthetic60-csv-then-h264\n", stderr);
+                   "--reference-bgra60 <index> < pinned-synthetic60-csv-then-h264 | "
+                   "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
+                   stderr);
         return static_cast<int>(Exit::usage);
     }
     try {
+        const auto prepare_by = preview ? Clock::now() + present_reference::preview_preparation_budget
+                                        : Clock::time_point::max();
+        const auto ensure_preview_budget = [&] {
+            if (preview && !present_reference::preparation_open(Clock::now(), prepare_by)) {
+                throw Failure{"preview-preparation-timeout", Exit::error,
+                              HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
+            }
+        };
         std::optional<fixture::PreEosInput> early_input;
         if (pre_eos) {
             // Complete length/hash/metadata checks before any DXGI or device work.
-            early_input.emplace(fixture::read_pre_eos());
+            early_input.emplace(fixture::read_pre_eos(preview));
         }
-        ComPtr<IDXGIFactory1> factory;
-        check(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())), "dxgi-factory");
-        if (list) {
-            list_adapters(*factory.Get());
-            return 0;
-        }
-        const auto selected = select_adapter(*factory.Get(), index);
-        if (!factory->IsCurrent()) {
-            throw Failure{"adapter-topology-changed", Exit::unsupported};
-        }
-        if (probe) {
-            run(selected, nullptr);
-            std::puts("status=negotiated");
-        } else if (early_input) {
-            const DecodeInput data{reinterpret_cast<const BYTE*>(early_input->annex_b.data()),
-                                   early_input->entries.data(), early_input->entries.size(),
-                                   static_cast<LONGLONG>(fixture::pre_eos_end_pts), true, reference_bridge};
-            run(selected, &data);
-            std::printf("status=decoded_pre_eos frames=%zu\n", data.count);
-        } else {
-            const auto bytes = fixture::read();
-            const DecodeInput data{bytes.data(), fixture::samples.data(), fixture::samples.size(),
-                                   fixture::end_pts, false, false};
-            run(selected, &data);
-            std::printf("status=decoded frames=%zu\n", fixture::samples.size());
+        ensure_preview_budget();
+        std::vector<std::uint8_t> final_frame;
+        {
+            ComPtr<IDXGIFactory1> factory;
+            check(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())), "dxgi-factory");
+            if (list) {
+                list_adapters(*factory.Get());
+                return 0;
+            }
+            const auto selected = select_adapter(*factory.Get(), index);
+            if (!factory->IsCurrent()) {
+                throw Failure{"adapter-topology-changed", Exit::unsupported};
+            }
+            ensure_preview_budget();
+            if (probe) {
+                run(selected, nullptr);
+                std::puts("status=negotiated");
+            } else if (early_input) {
+                const DecodeInput data{reinterpret_cast<const BYTE*>(early_input->annex_b.data()),
+                                       early_input->entries.data(), early_input->entries.size(),
+                                       static_cast<LONGLONG>(fixture::pre_eos_end_pts), true,
+                                       preview || reference_bridge, prepare_by};
+                run(selected, &data, preview ? &final_frame : nullptr);
+                std::printf("status=decoded_pre_eos frames=%zu\n", data.count);
+            } else {
+                const auto bytes = fixture::read();
+                const DecodeInput data{bytes.data(), fixture::samples.data(), fixture::samples.size(),
+                                       fixture::end_pts, false, false};
+                run(selected, &data);
+                std::printf("status=decoded frames=%zu\n", fixture::samples.size());
+            }
+        } // All DXGI, MFT, and D3D owners released before any window creation.
+        if (preview) {
+            ensure_preview_budget();
+            if (!present_reference::show_owned_frame(final_frame, duration, prepare_by)) {
+                throw Failure{"owned-preview-failed", Exit::error};
+            }
+            std::puts("preview=one-owned-verified-final-frame");
         }
         return 0;
     } catch (const Failure& error) {

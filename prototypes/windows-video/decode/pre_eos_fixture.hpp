@@ -20,13 +20,16 @@ struct PreEosInput {
     std::array<Sample, pre_eos_frame_count> entries{};
 };
 
-inline PreEosInput read_pre_eos() {
+inline PreEosInput read_pre_eos(bool disk_only = false) {
     // Borrow stdin. The original six-frame command retains its own pinned reader.
     const auto input = GetStdHandle(STD_INPUT_HANDLE);
     if (!input || input == INVALID_HANDLE_VALUE) {
         throw Failure{"fixture-stdin", Exit::usage};
     }
     const auto type = GetFileType(input);
+    if (disk_only && type != FILE_TYPE_DISK) {
+        throw Failure{"preview-requires-disk-stdin", Exit::usage};
+    }
     if (type != FILE_TYPE_PIPE && type != FILE_TYPE_DISK) {
         throw Failure{"fixture-stdin", Exit::usage};
     }

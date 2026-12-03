@@ -25,7 +25,7 @@ set "_CL_="
 set "LINK="
 set "_LINK_="
 echo target=decode MSVC %VCToolsVersion% / Windows SDK %WindowsSDKVersion%
-"%compiler%\cl.exe" /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-decode.exe "%src%\decode\main.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" "%src%\fixture_index.cpp" /link /MACHINE:X64 d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib ole32.lib bcrypt.lib
+"%compiler%\cl.exe" /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-decode.exe "%src%\decode\main.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" "%src%\fixture_index.cpp" /link /MACHINE:X64 d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib ole32.lib bcrypt.lib user32.lib gdi32.lib
 set "build_exit=%ERRORLEVEL%"
 echo target=decode compile_exit=%build_exit%
 if "%build_exit%"=="0" (

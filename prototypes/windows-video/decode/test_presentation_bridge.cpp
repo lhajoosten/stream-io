@@ -1,4 +1,5 @@
 #include "presentation_bridge.hpp"
+#include "../present/preview_policy.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -18,6 +19,17 @@ void require_at(bool condition, int line) {
 #define require(condition) require_at((condition), __LINE__)
 
 int main() {
+    std::uint32_t duration = 0;
+    require(parse_duration(std::string_view{"100"}, duration) && duration == 100);
+    require(parse_duration(std::wstring_view{L"5000"}, duration) && duration == 5000);
+    require(!parse_duration(std::string_view{"99"}, duration));
+    require(!parse_duration(std::string_view{"0500"}, duration));
+    require(!parse_duration(std::string_view{"5001"}, duration));
+    require(!parse_duration(std::string_view{"+500"}, duration));
+    const PreviewClock::time_point start{};
+    const auto deadline = start + preview_preparation_budget;
+    require(preparation_open(start, deadline));
+    require(!preparation_open(deadline, deadline));
     PresentationBridge bridge;
     constexpr auto pitch = frame_width + 32;
     std::vector<std::uint8_t> nv12(nv12_span(pitch, coded_rows), 77);
@@ -64,5 +76,7 @@ int main() {
     }
     require(!bridge.accept(61, 10'000'000, visible.data(), visible.size(), frame_width, visible_rows));
     require(bridge.count() == 60 && bridge.frame()[0] == 255 && bridge.frame()[bgra_size - 1] == 255);
+    const auto frame = std::move(bridge).take_frame();
+    require(frame.size() == bgra_size && frame[0] == 255);
     std::cout << "reference bridge layout, ownership and ordered frame contract passed\n";
 }

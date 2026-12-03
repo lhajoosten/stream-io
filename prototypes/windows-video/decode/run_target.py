@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 DEADLINE = 15
+PREVIEW_DEADLINE = 20
 FIXTURE = (
     ("synthetic-60.csv", 1926, "d3438b28895849976e046f82c4798d1d40931562b10a3bc22637061299d40419"),
     ("synthetic-60.h264", 21243, "b554078b735527a66890672ec2c45586e2554646051d1698ccd8945099d7864a"),
@@ -47,6 +48,13 @@ def adapter_index(value):
     return str(int(value))
 
 
+def preview_duration(value):
+    if (len(value) not in (3, 4) or not value.isascii() or not value.isdecimal()
+            or value.startswith("0") or not 100 <= int(value) <= 5000):
+        raise argparse.ArgumentTypeError("expected 100 to 5000 milliseconds without leading zeros")
+    return value
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--decoder", type=Path, required=True, help="reviewed x64 decoder .exe")
@@ -54,7 +62,11 @@ def main(argv=None):
     mode.add_argument("--list-adapters", action="store_true")
     mode.add_argument("--adapter-index", type=adapter_index)
     parser.add_argument("--fixture-dir", type=Path, help="directory with the pinned 1080p60 pair")
+    parser.add_argument("--show-final-ms", type=preview_duration,
+                        help="opt in to a single final-frame window for 100 to 5000 ms")
     args = parser.parse_args(argv)
+    if args.show_final_ms is not None and args.adapter_index is None:
+        parser.error("--show-final-ms requires --adapter-index and --fixture-dir")
     if args.list_adapters == (args.fixture_dir is not None):
         parser.error("supply --fixture-dir with --adapter-index only")
     if sys.platform != "win32":
@@ -67,6 +79,9 @@ def main(argv=None):
             return run_native(decoder, ["--list-adapters"])
         bundle = read_pinned_bundle(args.fixture_dir)
         print("fixture=verified profile=1080p60 bytes=23169", flush=True)
+        if args.show_final_ms is not None:
+            return run_native(decoder, ["--show-reference-bgra60", args.adapter_index,
+                                        args.show_final_ms], bundle, timeout=PREVIEW_DEADLINE)
         probe = run_native(decoder, ["--probe", args.adapter_index])
         if probe:
             return probe
