@@ -52,7 +52,7 @@ class FixtureContract(unittest.TestCase):
         ])
         self.assertEqual(lines[4], "1,0,5,1,1,1,0")
         self.assertEqual(lines[5], "2,5,5,2,2,2,166666")
-        self.assertEqual(lines[63], "60,295,5,60,60,60,983333")
+        self.assertEqual(lines[63], "60,295,5,60,60,60,9833333")
         timestamps = [int(line.rsplit(",", 1)[1]) for line in lines[4:]]
         self.assertTrue(all(b > a for a, b in zip(timestamps, timestamps[1:])))
 
