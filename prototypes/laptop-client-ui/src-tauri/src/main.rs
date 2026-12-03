@@ -1,0 +1,132 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(not(windows))]
+compile_error!("The laptop shell is currently qualified only on Windows.");
+
+use tauri::{
+    Context, Url, WebviewWindowBuilder, Wry, generate_context, webview::NewWindowResponse,
+};
+
+fn demo_context() -> Context<Wry> {
+    generate_context!()
+}
+
+fn allow_demo_navigation(url: &Url) -> bool {
+    // The pinned Windows Tauri runtime maps the embedded protocol to HTTPS.
+    url.scheme() == "https"
+        && url.host_str() == Some("tauri.localhost")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.path(), "/" | "/index.html")
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let config = &app.config().app.windows[0];
+            WebviewWindowBuilder::from_config(app, config)?
+                .on_navigation(allow_demo_navigation)
+                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_download(|_, _| false)
+                .build()?;
+            Ok(())
+        })
+        .run(demo_context())
+        .expect("could not run the Stream I/O offline demo shell");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::Path};
+    use tauri::utils::{assets::AssetKey, config::WebviewUrl};
+
+    #[test]
+    fn exact_embedded_origin_and_paths_only() {
+        for good in [
+            "https://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+        ] {
+            assert!(allow_demo_navigation(&Url::parse(good).unwrap()));
+        }
+        for bad in [
+            "http://tauri.localhost/",
+            "https://tauri.localhost:4000/",
+            "https://tauri.localhost.example.invalid/",
+            "https://example.invalid/",
+            "https://user@tauri.localhost/",
+            "https://tauri.localhost/other",
+            "https://tauri.localhost/?address=host",
+            "https://tauri.localhost/#other",
+            "http://127.0.0.1:5173/",
+            "about:blank",
+            "file:///C:/Windows/",
+        ] {
+            assert!(!allow_demo_navigation(&Url::parse(bad).unwrap()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn shell_config_is_local_and_has_no_permissions() {
+        let context = demo_context();
+        let config = context.config();
+        assert_eq!(config.app.windows.len(), 1);
+        let window = &config.app.windows[0];
+        assert_eq!(window.label, "main");
+        assert!(!window.create);
+        assert!(!window.drag_drop_enabled);
+        assert!(window.use_https_scheme);
+        assert!(matches!(&window.url, WebviewUrl::App(path) if path == Path::new("index.html")));
+        assert!(!config.app.with_global_tauri);
+        assert!(config.app.security.capabilities.is_empty());
+        assert!(
+            !Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("capabilities")
+                .exists()
+        );
+        assert!(config.build.dev_url.is_none());
+        assert!(!config.bundle.active);
+        assert!(config.bundle.external_bin.is_none());
+        let csp = config.app.security.csp.as_ref().unwrap().to_string();
+        assert!(
+            csp.split(';')
+                .any(|directive| directive.trim() == "connect-src 'none'")
+        );
+    }
+
+    #[test]
+    fn production_context_embeds_the_existing_demo() {
+        let context = demo_context();
+        let assets = context.assets();
+        let get = |path: &str| assets.get(&AssetKey::from(path));
+        let html = get("/index.html").unwrap();
+        let html = std::str::from_utf8(&html).unwrap();
+        assert!(html.contains("Stream I/O"));
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist/assets");
+        let mut found = (false, false);
+        for entry in fs::read_dir(dist).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_str().unwrap();
+            match entry
+                .path()
+                .extension()
+                .and_then(|extension| extension.to_str())
+            {
+                Some("js") => found.0 = true,
+                Some("css") => found.1 = true,
+                _ => panic!("unexpected demo asset: {name}"),
+            }
+            let key = format!("/assets/{name}");
+            assert!(
+                html.contains(&key),
+                "embedded entrypoint must refer to {key}"
+            );
+            assert_eq!(get(&key).unwrap().as_ref(), fs::read(entry.path()).unwrap());
+        }
+        assert_eq!(found, (true, true));
+    }
+}
