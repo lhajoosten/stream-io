@@ -120,6 +120,31 @@ through the CLI. The package consists of portable C++ source and Python tests.
 Native execution, capture, decode, presentation and GPU engine evidence remain
 open.
 
+## Authoring a fixture
+
+The capture prototype can populate an in-memory `windows_video::Fixture` with
+the actual acquisition timestamps, complete encoded access units, and their
+rows. `format_fixture_index(fixture)` returns a canonical ASCII v1 index using
+LF terminators, and rejects invalid metadata, timing, media framing or byte
+coverage using the same validators as `load_fixture`. It does not derive PTS
+or frame IDs, modify the payload, or open any files. A caller must write the
+returned index in binary mode and pair it with the unchanged Annex B bytes;
+it owns incomplete-output cleanup and publication of the pair. The existing
+six-frame decoder smoke still accepts only its pinned input.
+
+Build and run the producer tests from the same directory and with the same
+`src` and `build` above:
+
+```sh
+c++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
+  "$src/test_fixture_writer.cpp" "$src/fixture_index.cpp" -o "$build/fixture-writer-test"
+"$build/fixture-writer-test"
+```
+
+These tests verify canonical index bytes, exact 64-bit IDs, the supported
+timestamp and byte layout, and rejection of malformed synthetic inputs.
+They do not establish decodability or native capture.
+
 ## Next Windows increment
 
 Pin a Windows compiler, SDK and NVENC header/API compatible with the
