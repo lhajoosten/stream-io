@@ -1,0 +1,73 @@
+name: Windows authenticated loopback
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-authenticated-loopback.yml'
+      - 'prototypes/lan-video-contract/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-authenticated-loopback.yml'
+      - 'prototypes/lan-video-contract/**'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native-tls:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: prototypes/lan-video-contract
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the runner's native Python and OpenSSL
+        run: |
+          $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue
+          if (!$python) { throw 'The Windows runner does not provide native python.exe.' }
+          $openssl = Get-Command openssl.exe -CommandType Application -ErrorAction SilentlyContinue
+          $expected = Join-Path $env:ProgramFiles 'OpenSSL\bin\openssl.exe'
+          if (!$openssl -or $openssl.Source -ne $expected) {
+            throw 'The Windows runner native OpenSSL executable is not first on PATH.'
+          }
+          $env:STREAM_IO_EXPECTED_OPENSSL = $expected
+          Write-Output "Runner Python: $($python.Source)"
+          Write-Output "Runner OpenSSL: $($openssl.Source)"
+          @'
+          import os
+          from pathlib import Path
+          import shutil
+          import ssl
+          import struct
+          import sys
+
+          print(f"Python {sys.version.split()[0]} / {ssl.OPENSSL_VERSION} / TLS 1.3: {ssl.HAS_TLSv1_3}")
+          if sys.platform != "win32" or struct.calcsize("P") != 8 or sys.version_info < (3, 10):
+              raise SystemExit("Expected native 64-bit Windows Python 3.10 or later")
+          if not ssl.HAS_TLSv1_3:
+              raise SystemExit("Python ssl backend does not support TLS 1.3")
+          executable = shutil.which("openssl")
+          if not executable or Path(executable).resolve() != Path(os.environ["STREAM_IO_EXPECTED_OPENSSL"]).resolve():
+              raise SystemExit("Python did not resolve the runner's native OpenSSL CLI")
+          '@ | & $python.Source -E -B -
+          if ($LASTEXITCODE -ne 0) { throw 'Native Python TLS prerequisites were not met.' }
+          & $openssl.Source version
+          if ($LASTEXITCODE -ne 0) { throw 'The native OpenSSL CLI could not start.' }
+      - name: Verify native loopback TLS close, reconnect, and pinned identities (no media)
+        run: |
+          $cases = @(
+            'test_laptop_cleanly_closes_idle_subscription_and_reconnects',
+            'test_abrupt_laptop_disconnect_is_not_a_clean_tls_close',
+            'test_missing_client_certificate_is_rejected_by_tls',
+            'test_same_ca_but_unenrolled_client_is_rejected',
+            'test_host_certificate_must_match_exact_pin_before_subscribe'
+          ) | ForEach-Object { "test_replay_contract.LoopbackReplay.$_" }
+          python.exe -E -B -m unittest -v @cases
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
