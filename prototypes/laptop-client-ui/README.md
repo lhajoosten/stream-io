@@ -1,8 +1,10 @@
 # Stream I/O laptop client demo
 
 A repository-local React/TypeScript control-surface prototype. Select a demo
-host, open the local scene, then disconnect. The offline example shows the
-unavailable state. Device names, availability and the SVG scene are fixtures:
+host, cancel the short simulated connect, or open the local scene. Use
+**Connection actions** to reconnect to the same fictional host or return to
+the picker before selecting and connecting to another; **Disconnect** remains
+visible. The unavailable example remains selectable without enabling Connect. Device names, availability and the SVG scene are fixtures:
 there is no discovery, pairing, video playback, telemetry, network back end,
 deployment. The Windows shell is a separate check.
 

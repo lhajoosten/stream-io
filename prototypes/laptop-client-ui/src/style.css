@@ -60,6 +60,10 @@ h1 { margin: 0; font-size: clamp(29px, 4vw, 42px); letter-spacing: -.04em; font-
 .status { display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 700; }
 .status::before { content: ""; }
 .controls p { margin: 3px 0 0; }
+.control-actions, .connection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.control-actions { justify-content: flex-end; }
+.connection-actions { justify-content: flex-end; padding: 0 15px 13px; }
+.connection-actions[hidden] { display: none; }
 .action { cursor: pointer; border: 1px solid transparent; border-radius: 8px; background: #a0e3ed; color: #132635; padding: 10px 15px; font-size: 13px; font-weight: 750; flex: none; }
 .action:hover:not(:disabled) { background: #bceff5; }
 .action.secondary { color: #eef4fc; background: #2a3749; border-color: #4a5b74; }
@@ -80,5 +84,5 @@ h1 { margin: 0; font-size: clamp(29px, 4vw, 42px); letter-spacing: -.04em; font-
 }
 @media (max-width: 360px) {
   .controls { align-items: flex-start; flex-direction: column; }
-  .action { width: 100%; }
+  .control-actions, .action { width: 100%; }
 }

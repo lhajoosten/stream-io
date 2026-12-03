@@ -1,14 +1,20 @@
-import { StrictMode, useState } from "react";
+import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
 const hosts = [
   { id: "desktop", name: "Windows desktop", detail: "Primary demo device", available: true },
   { id: "spare", name: "Spare desktop", detail: "Offline example", available: false },
+  { id: "living-room", name: "Living room demo PC", detail: "Second fictional device", available: true },
 ] as const;
 
 type Host = (typeof hosts)[number];
-type Session = { kind: "idle" } | { kind: "preview"; host: Host };
+type Session =
+  | { kind: "idle"; notice?: "canceled" | "switched" }
+  | { kind: "pending"; attempt: number; host: Host; reconnect: boolean }
+  | { kind: "preview"; host: Host };
+
+const DEMO_CONNECT_MS = 650;
 
 function DisplayIcon() {
   return (
@@ -60,17 +66,76 @@ function PreviewArtwork() {
 function App() {
   const [selected, setSelected] = useState<Host>(hosts[0]);
   const [session, setSession] = useState<Session>({ kind: "idle" });
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const nextAttempt = useRef(0);
+  const action = useRef<HTMLButtonElement>(null);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const selectedHost = useRef<HTMLButtonElement>(null);
+  const previousKind = useRef<Session["kind"]>("idle");
+
   const active = session.kind === "preview";
-  const status = active ? "Demo preview active" : selected.available ? "Ready to preview" : "Demo host unavailable";
+  const pending = session.kind === "pending";
+  let status: string;
+  if (session.kind === "preview") status = "Demo preview active";
+  else if (session.kind === "pending") {
+    status = `${session.reconnect ? "Reconnecting" : "Connecting"} to demo host: ${session.host.name}`;
+  } else if (session.notice === "canceled") status = "Demo connection canceled";
+  else if (session.notice === "switched") status = "Choose a demo host";
+  else status = selected.available ? "Ready to preview" : "Demo host unavailable";
+
+  useEffect(() => {
+    if (session.kind !== "pending") return;
+    const { attempt, host } = session;
+    const timer = window.setTimeout(() => {
+      setSession((current) =>
+        current.kind === "pending" && current.attempt === attempt
+          ? { kind: "preview", host }
+          : current,
+      );
+    }, DEMO_CONNECT_MS);
+    return () => window.clearTimeout(timer);
+  }, [session]);
+
+  useEffect(() => {
+    if (previousKind.current === session.kind) return;
+    previousKind.current = session.kind;
+    if (session.kind === "idle" && session.notice === "switched") selectedHost.current?.focus();
+    else action.current?.focus();
+  }, [session]);
 
   function selectHost(host: Host) {
-    if (session.kind === "idle") setSelected(host);
+    if (session.kind !== "idle") return;
+    setSelected(host);
+    setSession({ kind: "idle" });
   }
 
-  function togglePreview() {
-    if (session.kind === "preview") setSession({ kind: "idle" });
-    else if (selected.available) setSession({ kind: "preview", host: selected });
+  function beginPreview(reconnect: boolean) {
+    if (session.kind === "pending") return;
+    if (reconnect && session.kind !== "preview") return;
+    if (!reconnect && (session.kind !== "idle" || !selected.available)) return;
+    const attempt = ++nextAttempt.current;
+    const host = session.kind === "preview" ? session.host : selected;
+    const from = session.kind;
+    setActionsOpen(false);
+    // The local illustration is owned by preview state. Leaving it releases
+    // it in this commit; the next illustration enters only after the timer.
+    setSession((current) =>
+      current.kind === from ? { kind: "pending", attempt, host, reconnect } : current,
+    );
   }
+
+  function stopPreview(switchHost = false) {
+    setActionsOpen(false);
+    setSession((current) => {
+      if (current.kind === "pending" && !switchHost) return { kind: "idle", notice: "canceled" };
+      if (current.kind === "preview") return switchHost ? { kind: "idle", notice: "switched" } : { kind: "idle" };
+      return current;
+    });
+  }
+
+  const context = session.kind === "preview"
+    ? session.host.name + " · Local illustration, not video"
+    : selected.name + " · Demo device";
 
   return (
     <main className="shell">
@@ -92,14 +157,15 @@ function App() {
         <section className="hosts" aria-labelledby="hosts-heading">
           <div className="hosts-head">
             <h2 id="hosts-heading">Demo hosts</h2>
-            <span className="count">02</span>
+            <span className="count">{String(hosts.length).padStart(2, "0")}</span>
           </div>
           <div className="host-list">
             {hosts.map((host) => (
               <button
                 type="button" className="host" key={host.id}
                 aria-label={host.name} aria-pressed={selected.id === host.id}
-                disabled={active} onClick={() => selectHost(host)}
+                ref={selected.id === host.id ? selectedHost : undefined}
+                disabled={active || pending} onClick={() => selectHost(host)}
               >
                 <span className="host-icon"><DisplayIcon /></span>
                 <span className="host-copy"><strong>{host.name}</strong><small>{host.detail}</small></span>
@@ -115,26 +181,74 @@ function App() {
             {active ? <PreviewArtwork /> : <div className="empty-grid" aria-hidden="true" />}
             <div className="viewport-tags">
               <span>CLIENT PREVIEW</span>
-              <span>{active ? "SYNTHETIC SCENE" : "STANDBY"}</span>
+              <span>{active ? "SYNTHETIC SCENE" : pending ? "DEMO CONNECTION" : "STANDBY"}</span>
             </div>
             {!active && (
               <div className="empty-view">
                 <span className="display"><DisplayIcon /></span>
                 <h2 id="preview-heading">No preview open</h2>
-                <p>{selected.available ? "Connect to view a local sample." : "Select an available demo host."}</p>
+                <p>{pending ? "Waiting for the local demo." : selected.available ? "Connect to view a local sample." : "Select an available demo host."}</p>
               </div>
             )}
             {active && <h2 className="sr-only" id="preview-heading">Synthetic scene preview</h2>}
           </div>
-          <footer className="controls">
-            <div>
-              <span className={active ? "status active-status" : "status"} role="status">{status}</span>
-              <p>{active ? session.host.name + " · Local illustration, not video" : selected.name + " · Demo device"}</p>
+          <footer
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && actionsOpen) {
+                event.preventDefault();
+                setActionsOpen(false);
+                actionsTrigger.current?.focus();
+              }
+            }}
+          >
+            <div className="controls">
+              <div>
+                <span className={active ? "status active-status" : "status"} role="status">{status}</span>
+                <p>{context}</p>
+              </div>
+              <div className="control-actions">
+                <button
+                  ref={action}
+                  type="button"
+                  className={active || pending ? "action secondary" : "action"}
+                  onClick={(event) => {
+                    // A second pointer click on the same spot must not
+                    // activate the new action after a phase transition.
+                    if (event.detail > 1) return;
+                    if (active || pending) stopPreview();
+                    else beginPreview(false);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+                  }}
+                  disabled={!active && !pending && !selected.available}
+                >
+                  {active ? "Disconnect" : pending ? "Cancel" : "Connect to demo"}
+                </button>
+                {active && (
+                  <button
+                    ref={actionsTrigger}
+                    type="button"
+                    className="action secondary"
+                    aria-expanded={actionsOpen}
+                    aria-controls="connection-actions"
+                    onClick={() => setActionsOpen((open) => !open)}
+                  >
+                    Connection actions
+                  </button>
+                )}
+              </div>
             </div>
-            <button type="button" className={active ? "action secondary" : "action"}
-              onClick={togglePreview} disabled={!active && !selected.available}>
-              {active ? "Disconnect" : "Connect to demo"}
-            </button>
+            {session.kind === "preview" && (
+              <div id="connection-actions" className="connection-actions" hidden={!actionsOpen}>
+                <button type="button" className="action secondary" onClick={() => beginPreview(true)}>
+                  Reconnect to {session.host.name}
+                </button>
+                <button type="button" className="action secondary" onClick={() => stopPreview(true)}>
+                  Switch host
+                </button>
+              </div>
+            )}
           </footer>
         </section>
       </div>
