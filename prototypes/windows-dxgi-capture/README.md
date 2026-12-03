@@ -1,0 +1,66 @@
+# Desktop Duplication metadata probe
+
+One standalone x64 Windows feasibility probe creates a D3D11 device on the
+explicitly selected hardware adapter, duplicates only the selected attached
+output, and waits up to 1,500 ms across acquisition calls for one desktop
+image update. Setup and teardown calls are outside that acquisition budget.
+It reports only texture dimensions and QPC metadata. No texture is mapped,
+copied, rendered, encoded, persisted or sent anywhere. It does not read the
+mouse shape or desktop pixels, start network activity, or accept an output
+file path. Only run it on a dedicated, approved clean interactive output.
+
+[DuplicateOutput](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutput1-duplicateoutput)
+requires a device created on the output's adapter. If
+[AcquireNextFrame](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutputduplication-acquirenextframe)
+returns a pointer-only update (zero `LastPresentTime`), release it before
+repeating within the same budget.
+[Frame metadata](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_outdupl_frame_info)
+and [ReleaseFrame](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutputduplication-releaseframe)
+define the metadata and ownership boundary. The probe does not retry after
+access loss; rerun through a fresh process only after rechecking the selected
+hardware and desktop. It also fails on a protected-content marker.
+
+## Build and smoke
+
+In an x64 MSVC Developer Command Prompt at the repository root, use Visual
+Studio 2022 (MSVC 14.44 family) and the 10.0.26100.0 Windows SDK.
+
+```bat
+cl /nologo /Bv /std:c++17 /EHsc /W4 /WX /O2 /MT prototypes\windows-dxgi-capture\main.cpp /Fedxgi-capture-probe.exe /link /MACHINE:X64 dxgi.lib d3d11.lib
+```
+
+GitHub Actions compiles the probe, checks missing or malformed arguments and
+checks an impossible adapter index. These invocations stop before opening a
+desktop duplication session. The job does not run an acquisition or upload
+the executable.
+
+## Qualified native run
+
+Windows target runs remain separate. Use the existing
+[Windows API probe](../windows-api-probe/README.md#target-console-checks) to
+identify one hardware adapter and its approved attached output in the current
+desktop session. Never guess adapter or output indices, and re-check them
+after a topology change. Use a test-only moving pattern on the approved clean
+output, as described in the
+[feasibility plan](../../docs/research/001-windows-video-feasibility.md).
+No test relies on a screenshot. In an ordinary terminal, pass the verified
+indices in the placeholders:
+
+```text
+dxgi-capture-probe --confirm-clean-output <adapter-index> <output-index>
+```
+
+A successful run emits one line with width, height, QPC tick frequency,
+acquisition start and return markers, and the original source update marker.
+The source update can precede acquisition start. This is a one-image
+metadata observation, not a proof of 1080p60, codec use, capture-to-present
+latency or pixel correctness. Preserve source/executable hashes separately
+when reporting target evidence.
+
+| Exit | Result |
+| --- | --- |
+| 0 | Desktop image metadata returned and lease released. |
+| 2 | Missing opt-in flag or invalid adapter/output index. |
+| 3 | Adapter/output absent, detached, or software-only. |
+| 4 | No updated image before the acquisition deadline. |
+| 5 | API, timing, metadata, or release failure. |
