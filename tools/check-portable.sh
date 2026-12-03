@@ -30,5 +30,10 @@ printf '\n== Fixture capture accumulator ==\n'
   "$video/fixture_accumulator.cpp" "$video/fixture_index.cpp" -o "$build/fixture-accumulator-test"
 "$build/fixture-accumulator-test" "$build"
 
+printf '\n== Pre-EOS fixture and phase accounting ==\n'
+"$cxx" "${flags[@]}" "$video/decode/test_pre_eos_contract.cpp" \
+  "$video/fixture_index.cpp" -o "$build/pre-eos-contract-test"
+"$build/pre-eos-contract-test"
+
 printf '\n== Latency scoring CLI ==\n'
 python3 -B "$root/tools/latency-score/test_score.py"
