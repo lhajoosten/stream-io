@@ -57,3 +57,31 @@ than an inferred raw stream frame rate, runs the software H.264 decoder with
 FFmpeg `-xerror` to a null sink, and invokes `fixture-check`. Codec output is
 not written. Keep the fixture outside the source tree; no generated media or
 tool binaries are checked in.
+
+## Optional 1440p60 software profile
+
+Use the same compiled emitter and v1 checker from the recipe above. This
+profile scales the **synthetic** 1920×1080 input to 2560×1440, so it tests
+coded geometry, not the detail of a native 1440p capture. Use new output
+directories and opt in on **every** generation and verification command:
+
+```sh
+python3 -B "$src/fixture-gen/fixture.py" generate "$build/qhd-first" \
+  --profile 1440p60 --pattern-emitter "$build/pattern-bgrx" --fixture-check "$build/fixture-check"
+python3 -B "$src/fixture-gen/fixture.py" verify "$build/qhd-first" \
+  --profile 1440p60 --fixture-check "$build/fixture-check"
+python3 -B "$src/fixture-gen/fixture.py" generate "$build/qhd-second" \
+  --profile 1440p60 --pattern-emitter "$build/pattern-bgrx" --fixture-check "$build/fixture-check"
+for file in synthetic-1440p60.h264 synthetic-1440p60.csv manifest.json; do
+  cmp "$build/qhd-first/$file" "$build/qhd-second/$file" || exit 1
+done
+```
+
+The profile requires H.264 Main Level 5.1, 2560×1440 coded and visible
+without SPS cropping, and 60 progressive pictures at 60 Hz. It retains
+limited BT.709, 8-bit 4:2:0 and the same one-IDR/no-B-frame contract. It
+runs the strict full software decode to a null sink and v1 index checker.
+It uses a distinct manifest schema, file names and v1 run ID; neither
+profile verifies the other profile's bundle. The default CLI and the
+native 1080p pins are unchanged. Do not feed this fixture into the native
+decoder. No device, hardware decode, presentation, or LAN claim follows.
