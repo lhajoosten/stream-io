@@ -10,6 +10,7 @@ import time
 import unittest
 
 import media_replay_test_harness as media
+import pre_eof_test_harness as pre_eof
 import replay_contract as replay
 
 
@@ -252,6 +253,27 @@ class LoopbackReplay(unittest.TestCase):
                 self.assertEqual(media.receive_fixture(tls, decode), media.FRAME_COUNT)
             future.result(timeout=replay.TIMEOUT)
         self.assertTrue(end_started.is_set() and host_finished.is_set())
+
+    @unittest.skipUnless(environ.get("STREAM_IO_TEST_SYNTHETIC_60_DIR"),
+                         "set STREAM_IO_TEST_SYNTHETIC_60_DIR to the verified offline fixture")
+    def test_pinned_synthetic_media_yields_matching_frame_before_decoder_stdin_eof(self):
+        path = Path(environ["STREAM_IO_TEST_SYNTHETIC_60_DIR"]) / media.FIXTURE_NAME
+        self.assertTrue(path.is_file())
+        with path.open("rb") as source:
+            fixture = source.read(media.FIXTURE_SIZE + 1)
+        reference = pre_eof.offline_hashes(fixture)
+
+        def decode(tls_bytes):
+            self.assertEqual(tls_bytes, fixture)
+            return pre_eof.check_first_before_stdin_eof(tls_bytes, reference)
+
+        def host_send(tls):
+            media.send_fixture(tls, fixture, lambda: None)
+
+        with self.host(host_send) as (port, future):
+            with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                self.assertGreater(media.receive_fixture(tls, decode), 0)
+            future.result(timeout=replay.TIMEOUT)
 
 
 if __name__ == "__main__":

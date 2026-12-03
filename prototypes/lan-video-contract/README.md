@@ -73,12 +73,31 @@ bytes then closes FFmpeg stdin, verifies 60 decoded outputs with FFmpeg
 progress, checks the host has not attempted END, and only then releases
 the host. The short and wrong-byte tests verify neither input reaches the
 decode callback. Default runs do not need FFmpeg or fixture files and skip
-only the optional positive media case.
+the two optional positive media cases.
 
 This proves whole-fixture software decode before **transport END**, not
 incremental decode or output before decoder stdin EOF. There is no
 production media protocol, native Windows decode, GPU, LAN, presentation,
 or latency evidence.
+
+## Separate decoder stdin boundary check
+
+The same opt-in command also runs a Linux pipe experiment. It first
+derives a full-input 60-frame SHA-256 reference with software FFmpeg.
+In a separate loopback exchange it verifies the complete pinned fixture
+before handing any bytes to another software decoder. The pipe pump
+holds back at least half the verified fixture until one complete decoded
+frame hash from FFmpeg matches the offline reference, with decoder stdin
+still open. Then it feeds all remaining bytes, closes stdin and requires
+all 60 ordered hashes to match. One deadline bounds the incremental pump
+and completion, with child termination on failure. The probe limits and
+output flushing are explicit; the test does not retry if early output
+is missing. Tested with FFmpeg 7.1.5 on Linux.
+
+This check deliberately does not hold transport END; that is the
+separate test above. The full fixture is already in memory when the pipe
+experiment starts. This is not incremental transport, a claim about
+Media Foundation EOS/drain, or native hardware evidence.
 
 ## Limits
 
