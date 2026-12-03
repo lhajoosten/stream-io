@@ -26,24 +26,36 @@ function Get-PhaseDiagnostic([string] $Journal) {
     }
     $phases = @($Journal.Substring(0, $Journal.Length - 1) -csplit "`n")
     if ($phases.Count -gt $phaseLabels.Count) { return 'Diagnostic phase: invalid journal.' }
+    $apartments = @()
     for ($i = 0; $i -lt $phases.Count; $i++) {
-        if ($phases[$i] -cne $phaseLabels[$i]) { return 'Diagnostic phase: invalid journal.' }
+        $label = $phaseLabels[$i]
+        if ($label -ceq 'webview_build_entered' -or $label -ceq 'webview_built') {
+            if ($phases[$i] -cnotmatch "\A${label}:(sta|non_sta|not_initialized|query_failed)\z") {
+                return 'Diagnostic phase: invalid journal.'
+            }
+            $apartments += "$label=$($Matches[1])"
+        } elseif ($phases[$i] -cne $label) { return 'Diagnostic phase: invalid journal.' }
     }
     $last = $phaseLabels[$phases.Count - 1]
-    if ($phases.Count -eq $phaseLabels.Count) {
-        return "Diagnostic phase: last=$last; next=process_exit."
-    }
-    return "Diagnostic phase: last=$last; next=$($phaseLabels[$phases.Count])."
+    $next = if ($phases.Count -eq $phaseLabels.Count) { 'process_exit' } else { $phaseLabels[$phases.Count] }
+    $diagnostic = "Diagnostic phase: last=$last; next=$next."
+    if ($apartments.Count) { $diagnostic += " COM apartment: $($apartments -join '; ')." }
+    return $diagnostic
 }
 
 # Parser checks run before the desktop gate. Never echo test input or a journal.
 $validPrefix = "entered`nruntime_ready`n"
+$beforeBuild = $validPrefix + "native_windows_ready`nwebview_build_entered:not_initialized`n"
+$fullJournal = (($phaseLabels -join "`n") + "`n").Replace("webview_build_entered`n", "webview_build_entered:not_initialized`n").Replace("webview_built`n", "webview_built:sta`n")
 if ((Get-PhaseDiagnostic '') -cne 'Diagnostic phase: no complete child marker.' -or
     (Get-PhaseDiagnostic $validPrefix) -cne 'Diagnostic phase: last=runtime_ready; next=native_windows_ready.' -or
     (Get-PhaseDiagnostic "runtime_ready`n") -cne 'Diagnostic phase: invalid journal.' -or
     (Get-PhaseDiagnostic ("x" * 513)) -cne 'Diagnostic phase: invalid journal.' -or
     (Get-PhaseDiagnostic "entered") -cne 'Diagnostic phase: invalid journal.' -or
-    (Get-PhaseDiagnostic (($phaseLabels -join "`n") + "`n")) -cne 'Diagnostic phase: last=receipt_written; next=process_exit.') {
+    (Get-PhaseDiagnostic $beforeBuild) -cne 'Diagnostic phase: last=webview_build_entered; next=webview_built. COM apartment: webview_build_entered=not_initialized.' -or
+    (Get-PhaseDiagnostic ($beforeBuild + "webview_built:unexpected`n")) -cne 'Diagnostic phase: invalid journal.' -or
+    (Get-PhaseDiagnostic ($beforeBuild + "webview_built`n")) -cne 'Diagnostic phase: invalid journal.' -or
+    (Get-PhaseDiagnostic $fullJournal) -cne 'Diagnostic phase: last=receipt_written; next=process_exit. COM apartment: webview_build_entered=not_initialized; webview_built=sta.') {
     throw 'Phase parser self-check failed.'
 }
 
@@ -155,6 +167,7 @@ try {
     for ($i = 0; $i -lt $patterns.Count; $i++) {
         if ($lines[$i] -cnotmatch $patterns[$i]) { throw "Invalid fixture evidence at row $i." }
     }
+    Report (Read-OwnedPhaseDiagnostic $root)
 } catch {
     $failure = $_
     if ($started) { Report-FailedOwnedPhase $childJob $root }
