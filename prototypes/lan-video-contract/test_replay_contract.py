@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from os import environ
 from pathlib import Path
 import ssl
 import subprocess
@@ -8,6 +9,7 @@ from threading import Event
 import time
 import unittest
 
+import media_replay_test_harness as media
 import replay_contract as replay
 
 
@@ -190,6 +192,66 @@ class LoopbackReplay(unittest.TestCase):
 
     def test_shared_read_deadline_bounds_idle_peer(self):
         self.require_rejection(lambda _: time.sleep(0.5), "deadline", timeout=0.1)
+
+    def test_synthetic_fixture_rejects_bad_bytes_before_sink(self):
+        def premature_end(tls):
+            replay.send_frame(tls, media.CHUNK, b"short")
+            replay.send_frame(tls, replay.END, b"")
+
+        def tampered(tls):
+            wrong = bytes(media.FIXTURE_SIZE)
+            for offset in range(0, len(wrong), replay.MAX_BODY):
+                replay.send_frame(tls, media.CHUNK, wrong[offset:offset + replay.MAX_BODY])
+
+        for emit, error in ((premature_end, "incomplete"), (tampered, "digest mismatch")):
+            with self.subTest(error=error):
+                observed = []
+
+                def host_send(tls):
+                    media.require_subscription(tls)
+                    emit(tls)
+
+                with self.host(host_send) as (port, future):
+                    with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                        with self.assertRaisesRegex(replay.ContractError, error):
+                            media.receive_fixture(tls, observed.append)
+                    future.result(timeout=replay.TIMEOUT)
+                self.assertEqual(observed, [])
+
+    @unittest.skipUnless(environ.get("STREAM_IO_TEST_SYNTHETIC_60_DIR"),
+                         "set STREAM_IO_TEST_SYNTHETIC_60_DIR to the verified offline fixture")
+    def test_pinned_synthetic_media_decodes_before_transport_end(self):
+        path = Path(environ["STREAM_IO_TEST_SYNTHETIC_60_DIR"]) / media.FIXTURE_NAME
+        self.assertTrue(path.is_file())
+        with path.open("rb") as source:
+            fixture = source.read(media.FIXTURE_SIZE + 1)
+        media.verify_fixture(fixture)
+        decode_done, end_started, host_finished = Event(), Event(), Event()
+
+        def wait_before_end():
+            self.assertTrue(decode_done.wait(replay.TIMEOUT + media.DECODE_TIMEOUT),
+                            "client did not decode while transport END was held")
+            end_started.set()
+
+        def host_send(tls):
+            try:
+                media.send_fixture(tls, fixture, wait_before_end)
+            finally:
+                host_finished.set()
+
+        def decode(tls_bytes):
+            self.assertEqual(tls_bytes, fixture)
+            frames = media.decode_in_software(tls_bytes)
+            self.assertFalse(end_started.is_set(), "host already started transport END")
+            self.assertFalse(host_finished.is_set(), "host already finished sending")
+            decode_done.set()
+            return frames
+
+        with self.host(host_send) as (port, future):
+            with replay.connect_enrolled(port, self.client, self.server_pin) as tls:
+                self.assertEqual(media.receive_fixture(tls, decode), media.FRAME_COUNT)
+            future.result(timeout=replay.TIMEOUT)
+        self.assertTrue(end_started.is_set() and host_finished.is_set())
 
 
 if __name__ == "__main__":

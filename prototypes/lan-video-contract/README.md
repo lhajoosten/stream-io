@@ -51,6 +51,35 @@ it never learns trust from the sender. Only a verified marker reaches the
 stub sink. END must be empty and follow all three markers. One monotonic
 deadline bounds replay reads, not just individual socket reads.
 
+## Optional pinned H.264 media check
+
+Generate and verify the **default** 1080p60 pair using the
+[offline fixture recipe](../windows-video/fixture-gen/README.md#build-generate-and-verify).
+Use the same FFmpeg executable on PATH and check the bundle's exact hashes
+with the [native target runbook](../../docs/research/004-native-decoder-target-check.md#1-prepare-and-verify-the-input).
+Then, using the same shell from the repository root:
+
+```sh
+STREAM_IO_TEST_SYNTHETIC_60_DIR="$build/first" \
+  python3 -B prototypes/lan-video-contract/test_replay_contract.py
+```
+
+The optional test uses a separate synthetic subscription and the same
+enrolled IPv4 loopback TLS and 1,024-byte framing. It collects exactly
+21,243 bytes and verifies the local SHA-256 pin before starting a bounded
+FFmpeg software decode. The host waits on a test synchronization gate
+before it attempts transport END. The receiver supplies all verified
+bytes then closes FFmpeg stdin, verifies 60 decoded outputs with FFmpeg
+progress, checks the host has not attempted END, and only then releases
+the host. The short and wrong-byte tests verify neither input reaches the
+decode callback. Default runs do not need FFmpeg or fixture files and skip
+only the optional positive media case.
+
+This proves whole-fixture software decode before **transport END**, not
+incremental decode or output before decoder stdin EOF. There is no
+production media protocol, native Windows decode, GPU, LAN, presentation,
+or latency evidence.
+
 ## Limits
 
 This does not replace the software FFmpeg loopback experiment or prove
