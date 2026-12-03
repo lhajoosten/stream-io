@@ -1,0 +1,157 @@
+{
+  "schema": 1,
+  "producer": "374cd9c43636af7a4529e57a9915da025d96cf49",
+  "publishImage": false,
+  "repository": "lhajoosten/stream-io",
+  "branch": "main",
+  "baseline": "4e61a1aa252dd047d81299c7b325c3fd5501ff10",
+  "source": "03e286935ce555444df1ea5751d2695722921cd3",
+  "previousVersion": null,
+  "changes": [
+    {
+      "number": 1,
+      "title": "docs(feasibility): plan Windows hardware video and latency measurement",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 2,
+      "title": "feat(feasibility): validate offline video fixtures",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 3,
+      "title": "docs(governance): establish autonomous verified PR integration",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 4,
+      "title": "feat(feasibility): add Windows graphics and media API probe",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 5,
+      "title": "feat(measurement): score reconciled frame latency bounds",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 6,
+      "title": "docs(architecture): define Rust engine and C++ reference boundary",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 7,
+      "title": "docs(feasibility): preserve local Windows API probe evidence",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 8,
+      "title": "ci(release): stage an explicitly paused Rolling Release preview",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 9,
+      "title": "feat(feasibility): render synthetic Windows video workload",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 10,
+      "title": "ci(release): add Rolling Release proposal automation",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 11,
+      "title": "feat(feasibility): convert synthetic frames to D3D11 NV12",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 13,
+      "title": "feat(feasibility): encode synthetic NV12 with Windows hardware MFT",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 14,
+      "title": "feat(feasibility): decode synthetic H.264 to Windows decoder surfaces",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 15,
+      "title": "ci: run the portable O001 checks on pull requests",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 16,
+      "title": "ci: build and inspect the Windows API probe with MSVC",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 17,
+      "title": "feat(feasibility): format validated fixture indexes for host handoff",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 20,
+      "title": "feat(feasibility): accumulate capture IDs and encoded fixture units",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 22,
+      "title": "feat(feasibility): probe DXGI Desktop Duplication frame metadata",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 24,
+      "title": "ci: qualify synthetic video references with hosted MSVC",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 26,
+      "title": "feat(feasibility): generate verified synthetic 60-AU H.264 fixtures",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 28,
+      "title": "feat(feasibility): gate native pre-EOS decode for a trusted 60-AU fixture",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 30,
+      "title": "test(feasibility): verify authenticated read-only loopback stub replay",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 32,
+      "title": "docs: add project, contribution, ownership and private-source guides",
+      "author": "lhajoosten",
+      "requiredAction": null
+    }
+  ],
+  "version": "0.1.0",
+  "files": [
+    {
+      "path": "CHANGELOG.md",
+      "sha256": "31f68f0634e2a9b5d1a9ec4307cd585925926006eae68e03421cbffd3c530066"
+    }
+  ]
+}
