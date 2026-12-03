@@ -34,6 +34,9 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Verify native operator stdin and timeout with harmless children
+        shell: pwsh
+        run: python -B prototypes/windows-video/decode/test_run_target.py
       - name: Build the x64 reference executables without running them
         id: build
         shell: cmd
