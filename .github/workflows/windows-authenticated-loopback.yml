@@ -38,20 +38,20 @@ jobs:
           ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
           if (!$expected) { throw 'The runner does not have a known native OpenSSL installation.' }
           # Select the installed native binary only for this process and its children.
-          $env:PATH = "$(Split-Path -Parent $expected);$env:PATH"
-          $openssl = Get-Command openssl.exe -CommandType Application -ErrorAction SilentlyContinue
-          if (!$openssl -or $openssl.Source -ne $expected) {
-            throw 'Could not select the runner-native OpenSSL executable for this step.'
-          }
-          $env:STREAM_IO_EXPECTED_OPENSSL = $expected
+          $native = Get-Item -LiteralPath $expected
+          $env:PATH = "$($native.DirectoryName);$($env:PATH)"
+          $env:STREAM_IO_EXPECTED_OPENSSL = $native.FullName
           Write-Output "Runner Python: $($python.Source)"
-          Write-Output "Runner OpenSSL: $($openssl.Source)"
+          Write-Output "Runner native OpenSSL: $($native.FullName)"
+          $resolved = Get-Command openssl.exe -CommandType Application -ErrorAction SilentlyContinue
+          if ($resolved) { Write-Output "PowerShell resolves OpenSSL to: $($resolved.Source)" }
           @'
           import os
           from pathlib import Path
           import shutil
           import ssl
           import struct
+          import subprocess
           import sys
 
           print(f"Python {sys.version.split()[0]} / {ssl.OPENSSL_VERSION} / TLS 1.3: {ssl.HAS_TLSv1_3}")
@@ -60,12 +60,17 @@ jobs:
           if not ssl.HAS_TLSv1_3:
               raise SystemExit("Python ssl backend does not support TLS 1.3")
           executable = shutil.which("openssl")
-          if not executable or Path(executable).resolve() != Path(os.environ["STREAM_IO_EXPECTED_OPENSSL"]).resolve():
+          print(f"Python resolves OpenSSL to: {executable}")
+          expected = Path(os.environ["STREAM_IO_EXPECTED_OPENSSL"])
+          if not executable or not expected.samefile(executable):
               raise SystemExit("Python did not resolve the runner's native OpenSSL CLI")
+          native_version = subprocess.check_output([str(expected), "version"], timeout=20)
+          version = subprocess.check_output(["openssl", "version"], timeout=20)
+          if version != native_version:
+              raise SystemExit("The OpenSSL child resolved to a different tool")
+          print(f"OpenSSL CLI: {version.decode().strip()}")
           '@ | & $python.Source -E -B -
           if ($LASTEXITCODE -ne 0) { throw 'Native Python TLS prerequisites were not met.' }
-          & $openssl.Source version
-          if ($LASTEXITCODE -ne 0) { throw 'The native OpenSSL CLI could not start.' }
           $cases = @(
             'test_laptop_cleanly_closes_idle_subscription_and_reconnects',
             'test_abrupt_laptop_disconnect_is_not_a_clean_tls_close',
