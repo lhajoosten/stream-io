@@ -9,21 +9,22 @@ React 19 and TypeScript render into one local root under `StrictMode`; Vite buil
 | Element | Implementation and role |
 | --- | --- |
 | App shell | `App` renders one `main.shell`, a header with the brand home link and the text-and-dot **Offline demo** pill, then an intro labeled by the page’s `h1`. |
-| Host panel | A labeled `section.hosts` contains the heading, prototype count, device buttons, and an explanation. Each button has a stable host key, a device name, an accessible name, and `aria-pressed` for selection. The example offline host can be selected; it disables the connection action. Both host buttons use native `disabled` while a preview is active. |
+| Host panel | A labeled `section.hosts` contains the heading, derived host count, device buttons, and an explanation. Each button has a stable host key, a device name, an accessible name, and `aria-pressed` for selection. The example offline host can be selected; it disables the connection action. The three fictional host buttons use native `disabled` while connecting or showing a preview. |
 | Icons and scene | `DisplayIcon` is a decorative 24-unit SVG rendered at 20 × 20 px in the host or standby tile. `PreviewArtwork` is a decorative SVG cropped into the viewport; it is not a stream and uses its own illustration colors. Both are `aria-hidden`. |
 | Preview viewport | `section.viewer` takes its accessible name from the preview heading. Standby uses a patterned background plus visible heading and hint; the active scene uses a visually hidden heading. Text tags identify **CLIENT PREVIEW** plus **STANDBY** or **SYNTHETIC SCENE**. |
-| Control footer | `footer.controls` contains a live status (`role="status"`), a device/context line, and one native button. Primary means **Connect to demo**; secondary means **Disconnect**. The demo retains focus on the same button through the transition. |
+| Control footer | A `footer` contains a live status (`role="status"`) and device/context line. The primary **Connect to demo** action becomes **Cancel** while pending and **Disconnect** during a preview. **Connection actions** discloses ordinary native buttons for same-host reconnect and switching via the picker. Escape closes only the disclosure and restores trigger focus. |
 | Footnote | Labels the prototype and explains that controls are separate from native media and input. |
 
-`selected` is the current host fixture; `session` is either `idle` or `preview`, with the selected host captured on entry. The UI derives the displayed state rather than keeping independent booleans for each widget.
+`selected` is the current host fixture; `session` is `idle`, `pending`, or `preview`. A pending demo is tagged to one captured host and one attempt; Cancel clears it, and a superseded timer cannot reopen the illustration. Reconnect clears the current illustration before a new same-host demo. Switch clears it and returns to the picker with the previous host still selected and focused; a new Connect requires a separate action.
 
 | State | Visible status | Host controls | Main action |
 | --- | --- | --- | --- |
 | Idle, available selected | Ready to preview | Enabled; selected device is pressed | Enabled cyan **Connect to demo** |
 | Idle, unavailable selected | Demo host unavailable | Enabled; offline device is pressed | Disabled **Connect to demo**, plus standby hint |
-| Preview active | Demo preview active; explicit local-illustration label | Disabled; current selection retained | Secondary **Disconnect** returns to idle |
+| Connecting or reconnecting | Connecting or reconnecting to the named **demo host**; no illustration | Disabled; current selection retained | Secondary **Cancel** returns to idle |
+| Preview active | Demo preview active; explicit local-illustration label | Disabled; current selection retained | **Disconnect** returns to idle; the optional disclosure offers reconnect and switch |
 
-The dot is supplemental, not the only signal. The selected-device state is exposed programmatically; the standby message and live status explain why the current selection cannot connect. The fixture does not yet model loading, error, reconnecting, or a live session.
+The dot is supplemental, not the only signal. The selected-device state is exposed programmatically; the standby message and live status explain why the current selection cannot connect. The fixture does not model host inventory loading, connection error/recovery, or a real session. See the [proposed connection specification](../../docs/spec/003-laptop-connection-controls.md) for those next gates.
 
 ## Implemented: color reference
 
@@ -65,6 +66,6 @@ Measured reference color pairs (relative luminance of the listed solid colors): 
 ## Verification checklist
 
 - Run `npm ci`, `npm run build`, and `npm test` from this directory using the pinned tool versions and Chromium. See the [demo README](README.md) for installing or selecting the test browser.
-- [Existing Playwright coverage](tests/laptop.spec.ts) exercises keyboard host selection, the unavailable state, preview activation, same-button focus retention, disconnect, and no external page requests at **1280 × 720**. At **320 × 750** it checks activation, the disconnect control, and no horizontal overflow. Browser loopback coverage is not platform egress evidence.
+- [Existing Playwright coverage](tests/laptop.spec.ts) exercises keyboard host selection, the unavailable state, preview activation, same-button focus retention, disconnect, and no external page requests at **1280 × 720**. The deterministic pending-state test covers cancellation, the old deadline passing, and explicit reconnect/switch. At **320 × 750** coverage includes the disclosed actions and no horizontal overflow. Browser loopback coverage is not platform egress evidence.
 - For visual or interaction changes, also check both sides of altered breakpoints (680/681 and 360/361 where relevant), short laptop heights, hover/focus/disabled states, zoom and longer labels. Prefer asserting roles, names, focus, and layout bounds over implementation-specific class lists.
 - Record evidence from the environment you actually ran. A browser pass does not prove a native window lifecycle, keyboard behavior in Windows WebView2, playback, or LAN readiness. Hardware and rendering claims require separate target-specific evidence.
