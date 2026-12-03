@@ -65,8 +65,25 @@ desktop session. Never guess adapter or output indices, and re-check them
 after a topology change. Use a test-only moving pattern on the approved clean
 output, as described in the
 [feasibility plan](../../docs/research/001-windows-video-feasibility.md).
-No test relies on a screenshot. In an ordinary terminal, pass the verified
-indices in the placeholders:
+No test relies on a screenshot. Prefer the strict NVIDIA mode on the RTX
+4080 host. Enter the independently inventoried same-boot PCI device ID,
+LUID and exact local display (the `DISPLAYn` suffix of the inventory's
+Windows device name). Stop if the inventory does not identify the output.
+
+```text
+dxgi-capture-probe --confirm-clean-nvidia-output <adapter-index> <output-index> <0xDEVICE> <HIGH8:LOW8> <DISPLAYn>
+```
+
+This opt-in path retains the selected adapter and output, checks the
+NVIDIA identity and display, and rechecks the output's monitor handle,
+desktop bounds, attachment and factory before duplication, before each
+acquisition and before success. On failure it emits no success line and
+releases any acquired frame. Checks are not atomic with the desktop API;
+stop and redo inventory after a topology change. A successful strict
+observation includes `scope=approved-output-metadata-only`. Neither mode
+maps, copies, stores, renders or sends pixels.
+
+The legacy approved-output mode remains available for other adapters:
 
 ```text
 dxgi-capture-probe --confirm-clean-output <adapter-index> <output-index>
@@ -82,7 +99,7 @@ when reporting target evidence.
 | Exit | Result |
 | --- | --- |
 | 0 | Desktop image metadata returned and lease released. |
-| 2 | Missing opt-in flag or invalid adapter/output index. |
-| 3 | Adapter/output absent, detached, or software-only. |
+| 2 | Missing opt-in flag or malformed index, device, LUID or display. |
+| 3 | Adapter/output absent, detached, software-only or rejected by the strict identity checks. |
 | 4 | No updated image before the acquisition deadline. |
 | 5 | API, timing, metadata, or release failure. |

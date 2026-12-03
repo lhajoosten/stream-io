@@ -62,7 +62,39 @@ private:
     bool held_ = false;
 };
 
-int observe(IDXGIOutputDuplication& duplication) {
+host_routing::OutputIdentity read_identity(const DXGI_OUTPUT_DESC& desc) {
+    const auto& rect = desc.DesktopCoordinates;
+    return {reinterpret_cast<std::uintptr_t>(desc.Monitor),
+            static_cast<std::int32_t>(rect.left), static_cast<std::int32_t>(rect.top),
+            static_cast<std::int32_t>(rect.right), static_cast<std::int32_t>(rect.bottom)};
+}
+
+struct StrictOutput {
+    IDXGIFactory1& factory;
+    IDXGIOutput& output;
+    std::string_view display;
+    host_routing::OutputIdentity original;
+
+    int verify(const DXGI_OUTPUT_DESC& desc) const {
+        const std::wstring_view raw{desc.DeviceName, ARRAYSIZE(desc.DeviceName)};
+        const auto end = raw.find(L'\0');
+        const auto name = end == std::wstring_view::npos ? std::wstring_view{} : raw.substr(0, end);
+        if (const auto* stage = host_routing::strict_output_rejection(
+                desc.AttachedToDesktop != FALSE, factory.IsCurrent() != FALSE, name, display,
+                read_identity(desc), original)) {
+            return error(unavailable, stage);
+        }
+        return ok;
+    }
+
+    int verify() const {
+        DXGI_OUTPUT_DESC current{};
+        const auto result = output.GetDesc(&current);
+        return FAILED(result) ? api_error("read-current-output-descriptor", result) : verify(current);
+    }
+};
+
+int observe(IDXGIOutputDuplication& duplication, const StrictOutput* strict) {
     LARGE_INTEGER frequency{};
     if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) {
         return error(failure, "qpc-frequency");
@@ -70,6 +102,12 @@ int observe(IDXGIOutputDuplication& duplication) {
 
     const auto deadline = GetTickCount64() + budget_ms;
     for (;;) {
+        if (strict) {
+            const auto checked = strict->verify();
+            if (checked != ok) {
+                return checked;
+            }
+        }
         const auto now = GetTickCount64();
         if (now >= deadline) {
             return error(timed_out, "no-desktop-image");
@@ -134,15 +172,23 @@ int observe(IDXGIOutputDuplication& duplication) {
         if (FAILED(released)) {
             return api_error("release-desktop-frame", released);
         }
-        std::printf("ok width=%u height=%u qpc_frequency=%lld acquire_start_qpc=%lld "
+        if (strict) {
+            const auto checked = strict->verify();
+            if (checked != ok) {
+                return checked;
+            }
+        }
+        std::printf("ok %swidth=%u height=%u qpc_frequency=%lld acquire_start_qpc=%lld "
                     "acquire_return_qpc=%lld source_update_qpc=%lld\n",
+                    strict ? "scope=approved-output-metadata-only " : "",
                     dimensions.Width, dimensions.Height, frequency.QuadPart, start.QuadPart,
                     end.QuadPart, presented);
         return ok;
     }
 }
 
-int probe(UINT adapter_index, UINT output_index, const host_routing::Expected* expected) {
+int probe(UINT adapter_index, UINT output_index, const host_routing::Expected* expected,
+          std::string_view expected_display) {
     ComPtr<IDXGIFactory1> factory;
     auto result = CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
     if (FAILED(result)) {
@@ -188,7 +234,7 @@ int probe(UINT adapter_index, UINT output_index, const host_routing::Expected* e
     if (FAILED(result)) {
         return api_error("read-output-descriptor", result);
     }
-    if (expected) {
+    if (expected && expected_display.empty()) {
         const auto& bounds = output_info.DesktopCoordinates;
         if (const auto* stage = host_routing::output_rejection(
                 output_info.AttachedToDesktop != FALSE,
@@ -207,6 +253,16 @@ int probe(UINT adapter_index, UINT output_index, const host_routing::Expected* e
         return error(unavailable, "output-detached");
     }
 
+    const StrictOutput output_guard{
+        *factory.Get(), *output.Get(), expected_display, read_identity(output_info),
+    };
+    const auto* strict = expected_display.empty() ? nullptr : &output_guard;
+    if (strict) {
+        const auto checked = strict->verify(output_info);
+        if (checked != ok) {
+            return checked;
+        }
+    }
     ComPtr<ID3D11Device> device;
     result = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                                D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
@@ -219,12 +275,18 @@ int probe(UINT adapter_index, UINT output_index, const host_routing::Expected* e
     if (FAILED(result)) {
         return api_error("query-output-duplication-interface", result);
     }
+    if (strict) {
+        const auto checked = strict->verify();
+        if (checked != ok) {
+            return checked;
+        }
+    }
     ComPtr<IDXGIOutputDuplication> duplication;
     result = output1->DuplicateOutput(device.Get(), duplication.GetAddressOf());
     if (FAILED(result)) {
         return api_error("duplicate-output", result);
     }
-    return observe(*duplication.Get());
+    return observe(*duplication.Get(), strict);
 }
 
 }  // namespace
@@ -235,13 +297,18 @@ int main(int argc, char** argv) {
     host_routing::Expected expected{};
     const bool capture = argc == 4 && std::string_view(argv[1]) == "--confirm-clean-output";
     const bool routing = argc == 6 && std::string_view(argv[1]) == "--check-host-routing";
-    if ((!capture && !routing) ||
+    const bool strict = argc == 7 && std::string_view(argv[1]) == "--confirm-clean-nvidia-output";
+    if ((!capture && !routing && !strict) ||
         !parse_index(argv[2], adapter) || !parse_index(argv[3], output) ||
-        (routing && !host_routing::parse_expected(argv[4], argv[5], expected))) {
+        ((routing || strict) && !host_routing::parse_expected(argv[4], argv[5], expected)) ||
+        (strict && !host_routing::valid_display(argv[6]))) {
         std::fprintf(stderr, "usage: dxgi-capture-probe --confirm-clean-output <adapter-index> <output-index>\n"
                              "       dxgi-capture-probe --check-host-routing <adapter-index> <output-index> "
-                             "<0xDEVICE> <LLLLLLLL:LLLLLLLL>\n");
+                             "<0xDEVICE> <LLLLLLLL:LLLLLLLL>\n"
+                             "       dxgi-capture-probe --confirm-clean-nvidia-output <adapter-index> <output-index> "
+                             "<0xDEVICE> <LLLLLLLL:LLLLLLLL> <DISPLAYn>\n");
         return usage;
     }
-    return probe(adapter, output, routing ? &expected : nullptr);
+    return probe(adapter, output, routing || strict ? &expected : nullptr,
+                 strict ? argv[6] : "");
 }
