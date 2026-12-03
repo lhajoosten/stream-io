@@ -3,6 +3,7 @@
 #include "../conversion/probe.hpp"
 #include "fixture.hpp"
 #include "pre_eos_fixture.hpp"
+#include "presentation_bridge.hpp"
 
 #include <d3d11_4.h>
 #include <mfapi.h>
@@ -182,6 +183,7 @@ struct DecodeInput {
     std::size_t count;
     LONGLONG end_pts;
     bool require_pre_eos;
+    bool reference_bridge;
 };
 
 ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index) {
@@ -285,7 +287,8 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
 }
 
 void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame& pattern,
-                    std::size_t index, Clock::time_point deadline) {
+                    std::size_t index, LONGLONG pts, Clock::time_point deadline,
+                    fixture::PresentationBridge* bridge) {
     DWORD count = 0;
     check(sample.GetBufferCount(&count), "output-buffer-count");
     if (count != 1) {
@@ -349,7 +352,20 @@ void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame
                                              subresource, nullptr);
     graphics.context->Flush();
     const MappedRead mapping(graphics, *staging.Get(), deadline);
+    const auto pitch = static_cast<std::size_t>(mapping.data.RowPitch);
+    const auto span = bridge ? present_reference::nv12_span(pitch, desc.Height) : 0;
+    if (bridge && (!span || !mapping.data.pData)) {
+        throw Failure{"reference-map-layout", Exit::unsupported};
+    }
     verify_pixels(mapping.data, desc.Height, pattern, index);
+    // D3D11's mapped NV12 layout supplies RowPitch * (Height + Height/2)
+    // bytes; DepthPitch isn't used for row addressing on a 2D resource.
+    if (bridge && (pts < 0 ||
+                   !bridge->accept(index + 1, static_cast<std::uint64_t>(pts),
+                                   static_cast<const BYTE*>(mapping.data.pData), span,
+                                   pitch, desc.Height))) {
+        throw Failure{"reference-frame-rejected", Exit::mismatch};
+    }
 }
 
 class Streaming {
@@ -423,7 +439,11 @@ void reject_inband_events(IMFCollection& events, ID3D11Device& device) {
 
 struct Decoder {
     Decoder(IMFTransform& source, Streams ids, const VideoDevice& device, const DecodeInput& data)
-        : transform(source), streams(ids), graphics(device), input(data), progress(data.count) {}
+        : transform(source), streams(ids), graphics(device), input(data), progress(data.count) {
+        if (input.reference_bridge) {
+            bridge.emplace();
+        }
+    }
 
     IMFTransform& transform;
     Streams streams;
@@ -432,6 +452,7 @@ struct Decoder {
     PatternFrame pattern{pattern_width, pattern_height};
     const Clock::time_point deadline = Clock::now() + decode_timeout;
     fixture::ReplayProgress progress;
+    std::optional<fixture::PresentationBridge> bridge;
     bool changed = false;
 
     void pull() {
@@ -483,7 +504,8 @@ struct Decoder {
                 throw Failure{"unexpected-output", Exit::error, hr};
             }
             const auto index = frame_index(*sample.Get());
-            verify_surface(*sample.Get(), graphics, pattern, index, deadline);
+            verify_surface(*sample.Get(), graphics, pattern, index, input.entries[index].pts,
+                           deadline, bridge ? &*bridge : nullptr);
             progress.verified_one(index);
             if (input.require_pre_eos && !progress.draining() && progress.early() == 1) {
                 std::printf("first_verified_pre_eos frame_id=%zu pts=%lld after_inputs=%zu\n",
@@ -540,6 +562,12 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
     streaming.finish();
     if (input.require_pre_eos && progress.result() == fixture::ReplayResult::drain_only) {
         throw Failure{"no-verified-output-before-eos", Exit::mismatch};
+    }
+    if (decoder.bridge) {
+        if (decoder.bridge->count() != fixture::pre_eos_frame_count) {
+            throw Failure{"reference-frame-count", Exit::mismatch};
+        }
+        std::printf("reference_bgra_frames=%zu\n", decoder.bridge->count());
     }
 }
 
@@ -602,12 +630,16 @@ int main(int argc, char** argv) {
                        parse_adapter_index(argv[2], index);
     const bool decode_frames = argc == 3 && std::string_view(argv[1]) == "--adapter" &&
                                parse_adapter_index(argv[2], index);
-    const bool pre_eos = argc == 3 && std::string_view(argv[1]) == "--pre-eos60" &&
-                         parse_adapter_index(argv[2], index);
+    const bool reference_bridge = argc == 3 && std::string_view(argv[1]) == "--reference-bgra60" &&
+                                  parse_adapter_index(argv[2], index);
+    const bool pre_eos = reference_bridge ||
+                         (argc == 3 && std::string_view(argv[1]) == "--pre-eos60" &&
+                          parse_adapter_index(argv[2], index));
     if (!list && !probe && !decode_frames && !pre_eos) {
         std::fputs("usage: video-decode --list-adapters | --probe <index> | "
                    "--adapter <index> < pinned-csv-then-h264 | "
-                   "--pre-eos60 <index> < pinned-synthetic60-csv-then-h264\n", stderr);
+                   "--pre-eos60 <index> < pinned-synthetic60-csv-then-h264 | "
+                   "--reference-bgra60 <index> < pinned-synthetic60-csv-then-h264\n", stderr);
         return static_cast<int>(Exit::usage);
     }
     try {
@@ -632,13 +664,13 @@ int main(int argc, char** argv) {
         } else if (early_input) {
             const DecodeInput data{reinterpret_cast<const BYTE*>(early_input->annex_b.data()),
                                    early_input->entries.data(), early_input->entries.size(),
-                                   static_cast<LONGLONG>(fixture::pre_eos_end_pts), true};
+                                   static_cast<LONGLONG>(fixture::pre_eos_end_pts), true, reference_bridge};
             run(selected, &data);
             std::printf("status=decoded_pre_eos frames=%zu\n", data.count);
         } else {
             const auto bytes = fixture::read();
             const DecodeInput data{bytes.data(), fixture::samples.data(), fixture::samples.size(),
-                                   fixture::end_pts, false};
+                                   fixture::end_pts, false, false};
             run(selected, &data);
             std::printf("status=decoded frames=%zu\n", fixture::samples.size());
         }

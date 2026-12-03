@@ -1,0 +1,31 @@
+#pragma once
+
+#include "../present/nv12_reference.hpp"
+#include "pre_eos_contract.hpp"
+
+namespace windows_video::decode_fixture {
+
+// Synchronous correctness sink for the pinned synthetic-60 replay only.
+// Owns at most one BGRA frame; no producer pointers survive accept().
+class PresentationBridge {
+public:
+    bool accept(std::size_t frame_id, std::uint64_t pts, const std::uint8_t* bytes,
+                std::size_t byte_count, std::size_t pitch, std::size_t coded_rows) {
+        if (count_ == pre_eos_frame_count || frame_id != count_ + 1 ||
+            pts != count_ * pre_eos_end_pts / pre_eos_frame_count ||
+            !present_reference::convert_rows(bytes, byte_count, pitch, coded_rows, frame_)) {
+            return false;
+        }
+        ++count_;
+        return true;
+    }
+
+    std::size_t count() const { return count_; }
+    const std::vector<std::uint8_t>& frame() const { return frame_; }
+
+private:
+    std::vector<std::uint8_t> frame_;
+    std::size_t count_ = 0;
+};
+
+} // namespace windows_video::decode_fixture
