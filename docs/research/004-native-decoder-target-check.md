@@ -41,6 +41,35 @@ and binary SHA-256. Hosted CI does not publish the binary; an MSVC green
 run establishes build and malformed-input rejection, not successful
 native decode. Use an x64-oriented build only if suitable for the target.
 
+### Native Windows without WSL
+
+Open PowerShell with Python 3.10+ available as `python`. Set `$decoder`
+to the absolute reviewed executable path and `$fixture` to the verified
+1080p60 fixture directory on the approved laptop. From the repository
+root, start with the actual adapter list and select an index from it:
+
+```powershell
+$runner = 'prototypes/windows-video/decode/run_target.py'
+Get-FileHash -LiteralPath $decoder -Algorithm SHA256
+python -B $runner --decoder $decoder --list-adapters
+if ($LASTEXITCODE -ne 0) { throw 'Adapter listing failed; stop.' }
+$adapter = Read-Host 'Enter the listed index of the intended adapter'
+python -B $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture
+"decoder runner exit=$LASTEXITCODE"
+```
+
+If the intended adapter cannot be identified, stop before entering an
+index. The runner rechecks both exact pins and sizes, runs `--probe`
+first, then uses a binary temporary file as inherited stdin for
+`--pre-eos60`. It sends CSV bytes followed by H.264 bytes through EOF,
+without a PowerShell text pipeline. Each direct child has a 15-second
+wait; exit 124 means a timeout and the direct child was stopped and
+reaped. This is not a process-tree timeout or a timing result. Preserve
+the console transcript locally. Hosted Windows tests the helper only
+with harmless child processes, not the native GPU decode operation.
+
+### WSL alternative
+
 In local WSL Bash with Windows interop, set `decoder` to the absolute path
 to the built executable. Run `timeout -k 5s 15s "$decoder" --list-adapters`.
 Select the intended hardware adapter from **that** list and set
