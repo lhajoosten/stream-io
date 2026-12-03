@@ -67,5 +67,8 @@ jobs:
           Check-Rejection 2 'usage:' @('--check-host-routing', '0', '0', '1234', '00000000:00000000')
           Check-Rejection 2 'usage:' @('--check-host-routing', '0', '0', '0x1234', 'broken')
           Check-Rejection 3 'stage=adapter-unavailable' @('--check-host-routing', '4294967295', '0', '0x1234', '00000000:00000000')
+          Check-Rejection 2 'usage:' @('--confirm-clean-nvidia-output', '0', '0', '0x1234', '00000000:00000000', 'DISPLAY02')
+          Check-Rejection 2 'usage:' @('--confirm-clean-nvidia-output', '0', '0', '0x1234', '00000000:00000000')
+          Check-Rejection 3 'stage=adapter-unavailable' @('--confirm-clean-nvidia-output', '4294967295', '0', '0x1234', '00000000:00000000', 'DISPLAY2')
           git rev-parse HEAD:prototypes/windows-dxgi-capture/main.cpp
           Get-FileHash -LiteralPath $probe -Algorithm SHA256

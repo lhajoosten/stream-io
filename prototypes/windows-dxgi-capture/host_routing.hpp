@@ -90,4 +90,61 @@ inline const char* output_rejection(bool attached, bool nonempty, bool topology_
     return nullptr;
 }
 
+struct OutputIdentity {
+    std::uintptr_t monitor;
+    std::int32_t left;
+    std::int32_t top;
+    std::int32_t right;
+    std::int32_t bottom;
+};
+
+inline bool valid_display(std::string_view display) {
+    constexpr std::string_view prefix = "DISPLAY";
+    if (display.size() <= prefix.size() || display.size() > prefix.size() + 5 ||
+        display.substr(0, prefix.size()) != prefix || display[prefix.size()] == '0') {
+        return false;
+    }
+    for (const char digit : display.substr(prefix.size())) {
+        if (digit < '0' || digit > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool exact_display(std::wstring_view local_name, std::string_view expected) {
+    constexpr std::wstring_view prefix = L"\\\\.\\";
+    if (!valid_display(expected) || local_name.size() != prefix.size() + expected.size() ||
+        local_name.substr(0, prefix.size()) != prefix) {
+        return false;
+    }
+    const auto suffix = local_name.substr(prefix.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        if (suffix[i] != static_cast<wchar_t>(expected[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline const char* strict_output_rejection(bool attached, bool topology_current,
+                                          std::wstring_view local_name, std::string_view display,
+                                          const OutputIdentity& current,
+                                          const OutputIdentity& original) {
+    if (const auto* stage = output_rejection(
+            attached, current.right > current.left && current.bottom > current.top,
+            topology_current)) {
+        return stage;
+    }
+    if (!exact_display(local_name, display)) {
+        return "host-display-mismatch";
+    }
+    if (current.monitor == 0 || current.monitor != original.monitor ||
+        current.left != original.left || current.top != original.top ||
+        current.right != original.right || current.bottom != original.bottom) {
+        return "host-output-changed";
+    }
+    return nullptr;
+}
+
 } // namespace host_routing
