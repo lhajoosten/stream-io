@@ -1,0 +1,27 @@
+{
+  "productName": "Stream I/O Laptop Demo",
+  "version": "0.1.0",
+  "identifier": "nl.lucjoosten.stream-io.laptop-demo",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "Stream I/O Laptop Demo",
+      "url": "index.html",
+      "create": false,
+      "width": 1280,
+      "height": 720,
+      "dragDropEnabled": false,
+      "useHttpsScheme": true
+    }],
+    "withGlobalTauri": false,
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

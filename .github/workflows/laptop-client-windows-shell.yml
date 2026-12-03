@@ -1,0 +1,80 @@
+name: Laptop client Windows shell
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "prototypes/laptop-client-ui/**"
+      - ".github/workflows/laptop-client-windows-shell.yml"
+  push:
+    branches: [main]
+    paths:
+      - "prototypes/laptop-client-ui/**"
+      - ".github/workflows/laptop-client-windows-shell.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-inspect:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: prototypes/laptop-client-ui
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: prototypes/laptop-client-ui/.nvmrc
+          package-manager-cache: false
+      - name: Build the unchanged offline demo from the npm lock
+        shell: pwsh
+        run: |
+          if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
+          if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Link the release PE and run only no-window tests
+        working-directory: prototypes/laptop-client-ui/src-tauri
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-tauri"
+          set "CARGO_TARGET_DIR=%out%"
+          set "TAURI_CONFIG="
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          echo MSVC %VCToolsVersion% / Windows SDK %WindowsSDKVersion%
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt || exit /b 1
+          rustc -vV || exit /b 1
+          cargo --version || exit /b 1
+          cargo fmt --check || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
+          cargo test --frozen --release --target x86_64-pc-windows-msvc || exit /b 1
+          cargo build --frozen --release --target x86_64-pc-windows-msvc || exit /b 1
+          git diff --exit-code -- Cargo.lock || exit /b 1
+          dumpbin /headers "%out%\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe"
+      - name: Verify the GUI subsystem and record the PE hash
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'stream-io-tauri'
+          $binary = Join-Path $out 'x86_64-pc-windows-msvc/release/stream-io-laptop-shell.exe'
+          $pe = [IO.File]::ReadAllBytes($binary)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
+              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
+              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664 -or
+              [BitConverter]::ToUInt16($pe, ($header + 24)) -ne 0x20b -or
+              [BitConverter]::ToUInt16($pe, ($header + 92)) -ne 2) {
+            throw 'Expected an AMD64 PE32+ Windows GUI binary'
+          }
+          $unexpected = Get-ChildItem -LiteralPath $out -Recurse |
+            Where-Object { $_.Name -eq 'bundle' -or $_.Extension -in '.msi', '.msix' }
+          if ($unexpected) { throw 'Build must not produce an installer or bundle' }
+          Get-FileHash -LiteralPath $binary -Algorithm SHA256
