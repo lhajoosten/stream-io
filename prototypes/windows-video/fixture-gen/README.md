@@ -19,7 +19,7 @@ coverage and NAL envelopes. The CSV's nominal QPC ticks are **synthetic**
 ## Build, generate, and verify
 
 Use Bash, little-endian x86-64 or ARM64, a C++17 compiler, Python 3.8+, and a
-locally installed FFmpeg/FFprobe pair with libx264. Run from repository root:
+locally installed FFmpeg/FFprobe pair with libx264 and the trace_headers bitstream filter. Run from repository root:
 
 ```sh
 src=prototypes/windows-video
@@ -52,7 +52,8 @@ Generation stages the three output files and publishes the manifest last as
 the completion marker. The destination must be new; nothing is overwritten.
 Verification checks pair fingerprints, regenerates the canonical CSV from
 bounded FFprobe packet metadata, checks the exact stream properties, counts
-and picture types of decoded frames, runs the software H.264 decoder with
+and picture types of decoded frames, checks the progressive 60 Hz SPS VUI rather
+than an inferred raw stream frame rate, runs the software H.264 decoder with
 FFmpeg `-xerror` to a null sink, and invokes `fixture-check`. Codec output is
 not written. Keep the fixture outside the source tree; no generated media or
 tool binaries are checked in.

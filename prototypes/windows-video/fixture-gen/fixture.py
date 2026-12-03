@@ -28,21 +28,21 @@ EXPECTED_VIDEO = {
     "codec_name": "h264", "profile": "Main", "level": 42,
     "width": WIDTH, "height": HEIGHT, "pix_fmt": "yuv420p",
     "has_b_frames": 0, "color_space": "bt709", "color_range": "tv",
-    "color_transfer": "bt709", "color_primaries": "bt709", "r_frame_rate": "60/1",
+    "color_transfer": "bt709", "color_primaries": "bt709",
 }
 EXPECTED_FRAME_FIELDS = {"width": WIDTH, "height": HEIGHT}
 
 
-def run_tool(args, *, stdin=None):
-    """Run one bounded local tool and reject any reported codec errors."""
+def run_tool(args, *, stdin=None, read_trace_log=False):
+    """Run one bounded local tool, with stderr allowed for trace_headers only."""
     result = subprocess.run(
         args, stdin=stdin if stdin is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=DEADLINE,
     )
-    if result.returncode or result.stderr:
+    if result.returncode or (result.stderr and not read_trace_log):
         detail = result.stderr.decode("utf-8", "replace").strip()
         raise ValueError(f"{Path(args[0]).name} failed ({result.returncode}): {detail[-2000:]}")
-    return result.stdout
+    return result.stderr if read_trace_log else result.stdout
 
 
 def bounded_file(path, maximum):
@@ -106,6 +106,16 @@ def validate_frames(frames):
             raise ValueError(f"unexpected decoded picture at tick {tick}: {frame}")
 
 
+def validate_timing(trace):
+    # Raw H.264 demuxer rates can be guesses. Check the actual progressive SPS VUI.
+    expected = {"frame_mbs_only_flag": 1, "num_units_in_tick": 1,
+                "time_scale": 2 * RATE, "fixed_frame_rate_flag": 1}
+    for field, value in expected.items():
+        matches = re.findall(rb"\b" + field.encode("ascii") + rb"\s+[01]+\s+=\s+(\d+)", trace)
+        if not matches or any(int(found) != value for found in matches):
+            raise ValueError(f"unexpected coded 60 Hz timing field: {field}")
+
+
 def inspect_stream(path, ffprobe, ffmpeg):
     size = bounded_file(path, MAX_STREAM_BYTES)
     common = [ffprobe, "-v", "error", "-f", "h264", "-i", str(path),
@@ -124,6 +134,11 @@ def inspect_stream(path, ffprobe, ffmpeg):
         "frame=width,height,key_frame,pict_type",
     ]))
     validate_frames(decoded.get("frames", []))
+    trace = run_tool([
+        ffmpeg, "-nostdin", "-v", "info", "-xerror", "-f", "h264", "-i", str(path),
+        "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "trace_headers", "-f", "null", "-",
+    ], read_trace_log=True)
+    validate_timing(trace)
     # Decode the entire stream via the software H.264 decoder without retaining pixels.
     run_tool([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-err_detect", "explode",
               "-hwaccel", "none", "-c:v", "h264", "-threads", "1",
@@ -136,7 +151,7 @@ def describe_pair(folder):
     index = folder / INDEX_NAME
     return {
         "schema": SCHEMA, "source": "synthetic PatternFrame, never desktop capture",
-        "frame_count": FRAME_COUNT, "video": EXPECTED_VIDEO,
+        "frame_count": FRAME_COUNT, "video": EXPECTED_VIDEO, "encoded_fps": RATE,
         "clock": {"kind": "synthetic", "ticks_per_second": RATE, "origin": ORIGIN},
         "stream": {"name": STREAM_NAME, "bytes": bounded_file(stream, MAX_STREAM_BYTES),
                    "sha256": sha256(stream)},
@@ -186,7 +201,8 @@ def encode(media, pattern_emitter, ffmpeg):
         "-frames:v", str(FRAME_COUNT), "-an", "-c:v", "libx264",
         "-preset", "veryfast", "-tune", "zerolatency", "-profile:v", "main",
         "-level:v", "4.2", "-crf", "18", "-g", str(FRAME_COUNT), "-bf", "0",
-        "-x264-params", "cabac=1:scenecut=0:repeat-headers=1:aud=1",
+        "-x264-params", "cabac=1:scenecut=0:repeat-headers=1:aud=1:"
+        "colorprim=bt709:transfer=bt709:colormatrix=bt709",
         "-colorspace", "bt709", "-color_range", "tv", "-color_trc", "bt709",
         "-color_primaries", "bt709", "-fs", str(MAX_STREAM_BYTES), "-f", "h264", str(media),
     ]

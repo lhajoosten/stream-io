@@ -25,7 +25,24 @@ def frames():
     ]
 
 
+TRACE_60HZ = b"""\
+[trace_headers] 62 frame_mbs_only_flag 1 = 1
+[trace_headers] 107 num_units_in_tick 00000001 = 1
+[trace_headers] 139 time_scale 01111000 = 120
+[trace_headers] 171 fixed_frame_rate_flag 1 = 1
+"""
+
+
 class FixtureContract(unittest.TestCase):
+    def test_requires_progressive_fixed_60hz_vui(self):
+        fixture.validate_timing(TRACE_60HZ)
+        for actual, replacement in ((b"= 120", b"= 119"),
+                                    (b"num_units_in_tick", b"unknown"),
+                                    (b"frame_mbs_only_flag 1 = 1", b"frame_mbs_only_flag 0 = 0")):
+            with self.subTest(field=actual):
+                with self.assertRaisesRegex(ValueError, "timing field"):
+                    fixture.validate_timing(TRACE_60HZ.replace(actual, replacement))
+
     def test_exact_v1_index_and_integer_pts(self):
         lines = fixture.fixture_index(packets(), 300).decode("ascii").splitlines()
         self.assertEqual(lines[:3], [
@@ -72,6 +89,7 @@ class FixtureContract(unittest.TestCase):
             with patch.object(fixture, "run_tool", side_effect=[
                 json.dumps({"streams": [fixture.EXPECTED_VIDEO], "packets": packets()}).encode(),
                 json.dumps({"frames": frames()}).encode(),
+                TRACE_60HZ,
                 b"",
             ]) as run:
                 self.assertEqual(fixture.inspect_stream(path, "ffprobe", "ffmpeg"), expected)
