@@ -1,5 +1,6 @@
 """Test-only transfer and software decode of the pinned synthetic 1080p60 fixture."""
 
+from dataclasses import dataclass
 import hashlib
 import subprocess
 import time
@@ -15,9 +16,19 @@ FRAME_COUNT = 60
 DECODE_TIMEOUT = 10.0
 
 
-def verify_fixture(payload):
-    if (len(payload) != FIXTURE_SIZE
-            or hashlib.sha256(payload).hexdigest() != FIXTURE_SHA256):
+@dataclass(frozen=True)
+class FixturePin:
+    filename: str
+    size: int
+    sha256: str
+
+
+PIN_1080P60 = FixturePin(FIXTURE_NAME, FIXTURE_SIZE, FIXTURE_SHA256)
+
+
+def verify_fixture(payload, pin=PIN_1080P60):
+    if (len(payload) != pin.size
+            or hashlib.sha256(payload).hexdigest() != pin.sha256):
         raise replay.ContractError("synthetic replay fixture size or digest mismatch")
 
 

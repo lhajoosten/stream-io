@@ -64,7 +64,7 @@ STREAM_IO_TEST_SYNTHETIC_60_DIR="$build/first" \
   python3 -B prototypes/lan-video-contract/test_replay_contract.py
 ```
 
-The optional test uses a separate synthetic subscription and the same
+The whole-fixture check uses a separate synthetic subscription and the same
 enrolled IPv4 loopback TLS and 1,024-byte framing. It collects exactly
 21,243 bytes and verifies the local SHA-256 pin before starting a bounded
 FFmpeg software decode. The host waits on a test synchronization gate
@@ -73,7 +73,7 @@ bytes then closes FFmpeg stdin, verifies 60 decoded outputs with FFmpeg
 progress, checks the host has not attempted END, and only then releases
 the host. The short and wrong-byte tests verify neither input reaches the
 decode callback. Default runs do not need FFmpeg or fixture files and skip
-the three optional positive media cases.
+the four optional positive media cases.
 
 This proves whole-fixture software decode before **transport END**, not
 incremental decode or output before decoder stdin EOF. There is no
@@ -114,9 +114,29 @@ The host and receiver use an in-process test event for the gate, not a
 new wire acknowledgement. Corrupt or short prefixes neither invoke the
 decoder callback nor release the sender; short or corrupt tails are
 rejected before delivery to the callback. This verifies early output for
-one fixed pinned test fixture and boundary, not a production streaming
+the fixed pinned fixtures and tested boundary, not a production streaming
 protocol, codec latency, native Windows decode, hardware, real LAN,
 presentation or input.
+
+### Opt-in 1440p60 staged check
+
+Generate and verify the separate QHD fixture using the
+[1440p60 software profile recipe](../windows-video/fixture-gen/README.md#optional-1440p60-software-profile).
+In the same shell from the repository root:
+
+```sh
+STREAM_IO_TEST_SYNTHETIC_1440P60_DIR="$build/qhd-first" \
+  python3 -B prototypes/lan-video-contract/test_replay_contract.py
+```
+
+Set both fixture-directory variables to run all optional cases. QHD uses
+the same staged proof with a distinct subscription and an exact
+42,738-byte `synthetic-1440p60.h264` SHA-256 pin
+`eeb04817eb98fcf91474746f2c96630a06c83723ad6e59cbde9d97f85f3b2371`.
+The receiver derives its trusted prefix from the locally verified pair's
+H.264 file, not metadata from the peer. Neither subscription accepts the
+other profile. QHD input is an upscaled synthetic pattern, not a Windows
+or RTX 4080 capture; the test does not qualify QHD on native hardware.
 
 ## Limits
 
