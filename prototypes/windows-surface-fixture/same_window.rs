@@ -2,6 +2,8 @@
 use std::{
     cell::Cell,
     error::Error,
+    fs::OpenOptions,
+    io::Write,
     num::NonZeroIsize,
     path::PathBuf,
     rc::Rc,
@@ -112,6 +114,7 @@ fn layout(
     web_child: HWND,
     swatch: HWND,
     webview: &WebView,
+    receipt: &mut Vec<String>,
 ) -> TestResult<(i32, i32)> {
     let (width, height) = client(parent)?;
     if width < 100 || height < 100 || web_child == swatch
@@ -135,11 +138,11 @@ fn layout(
             && bounds(web_child, parent).is_ok_and(|v| v == left)
             && bounds(swatch, parent).is_ok_and(|v| v == right)
     })?;
-    println!("geometry {stage} parent={width}x{height} web={left:?} swatch={right:?}");
+    receipt.push(format!("geometry {stage} parent={width}x{height} web={left:?} swatch={right:?}"));
     Ok((width, height))
 }
 
-fn run(profile: PathBuf) -> TestResult {
+fn run(profile: PathBuf, receipt: &mut Vec<String>) -> TestResult {
     let module = unsafe { GetModuleHandleW(None)? }.into();
     let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: module,
                             lpszClassName: CLASS, ..Default::default() };
@@ -185,19 +188,19 @@ fn run(profile: PathBuf) -> TestResult {
         let _ = ShowWindow(parent_handle, SW_SHOWNOACTIVATE);
     }
     wait_for(|| loaded.get())?;
-    println!("geometry literal card loaded");
-    let initial = layout("initial", parent_handle, web_child, swatch_handle, &webview)?;
+    receipt.push("geometry literal card loaded".to_owned());
+    let initial = layout("initial", parent_handle, web_child, swatch_handle, &webview, receipt)?;
     unsafe {
         SetWindowPos(parent_handle, None, 0, 0, 840, 560,
                      SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER)?;
     }
-    let resized = layout("resized", parent_handle, web_child, swatch_handle, &webview)?;
+    let resized = layout("resized", parent_handle, web_child, swatch_handle, &webview, receipt)?;
     if initial.0 == resized.0 || initial.1 == resized.1 {
         return Err("expected two distinct client extents".into());
     }
     unsafe { let _ = ShowWindow(parent_handle, SW_MINIMIZE); }
     wait_for(|| unsafe { IsIconic(parent_handle).as_bool() })?;
-    println!("geometry minimized");
+    receipt.push("geometry minimized".to_owned());
     unsafe { let _ = ShowWindow(parent_handle, SW_RESTORE); }
     wait_for(|| unsafe { !IsIconic(parent_handle).as_bool() })?;
     // Deliberately perturb the two children after restore so success requires
@@ -209,7 +212,7 @@ fn run(profile: PathBuf) -> TestResult {
     unsafe { SetWindowPos(swatch_handle, None, 20, 20, 12, 12, SWP_NOACTIVATE | SWP_NOZORDER)?; }
     wait_for(|| bounds(web_child, parent_handle).is_ok_and(|r| r == [0, 0, 12, 12])
         && bounds(swatch_handle, parent_handle).is_ok_and(|r| r == [20, 20, 32, 32]))?;
-    let restored = layout("restored", parent_handle, web_child, swatch_handle, &webview)?;
+    let restored = layout("restored", parent_handle, web_child, swatch_handle, &webview, receipt)?;
     if restored != resized {
         return Err("restored parent did not recover its post-resize client size".into());
     }
@@ -221,21 +224,24 @@ fn run(profile: PathBuf) -> TestResult {
             && !IsWindow(Some(parent_handle)).as_bool()
     })?;
     unsafe { UnregisterClassW(CLASS, Some(module))?; }
-    println!("PASS: same-window geometry and owned handle teardown");
+    receipt.push("PASS: same-window geometry and owned handle teardown".to_owned());
     Ok(())
 }
 
 fn main() -> TestResult {
-    // The runner provides a new disposable profile and a hard child watchdog.
-    let profile = std::env::var_os("STREAM_IO_GEOMETRY_PROFILE")
-        .map(PathBuf::from).ok_or("missing disposable fixture profile")?;
-    let runtime = match wry::webview_version() {
-        Ok(runtime) if !runtime.is_empty() => runtime,
-        _ => {
-            println!("NOT RUN: WebView2 runtime unavailable");
-            return Ok(());
-        }
-    };
-    println!("WebView2 {runtime}");
-    run(profile)
+    // All paths derive from the runner's new scratch directory.
+    let root = std::env::var_os("STREAM_IO_GEOMETRY_ROOT")
+        .map(PathBuf::from).ok_or("missing disposable fixture root")?;
+    let runtime = wry::webview_version()?;
+    if runtime.len() > 32 || runtime.split('.').count() != 4 ||
+        !runtime.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("unexpected WebView2 version".into());
+    }
+    let mut receipt = vec![format!("WebView2 {runtime}")];
+    run(root.join("profile"), &mut receipt)?;
+    // No success bytes exist until both owned child windows and the parent are gone.
+    let mut file = OpenOptions::new().write(true).create_new(true).open(root.join("receipt"))?;
+    writeln!(file, "{}", receipt.join("\n"))?;
+    Ok(())
 }

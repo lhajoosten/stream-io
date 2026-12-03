@@ -6,11 +6,13 @@ on:
     paths:
       - ".github/workflows/hosted-wry-surface-fixture.yml"
       - "prototypes/windows-surface-fixture/**"
+      - "prototypes/laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs"
   push:
     branches: [main]
     paths:
       - ".github/workflows/hosted-wry-surface-fixture.yml"
       - "prototypes/windows-surface-fixture/**"
+      - "prototypes/laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs"
 
 permissions:
   contents: read
@@ -55,8 +57,23 @@ jobs:
           cargo +1.100.1-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
           cargo +1.100.1-x86_64-pc-windows-msvc build --frozen --target x86_64-pc-windows-msvc --example stream_io_geometry || exit /b 1
           git diff --exit-code -- Cargo.lock Cargo.toml || exit /b 1
-      - name: Measure owned rectangles and teardown on the hosted Windows desktop
+      - name: Verify the fixture PE and record its hash
+        id: fixture
         shell: pwsh
         run: |
           $bin = Join-Path $env:RUNNER_TEMP 'stream-io-wry-geometry/x86_64-pc-windows-msvc/debug/examples/stream_io_geometry.exe'
-          & 'prototypes/windows-surface-fixture/run-hosted.ps1' -Binary $bin
+          $pe = [IO.File]::ReadAllBytes($bin)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
+              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
+              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664) {
+              throw 'Expected an AMD64 PE fixture.'
+          }
+          $hash = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
+          "sha=$hash" >> $env:GITHUB_OUTPUT
+      - name: Measure owned rectangles and teardown on the hosted Windows desktop
+        shell: pwsh
+        env:
+          FIXTURE_SHA: ${{ steps.fixture.outputs.sha }}
+        run: |
+          & 'prototypes/windows-surface-fixture/run-hosted.ps1' -ExpectedSha $env:FIXTURE_SHA
