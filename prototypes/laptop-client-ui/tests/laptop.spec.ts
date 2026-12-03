@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("selects a demo host, opens the local preview and disconnects by keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
   const externalRequests: string[] = [];
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
@@ -17,6 +18,7 @@ test("selects a demo host, opens the local preview and disconnects by keyboard",
   const offlineHost = page.getByRole("button", { name: "Spare desktop" });
   const connect = page.getByRole("button", { name: "Connect to demo" });
   await expect(readyHost).toHaveAttribute("aria-pressed", "true");
+  await expect(connect).toBeInViewport({ ratio: 1 });
   await offlineHost.focus();
   await page.keyboard.press("Enter");
   await expect(offlineHost).toHaveAttribute("aria-pressed", "true");
@@ -37,6 +39,7 @@ test("selects a demo host, opens the local preview and disconnects by keyboard",
 
   const disconnect = page.getByRole("button", { name: "Disconnect" });
   await expect(disconnect).toBeFocused();
+  await expect(disconnect).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("Enter");
   await expect(page.getByRole("status")).toHaveText("Ready to preview");
   await expect(page.getByTestId("preview").locator(".artwork")).toHaveCount(0);

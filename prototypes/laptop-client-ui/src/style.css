@@ -47,7 +47,7 @@ h1 { margin: 0; font-size: clamp(29px, 4vw, 42px); letter-spacing: -.04em; font-
 .host-dot.ready, .active-status::before { background: #a2edbe; }
 .local-note { margin: 14px 3px 0; }
 .viewer { overflow: hidden; }
-.viewport { position: relative; display: grid; place-items: center; isolation: isolate; overflow: hidden; background: #111623; aspect-ratio: 16 / 9; min-height: 245px; }
+.viewport { position: relative; display: grid; place-items: center; isolation: isolate; overflow: hidden; background: #111623; width: 100%; aspect-ratio: 16 / 9; min-height: 245px; }
 .empty-grid, .artwork { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
 .empty-grid { background: radial-gradient(ellipse at center, #202a3f55, #111623 75%), repeating-linear-gradient(90deg, #263044 0 1px, transparent 1px 41px), repeating-linear-gradient(0deg, #263044 0 1px, transparent 1px 41px); }
 .viewport-tags { position: absolute; top: 16px; left: 16px; right: 16px; justify-content: space-between; gap: 8px; color: #d3dae9; font-size: 10px; }
@@ -68,6 +68,9 @@ h1 { margin: 0; font-size: clamp(29px, 4vw, 42px); letter-spacing: -.04em; font-
 .footnote { color: #aab5c9; font-size: 11px; line-height: 1.6; margin: 16px 0 30px; }
 .footnote span { color: #9cdeeb; margin-right: 10px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (min-width: 681px) {
+  .viewport { max-height: max(245px, calc(100dvh - 350px)); }
+}
 @media (max-width: 680px) {
   .shell { width: calc(100% - 32px); }
   .topbar { min-height: 62px; }
