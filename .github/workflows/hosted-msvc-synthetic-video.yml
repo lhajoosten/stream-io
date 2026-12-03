@@ -71,10 +71,11 @@ jobs:
 
           :bridge_vectors
           pushd "%out%" || exit /b 1
-          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /Fetest-presentation-bridge.exe "%src%\decode\test_presentation_bridge.cpp" || (popd & exit /b 1)
-          test-presentation-bridge.exe || (popd & exit /b 1)
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /Fetest-presentation-bridge.exe "%src%\decode\test_presentation_bridge.cpp"
+          set "bridge_exit=%ERRORLEVEL%"
+          echo target=bridge-vectors compile_exit=%bridge_exit%
           popd
-          exit /b 0
+          exit /b %bridge_exit%
 
           :reject_decoder_environment
           setlocal
@@ -124,6 +125,12 @@ jobs:
             $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
             Write-Output "target=$target machine=x64 subsystem=console sha256=$hash"
           }
+      - name: Run CPU-only decoded presentation bridge vectors
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/test-presentation-bridge.exe'
+          & $bin
+          if ($LASTEXITCODE -ne 0) { throw "Bridge vectors failed: $LASTEXITCODE" }
       - name: Reject malformed pre-EOS fixture inputs before device selection
         shell: pwsh
         run: |

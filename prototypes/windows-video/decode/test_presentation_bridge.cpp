@@ -8,12 +8,14 @@
 using windows_video::decode_fixture::PresentationBridge;
 using namespace present_reference;
 
-void require(bool condition) {
+void require_at(bool condition, int line) {
     if (!condition) {
-        std::cerr << "presentation bridge assertion failed\n";
+        std::cerr << "presentation bridge assertion failed at line " << line << '\n';
         std::exit(1);
     }
 }
+
+#define require(condition) require_at((condition), __LINE__)
 
 int main() {
     PresentationBridge bridge;
