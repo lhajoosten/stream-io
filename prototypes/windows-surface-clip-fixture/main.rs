@@ -10,6 +10,8 @@ use wry::{WebContext, WebViewExtWindows};
 mod geometry;
 #[path = "pane_support.rs"]
 mod pane;
+#[path = "preview.rs"]
+mod preview;
 use geometry::TestResult;
 
 fn mark(journal: &mut File, label: &'static str) -> TestResult {
@@ -145,13 +147,21 @@ fn run(profile: PathBuf, journal: &mut File, receipt: &mut Vec<String>) -> TestR
     let (restart_size, restarted) = checked_layout("restarted", parent_hwnd, web, native, &view, receipt)?;
     check(restart_size == resized_size && restarted == resized && painter.painted(0),
           "restart uses measured bounds and a fresh paint ledger")?;
-    // The restart ledger must independently acknowledge all four real paints.
-    // No original session count or bitmap survives in the new painter.
-    for index in 0..pane::EXPECTED.len() {
+    // Drive the app's native preview policy with deterministic sample times.
+    // These are synthetic inputs, not cadence or wall-clock measurements.
+    let mut lifecycle = preview::Preview::default();
+    let session = lifecycle.start().ok_or("reserve preview slot")?;
+    check(lifecycle.ready(session, std::time::Duration::ZERO), "start preview")?;
+    for (index, pts) in pane::EXPECTED.into_iter().enumerate() {
         check_paint_bounds(parent_hwnd, web, native, restarted)?;
+        let due = std::time::Duration::from_nanos(u64::try_from(pts)? * 100);
+        let permit = lifecycle.next_paint(session, due).ok_or("due restart paint")?;
+        check(lifecycle.owns_paint(permit) && permit.index() == index, "restart paint order")?;
         painter.paint(index).map_err(|why| why.0)?;
+        check(lifecycle.painted(permit), "acknowledge native restart paint")?;
     }
-    check(painter.painted(4), "expected four fresh restart acknowledgements")?;
+    check(painter.painted(4) && lifecycle.cleanup(session) == Some(preview::Outcome::Completed),
+          "expected four fresh restart acknowledgements and scheduled cleanup")?;
     mark(journal, "restart_painted")?;
 
     mark(journal, "webview_drop_entered")?;
@@ -160,6 +170,7 @@ fn run(profile: PathBuf, journal: &mut File, receipt: &mut Vec<String>) -> TestR
     drop(painter);
     mark(journal, "native_close_entered")?;
     child.close().map_err(|why| why.0)?;
+    check(lifecycle.cleaned(session), "acknowledge owned playback cleanup")?;
     drop(class);
     drop(parent);
     geometry::wait_for(|| unsafe {
