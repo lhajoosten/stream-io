@@ -13,6 +13,8 @@ use tauri::{
     window::WindowBuilder,
 };
 
+#[path = "../hosted_menu_intent.rs"]
+mod hosted_menu_intent;
 #[path = "../offline_navigation.rs"]
 mod offline_navigation;
 use offline_navigation::allow_demo_navigation;
@@ -274,7 +276,16 @@ fn run(root: PathBuf) -> ProbeResult<()> {
         .setup(move |app| {
             let config = &app.config().app.windows[0];
             // Startup setup, not a synchronous command or menu/event callback.
-            let window = WindowBuilder::from_config(app, config)?.build()?;
+            let menu = hosted_menu_intent::build(app)?;
+            let dispatch = hosted_menu_intent::Dispatch::new(root.clone());
+            let window = WindowBuilder::from_config(app, config)?
+                .menu(menu)
+                .on_menu_event(move |window, event| {
+                    if window.label() == "main" {
+                        dispatch.event(event.id().as_ref());
+                    }
+                })
+                .build()?;
             let parent = window.hwnd()?.0 as isize;
             let initial = Split::measure(parent)?;
             let origin = PhysicalPosition::new(0, 0);

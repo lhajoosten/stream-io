@@ -175,7 +175,14 @@ try {
             $code -ne 0) {
             throw 'Geometry probe lacked the fixed native receipt or bundled controls.'
         }
-        $result = "$marker with bundled controls, natural close, and drained owned Job (Evergreen $runtime)."
+        $intent = Get-Item -LiteralPath (Join-Path $temp 'tauri-native-intent-receipt')
+        $intentMarker = 'PASS native menu intent start-busy-stop-idle-start-stop'
+        if ($intent.PSIsContainer -or ($intent.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $intent.Length -ne $intentMarker.Length -or
+            (Get-Content -LiteralPath $intent.FullName -Raw -Encoding ascii) -cne $intentMarker) {
+            throw 'Unexpected owned native intent receipt.'
+        }
+        $result = "$marker with bundled controls, verified native menu intents, natural close, and drained owned Job (Evergreen $runtime)."
     } elseif ($code -eq 20) {
         $result = "NOT RUN: owned shell closed, but WebView2 document accessibility was unavailable (Evergreen $runtime)."
     } elseif ($code -eq 0) {
