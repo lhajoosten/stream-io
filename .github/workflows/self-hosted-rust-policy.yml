@@ -39,7 +39,7 @@ jobs:
               Accept = 'application/vnd.github+json'
               'X-GitHub-Api-Version' = '2022-11-28'
             }
-            foreach ($name in @('lib.rs', 'fixture_diagnostics.rs')) {
+            foreach ($name in @('lib.rs', 'fixture_diagnostics.rs', 'preview_lifecycle.rs')) {
               $url = 'https://api.github.com/repos/lhajoosten/stream-io/contents/' +
                   'prototypes/laptop-client-ui/src-tauri/src/' + $name + '?ref=' + $env:PILOT_SHA
               $record = Invoke-RestMethod -Uri $url -Headers $headers -MaximumRedirection 0 -TimeoutSec 15
