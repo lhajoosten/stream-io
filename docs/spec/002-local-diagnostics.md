@@ -37,6 +37,8 @@ The Rust `fixture_diagnostics` policy accepts complete five-second windows on a 
 
 The offline reading is waiting, stale with age, or fresh with age, health, and a count (including an actual zero). One passing window establishes Stable from Unknown; two consecutive failing windows establish Unstable; three consecutive passing windows recover an Unstable reading. There is no sampler, Windows or WebView connection, live policy, or support for network and latency values in this module.
 
+The no-window integration test authors a separate logical 10 Hz source with 50 required unique presentation markers per five-second window. It supplies two markers for each acknowledged logical frame, omits all markers for the five seconds after the initial clean window, and then resumes the nominal trace. Its test-only aggregator deduplicates by logical frame and counts timestamps in `(start, end]`. The expected sequence is 50, 40, 30, 20, 10, 0, 10, 20, 30, 40, 50, 50, 50 unique presentations at consecutive one-second evaluations. It checks the second failed evaluation and third recovered evaluation without inventing a stall threshold. The test advances logical time without sleeping. It does not sample the private four-frame preview, measure a renderer, or establish production throughput.
+
 ## Logs and support exports
 
 - Use fixed event codes for state changes, connect/handshake outcome, decode and presentation failures, stalls, and teardown. Keep one current-session ring in memory (at most 256 records, ten minutes, and 128 KiB total, whichever limits are reached first). Retain the last session's terminal summary for inspection until the next session starts, diagnostics are cleared, or the app exits. Never combine histories across sessions by default.
