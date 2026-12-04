@@ -45,14 +45,22 @@ pub(crate) fn decode() -> Trial<(Vec<u8>, [i64; 4])> {
     Ok((luma, pts))
 }
 
-#[derive(Default)]
+// Scope the rustc-only cfg lint allowance to the storage that uses it.
 #[allow(unexpected_cfgs, reason = "standalone native pane rustc probe only")]
-struct Ledger {
-    next: Cell<usize>,
-    failed: Cell<bool>,
-    #[cfg(native_pane_diagnostics)]
-    first_frame_acks: Cell<u8>,
+mod ledger_storage {
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    pub(super) struct Ledger {
+        pub(super) next: Cell<usize>,
+        pub(super) failed: Cell<bool>,
+        #[cfg(native_pane_diagnostics)]
+        pub(super) first_frame_acks: Cell<u8>,
+    }
 }
+
+use ledger_storage::Ledger;
+
 #[allow(unexpected_cfgs, reason = "standalone native pane rustc probe only")]
 impl Ledger {
     fn record(&self, index: usize, ok: bool) {
