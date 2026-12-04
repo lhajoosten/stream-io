@@ -150,3 +150,17 @@ test frames play in fixed slow motion, not at a claimed streaming rate.
 After a stop during initial decode, reopening may be required: a stale
 process-once decoder result is discarded rather than delivered to a new
 session. No owner-device or renderer qualification is implied.
+
+## Hosted one-way WebView status proof
+
+`hosted-status-proof` builds a separate disposable native binary and
+static audit page. It is not the normal app or the private preview feature.
+It reuses the already locked Tauri/WebView2 binding, exact local main
+origin and policy, and unchanged CSP. It accepts no commands and does not
+evaluate scripts, change web-message settings, or add capabilities.
+Before publishing either of two fixed status JSON values, it rechecks the
+owned main and native top-level WebView2 source; a hidden owned decoy must
+be rejected. The status UI only displays schema-checked, ordered text.
+The owned Windows AX check and ordinary Job teardown are required.
+No default behavior, binary distribution, or product status integration
+is implied by a hosted proof.
