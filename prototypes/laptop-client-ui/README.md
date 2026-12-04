@@ -70,5 +70,8 @@ config and CSP. A fixed Win32 black rectangle has no paint callback or media
 data. The hosted runner verifies Tauri-reported WebView bounds, obtains the
 sibling rectangle from Win32 in parent coordinates, sees the bundled controls
 by owned Window UI Automation, and checks regular exit and Job cleanup. This
-is startup geometry only: no resize/minimize/restore receipt, playback, new
-permissions, or end-user feature. Executables are not published.
+is geometry only: it scripts an owned resize, minimize, and restore in
+startup setup, perturbs the children after restore, and reapplies and
+remeasures both exact separated rectangles. It is not a test of a production
+window-event handler, playback, new permissions, or an end-user feature.
+Executables are not published.
