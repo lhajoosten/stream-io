@@ -5,6 +5,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 from pathlib import Path
+import socket
 import ssl
 import tempfile
 from threading import Event
@@ -84,6 +85,44 @@ class EnrollmentPolicyTests(unittest.TestCase):
 
             yield listener.getsockname()[1], work.submit(accept)
         self.assertEqual(listener.fileno(), -1)
+
+    def test_tls_rejects_wrong_role_and_expected_host_address(self) -> None:
+        ca = test_ca(self.root)
+        host = issue_identity(self.root, ca, "fixture-host", 1, server=True)
+        client = issue_identity(self.root, ca, "fixture-client", 2)
+        self.server = replay.tls_context(True, ca[1], *host)
+        laptop = replay.tls_context(False, ca[1], *client)
+        wrong_role = replay.tls_context(False, ca[1], *host)
+        host_pin = replay.fingerprint(host[0])
+        policy = EnrollmentPolicy(self.path)
+
+        def control(tls: ssl.SSLSocket, pin: bytes) -> None:
+            policy.write(policy.admit(pin), lambda: tls.sendall(_RECEIPT))
+
+        # Give the serverAuth-only leaf an otherwise valid synthetic pin, so a
+        # rejection certifies the TLS role gate rather than policy denial.
+        policy.approve(host_pin)
+        with self.host(control) as (port, future):
+            try:
+                with replay.connect_enrolled(port, wrong_role, host_pin) as tls:
+                    self.assertEqual(tls.recv(1), b"")
+            except ssl.SSLError:
+                pass  # The client may observe the TLS alert instead of EOF.
+            with self.assertRaises(ssl.SSLCertVerificationError) as denied:
+                future.result(timeout=replay.TIMEOUT)
+            self.assertEqual(denied.exception.verify_code, 26)  # INVALID_PURPOSE
+
+        policy.revoke()
+        policy.approve(replay.fingerprint(client[0]))
+        with self.host(control) as (port, future):
+            # Connect only to the same owned 127.0.0.1 listener. Change the
+            # expected peer identity, not the address used for the connection.
+            with socket.create_connection(("127.0.0.1", port), timeout=replay.TIMEOUT) as raw:
+                with self.assertRaises(ssl.SSLCertVerificationError) as denied:
+                    laptop.wrap_socket(raw, server_hostname="127.0.0.2").close()
+                self.assertEqual(denied.exception.verify_code, 64)  # IP_ADDRESS_MISMATCH
+            with self.assertRaises(ssl.SSLError):
+                future.result(timeout=replay.TIMEOUT)
 
     def test_revoke_held_session_reopen_and_rotate_over_loopback(self) -> None:
         ca = test_ca(self.root)
