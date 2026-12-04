@@ -5,12 +5,14 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/hosted-wry-surface-fixture.yml"
+      - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-surface-fixture/**"
       - "prototypes/laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs"
   push:
     branches: [main]
     paths:
       - ".github/workflows/hosted-wry-surface-fixture.yml"
+      - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-surface-fixture/**"
       - "prototypes/laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs"
 
@@ -19,9 +21,17 @@ permissions:
 
 jobs:
   geometry:
-    runs-on: windows-2022
+    runs-on: [self-hosted, Windows, X64, stream-io-interactive]
     timeout-minutes: 25
+    env:
+      STREAM_IO_INTERACTIVE_CI: "1"
     steps:
+      - name: Require an interactive Windows runner session
+        shell: pwsh
+        run: |
+          if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+            throw 'These tests require an isolated interactive Windows desktop.'
+          }
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -50,9 +60,7 @@ jobs:
           @echo off
           setlocal
           set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-wry-geometry"
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
-          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
-          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
           rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal || exit /b 1
           cargo +1.100.1-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
           cargo +1.100.1-x86_64-pc-windows-msvc build --frozen --target x86_64-pc-windows-msvc --example stream_io_geometry || exit /b 1
@@ -71,7 +79,7 @@ jobs:
           }
           $hash = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
           "sha=$hash" >> $env:GITHUB_OUTPUT
-      - name: Measure owned rectangles and teardown on the hosted Windows desktop
+      - name: Measure owned rectangles and teardown on the isolated Windows desktop
         shell: pwsh
         env:
           FIXTURE_SHA: ${{ steps.fixture.outputs.sha }}

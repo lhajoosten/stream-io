@@ -1,9 +1,10 @@
 param([Parameter(Mandatory)][string] $ExpectedSha)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows') {
-    throw 'The native pane fixture is restricted to disposable GitHub-hosted Windows runners.'
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'self-hosted' -or
+    $env:RUNNER_OS -cne 'Windows' -or $env:STREAM_IO_INTERACTIVE_CI -cne '1' -or
+    ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+    throw 'The native pane fixture is restricted to isolated interactive Windows CI runners.'
 }
 
 $ownership = Join-Path $PSScriptRoot '../../laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs'

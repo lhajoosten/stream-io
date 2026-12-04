@@ -10,7 +10,7 @@ jobs:
     # Never schedule automatically or run an unreviewed branch.
     if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     timeout-minutes: 3
-    runs-on: [stream-io-win]
+    runs-on: [self-hosted, Windows, X64, stream-io-win, stream-io-pr-windows]
     steps:
       - name: Verify the Stream I/O Windows runner
         shell: powershell
