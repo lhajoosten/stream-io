@@ -178,7 +178,9 @@ fn check_fixed_guards() -> Trial<()> {
     }
     let mut invalid_bound = vec![b'a' as u16; 64];
     invalid_bound.push(0);
-    if unsafe { bounded_source(std::ptr::null()).is_ok() || bounded_source(invalid_bound.as_ptr()).is_ok() } {
+    if unsafe {
+        bounded_source(std::ptr::null()).is_ok() || bounded_source(invalid_bound.as_ptr()).is_ok()
+    } {
         return Err("unexpected native source memory guard result".into());
     }
     Ok(())
