@@ -43,6 +43,7 @@ fn pane(
                      "paint_1000000_entered"][i])?;
         painter.paint(i)?;
         phase(file, ["paint_0", "paint_333333", "paint_666666", "paint_1000000"][i])?;
+        #[cfg(native_pane_diagnostics)]
         if i == 0 {
             phase(file, "same_frame_repaint_entered")?;
             painter.verify_first_frame_repaint()?;

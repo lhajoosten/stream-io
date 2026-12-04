@@ -16,7 +16,10 @@ before building the native DIBs. Paint-state negative checks reject skipped
 and failed paints and do not count a repaint twice. A standalone-hosted-build
 counter also requires two successful GDI acknowledgements on the same owned
 child HWND for the first logical frame while the unique ledger remains one.
-The workflow explicitly enables this counter; the private app does not.
+The hosted Rust build explicitly enables this check with
+`--cfg native_pane_diagnostics` and requires its receipt. Unflagged standalone
+builds retain their original four-paint behavior, and the private app does not
+compile the extra counter.
 
 The visible fixture has an owned Win32 parent and one native child HWND. The
 child paints four distinct decoded CPU buffers in PTS order through
