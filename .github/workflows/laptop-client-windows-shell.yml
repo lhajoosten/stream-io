@@ -110,6 +110,7 @@ jobs:
     steps:
       - name: Require an interactive Windows runner session
         shell: pwsh
+        working-directory: ${{ github.workspace }}
         run: |
           if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
             throw 'These tests require an isolated interactive Windows desktop.'
