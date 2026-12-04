@@ -18,11 +18,86 @@ on:
       - "prototypes/windows-video/native-pane-four/pane_support.rs"
       - "prototypes/windows-video/pattern/pattern.*"
 
+# Cancel superseded PR runs of this workflow only; never cancel main runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
+  classify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      run_heavy: ${{ steps.decision.outputs.run_heavy }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify the exact pull request diff
+        id: decision
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          # Only ordinary edits to reviewed prose qualify. Everything else runs.
+          allow = re.compile(rb"prototypes/laptop-client-ui/README[.]md")
+          base, head = (os.environ[key] for key in ("BASE_SHA", "HEAD_SHA"))
+          sha = re.compile(r"[0-9a-f]{40}")
+          def exact_diff(base: str, head: str) -> list[bytes] | None:
+              """Use one unambiguous merge base or leave the suite enabled."""
+              if not (sha.fullmatch(base) and sha.fullmatch(head)):
+                  return None
+              merge_base = subprocess.run(
+                  ["git", "merge-base", "--all", base, head],
+                  capture_output=True,
+                  check=False,
+              )
+              bases = merge_base.stdout.splitlines()
+              if (merge_base.returncode != 0 or merge_base.stderr or len(bases) != 1
+                      or not re.fullmatch(rb"[0-9a-f]{40}", bases[0])):
+                  return None
+              result = subprocess.run(
+                  ["git", "diff", "--raw", "--no-renames", "-z", bases[0].decode("ascii"), head, "--"],
+                  capture_output=True,
+                  check=False,
+              )
+              if result.returncode != 0 or result.stderr:
+                  return None
+              return result.stdout.split(b"\0")
+
+          def reviewed_prose_only(records: list[bytes] | None) -> bool:
+              """Recognize nonempty diffs containing only ordinary prose edits."""
+              if records is None or len(records) < 3 or records[-1] != b"":
+                  return False
+              pairs = records[:-1]
+              if len(pairs) % 2:
+                  return False
+              for header, path in zip(pairs[::2], pairs[1::2], strict=True):
+                  if not re.fullmatch(rb":100644 100644 [0-9a-f]+ [0-9a-f]+ M", header):
+                      return False
+                  if not allow.fullmatch(path):
+                      return False
+              return True
+
+          skip = reviewed_prose_only(exact_diff(base, head))
+          print("CI decision: reviewed prose only" if skip else "CI decision: run full suite")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"run_heavy={'false' if skip else 'true'}", file=output)
+          PY
+
   compile-and-inspect:
+    needs: classify
+    if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_heavy != 'false') }}
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
