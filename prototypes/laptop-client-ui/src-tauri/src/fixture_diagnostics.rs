@@ -96,8 +96,8 @@ impl FixtureHealth {
         }
 
         self.latest = Some(window);
-        let fails = window.stall_observed
-            || window.unique_presentations < self.minimum_presentations.get();
+        let fails =
+            window.stall_observed || window.unique_presentations < self.minimum_presentations.get();
         if fails {
             self.passes = 0;
             self.failures = (self.failures + 1).min(2);
