@@ -14,7 +14,7 @@ use std::{
 
 use stream_io_laptop_shell::{Outcome, Preview, Session};
 use tauri::{
-    PhysicalPosition, PhysicalSize, Window, WindowEvent, generate_context,
+    PhysicalPosition, PhysicalSize, Rect as TauriRect, Webview, Window, WindowEvent, generate_context,
     menu::{Menu, MenuItem, Submenu},
     webview::{NewWindowResponse, WebviewBuilder},
     window::WindowBuilder,
@@ -42,10 +42,36 @@ thread_local! {
     static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Geometry {
+    Idle,
+    AwaitResize,
+    Resized,
+    Minimized,
+    Restored,
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn IsIconic(window: isize) -> i32;
     fn IsWindow(window: isize) -> i32;
+    fn GetWindowRect(window: isize, rect: *mut WinRect) -> i32;
+    fn ScreenToClient(window: isize, point: *mut Point) -> i32;
     fn SetWindowPos(
         window: isize,
         after: isize,
@@ -79,22 +105,57 @@ impl Surface {
         {
             return Err("invalid fixed-media host layout".into());
         }
-        let x = size.width / 2 + GAP / 2;
-        let width = i32::try_from(size.width - x)?;
-        let height = i32::try_from(size.height)?;
         let class = pane::Class::register().map_err(|why| why.0)?;
         let child = class.child(parent).map_err(|why| why.0)?;
-        if unsafe { SetWindowPos(child.0, 0, i32::try_from(x)?, 0, width, height, 0x14) } == 0
-            || unsafe { pane::GetParent(child.0) } != parent
-        {
-            return Err("could not position the fixed-media child".into());
-        }
         let painter = pane::Painter::attach(&child, frames).map_err(|why| why.0)?;
-        Ok(Self {
+        let surface = Self {
             painter,
             child,
             class,
-        })
+        };
+        surface.apply_split(parent, size)?;
+        Ok(surface)
+    }
+
+    fn apply_split(&self, parent: isize, size: PhysicalSize<u32>) -> Trial<()> {
+        let x = size.width / 2 + GAP / 2;
+        let width = i32::try_from(size.width - x)?;
+        let height = i32::try_from(size.height)?;
+        if width < pane::WIDTH as i32 || height < pane::HEIGHT as i32 {
+            return Err("owned media geometry is too small to paint".into());
+        }
+        self.place(parent, i32::try_from(x)?, 0, width, height)
+    }
+
+    /// Reposition and independently remeasure the native Win32 child.
+    fn place(&self, parent: isize, x: i32, y: i32, width: i32, height: i32) -> Trial<()> {
+        let child = self.child.0;
+        if !pane::owned(parent)
+            || !pane::owned(child)
+            || unsafe { pane::GetParent(child) } != parent
+            || unsafe { SetWindowPos(child, 0, x, y, width, height, 0x14) } == 0
+        {
+            return Err("could not position the fixed-media child".into());
+        }
+        let mut rect = WinRect::default();
+        if unsafe { GetWindowRect(child, &mut rect) } == 0 {
+            return Err("could not remeasure native media child".into());
+        }
+        let mut origin = Point {
+            x: rect.left,
+            y: rect.top,
+        };
+        let mut end = Point {
+            x: rect.right,
+            y: rect.bottom,
+        };
+        if unsafe { ScreenToClient(parent, &mut origin) } == 0
+            || unsafe { ScreenToClient(parent, &mut end) } == 0
+            || (origin.x, origin.y, end.x, end.y) != (x, y, x + width, y + height)
+        {
+            return Err("unexpected measured native media child bounds".into());
+        }
+        Ok(())
     }
 
     fn close(self) -> Trial<()> {
@@ -117,12 +178,14 @@ impl Surface {
 /// All mutable rendering state and handles live on the window owner thread.
 struct Player {
     window: Window,
+    web: Webview,
     parent: isize,
     layout: PhysicalSize<u32>,
     root: PathBuf,
     clock: Instant,
     started_at: Duration,
     phase: Preview,
+    geometry: Geometry,
     active: Option<Session>,
     attempts: u8,
     paints: usize,
@@ -181,6 +244,85 @@ impl Player {
         Ok(())
     }
 
+    fn apply_web_geometry(&self, size: PhysicalSize<u32>) -> Trial<()> {
+        let origin = PhysicalPosition::new(0, 0);
+        self.web.set_bounds(TauriRect {
+            position: origin.into(),
+            size: size.into(),
+        })?;
+        if self.web.size()? != size || self.web.position()? != origin {
+            return Err("unexpected Tauri-reported controls geometry".into());
+        }
+        Ok(())
+    }
+
+    fn apply_layout(&mut self, size: PhysicalSize<u32>) -> Trial<()> {
+        if !(648..=8192).contains(&size.width) || !(300..=4320).contains(&size.height) {
+            return Err("invalid size for active media".into());
+        }
+        let surface = self.surface.as_ref().ok_or("missing owned active pane")?;
+        surface.painter.pause(self.paints).map_err(|why| why.0)?;
+        self.apply_web_geometry(PhysicalSize::new(size.width / 2 - GAP / 2, size.height))?;
+        surface.apply_split(self.parent, size)?;
+        self.layout = size;
+        Ok(())
+    }
+
+    /// Accept only the fixed active-media geometry sequence on this session.
+    fn sync_geometry(&mut self, session: Session, now: Duration) -> Trial<bool> {
+        if unsafe { IsIconic(self.parent) } != 0 {
+            self.phase.visibility(session, false, now);
+            if self.attempts == 2 && self.geometry == Geometry::Resized {
+                if self.paints != 1 {
+                    return Err("active media advanced before minimized observation".into());
+                }
+                self.surface
+                    .as_ref()
+                    .ok_or("missing owned minimized pane")?
+                    .painter
+                    .pause(1)
+                    .map_err(|why| why.0)?;
+                self.geometry = Geometry::Minimized;
+                self.mark("media-minimized", b"native_minimized=1 paints=1")?;
+            }
+            return Ok(false);
+        }
+
+        let size = self.window.inner_size()?;
+        if self.attempts == 2 && self.paints == 1 {
+            match self.geometry {
+                Geometry::AwaitResize if size != self.layout => {
+                    if size.width == self.layout.width || size.height == self.layout.height {
+                        return Err("both media canvas dimensions must change".into());
+                    }
+                    self.apply_layout(size)?;
+                    self.geometry = Geometry::Resized;
+                    self.mark("media-resized", b"native_resized_split=1 paints=1")?;
+                }
+                Geometry::Minimized => {
+                    if size != self.layout {
+                        return Err("restored parent did not retain the resized geometry".into());
+                    }
+                    // Demonstrate reapplication, not a check of cached bounds.
+                    self.apply_web_geometry(PhysicalSize::new(12, 12))?;
+                    self.surface
+                        .as_ref()
+                        .ok_or("missing active pane during restore")?
+                        .place(self.parent, 20, 20, 12, 12)?;
+                    self.apply_layout(size)?;
+                    self.geometry = Geometry::Restored;
+                    self.mark("media-restored", b"native_restored_split=1 paints_before_resume=1")?;
+                }
+                _ => {}
+            }
+        }
+        if size != self.layout {
+            return Err("unexpected unverified active media layout".into());
+        }
+        self.phase.visibility(session, true, now);
+        Ok(true)
+    }
+
     fn advance(&mut self) -> Trial<()> {
         self.finish_worker()?;
         let Some(session) = self.active else {
@@ -213,13 +355,8 @@ impl Player {
         }
 
         let now = self.clock.elapsed();
-        if unsafe { IsIconic(self.parent) } != 0 {
-            self.phase.visibility(session, false, now);
+        if !self.sync_geometry(session, now)? {
             return Ok(());
-        }
-        self.phase.visibility(session, true, now);
-        if self.window.inner_size()? != self.layout {
-            return Err("fixed-layout media probe does not accept a resize".into());
         }
         if self.surface.is_none() {
             let Some(frames) = self.source.as_ref() else {
@@ -233,7 +370,10 @@ impl Player {
                 return Err("could not attach the native preview pane".into());
             }
         }
-        if matches!(self.attempts, 1 | 3) && self.paints == 1 {
+        if self.paints == 1
+            && (matches!(self.attempts, 1 | 3)
+                || (self.attempts == 2 && self.geometry != Geometry::Restored))
+        {
             // Hosted acceptance deliberately holds the first run after one
             // real acknowledgement so Stop is deterministic, not a race.
             return Ok(());
@@ -250,6 +390,9 @@ impl Player {
             self.paints += 1;
             if self.attempts == 1 {
                 self.mark("media-first-painted", b"native_first_paint=1 pts=0")?;
+            } else if self.attempts == 2 && self.paints == 1 {
+                self.geometry = Geometry::AwaitResize;
+                self.mark("media-restart-first", b"native_restart_first=1 pts=0")?;
             } else if self.attempts == 3 {
                 self.mark("media-close-active", b"native_active_at_close=1 pts=0")?;
             }
@@ -382,12 +525,14 @@ fn main() -> Trial<()> {
             PLAYER.with(|state| {
                 *state.borrow_mut() = Some(Player {
                     window: window.clone(),
+                    web,
                     parent,
                     layout: size,
                     root: root.clone(),
                     clock: Instant::now(),
                     started_at: Duration::ZERO,
                     phase: Preview::default(),
+                    geometry: Geometry::Idle,
                     active: None,
                     attempts: 0,
                     paints: 0,

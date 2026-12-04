@@ -179,13 +179,35 @@ try {
         $mediaReceipts = [ordered]@{
             'media-first-painted' = 'native_first_paint=1 pts=0'
             'media-stopped' = 'stopped=1 pane_released=1'
+            'media-restart-first' = 'native_restart_first=1 pts=0'
+            'media-resized' = 'native_resized_split=1 paints=1'
+            'media-minimized' = 'native_minimized=1 paints=1'
+            'media-restored' = 'native_restored_split=1 paints_before_resume=1'
             'media-completed' = 'fresh_paints=4 ordered_pts=0,333333,666666,1000000 pane_released=1'
             'media-close-active' = 'native_active_at_close=1 pts=0'
             'media-closed' = 'worker_joined=1 cache_released=1 timer_disarmed=1'
         }
-        foreach ($marker in @('media-first-painted', 'media-stopped', 'media-completed', 'media-close-active')) {
-            $play = $marker -ne 'media-stopped'
-            [FixedMediaSmokeNative]::Send($childJob, $window, $play)
+        $mediaActions = [ordered]@{
+            'media-first-painted' = 'play'
+            'media-stopped' = 'stop'
+            'media-restart-first' = 'play'
+            'media-resized' = 'resize'
+            'media-minimized' = 'minimize'
+            'media-restored' = 'restore'
+            'media-completed' = 'none'
+            'media-close-active' = 'play'
+        }
+        foreach ($item in $mediaActions.GetEnumerator()) {
+            switch ($item.Value) {
+                'play' { [FixedMediaSmokeNative]::Send($childJob, $window, $true) }
+                'stop' { [FixedMediaSmokeNative]::Send($childJob, $window, $false) }
+                'resize' { [FixedMediaSmokeNative]::Resize($childJob, $window) }
+                'minimize' { [FixedMediaSmokeNative]::Visibility($childJob, $window, $true) }
+                'restore' { [FixedMediaSmokeNative]::Visibility($childJob, $window, $false) }
+                'none' { }
+                default { throw 'Unexpected fixed media action.' }
+            }
+            $marker = $item.Key
             $phase = [Diagnostics.Stopwatch]::StartNew()
             do {
                 if ($child.HasExited -or $phase.Elapsed.TotalSeconds -ge 8) {
@@ -222,7 +244,7 @@ try {
                 throw 'Invalid owned fixed-media receipt.'
             }
         }
-        $result = "PASS hosted fixed-media first paint, stop, four ordered restart paints, close while active, native cleanup, and drained Job (Evergreen $runtime)."
+        $result = "PASS hosted fixed-media first paint, stop, active resize/minimize/restore with four ordered restart paints, close while active, native cleanup, and drained Job (Evergreen $runtime)."
     } elseif ($LayoutProbe) {
         $receipt = Get-Item -LiteralPath (Join-Path $temp 'tauri-layout-receipt')
         $marker = 'PASS hosted Tauri split layout initial-resized-minimized-restored'
