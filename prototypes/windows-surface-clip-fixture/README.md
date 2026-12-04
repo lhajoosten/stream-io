@@ -19,6 +19,14 @@ while both child bounds are deliberately perturbed and reapplied after
 restore. Only then may 666666 and 1000000 advance the ledger to four.
 Repeated paint messages do not advance it.
 
+With the offline card still owned and visible, the fixture explicitly drops
+the first playback ledger and destroys the child HWND. It creates a new
+child and ledger, remeasures both panes, and independently acknowledges four
+fresh native blits. The bounded immutable clip source is retained natively
+between fixture sessions; the private process-once decoder ABI is not
+re-entered. The restart consumes that source and teardown releases it.
+Restart does not claim a new decode or expose a WebView control.
+
 The job checks an interactive input desktop and existing Evergreen runtime
 without altering either. Only a fixed prefix journal and bounded receipt
 may be read after the owned Job has stopped; no media or pixel data are

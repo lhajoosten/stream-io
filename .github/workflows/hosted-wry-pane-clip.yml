@@ -95,7 +95,7 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
           Write-Output "Fixture SHA-256 $hash"
           "sha=$hash" >> $env:GITHUB_OUTPUT
-      - name: Verify four owned native paints beside the offline Wry card
+      - name: Verify ordered native paints and a clean playback restart beside the Wry card
         shell: pwsh
         env:
           FIXTURE_SHA: ${{ steps.fixture.outputs.sha }}
