@@ -18,11 +18,74 @@ on:
       - "prototypes/windows-video/native-pane-four/pane_support.rs"
       - "prototypes/windows-video/pattern/pattern.*"
 
+# Cancel superseded PR runs of this workflow only; never cancel main runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
+  classify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      run_heavy: ${{ steps.decision.outputs.run_heavy }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify the exact pull request diff
+        id: decision
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          # Only ordinary edits to reviewed prose qualify. Everything else runs.
+          allow = re.compile(rb"prototypes/laptop-client-ui/README[.]md")
+          base, head = (os.environ[key] for key in ("BASE_SHA", "HEAD_SHA"))
+          sha = re.compile(r"[0-9a-f]{40}")
+          paths = None
+          if sha.fullmatch(base) and sha.fullmatch(head):
+              result = subprocess.run(
+                  ["git", "diff", "--raw", "--no-renames", "-z", f"{base}...{head}", "--"],
+                  capture_output=True,
+                  check=False,
+              )
+              if result.returncode == 0:
+                  paths = result.stdout.split(b"\0")
+
+          def reviewed_prose_only(records: list[bytes] | None) -> bool:
+              """Recognize nonempty diffs containing only ordinary prose edits."""
+              if records is None or len(records) < 3 or records[-1] != b"":
+                  return False
+              pairs = records[:-1]
+              if len(pairs) % 2:
+                  return False
+              for header, path in zip(pairs[::2], pairs[1::2], strict=True):
+                  if not re.fullmatch(rb":100644 100644 [0-9a-f]+ [0-9a-f]+ M", header):
+                      return False
+                  if not allow.fullmatch(path):
+                      return False
+              return True
+
+          skip = reviewed_prose_only(paths)
+          print("CI decision: reviewed prose only" if skip else "CI decision: run full suite")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"run_heavy={'false' if skip else 'true'}", file=output)
+          PY
+
   compile-and-inspect:
+    needs: classify
+    if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_heavy != 'false') }}
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
