@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   browser:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, stream-io-pr-linux]
     timeout-minutes: 10
     defaults:
       run:
@@ -36,5 +36,5 @@ jobs:
           npm run build
       - name: Verify keyboard flow and responsive preview in Chromium
         run: |
-          npx --no-install playwright install --with-deps chromium
+          npx --no-install playwright install chromium
           npm test
