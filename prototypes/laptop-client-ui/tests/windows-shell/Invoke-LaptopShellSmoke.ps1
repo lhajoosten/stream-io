@@ -177,6 +177,11 @@ try {
     if ($MediaProbe) {
         if ($code -ne 0) { throw 'Hosted media probe requires verified bundled controls.' }
         $mediaReceipts = [ordered]@{
+            'media-worker-pending' = 'synthetic_worker_pending=1 paints=0'
+            'media-pending-stopped' = 'worker_pending_during_stop=1 paints=0'
+            'media-pending-restart-denied' = 'restart_denied=1 worker_pending=1'
+            'media-stale-joined' = 'worker_joined=1 stale_discarded=1 paints=0 restart_available=1'
+            'media-setup-failed' = 'setup_failed_after_attach=1 paints=0 pane_released=1'
             'media-first-painted' = 'native_first_paint=1 pts=0'
             'media-stopped' = 'stopped=1 pane_released=1'
             'media-restart-first' = 'native_restart_first=1 pts=0'
@@ -188,6 +193,10 @@ try {
             'media-closed' = 'worker_joined=1 cache_released=1 timer_disarmed=1'
         }
         $mediaActions = [ordered]@{
+            'media-worker-pending' = 'play'
+            'media-pending-stopped' = 'stop'
+            'media-pending-restart-denied' = 'play'
+            'media-stale-joined' = 'none'
             'media-first-painted' = 'play'
             'media-stopped' = 'stop'
             'media-restart-first' = 'play'
@@ -195,6 +204,7 @@ try {
             'media-minimized' = 'minimize'
             'media-restored' = 'restore'
             'media-completed' = 'none'
+            'media-setup-failed' = 'play'
             'media-close-active' = 'play'
         }
         foreach ($item in $mediaActions.GetEnumerator()) {
@@ -244,7 +254,7 @@ try {
                 throw 'Invalid owned fixed-media receipt.'
             }
         }
-        $result = "PASS hosted fixed-media first paint, stop, active resize/minimize/restore with four ordered restart paints, close while active, native cleanup, and drained Job (Evergreen $runtime)."
+        $result = "PASS hosted fixed-media pending stop/stale join, setup failure with zero paints, active resize/minimize/restore, ordered restart, active close, and drained Job (Evergreen $runtime)."
     } elseif ($LayoutProbe) {
         $receipt = Get-Item -LiteralPath (Join-Path $temp 'tauri-layout-receipt')
         $marker = 'PASS hosted Tauri split layout initial-resized-minimized-restored'

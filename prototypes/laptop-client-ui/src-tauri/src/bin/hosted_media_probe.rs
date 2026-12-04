@@ -8,6 +8,11 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Sender, channel},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -32,6 +37,25 @@ mod pane;
 type Trial<T> = Result<T, Box<dyn Error>>;
 type Frames = [Vec<u32>; 4];
 type DecodeResult = Result<Frames, &'static str>;
+
+enum Completion {
+    Verified(Frames),
+    SyntheticPending,
+}
+
+struct Work {
+    owner: Session,
+    join: JoinHandle<Result<Completion, &'static str>>,
+}
+
+#[derive(Default)]
+struct PendingProbe {
+    started: Option<Arc<AtomicBool>>,
+    release: Option<Sender<()>>,
+    observed: bool,
+    blocked: bool,
+    joined_stale: bool,
+}
 
 const TIMER_ID: usize = 0x5349;
 const PLAY: &str = "stream-io-fixed-media-play";
@@ -190,7 +214,8 @@ struct Player {
     active: Option<Session>,
     attempts: u8,
     paints: usize,
-    worker: Option<JoinHandle<DecodeResult>>,
+    worker: Option<Work>,
+    pending_probe: PendingProbe,
     source: Option<Frames>,
     surface: Option<Surface>,
     closing: bool,
@@ -208,18 +233,62 @@ impl Player {
 
     /// The fixed menu action only reserves a session and starts native work.
     fn play(&mut self) -> Trial<()> {
-        if self.closing || self.active.is_some() || self.attempts >= 3 {
+        if self.closing || self.attempts >= 5 {
             return Ok(());
         }
-        self.active = Some(self.phase.start().ok_or("could not reserve preview")?);
+        if let Some(session) = self.active {
+            if self.attempts == 1
+                && self.phase.cleanup(session) == Some(Outcome::Stopped)
+                && !self.pending_probe.blocked
+            {
+                if self.phase.start().is_some() || self.worker.is_none() || self.worker_finished() {
+                    return Err("restart was not fenced while the worker was pending".into());
+                }
+                self.pending_probe.blocked = true;
+                self.mark(
+                    "media-pending-restart-denied",
+                    b"restart_denied=1 worker_pending=1",
+                )?;
+                self.pending_probe
+                    .release
+                    .take()
+                    .ok_or("missing fixed pending-worker release")?
+                    .send(())?;
+            }
+            return Ok(());
+        }
+
+        let session = self.phase.start().ok_or("could not reserve preview")?;
+        self.active = Some(session);
         self.attempts += 1;
         self.paints = 0;
         self.started_at = self.clock.elapsed();
-        if self.source.is_none() {
-            if self.attempts != 1 || self.worker.is_some() {
-                return Err("the process-once pinned decoder must not be re-entered".into());
+
+        if self.attempts == 1 {
+            let (release, gated) = channel();
+            let started = Arc::new(AtomicBool::new(false));
+            let started_on_worker = Arc::clone(&started);
+            let join = thread::Builder::new().spawn(move || {
+                started_on_worker.store(true, Ordering::Release);
+                gated
+                    .recv_timeout(RECEIPT_LIMIT)
+                    .map_err(|_| "synthetic pending worker was not released")?;
+                Ok(Completion::SyntheticPending)
+            })?;
+            self.pending_probe.started = Some(started);
+            self.pending_probe.release = Some(release);
+            self.worker = Some(Work {
+                owner: session,
+                join,
+            });
+        } else if self.source.is_none() {
+            if self.attempts != 2 || self.worker.is_some() || !self.pending_probe.joined_stale {
+                return Err("the pinned decoder cannot start before stale cleanup".into());
             }
-            self.worker = Some(thread::Builder::new().spawn(decode)?);
+            self.worker = Some(Work {
+                owner: session,
+                join: thread::Builder::new().spawn(|| decode().map(Completion::Verified))?,
+            });
         }
         Ok(())
     }
@@ -227,8 +296,24 @@ impl Player {
     /// Fence stale work immediately, including when a worker is still running.
     fn stop(&mut self) -> Trial<()> {
         if let Some(session) = self.active {
-            if self.phase.cleanup(session).is_none() && !self.phase.stop(session) {
-                return Err("could not stop owned preview".into());
+            if self.phase.cleanup(session).is_none() {
+                if !self.phase.stop(session) {
+                    return Err("could not stop owned preview".into());
+                }
+                if self.attempts == 1 {
+                    if !self.pending_probe.observed
+                        || self.paints != 0
+                        || self.surface.is_some()
+                        || self.worker.is_none()
+                        || self.worker_finished()
+                    {
+                        return Err("Stop did not fence the observed pending worker".into());
+                    }
+                    self.mark(
+                        "media-pending-stopped",
+                        b"worker_pending_during_stop=1 paints=0",
+                    )?;
+                }
             }
         }
         if let Some(surface) = self.surface.take() {
@@ -237,10 +322,64 @@ impl Player {
         Ok(())
     }
 
+    fn worker_finished(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|work| work.join.is_finished())
+    }
+
+    /// Reap only finished workers, and never cache/present a stale lease.
     fn finish_worker(&mut self) -> Trial<()> {
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
-            let worker = self.worker.take().ok_or("missing decoder handle")?;
-            self.source = Some(worker.join().map_err(|_| "fixed decoder panicked")??);
+        if self.worker_finished() {
+            let work = self.worker.take().ok_or("missing decoder handle")?;
+            let result = work.join.join().map_err(|_| "fixed worker panicked")??;
+            if self.active != Some(work.owner) || self.phase.cleanup(work.owner).is_some() {
+                if matches!(result, Completion::SyntheticPending)
+                    && self.active == Some(work.owner)
+                    && self.phase.cleanup(work.owner) == Some(Outcome::Stopped)
+                    && self.pending_probe.observed
+                    && self.pending_probe.blocked
+                {
+                    if self.source.is_some() || self.surface.is_some() || self.paints != 0 {
+                        return Err("stale worker owned presentation state".into());
+                    }
+                    self.pending_probe.joined_stale = true;
+                }
+                return Ok(());
+            }
+            match result {
+                Completion::Verified(frames) => self.source = Some(frames),
+                Completion::SyntheticPending => {
+                    return Err("synthetic stale worker was not fenced".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn observe_pending_probe(&mut self, now: Duration) -> Trial<()> {
+        if self.pending_probe.observed {
+            return Ok(());
+        }
+        if self.paints != 0 || self.surface.is_some() || self.source.is_some() {
+            return Err("synthetic worker had unexpected media authority".into());
+        }
+        let started = self
+            .pending_probe
+            .started
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
+        if started {
+            if self.worker.is_none() || self.worker_finished() {
+                return Err("synthetic worker was not still pending".into());
+            }
+            self.mark(
+                "media-worker-pending",
+                b"synthetic_worker_pending=1 paints=0",
+            )?;
+            self.pending_probe.observed = true;
+        } else if now.saturating_sub(self.started_at) > RECEIPT_LIMIT {
+            return Err("synthetic worker did not start".into());
         }
         Ok(())
     }
@@ -273,7 +412,7 @@ impl Player {
     fn sync_geometry(&mut self, session: Session, now: Duration) -> Trial<bool> {
         if unsafe { IsIconic(self.parent) } != 0 {
             self.phase.visibility(session, false, now);
-            if self.attempts == 2 && self.geometry == Geometry::Resized {
+            if self.attempts == 3 && self.geometry == Geometry::Resized {
                 if self.paints != 1 {
                     return Err("active media advanced before minimized observation".into());
                 }
@@ -290,7 +429,7 @@ impl Player {
         }
 
         let size = self.window.inner_size()?;
-        if self.attempts == 2 && self.paints == 1 {
+        if self.attempts == 3 && self.paints == 1 {
             match self.geometry {
                 Geometry::AwaitResize if size != self.layout => {
                     if size.width == self.layout.width || size.height == self.layout.height {
@@ -347,18 +486,29 @@ impl Player {
                 return Ok(());
             }
             return match (self.attempts, outcome, self.paints) {
-                (1, Outcome::Stopped, 1) => {
+                (1, Outcome::Stopped, 0) if self.pending_probe.joined_stale => self.mark(
+                    "media-stale-joined",
+                    b"worker_joined=1 stale_discarded=1 paints=0 restart_available=1",
+                ),
+                (2, Outcome::Stopped, 1) => {
                     self.mark("media-stopped", b"stopped=1 pane_released=1")
                 }
-                (2, Outcome::Completed, 4) => self.mark(
+                (3, Outcome::Completed, 4) => self.mark(
                     "media-completed",
                     b"fresh_paints=4 ordered_pts=0,333333,666666,1000000 pane_released=1",
+                ),
+                (4, Outcome::Failed, 0) => self.mark(
+                    "media-setup-failed",
+                    b"setup_failed_after_attach=1 paints=0 pane_released=1",
                 ),
                 _ => Err("unexpected fixed-media completion".into()),
             };
         }
 
         let now = self.clock.elapsed();
+        if self.attempts == 1 {
+            return self.observe_pending_probe(now);
+        }
         if !self.sync_geometry(session, now)? {
             return Ok(());
         }
@@ -370,13 +520,22 @@ impl Player {
                 return Ok(());
             };
             self.surface = Some(Surface::open(self.parent, self.layout, frames.clone())?);
+            if self.attempts == 4 {
+                // Exercise setup failure after actual native pane/painter
+                // attachment, before the clock or any paint is authorized.
+                let surface = self.surface.as_ref().ok_or("missing setup-failure pane")?;
+                if !surface.painter.painted(0) || !self.phase.fail(session) {
+                    return Err("could not fence the fixed setup failure".into());
+                }
+                return Ok(());
+            }
             if !self.phase.ready(session, now) {
                 return Err("could not attach the native preview pane".into());
             }
         }
         if self.paints == 1
-            && (matches!(self.attempts, 1 | 3)
-                || (self.attempts == 2 && self.geometry != Geometry::Restored))
+            && (matches!(self.attempts, 2 | 5)
+                || (self.attempts == 3 && self.geometry != Geometry::Restored))
         {
             // Hosted acceptance deliberately holds the first run after one
             // real acknowledgement so Stop is deterministic, not a race.
@@ -392,12 +551,12 @@ impl Player {
                 return Err("could not commit native GDI acknowledgement".into());
             }
             self.paints += 1;
-            if self.attempts == 1 {
+            if self.attempts == 2 {
                 self.mark("media-first-painted", b"native_first_paint=1 pts=0")?;
-            } else if self.attempts == 2 && self.paints == 1 {
+            } else if self.attempts == 3 && self.paints == 1 {
                 self.geometry = Geometry::AwaitResize;
                 self.mark("media-restart-first", b"native_restart_first=1 pts=0")?;
-            } else if self.attempts == 3 {
+            } else if self.attempts == 5 {
                 self.mark("media-close-active", b"native_active_at_close=1 pts=0")?;
             }
         }
@@ -541,6 +700,7 @@ fn main() -> Trial<()> {
                     attempts: 0,
                     paints: 0,
                     worker: None,
+                    pending_probe: PendingProbe::default(),
                     source: None,
                     surface: None,
                     closing: false,
