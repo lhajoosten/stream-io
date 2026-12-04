@@ -201,7 +201,9 @@ impl Player {
                 return Ok(());
             }
             return match (self.attempts, outcome, self.paints) {
-                (1, Outcome::Stopped, 1) => self.mark("media-stopped", b"stopped=1 pane_released=1"),
+                (1, Outcome::Stopped, 1) => {
+                    self.mark("media-stopped", b"stopped=1 pane_released=1")
+                }
                 (2, Outcome::Completed, 4) => self.mark(
                     "media-completed",
                     b"fresh_paints=4 ordered_pts=0,333333,666666,1000000 pane_released=1",
@@ -414,7 +416,10 @@ fn main() -> Trial<()> {
                         return Err("could not disarm owned media timer".into());
                     }
                     player.source.take();
-                    player.mark("media-closed", b"worker_joined=1 cache_released=1 timer_disarmed=1")?;
+                    player.mark(
+                        "media-closed",
+                        b"worker_joined=1 cache_released=1 timer_disarmed=1",
+                    )?;
                     slot.take();
                     Ok(())
                 });
