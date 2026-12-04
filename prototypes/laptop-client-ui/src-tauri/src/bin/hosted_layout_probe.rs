@@ -93,11 +93,12 @@ fn owned(window: isize) -> bool {
 /// This extra binary runs only from a throwaway hosted shell smoke directory.
 fn scratch() -> ProbeResult<PathBuf> {
     if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+        || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("self-hosted")
+        || env::var("STREAM_IO_INTERACTIVE_CI").as_deref() != Ok("1")
         || env::var("RUNNER_OS").as_deref() != Ok("Windows")
         || env::args_os().count() != 1
     {
-        return Err("only disposable hosted Windows geometry is allowed".into());
+        return Err("only isolated interactive Windows Windows geometry is allowed".into());
     }
     let root = env::current_dir()?;
     let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing runner temp")?);

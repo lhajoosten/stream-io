@@ -11,7 +11,7 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 5
-    runs-on: [stream-io-win]
+    runs-on: [self-hosted, Windows, X64, stream-io-win, stream-io-pr-windows]
     steps:
       - name: Run exact-main native Rust policy tests without a window
         shell: powershell

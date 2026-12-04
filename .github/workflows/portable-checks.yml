@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   portable:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, stream-io-pr-linux]
     timeout-minutes: 5
     steps:
       - name: Check out source
