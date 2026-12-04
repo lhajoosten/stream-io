@@ -13,6 +13,7 @@ $labels = @(
     'ui_thread_entered', 'class_register_entered', 'class_registered',
     'parent_create_entered', 'parent_created', 'pane_create_entered', 'pane_created',
     'show_entered', 'shown', 'paint_0_entered', 'paint_0',
+    'same_frame_repaint_entered', 'same_frame_repaint_two_acks_one_unique',
     'paint_333333_entered', 'paint_333333', 'paint_666666_entered', 'paint_666666',
     'paint_1000000_entered', 'paint_1000000', 'pane_close_entered', 'pane_closed',
     'parent_close_entered', 'owned_windows_closed'
@@ -96,4 +97,4 @@ try {
         if (Test-Path -LiteralPath $root) { throw 'Disposable fixture cleanup did not complete.' }
     }
 }
-Write-Output 'PASS native-only pane painted=4 ordered_pts=0,333333,666666,1000000 windows_closed=2 job_drained=true'
+Write-Output 'PASS native-only pane painted=4 first_frame_gdi_acks=2 first_frame_unique=1 ordered_pts=0,333333,666666,1000000 windows_closed=2 job_drained=true'
