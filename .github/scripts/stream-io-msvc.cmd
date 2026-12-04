@@ -7,7 +7,7 @@ if not exist "%VSWHERE%" (
 )
 
 set "STREAM_IO_VS="
-for /f "usebackq delims=" %%I in (`"%VSWHERE%" -latest -products * -version "[17.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64 -property installationPath`) do set "STREAM_IO_VS=%%I"
+for /f "delims=" %%I in ('call "%VSWHERE%" -latest -products * -version "[17.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64 -property installationPath') do set "STREAM_IO_VS=%%I"
 if not defined STREAM_IO_VS (
     echo Visual Studio 2022 with MSVC 14.44 x64 is required. 1>&2
     exit /b 1
