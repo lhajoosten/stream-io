@@ -14,7 +14,8 @@ use std::{
 
 use stream_io_laptop_shell::{Outcome, Preview, Session};
 use tauri::{
-    PhysicalPosition, PhysicalSize, Rect as TauriRect, Webview, Window, WindowEvent, generate_context,
+    PhysicalPosition, PhysicalSize, Rect as TauriRect, Webview, Window, WindowEvent,
+    generate_context,
     menu::{Menu, MenuItem, Submenu},
     webview::{NewWindowResponse, WebviewBuilder},
     window::WindowBuilder,
@@ -311,7 +312,10 @@ impl Player {
                         .place(self.parent, 20, 20, 12, 12)?;
                     self.apply_layout(size)?;
                     self.geometry = Geometry::Restored;
-                    self.mark("media-restored", b"native_restored_split=1 paints_before_resume=1")?;
+                    self.mark(
+                        "media-restored",
+                        b"native_restored_split=1 paints_before_resume=1",
+                    )?;
                 }
                 _ => {}
             }
