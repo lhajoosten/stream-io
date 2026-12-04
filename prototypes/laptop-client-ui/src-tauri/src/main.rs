@@ -3,24 +3,13 @@
 #[cfg(not(windows))]
 compile_error!("The laptop shell is currently qualified only on Windows.");
 
-use tauri::{
-    Context, Url, WebviewWindowBuilder, Wry, generate_context, webview::NewWindowResponse,
-};
+use tauri::{Context, WebviewWindowBuilder, Wry, generate_context, webview::NewWindowResponse};
+
+mod offline_navigation;
+use offline_navigation::allow_demo_navigation;
 
 fn demo_context() -> Context<Wry> {
     generate_context!()
-}
-
-fn allow_demo_navigation(url: &Url) -> bool {
-    // The pinned Windows Tauri runtime maps the embedded protocol to HTTPS.
-    url.scheme() == "https"
-        && url.host_str() == Some("tauri.localhost")
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && matches!(url.path(), "/" | "/index.html")
-        && url.query().is_none()
-        && url.fragment().is_none()
 }
 
 fn main() {
@@ -42,7 +31,10 @@ fn main() {
 mod tests {
     use super::*;
     use std::{fs, path::Path};
-    use tauri::utils::{assets::AssetKey, config::WebviewUrl};
+    use tauri::{
+        Url,
+        utils::{assets::AssetKey, config::WebviewUrl},
+    };
 
     #[test]
     fn exact_embedded_origin_and_paths_only() {

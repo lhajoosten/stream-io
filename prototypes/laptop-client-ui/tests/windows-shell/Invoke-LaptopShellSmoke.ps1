@@ -2,7 +2,8 @@ param(
     [string] $Image,
     [string] $ExpectedSha,
     [long] $Hwnd = 0,
-    [int] $OwnedPid = 0
+    [int] $OwnedPid = 0,
+    [switch] $LayoutProbe
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -56,6 +57,7 @@ function Report([string] $line) {
 
 if (![DesktopSmokeNative]::InteractiveDesktop()) {
     Report 'NOT RUN: runner has no accessible current interactive input desktop.'
+    if ($LayoutProbe) { exit 78 }
     exit 0
 }
 
@@ -74,6 +76,7 @@ foreach ($key in @(
 }
 if (!$runtime) {
     Report 'NOT RUN: installed Evergreen WebView2 runtime version could not be verified.'
+    if ($LayoutProbe) { exit 78 }
     exit 0
 }
 
@@ -81,7 +84,8 @@ if (!$env:RUNNER_TEMP -or $ExpectedSha -cnotmatch '^[A-F0-9]{64}$') {
     throw 'Missing verified hosted PE receipt.'
 }
 $resolved = (Resolve-Path -LiteralPath $Image).Path
-$expected = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe'
+$name = if ($LayoutProbe) { 'stream-io-layout-probe.exe' } else { 'stream-io-laptop-shell.exe' }
+$expected = Join-Path $env:RUNNER_TEMP "stream-io-tauri\x86_64-pc-windows-msvc\release\$name"
 if ($resolved -ne $expected -or (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash -cne $ExpectedSha) {
     throw 'Refusing to launch a binary outside the verified release build.'
 }
@@ -91,6 +95,7 @@ foreach ($override in 'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', 'WEBVIEW2_USER_DATA_
     'WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER') {
     if ([Environment]::GetEnvironmentVariable($override)) {
         Report 'NOT RUN: preexisting WebView2 override would make the smoke ambiguous.'
+        if ($LayoutProbe) { exit 78 }
         exit 0
     }
 }
@@ -148,7 +153,17 @@ try {
     }
     if ($childJob.ActiveProcesses() -ne 0) { throw 'Owned WebView2 processes did not exit normally.' }
 
-    if ($code -eq 20) {
+    if ($LayoutProbe) {
+        $receipt = Get-Item -LiteralPath (Join-Path $temp 'tauri-layout-receipt')
+        $marker = 'PASS hosted Tauri split layout'
+        if ($receipt.PSIsContainer -or ($receipt.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $receipt.Length -ne $marker.Length -or
+            (Get-Content -LiteralPath $receipt.FullName -Raw -Encoding ascii) -cne $marker -or
+            $code -ne 0) {
+            throw 'Geometry probe lacked the fixed native receipt or bundled controls.'
+        }
+        $result = "$marker with bundled controls, natural close, and drained owned Job (Evergreen $runtime)."
+    } elseif ($code -eq 20) {
         $result = "NOT RUN: owned shell closed, but WebView2 document accessibility was unavailable (Evergreen $runtime)."
     } elseif ($code -eq 0) {
         $result = "PASS: exact release PE opened its bundled demo controls and closed normally (Evergreen $runtime)."
