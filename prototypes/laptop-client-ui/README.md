@@ -83,3 +83,22 @@ only to its own window. A native-only receipt proves start, busy rejection,
 stop, idle stop, fresh restart, and final stop. The probe owns no decoder,
 media, timer, WebView IPC, or production command. Test menu geometry and
 intent delivery do not imply actual video playback.
+
+## Hosted fixed-media experiment
+
+A second explicit feature, `hosted-media-probe`, builds a disposable binary
+using the existing fixed decoder ABI and native painter. It does not ship,
+accept media or paths, register a WebView command, or change the default
+shell. An exact owned native menu starts one worker; the GUI timer joins
+only after the worker finishes, owns the verified pixels and presenter,
+and admits only exact monotonic paint permits. Both stops and close fence
+callbacks and destroy the owned pane before a new session can start.
+
+The runner requires a real first GDI paint, deterministic cancellation at
+the first test-only gate, and a fresh complete four-frame timed restart
+with the same verified native decoded source (not a second decode).
+Finally it closes during a third one-paint session and checks cleanup.
+Receipts are fixed metadata read only after the Job drains. This is
+offline software fixture evidence, not scanout, measured cadence,
+window-event robustness, production renderer selection, LAN, or real
+hardware qualification.
