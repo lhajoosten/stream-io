@@ -155,7 +155,7 @@ try {
 
     if ($LayoutProbe) {
         $receipt = Get-Item -LiteralPath (Join-Path $temp 'tauri-layout-receipt')
-        $marker = 'PASS hosted Tauri split layout'
+        $marker = 'PASS hosted Tauri split layout initial-resized-minimized-restored'
         if ($receipt.PSIsContainer -or ($receipt.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $receipt.Length -ne $marker.Length -or
             (Get-Content -LiteralPath $receipt.FullName -Raw -Encoding ascii) -cne $marker -or

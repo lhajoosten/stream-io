@@ -8,7 +8,7 @@ compile_error!("The native layout experiment is Windows-only.");
 use std::{env, error::Error, fs, os::windows::fs::MetadataExt, path::PathBuf, ptr};
 
 use tauri::{
-    PhysicalPosition, PhysicalSize, generate_context,
+    PhysicalPosition, PhysicalSize, Rect as TauriRect, Webview, generate_context,
     webview::{NewWindowResponse, WebviewBuilder},
     window::WindowBuilder,
 };
@@ -23,7 +23,12 @@ const WS_CHILD: u32 = 0x4000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const SS_BLACKRECT: u32 = 0x0000_0004;
 const GAP: u32 = 8;
-const MARKER: &str = "PASS hosted Tauri split layout";
+const MARKER: &str = "PASS hosted Tauri split layout initial-resized-minimized-restored";
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_NOMOVE: u32 = 0x0002;
+const SW_MINIMIZE: i32 = 6;
+const SW_RESTORE: i32 = 9;
 const STATIC: [u16; 7] = [83, 84, 65, 84, 73, 67, 0];
 
 #[repr(C)]
@@ -59,6 +64,18 @@ unsafe extern "system" {
         parameter: *const std::ffi::c_void,
     ) -> isize;
     fn GetParent(window: isize) -> isize;
+    fn GetClientRect(window: isize, rect: *mut Rect) -> i32;
+    fn IsIconic(window: isize) -> i32;
+    fn ShowWindow(window: isize, command: i32) -> i32;
+    fn SetWindowPos(
+        window: isize,
+        after: isize,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> i32;
     fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
     fn ScreenToClient(window: isize, point: *mut Point) -> i32;
     fn IsWindowVisible(window: isize) -> i32;
@@ -104,6 +121,7 @@ fn compare_native_bounds(
     window: isize,
     parent: isize,
     x: i32,
+    y: i32,
     width: i32,
     height: i32,
 ) -> ProbeResult<()> {
@@ -128,10 +146,127 @@ fn compare_native_bounds(
             return Err("could not measure native sibling".into());
         }
     }
-    if (origin.x, origin.y, corner.x, corner.y) != (x, 0, x + width, height) {
+    if (origin.x, origin.y, corner.x, corner.y) != (x, y, x + width, y + height) {
         return Err("unexpected native sibling geometry".into());
     }
     Ok(())
+}
+
+/// Resize only the parent or fixed sibling created by this probe.
+fn move_owned(
+    window: isize,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    flags: u32,
+) -> ProbeResult<()> {
+    if !owned(window) || unsafe { SetWindowPos(window, 0, x, y, width, height, flags) } == 0 {
+        return Err("could not reposition owned probe window".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Split {
+    web: PhysicalSize<u32>,
+    pane_x: i32,
+    pane_width: i32,
+    height: i32,
+}
+
+impl Split {
+    /// Measure the actual native client before deriving child rectangles.
+    fn measure(parent: isize) -> ProbeResult<Self> {
+        let mut client = Rect::default();
+        if !owned(parent) || unsafe { GetClientRect(parent, &mut client) } == 0 {
+            return Err("could not measure owned probe parent".into());
+        }
+        let width = u32::try_from(client.right)?;
+        let height = u32::try_from(client.bottom)?;
+        if !(640..=8192).contains(&width) || !(300..=4320).contains(&height) {
+            return Err("invalid owned parent geometry".into());
+        }
+
+        let midpoint = width / 2;
+        Ok(Self {
+            web: PhysicalSize::new(midpoint - GAP / 2, height),
+            pane_x: i32::try_from(midpoint + GAP / 2)?,
+            pane_width: i32::try_from(width - midpoint - GAP / 2)?,
+            height: client.bottom,
+        })
+    }
+
+    /// Check both rendered-coordinate rectangles, not cached size requests.
+    fn verify(self, view: &Webview, pane: isize, parent: isize) -> ProbeResult<()> {
+        if view.size()? != self.web || view.position()? != PhysicalPosition::new(0, 0) {
+            return Err("unexpected WebView child bounds".into());
+        }
+        compare_native_bounds(pane, parent, self.pane_x, 0, self.pane_width, self.height)
+    }
+
+    /// The WebView and fixed sibling must be updated explicitly together.
+    fn apply(self, view: &Webview, pane: isize, parent: isize) -> ProbeResult<()> {
+        view.set_bounds(TauriRect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: self.web.into(),
+        })?;
+        move_owned(
+            pane,
+            self.pane_x,
+            0,
+            self.pane_width,
+            self.height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )?;
+        self.verify(view, pane, parent)
+    }
+}
+
+/// Demonstrate geometry through native state transitions inside hosted setup.
+/// This is not a production Tauri window-event callback experiment.
+fn exercise_layout(view: &Webview, pane: isize, parent: isize, initial: Split) -> ProbeResult<()> {
+    let mut outer = Rect::default();
+    if unsafe { GetWindowRect(parent, &mut outer) } == 0 {
+        return Err("could not measure initial parent outer bounds".into());
+    }
+    move_owned(
+        parent,
+        0,
+        0,
+        outer.right - outer.left + 80,
+        outer.bottom - outer.top + 60,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+    )?;
+    let resized = Split::measure(parent)?;
+    if resized.web.width == initial.web.width || resized.height == initial.height {
+        return Err("expected resize to change both dimensions".into());
+    }
+    resized.apply(view, pane, parent)?;
+
+    // ShowWindow is synchronous on the same thread that owns the parent.
+    unsafe { ShowWindow(parent, SW_MINIMIZE) };
+    if unsafe { IsIconic(parent) } == 0 {
+        return Err("expected minimized native parent".into());
+    }
+    unsafe { ShowWindow(parent, SW_RESTORE) };
+    if unsafe { IsIconic(parent) } != 0 || Split::measure(parent)? != resized {
+        return Err("expected restored resized client".into());
+    }
+
+    // Perturb both children after restore so unchanged cached bounds cannot
+    // masquerade as proof that the split was reapplied.
+    let tiny = PhysicalSize::new(12, 12);
+    view.set_bounds(TauriRect {
+        position: PhysicalPosition::new(0, 0).into(),
+        size: tiny.into(),
+    })?;
+    move_owned(pane, 20, 20, 12, 12, SWP_NOZORDER | SWP_NOACTIVATE)?;
+    compare_native_bounds(pane, parent, 20, 20, 12, 12)?;
+    if view.size()? != tiny || view.position()? != PhysicalPosition::new(0, 0) {
+        return Err("expected visible test perturbation before restore layout".into());
+    }
+    resized.apply(view, pane, parent)
 }
 
 fn run(root: PathBuf) -> ProbeResult<()> {
@@ -141,28 +276,14 @@ fn run(root: PathBuf) -> ProbeResult<()> {
             // Startup setup, not a synchronous command or menu/event callback.
             let window = WindowBuilder::from_config(app, config)?.build()?;
             let parent = window.hwnd()?.0 as isize;
-            let size = window.inner_size()?;
-            if !owned(parent)
-                || !(640..=8192).contains(&size.width)
-                || !(300..=4320).contains(&size.height)
-            {
-                return Err("invalid owned parent geometry".into());
-            }
-            let midpoint = size.width / 2;
-            let web_size = PhysicalSize::new(midpoint - GAP / 2, size.height);
+            let initial = Split::measure(parent)?;
             let origin = PhysicalPosition::new(0, 0);
             let builder = WebviewBuilder::from_config(config)
                 .on_navigation(allow_demo_navigation)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false);
-            let view = window.add_child(builder, origin, web_size)?;
-            if view.size()? != web_size || view.position()? != origin {
-                return Err("unexpected WebView child bounds".into());
-            }
+            let view = window.add_child(builder, origin, initial.web)?;
 
-            let x = i32::try_from(midpoint + GAP / 2)?;
-            let width = i32::try_from(size.width - midpoint - GAP / 2)?;
-            let height = i32::try_from(size.height)?;
             // The built-in STATIC class has no app-supplied callback. Win32
             // destroys this test-only child when the owned parent closes.
             let sibling = unsafe {
@@ -171,17 +292,18 @@ fn run(root: PathBuf) -> ProbeResult<()> {
                     STATIC.as_ptr(),
                     ptr::null(),
                     WS_CHILD | WS_VISIBLE | SS_BLACKRECT,
-                    x,
+                    initial.pane_x,
                     0,
-                    width,
-                    height,
+                    initial.pane_width,
+                    initial.height,
                     parent,
                     0,
                     0,
                     ptr::null(),
                 )
             };
-            compare_native_bounds(sibling, parent, x, width, height)?;
+            initial.verify(&view, sibling, parent)?;
+            exercise_layout(&view, sibling, parent, initial)?;
             let mut receipt = fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
