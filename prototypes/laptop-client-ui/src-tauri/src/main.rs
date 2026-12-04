@@ -3,15 +3,21 @@
 #[cfg(not(windows))]
 compile_error!("The laptop shell is currently qualified only on Windows.");
 
-use tauri::{Context, WebviewWindowBuilder, Wry, generate_context, webview::NewWindowResponse};
+use tauri::{Context, Wry, generate_context};
+#[cfg(not(feature = "private-fixed-preview"))]
+use tauri::{WebviewWindowBuilder, webview::NewWindowResponse};
 
 mod offline_navigation;
+#[cfg(feature = "private-fixed-preview")]
+mod private_fixed_preview;
+#[cfg(any(not(feature = "private-fixed-preview"), test))]
 use offline_navigation::allow_demo_navigation;
 
 fn demo_context() -> Context<Wry> {
     generate_context!()
 }
 
+#[cfg(not(feature = "private-fixed-preview"))]
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -25,6 +31,11 @@ fn main() {
         })
         .run(demo_context())
         .expect("could not run the Stream I/O offline demo shell");
+}
+
+#[cfg(feature = "private-fixed-preview")]
+fn main() {
+    private_fixed_preview::run(demo_context()).expect("could not run the private fixed preview");
 }
 
 #[cfg(test)]

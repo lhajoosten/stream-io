@@ -4,7 +4,8 @@ param(
     [long] $Hwnd = 0,
     [int] $OwnedPid = 0,
     [switch] $LayoutProbe,
-    [switch] $MediaProbe
+    [switch] $MediaProbe,
+    [switch] $PrivatePreview
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -12,11 +13,13 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-host
     $env:RUNNER_OS -ne 'Windows') {
     throw 'The startup smoke is restricted to disposable GitHub-hosted Windows runners.'
 }
-if ($LayoutProbe -and $MediaProbe) { throw 'Conflict between hosted probe modes.' }
-$ownedProbe = $LayoutProbe -or $MediaProbe
+if (@($LayoutProbe, $MediaProbe, $PrivatePreview).Where({ $_.IsPresent }).Count -gt 1) {
+    throw 'Conflict between hosted probe modes.'
+}
+$ownedProbe = $LayoutProbe -or $MediaProbe -or $PrivatePreview
 $sources = @(Join-Path $PSScriptRoot 'DesktopSmokeNative.cs')
 if ($LayoutProbe) { $sources += Join-Path $PSScriptRoot 'GeometryMenuSmokeNative.cs' }
-if ($MediaProbe) { $sources += Join-Path $PSScriptRoot 'FixedMediaSmokeNative.cs' }
+if ($MediaProbe -or $PrivatePreview) { $sources += Join-Path $PSScriptRoot 'FixedMediaSmokeNative.cs' }
 Add-Type -Path $sources
 
 if ($Hwnd -ne 0) {
@@ -56,6 +59,19 @@ if ($Hwnd -ne 0) {
     exit 20                      # document accessibility unavailable
 }
 
+function Wait-OwnedPreviewTitle($Child, [long] $Window, [string] $Expected) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $Child.Refresh()
+        if ($Child.HasExited -or ![DesktopSmokeNative]::OwnsWindow($Window, $Child.Id)) {
+            throw 'Private preview lost its owned window.'
+        }
+        if ($Child.MainWindowTitle -ceq $Expected) { return }
+        Start-Sleep -Milliseconds 50
+    } while ($clock.Elapsed.TotalSeconds -lt 6)
+    throw 'Private preview did not publish the expected finite native status.'
+}
+
 function Report([string] $line) {
     Write-Output $line
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $line }
@@ -93,7 +109,8 @@ $resolved = (Resolve-Path -LiteralPath $Image).Path
 $name = if ($MediaProbe) { 'stream-io-media-probe.exe' }
     elseif ($LayoutProbe) { 'stream-io-layout-probe.exe' }
     else { 'stream-io-laptop-shell.exe' }
-$expected = Join-Path $env:RUNNER_TEMP "stream-io-tauri\x86_64-pc-windows-msvc\release\$name"
+$target = if ($PrivatePreview) { 'stream-io-tauri-private-ui' } else { 'stream-io-tauri' }
+$expected = Join-Path $env:RUNNER_TEMP "$target\x86_64-pc-windows-msvc\release\$name"
 if ($resolved -ne $expected -or (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash -cne $ExpectedSha) {
     throw 'Refusing to launch a binary outside the verified release build.'
 }
@@ -229,6 +246,19 @@ try {
         }
     }
 
+    if ($PrivatePreview) {
+        if ($code -ne 0) { throw 'Private preview requires verified bundled controls.' }
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview ready'
+        [FixedMediaSmokeNative]::Send($childJob, $window, $true)
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Playing fixed clip (slow motion)'
+        [FixedMediaSmokeNative]::Send($childJob, $window, $false)
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview stopped'
+        [FixedMediaSmokeNative]::Send($childJob, $window, $true)
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview complete'
+        [FixedMediaSmokeNative]::Send($childJob, $window, $true)
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Playing fixed clip (slow motion)'
+    }
+
     # Close only the same owned HWND and separate close failures from absent AX.
     if (![DesktopSmokeNative]::OwnsWindow($window, $child.Id)) {
         throw 'Verified shell no longer owns its original window before close.'
@@ -245,7 +275,9 @@ try {
     }
     if ($childJob.ActiveProcesses() -ne 0) { throw 'Owned WebView2 processes did not exit normally.' }
 
-    if ($MediaProbe) {
+    if ($PrivatePreview) {
+        $result = "PASS private normal app binary: fixed native Playing, Stop, complete restart, and close while active with drained Job (Evergreen $runtime)."
+    } elseif ($MediaProbe) {
         foreach ($entry in $mediaReceipts.GetEnumerator()) {
             $file = Get-Item -LiteralPath (Join-Path $temp $entry.Key)
             if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
