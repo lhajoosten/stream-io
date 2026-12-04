@@ -31,6 +31,12 @@ Put **Diagnostics** in the connection menu. Show source (test clip or live), pha
 
 For the first synthetic check, sample at 1 Hz with a rolling 5-second window and treat samples older than 3 seconds as stale. With an explicitly continuous fixture, classify Unstable after two consecutive fresh windows with a stall or cadence below the fixture's declared minimum; recover after three consecutive passing windows. Require a full fresh window before classification. Reset on a new session, reconnect, pause, or timestamp discontinuity; never inherit a green state from an old session. These are fixture defaults, not approved live thresholds. For a live source that can be intentionally idle, report connectivity separately and leave media health Unknown when the sampler cannot distinguish idle from a stall. Health reasons identify a symptom (e.g. low presentation cadence), not a root cause.
 
+### Offline fixture policy boundary
+
+The Rust `fixture_diagnostics` policy accepts complete five-second windows on a one-second timeline for a source explicitly declared continuous. The caller must supply a monotonic clock, unique presentation counts, the fixture's own minimum count, and any stall symptom already qualified by the sampler. The model accepts no per-frame input and does not compute stalls or choose a cadence for the existing four-frame preview. It ignores incomplete, future, stale, duplicate, reordered, and cross-epoch windows. A missing evaluation tick or observation gap resets hysteresis. Reset and suspend sampling at pause, reconnect, teardown, or timestamp discontinuity; do not sample intentional idle.
+
+The offline reading is waiting, stale with age, or fresh with age, health, and a count (including an actual zero). One passing window establishes Stable from Unknown; two consecutive failing windows establish Unstable; three consecutive passing windows recover an Unstable reading. There is no sampler, Windows or WebView connection, live policy, or support for network and latency values in this module.
+
 ## Logs and support exports
 
 - Use fixed event codes for state changes, connect/handshake outcome, decode and presentation failures, stalls, and teardown. Keep one current-session ring in memory (at most 256 records, ten minutes, and 128 KiB total, whichever limits are reached first). Retain the last session's terminal summary for inspection until the next session starts, diagnostics are cleared, or the app exits. Never combine histories across sessions by default.
