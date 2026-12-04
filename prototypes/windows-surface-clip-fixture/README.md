@@ -26,6 +26,9 @@ fresh native blits. The bounded immutable clip source is retained natively
 between fixture sessions; the private process-once decoder ABI is not
 re-entered. The restart consumes that source and teardown releases it.
 Restart does not claim a new decode or expose a WebView control.
+The restart also drives the laptop shell’s shared preview policy using
+synthetic clock values and acknowledges permits only after real GDI paints.
+This is deterministic policy-to-painter coverage, not measured playback.
 
 The job checks an interactive input desktop and existing Evergreen runtime
 without altering either. Only a fixed prefix journal and bounded receipt
