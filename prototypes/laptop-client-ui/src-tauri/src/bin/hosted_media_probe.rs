@@ -1,0 +1,437 @@
+//! Disposable hosted fixed-media probe. Never built by the default shell.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::{
+    cell::RefCell,
+    error::Error,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::PathBuf,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use stream_io_laptop_shell::{Outcome, Preview, Session};
+use tauri::{
+    PhysicalPosition, PhysicalSize, Window, WindowEvent, generate_context,
+    menu::{Menu, MenuItem, Submenu},
+    webview::{NewWindowResponse, WebviewBuilder},
+    window::WindowBuilder,
+};
+
+#[path = "../offline_navigation.rs"]
+mod offline_navigation;
+// Preserve the existing shared reference byte-for-byte; the shell formatter
+// owns this probe, not the standalone native fixture's source.
+#[rustfmt::skip]
+#[path = "../../../../windows-video/native-pane-four/pane_support.rs"]
+mod pane;
+
+type Trial<T> = Result<T, Box<dyn Error>>;
+type Frames = [Vec<u32>; 4];
+type DecodeResult = Result<Frames, &'static str>;
+
+const TIMER_ID: usize = 0x5349;
+const PLAY: &str = "stream-io-fixed-media-play";
+const STOP: &str = "stream-io-fixed-media-stop";
+const RECEIPT_LIMIT: Duration = Duration::from_secs(8);
+const GAP: u32 = 8;
+
+thread_local! {
+    static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn IsIconic(window: isize) -> i32;
+    fn IsWindow(window: isize) -> i32;
+    fn SetWindowPos(
+        window: isize,
+        after: isize,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> i32;
+    fn SetTimer(
+        window: isize,
+        id: usize,
+        interval: u32,
+        proc: Option<unsafe extern "system" fn(isize, u32, usize, u32)>,
+    ) -> usize;
+    fn KillTimer(window: isize, id: usize) -> i32;
+}
+
+/// Release the registration before destroying the HWND, then drop the class.
+struct Surface {
+    painter: pane::Painter,
+    child: pane::Window,
+    class: pane::Class,
+}
+
+impl Surface {
+    fn open(parent: isize, size: PhysicalSize<u32>, frames: Frames) -> Trial<Self> {
+        if !pane::owned(parent)
+            || !(640..=8192).contains(&size.width)
+            || !(300..=4320).contains(&size.height)
+        {
+            return Err("invalid fixed-media host layout".into());
+        }
+        let x = size.width / 2 + GAP / 2;
+        let width = i32::try_from(size.width - x)?;
+        let height = i32::try_from(size.height)?;
+        let class = pane::Class::register().map_err(|why| why.0)?;
+        let child = class.child(parent).map_err(|why| why.0)?;
+        if unsafe { SetWindowPos(child.0, 0, i32::try_from(x)?, 0, width, height, 0x14) } == 0
+            || unsafe { pane::GetParent(child.0) } != parent
+        {
+            return Err("could not position the fixed-media child".into());
+        }
+        let painter = pane::Painter::attach(&child, frames).map_err(|why| why.0)?;
+        Ok(Self {
+            painter,
+            child,
+            class,
+        })
+    }
+
+    fn close(self) -> Trial<()> {
+        let Self {
+            painter,
+            child,
+            class,
+        } = self;
+        let hwnd = child.0;
+        drop(painter);
+        child.close().map_err(|why| why.0)?;
+        if unsafe { IsWindow(hwnd) } != 0 {
+            return Err("owned media child survived destruction".into());
+        }
+        drop(class);
+        Ok(())
+    }
+}
+
+/// All mutable rendering state and handles live on the window owner thread.
+struct Player {
+    window: Window,
+    parent: isize,
+    layout: PhysicalSize<u32>,
+    root: PathBuf,
+    clock: Instant,
+    started_at: Duration,
+    phase: Preview,
+    active: Option<Session>,
+    attempts: u8,
+    paints: usize,
+    worker: Option<JoinHandle<DecodeResult>>,
+    source: Option<Frames>,
+    surface: Option<Surface>,
+    closing: bool,
+}
+
+impl Player {
+    fn mark(&self, name: &'static str, receipt: &'static [u8]) -> Trial<()> {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(self.root.join(name))?
+            .write_all(receipt)?;
+        Ok(())
+    }
+
+    /// The fixed menu action only reserves a session and starts native work.
+    fn play(&mut self) -> Trial<()> {
+        if self.closing || self.active.is_some() || self.attempts >= 3 {
+            return Ok(());
+        }
+        self.active = Some(self.phase.start().ok_or("could not reserve preview")?);
+        self.attempts += 1;
+        self.paints = 0;
+        self.started_at = self.clock.elapsed();
+        if self.source.is_none() {
+            if self.attempts != 1 || self.worker.is_some() {
+                return Err("the process-once pinned decoder must not be re-entered".into());
+            }
+            self.worker = Some(thread::Builder::new().spawn(decode)?);
+        }
+        Ok(())
+    }
+
+    /// Fence stale work immediately, including when a worker is still running.
+    fn stop(&mut self) -> Trial<()> {
+        if let Some(session) = self.active {
+            if self.phase.cleanup(session).is_none() && !self.phase.stop(session) {
+                return Err("could not stop owned preview".into());
+            }
+        }
+        if let Some(surface) = self.surface.take() {
+            surface.close()?;
+        }
+        Ok(())
+    }
+
+    fn finish_worker(&mut self) -> Trial<()> {
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            let worker = self.worker.take().ok_or("missing decoder handle")?;
+            self.source = Some(worker.join().map_err(|_| "fixed decoder panicked")??);
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self) -> Trial<()> {
+        self.finish_worker()?;
+        let Some(session) = self.active else {
+            return Ok(());
+        };
+        if let Some(outcome) = self.phase.cleanup(session) {
+            if self.worker.is_some() {
+                return Ok(());
+            }
+            if let Some(surface) = self.surface.take() {
+                surface.close()?;
+            }
+            if !self.phase.cleaned(session) {
+                return Err("cleanup acknowledgement was rejected".into());
+            }
+            self.active = None;
+            if self.closing {
+                return Ok(());
+            }
+            return match (self.attempts, outcome, self.paints) {
+                (1, Outcome::Stopped, 1) => {
+                    self.mark("media-stopped", b"stopped=1 pane_released=1")
+                }
+                (2, Outcome::Completed, 4) => self.mark(
+                    "media-completed",
+                    b"fresh_paints=4 ordered_pts=0,333333,666666,1000000 pane_released=1",
+                ),
+                _ => Err("unexpected fixed-media completion".into()),
+            };
+        }
+
+        let now = self.clock.elapsed();
+        if unsafe { IsIconic(self.parent) } != 0 {
+            self.phase.visibility(session, false, now);
+            return Ok(());
+        }
+        self.phase.visibility(session, true, now);
+        if self.window.inner_size()? != self.layout {
+            return Err("fixed-layout media probe does not accept a resize".into());
+        }
+        if self.surface.is_none() {
+            let Some(frames) = self.source.as_ref() else {
+                if now.saturating_sub(self.started_at) > RECEIPT_LIMIT {
+                    return Err("asynchronous decoder exceeded hosted probe budget".into());
+                }
+                return Ok(());
+            };
+            self.surface = Some(Surface::open(self.parent, self.layout, frames.clone())?);
+            if !self.phase.ready(session, now) {
+                return Err("could not attach the native preview pane".into());
+            }
+        }
+        if matches!(self.attempts, 1 | 3) && self.paints == 1 {
+            // Hosted acceptance deliberately holds the first run after one
+            // real acknowledgement so Stop is deterministic, not a race.
+            return Ok(());
+        }
+        if let Some(permit) = self.phase.next_paint(session, now) {
+            let surface = self.surface.as_ref().ok_or("missing native pane")?;
+            if !self.phase.owns_paint(permit) || permit.index() != self.paints {
+                return Err("unexpected native paint permit".into());
+            }
+            surface.painter.paint(permit.index()).map_err(|why| why.0)?;
+            if !self.phase.painted(permit) {
+                return Err("could not commit native GDI acknowledgement".into());
+            }
+            self.paints += 1;
+            if self.attempts == 1 {
+                self.mark("media-first-painted", b"native_first_paint=1 pts=0")?;
+            } else if self.attempts == 3 {
+                self.mark("media-close-active", b"native_active_at_close=1 pts=0")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Decoder execution and immutable pixel conversion happen off the GUI thread.
+fn decode() -> DecodeResult {
+    let (luma, pts) = pane::decode().map_err(|why| why.0)?;
+    if pts != pane::EXPECTED {
+        return Err("fixed decoder reported unexpected PTS");
+    }
+    pane::materialize(&luma).map_err(|why| why.0)
+}
+
+/// Hosted process, no argument or arbitrary path. Reuse its exact scratch root.
+fn scratch() -> Trial<PathBuf> {
+    use std::{env, os::windows::fs::MetadataExt};
+    if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+        || env::var("RUNNER_OS").as_deref() != Ok("Windows")
+        || env::args_os().count() != 1
+    {
+        return Err("only disposable hosted fixed-media testing is allowed".into());
+    }
+    let root = env::current_dir()?;
+    let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing runner TEMP")?);
+    let name = root
+        .file_name()
+        .and_then(|part| part.to_str())
+        .unwrap_or("");
+    let suffix = name.strip_prefix("stream-io-shell-smoke-").unwrap_or("");
+    let meta = fs::symlink_metadata(&root)?;
+    if !meta.is_dir()
+        || meta.file_attributes() & 0x400 != 0
+        || root.canonicalize()?.parent() != Some(temp.canonicalize()?.as_path())
+        || suffix.len() != 32
+        || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("invalid owned media scratch root".into());
+    }
+    Ok(root)
+}
+
+/// Existing Win32 message pump runs this fixed timer on the HWND owner.
+unsafe extern "system" fn tick(parent: isize, _message: u32, id: usize, _time: u32) {
+    if id != TIMER_ID || !pane::owned(parent) {
+        return;
+    }
+    let result = std::panic::catch_unwind(|| {
+        let close = PLAYER.with(|state| -> Trial<Option<Window>> {
+            let Ok(mut slot) = state.try_borrow_mut() else {
+                return Ok(None);
+            };
+            let Some(player) = slot.as_mut() else {
+                return Ok(None);
+            };
+            if player.parent == parent {
+                player.advance()?;
+                if player.closing && player.active.is_none() && player.worker.is_none() {
+                    return Ok(Some(player.window.clone()));
+                }
+            }
+            Ok(None)
+        })?;
+        if let Some(window) = close {
+            window.close()?;
+        }
+        Ok::<(), Box<dyn Error>>(())
+    });
+    if !matches!(result, Ok(Ok(()))) {
+        // A failed probe must not emit normal-close or playback evidence.
+        std::process::exit(1);
+    }
+}
+
+fn main() -> Trial<()> {
+    let root = scratch()?;
+    let _sta = pane::Sta::enter().map_err(|why| why.0)?;
+    tauri::Builder::default()
+        .setup(move |app| {
+            let config = &app.config().app.windows[0];
+            let play = MenuItem::with_id(app, PLAY, "Play fixed test clip", true, None::<&str>)?;
+            let stop = MenuItem::with_id(app, STOP, "Stop fixed test clip", true, None::<&str>)?;
+            let group = Submenu::with_items(app, "Test media", true, &[&play, &stop])?;
+            let menu = Menu::with_items(app, &[&group])?;
+            let window = WindowBuilder::from_config(app, config)?
+                .menu(menu)
+                .on_menu_event(|window, event| {
+                    if window.label() != "main" {
+                        return;
+                    }
+                    let result = PLAYER.with(|state| -> Trial<()> {
+                        let mut slot = state.try_borrow_mut()?;
+                        let player = slot.as_mut().ok_or("fixed-media player not installed")?;
+                        match event.id().as_ref() {
+                            PLAY => player.play(),
+                            STOP => player.stop(),
+                            _ => Ok(()),
+                        }
+                    });
+                    if result.is_err() {
+                        std::process::exit(1);
+                    }
+                })
+                .build()?;
+            let parent = window.hwnd()?.0 as isize;
+            let size = window.inner_size()?;
+            if !pane::owned(parent)
+                || !(640..=8192).contains(&size.width)
+                || !(300..=4320).contains(&size.height)
+            {
+                return Err("invalid media host window".into());
+            }
+            let web_size = PhysicalSize::new(size.width / 2 - GAP / 2, size.height);
+            let origin = PhysicalPosition::new(0, 0);
+            let web = window.add_child(
+                WebviewBuilder::from_config(config)
+                    .on_navigation(offline_navigation::allow_demo_navigation)
+                    .on_new_window(|_, _| NewWindowResponse::Deny)
+                    .on_download(|_, _| false),
+                origin,
+                web_size,
+            )?;
+            if web.size()? != web_size || web.position()? != origin {
+                return Err("unexpected media shell control bounds".into());
+            }
+            PLAYER.with(|state| {
+                *state.borrow_mut() = Some(Player {
+                    window: window.clone(),
+                    parent,
+                    layout: size,
+                    root: root.clone(),
+                    clock: Instant::now(),
+                    started_at: Duration::ZERO,
+                    phase: Preview::default(),
+                    active: None,
+                    attempts: 0,
+                    paints: 0,
+                    worker: None,
+                    source: None,
+                    surface: None,
+                    closing: false,
+                });
+            });
+            window.on_window_event(move |event| {
+                let WindowEvent::CloseRequested { api, .. } = event else {
+                    return;
+                };
+                let result = PLAYER.with(|state| -> Trial<()> {
+                    let mut slot = state.try_borrow_mut()?;
+                    let Some(player) = slot.as_mut() else {
+                        return Ok(());
+                    };
+                    player.closing = true;
+                    player.stop()?;
+                    if player.worker.is_some() || player.active.is_some() {
+                        api.prevent_close();
+                        return Ok(());
+                    }
+                    if unsafe { KillTimer(parent, TIMER_ID) } == 0 {
+                        return Err("could not disarm owned media timer".into());
+                    }
+                    player.source.take();
+                    player.mark(
+                        "media-closed",
+                        b"worker_joined=1 cache_released=1 timer_disarmed=1",
+                    )?;
+                    slot.take();
+                    Ok(())
+                });
+                if result.is_err() {
+                    std::process::exit(1);
+                }
+            });
+            if unsafe { SetTimer(parent, TIMER_ID, 10, Some(tick)) } != TIMER_ID {
+                return Err("could not arm owned media timer".into());
+            }
+            Ok(())
+        })
+        .run(generate_context!())?;
+    Ok(())
+}

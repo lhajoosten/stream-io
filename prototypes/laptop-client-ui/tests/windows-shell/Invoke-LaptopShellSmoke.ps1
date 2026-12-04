@@ -3,7 +3,8 @@ param(
     [string] $ExpectedSha,
     [long] $Hwnd = 0,
     [int] $OwnedPid = 0,
-    [switch] $LayoutProbe
+    [switch] $LayoutProbe,
+    [switch] $MediaProbe
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -11,8 +12,11 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-host
     $env:RUNNER_OS -ne 'Windows') {
     throw 'The startup smoke is restricted to disposable GitHub-hosted Windows runners.'
 }
+if ($LayoutProbe -and $MediaProbe) { throw 'Conflict between hosted probe modes.' }
+$ownedProbe = $LayoutProbe -or $MediaProbe
 $sources = @(Join-Path $PSScriptRoot 'DesktopSmokeNative.cs')
 if ($LayoutProbe) { $sources += Join-Path $PSScriptRoot 'GeometryMenuSmokeNative.cs' }
+if ($MediaProbe) { $sources += Join-Path $PSScriptRoot 'FixedMediaSmokeNative.cs' }
 Add-Type -Path $sources
 
 if ($Hwnd -ne 0) {
@@ -59,7 +63,7 @@ function Report([string] $line) {
 
 if (![DesktopSmokeNative]::InteractiveDesktop()) {
     Report 'NOT RUN: runner has no accessible current interactive input desktop.'
-    if ($LayoutProbe) { exit 78 }
+    if ($ownedProbe) { exit 78 }
     exit 0
 }
 
@@ -78,7 +82,7 @@ foreach ($key in @(
 }
 if (!$runtime) {
     Report 'NOT RUN: installed Evergreen WebView2 runtime version could not be verified.'
-    if ($LayoutProbe) { exit 78 }
+    if ($ownedProbe) { exit 78 }
     exit 0
 }
 
@@ -86,7 +90,9 @@ if (!$env:RUNNER_TEMP -or $ExpectedSha -cnotmatch '^[A-F0-9]{64}$') {
     throw 'Missing verified hosted PE receipt.'
 }
 $resolved = (Resolve-Path -LiteralPath $Image).Path
-$name = if ($LayoutProbe) { 'stream-io-layout-probe.exe' } else { 'stream-io-laptop-shell.exe' }
+$name = if ($MediaProbe) { 'stream-io-media-probe.exe' }
+    elseif ($LayoutProbe) { 'stream-io-layout-probe.exe' }
+    else { 'stream-io-laptop-shell.exe' }
 $expected = Join-Path $env:RUNNER_TEMP "stream-io-tauri\x86_64-pc-windows-msvc\release\$name"
 if ($resolved -ne $expected -or (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash -cne $ExpectedSha) {
     throw 'Refusing to launch a binary outside the verified release build.'
@@ -97,7 +103,7 @@ foreach ($override in 'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', 'WEBVIEW2_USER_DATA_
     'WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER') {
     if ([Environment]::GetEnvironmentVariable($override)) {
         Report 'NOT RUN: preexisting WebView2 override would make the smoke ambiguous.'
-        if ($LayoutProbe) { exit 78 }
+        if ($ownedProbe) { exit 78 }
         exit 0
     }
 }
@@ -168,6 +174,29 @@ try {
         } while ($true)
     }
 
+    if ($MediaProbe) {
+        if ($code -ne 0) { throw 'Hosted media probe requires verified bundled controls.' }
+        $mediaReceipts = [ordered]@{
+            'media-first-painted' = 'native_first_paint=1 pts=0'
+            'media-stopped' = 'stopped=1 pane_released=1'
+            'media-completed' = 'fresh_paints=4 ordered_pts=0,333333,666666,1000000 pane_released=1'
+            'media-close-active' = 'native_active_at_close=1 pts=0'
+            'media-closed' = 'worker_joined=1 cache_released=1 timer_disarmed=1'
+        }
+        foreach ($marker in @('media-first-painted', 'media-stopped', 'media-completed', 'media-close-active')) {
+            $play = $marker -ne 'media-stopped'
+            [FixedMediaSmokeNative]::Send($childJob, $window, $play)
+            $phase = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                if ($child.HasExited -or $phase.Elapsed.TotalSeconds -ge 8) {
+                    throw "Owned fixed-media step did not finish: $marker."
+                }
+                if (Test-Path -LiteralPath (Join-Path $temp $marker) -PathType Leaf) { break }
+                Start-Sleep -Milliseconds 100
+            } while ($true)
+        }
+    }
+
     # Close only the same owned HWND and separate close failures from absent AX.
     if (![DesktopSmokeNative]::OwnsWindow($window, $child.Id)) {
         throw 'Verified shell no longer owns its original window before close.'
@@ -184,7 +213,17 @@ try {
     }
     if ($childJob.ActiveProcesses() -ne 0) { throw 'Owned WebView2 processes did not exit normally.' }
 
-    if ($LayoutProbe) {
+    if ($MediaProbe) {
+        foreach ($entry in $mediaReceipts.GetEnumerator()) {
+            $file = Get-Item -LiteralPath (Join-Path $temp $entry.Key)
+            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $file.Length -ne $entry.Value.Length -or
+                (Get-Content -LiteralPath $file.FullName -Raw -Encoding ascii) -cne $entry.Value) {
+                throw 'Invalid owned fixed-media receipt.'
+            }
+        }
+        $result = "PASS hosted fixed-media first paint, stop, four ordered restart paints, close while active, native cleanup, and drained Job (Evergreen $runtime)."
+    } elseif ($LayoutProbe) {
         $receipt = Get-Item -LiteralPath (Join-Path $temp 'tauri-layout-receipt')
         $marker = 'PASS hosted Tauri split layout initial-resized-minimized-restored'
         if ($receipt.PSIsContainer -or ($receipt.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
