@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   windows-native-tls:
-    runs-on: [self-hosted, Windows, X64, stream-io-win, stream-io-pr-windows]
+    runs-on: [self-hosted, Windows, X64, stream-io-native-execution]
     timeout-minutes: 5
     defaults:
       run:
