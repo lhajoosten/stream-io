@@ -22,14 +22,20 @@ fn check(ok: bool, stage: &'static str) -> TestResult {
 fn validate_pts(value: [i64; 4]) -> TestResult {
     check(value == pane::EXPECTED, "expected four distinct observed PTS")
 }
-fn stage_paint(
-    journal: &mut File, painter: &pane::Painter, index: usize,
+fn check_paint_bounds(
     parent: HWND, web: HWND, native: HWND, bounds: ([i32; 4], [i32; 4]),
 ) -> TestResult {
     check(geometry::owned_panel(web, parent) && geometry::owned_panel(native, parent) &&
           unsafe { !IsIconic(parent).as_bool() } &&
           geometry::bounds(web, parent)? == bounds.0 &&
-          geometry::bounds(native, parent)? == bounds.1, "paint requires verified live layout")?;
+          geometry::bounds(native, parent)? == bounds.1, "paint requires verified live layout")
+}
+
+fn stage_paint(
+    journal: &mut File, painter: &pane::Painter, index: usize,
+    parent: HWND, web: HWND, native: HWND, bounds: ([i32; 4], [i32; 4]),
+) -> TestResult {
+    check_paint_bounds(parent, web, native, bounds)?;
     mark(journal, ["paint_0_entered", "paint_333333_entered", "paint_666666_entered",
                    "paint_1000000_entered"][index])?;
     painter.paint(index).map_err(|why| why.0)?;
@@ -73,7 +79,9 @@ fn run(profile: PathBuf, journal: &mut File, receipt: &mut Vec<String>) -> TestR
     let class = pane::Class::register().map_err(|why| why.0)?;
     let child = class.child(parent_hwnd.0 as isize).map_err(|why| why.0)?;
     let native = HWND(child.0 as *mut _);
-    let painter = pane::Painter::attach(&child, frames).map_err(|why| why.0)?;
+    // The immutable offline source stays native so a new session can replay
+    // it without calling the process-once decoder ABI a second time.
+    let painter = pane::Painter::attach(&child, frames.clone()).map_err(|why| why.0)?;
     mark(journal, "native_windows_ready")?;
 
     let loaded = Rc::new(Cell::new(false));
@@ -120,6 +128,31 @@ fn run(profile: PathBuf, journal: &mut File, receipt: &mut Vec<String>) -> TestR
     stage_paint(journal, &painter, 2, parent_hwnd, web, native, restored)?;
     stage_paint(journal, &painter, 3, parent_hwnd, web, native, restored)?;
     check(painter.painted(4), "expected exactly four unique paint acknowledgements")?;
+
+    // Close the first playback session while keeping the controls alive.
+    // Destroy the child rather than relying on a background paint to clear it.
+    mark(journal, "stop_entered")?;
+    drop(painter);
+    child.close().map_err(|why| why.0)?;
+    check(!unsafe { IsWindow(Some(native)).as_bool() } &&
+          geometry::owned_panel(web, parent_hwnd), "stop closes only native pane")?;
+    mark(journal, "stopped")?;
+
+    mark(journal, "restart_entered")?;
+    let child = class.child(parent_hwnd.0 as isize).map_err(|why| why.0)?;
+    let native = HWND(child.0 as *mut _);
+    let painter = pane::Painter::attach(&child, frames).map_err(|why| why.0)?;
+    let (restart_size, restarted) = checked_layout("restarted", parent_hwnd, web, native, &view, receipt)?;
+    check(restart_size == resized_size && restarted == resized && painter.painted(0),
+          "restart uses measured bounds and a fresh paint ledger")?;
+    // The restart ledger must independently acknowledge all four real paints.
+    // No original session count or bitmap survives in the new painter.
+    for index in 0..pane::EXPECTED.len() {
+        check_paint_bounds(parent_hwnd, web, native, restarted)?;
+        painter.paint(index).map_err(|why| why.0)?;
+    }
+    check(painter.painted(4), "expected four fresh restart acknowledgements")?;
+    mark(journal, "restart_painted")?;
 
     mark(journal, "webview_drop_entered")?;
     drop(view);
@@ -172,6 +205,7 @@ fn main() -> TestResult {
         writeln!(&mut file, "{}", row.replace(" swatch=", " native="))?;
     }
     writeln!(&mut file, "PASS combined-fixture painted=4 ordered_pts=0,333333,666666,1000000")?;
+    writeln!(&mut file, "PASS playback-lifecycle stopped=1 restarted=1 fresh_paints=4")?;
     file.flush()?;
     mark(&mut journal, "receipt_written")
 }

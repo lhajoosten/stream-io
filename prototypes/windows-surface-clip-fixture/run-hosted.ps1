@@ -19,6 +19,7 @@ $phaseLabels = @(
     'resized_layout_ready', 'paint_333333_entered', 'paint_333333',
     'minimize_entered', 'minimized', 'restore_entered', 'restored_layout_ready',
     'paint_666666_entered', 'paint_666666', 'paint_1000000_entered', 'paint_1000000',
+    'stop_entered', 'stopped', 'restart_entered', 'restart_painted',
     'webview_drop_entered', 'webview_dropped', 'native_close_entered', 'owned_handles_closed',
     'receipt_written'
 )
@@ -156,7 +157,9 @@ try {
         '^geometry initial parent=\d+x\d+ web=\[\d+, \d+, \d+, \d+\] native=\[\d+, \d+, \d+, \d+\]$',
         '^geometry resized parent=\d+x\d+ web=\[\d+, \d+, \d+, \d+\] native=\[\d+, \d+, \d+, \d+\]$',
         '^geometry restored parent=\d+x\d+ web=\[\d+, \d+, \d+, \d+\] native=\[\d+, \d+, \d+, \d+\]$',
-        '^PASS combined-fixture painted=4 ordered_pts=0,333333,666666,1000000$'
+        '^geometry restarted parent=\d+x\d+ web=\[\d+, \d+, \d+, \d+\] native=\[\d+, \d+, \d+, \d+\]$',
+        '^PASS combined-fixture painted=4 ordered_pts=0,333333,666666,1000000$',
+        '^PASS playback-lifecycle stopped=1 restarted=1 fresh_paints=4$'
     )
     if ($lines.Count -ne $patterns.Count) { throw 'Unexpected fixture receipt order or size.' }
     for ($i = 0; $i -lt $patterns.Count; $i++) {
