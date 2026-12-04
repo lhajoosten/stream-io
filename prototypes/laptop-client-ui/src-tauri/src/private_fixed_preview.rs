@@ -1,0 +1,573 @@
+//! Passive application preview: native fixed controls and status, no IPC.
+
+use std::{
+    cell::RefCell,
+    error::Error,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use stream_io_laptop_shell::{Outcome, Preview, Session};
+use tauri::{
+    Context, PhysicalPosition, PhysicalSize, Rect as TauriRect, Webview, Window, WindowEvent, Wry,
+    menu::{Menu, MenuItem, Submenu},
+    webview::{NewWindowResponse, WebviewBuilder},
+    window::WindowBuilder,
+};
+
+use crate::offline_navigation::allow_demo_navigation;
+
+// Keep the standalone painter identical to the validated reference.
+#[rustfmt::skip]
+#[path = "../../../windows-video/native-pane-four/pane_support.rs"]
+mod pane;
+
+type Trial<T> = Result<T, Box<dyn Error>>;
+type Frames = [Vec<u32>; 4];
+type DecodeResult = Result<Frames, &'static str>;
+
+const TIMER_ID: usize = 0x5349;
+const PLAY: &str = "stream-io-private-fixed-play";
+const STOP: &str = "stream-io-private-fixed-stop";
+const GAP: u32 = 8;
+const PREPARATION_LIMIT: Duration = Duration::from_secs(8);
+
+// Deliberate fixed slow-motion makes 4 diagnostic frames visible to a human.
+// Permit order still comes from the same verified source PTS.
+const SLOW_MOTION: u32 = 16;
+
+thread_local! {
+    static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn IsIconic(window: isize) -> i32;
+    fn IsWindow(window: isize) -> i32;
+    fn GetWindowRect(window: isize, rect: *mut WinRect) -> i32;
+    fn ScreenToClient(window: isize, point: *mut Point) -> i32;
+    fn SetWindowPos(
+        window: isize,
+        after: isize,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> i32;
+    fn SetTimer(
+        window: isize,
+        id: usize,
+        interval: u32,
+        proc: Option<unsafe extern "system" fn(isize, u32, usize, u32)>,
+    ) -> usize;
+    fn KillTimer(window: isize, id: usize) -> i32;
+}
+
+/// Release the registration before destroying the HWND, then drop the class.
+struct Surface {
+    painter: pane::Painter,
+    child: pane::Window,
+    class: pane::Class,
+}
+
+impl Surface {
+    fn open(parent: isize, size: PhysicalSize<u32>, frames: Frames) -> Trial<Self> {
+        if !pane::owned(parent)
+            || !(640..=8192).contains(&size.width)
+            || !(300..=4320).contains(&size.height)
+        {
+            return Err("invalid fixed-media host layout".into());
+        }
+        let class = pane::Class::register().map_err(|why| why.0)?;
+        let child = class.child(parent).map_err(|why| why.0)?;
+        let painter = pane::Painter::attach(&child, frames).map_err(|why| why.0)?;
+        let surface = Self {
+            painter,
+            child,
+            class,
+        };
+        surface.apply_split(parent, size)?;
+        Ok(surface)
+    }
+
+    fn apply_split(&self, parent: isize, size: PhysicalSize<u32>) -> Trial<()> {
+        let x = size.width / 2 + GAP / 2;
+        let width = i32::try_from(size.width - x)?;
+        let height = i32::try_from(size.height)?;
+        if width < pane::WIDTH as i32 || height < pane::HEIGHT as i32 {
+            return Err("owned media geometry is too small to paint".into());
+        }
+        self.place(parent, i32::try_from(x)?, 0, width, height)
+    }
+
+    /// Reposition and independently remeasure the native Win32 child.
+    fn place(&self, parent: isize, x: i32, y: i32, width: i32, height: i32) -> Trial<()> {
+        let child = self.child.0;
+        if !pane::owned(parent)
+            || !pane::owned(child)
+            || unsafe { pane::GetParent(child) } != parent
+            || unsafe { SetWindowPos(child, 0, x, y, width, height, 0x14) } == 0
+        {
+            return Err("could not position the fixed-media child".into());
+        }
+        let mut rect = WinRect::default();
+        if unsafe { GetWindowRect(child, &mut rect) } == 0 {
+            return Err("could not remeasure native media child".into());
+        }
+        let mut origin = Point {
+            x: rect.left,
+            y: rect.top,
+        };
+        let mut end = Point {
+            x: rect.right,
+            y: rect.bottom,
+        };
+        if unsafe { ScreenToClient(parent, &mut origin) } == 0
+            || unsafe { ScreenToClient(parent, &mut end) } == 0
+            || (origin.x, origin.y, end.x, end.y) != (x, y, x + width, y + height)
+        {
+            return Err("unexpected measured native media child bounds".into());
+        }
+        Ok(())
+    }
+
+    fn close(self) -> Trial<()> {
+        let Self {
+            painter,
+            child,
+            class,
+        } = self;
+        let hwnd = child.0;
+        drop(painter);
+        child.close().map_err(|why| why.0)?;
+        if unsafe { IsWindow(hwnd) } != 0 {
+            return Err("owned media child survived destruction".into());
+        }
+        drop(class);
+        Ok(())
+    }
+}
+
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Status {
+    Idle,
+    Preparing,
+    Playing,
+    Paused,
+    Stopping,
+    Stopped,
+    Complete,
+    Unavailable,
+}
+
+impl Status {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Idle => "Stream I/O Laptop Demo | Fixed preview ready",
+            Self::Preparing => "Stream I/O Laptop Demo | Preparing fixed clip",
+            Self::Playing => "Stream I/O Laptop Demo | Playing fixed clip (slow motion)",
+            Self::Paused => "Stream I/O Laptop Demo | Fixed preview paused",
+            Self::Stopping => "Stream I/O Laptop Demo | Stopping fixed preview",
+            Self::Stopped => "Stream I/O Laptop Demo | Fixed preview stopped",
+            Self::Complete => "Stream I/O Laptop Demo | Fixed preview complete",
+            Self::Unavailable => "Stream I/O Laptop Demo | Fixed preview unavailable (reopen app)",
+        }
+    }
+}
+
+struct Work {
+    owner: Session,
+    join: JoinHandle<DecodeResult>,
+}
+
+/// UI-thread-only state. A worker owns no native handle or UI callback.
+struct Player {
+    window: Window,
+    web: Webview,
+    parent: isize,
+    layout: PhysicalSize<u32>,
+    clock: Instant,
+    started_at: Instant,
+    policy: Preview,
+    active: Option<Session>,
+    source: Option<Frames>,
+    surface: Option<Surface>,
+    worker: Option<Work>,
+    attempted_decode: bool,
+    unavailable: bool,
+    timer: bool,
+    paints: usize,
+    status: Status,
+}
+
+impl Player {
+    fn allowed_window(&self, window: &Window) -> bool {
+        window.label() == "main"
+            && self.web.label() == "main"
+            && pane::owned(self.parent)
+            && window.hwnd().is_ok_and(|hwnd| hwnd.0 as isize == self.parent)
+            && self.web.url().is_ok_and(|url| allow_demo_navigation(&url))
+    }
+
+    fn set_status(&mut self, status: Status) -> Trial<()> {
+        if self.status != status {
+            self.window.set_title(status.title())?;
+            self.status = status;
+        }
+        Ok(())
+    }
+
+    fn arm_timer(&mut self) -> Trial<()> {
+        if !self.timer {
+            if unsafe { SetTimer(self.parent, TIMER_ID, 10, Some(on_timer)) } != TIMER_ID {
+                return Err("could not arm media window timer".into());
+            }
+            self.timer = true;
+        }
+        Ok(())
+    }
+
+    fn disarm_timer(&mut self) -> Trial<()> {
+        if self.timer {
+            if unsafe { KillTimer(self.parent, TIMER_ID) } == 0 {
+                return Err("could not disarm media window timer".into());
+            }
+            self.timer = false;
+        }
+        Ok(())
+    }
+
+    fn play(&mut self) -> Trial<()> {
+        if self.active.is_some() {
+            return Ok(());
+        }
+        if self.unavailable || (self.source.is_none() && self.attempted_decode) {
+            return self.set_status(Status::Unavailable);
+        }
+        self.arm_timer()?;
+        let owner = self.policy.start().ok_or("preview already reserved")?;
+        self.active = Some(owner);
+        self.paints = 0;
+        self.started_at = Instant::now();
+        self.set_status(Status::Preparing)?;
+        if self.source.is_none() {
+            self.attempted_decode = true;
+            self.worker = Some(Work {
+                owner,
+                join: thread::Builder::new().spawn(decode)?,
+            });
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Trial<()> {
+        if let Some(session) = self.active {
+            if self.policy.cleanup(session).is_none() && !self.policy.stop(session) {
+                return Err("preview cleanup authority was rejected".into());
+            }
+            self.set_status(Status::Stopping)?;
+        }
+        if let Some(surface) = self.surface.take() {
+            surface.close()?;
+        }
+        Ok(())
+    }
+
+    /// Retire the pane on error without moving media or details into WebView.
+    fn fail(&mut self) {
+        self.unavailable = true;
+        if let Some(session) = self.active {
+            if self.policy.cleanup(session).is_none() {
+                self.policy.fail(session);
+            }
+        }
+        if let Some(surface) = self.surface.take() {
+            let _ = surface.close();
+        }
+        let _ = self.set_status(Status::Unavailable);
+    }
+
+    fn reap_finished(&mut self) -> Trial<()> {
+        let finished = self
+            .worker
+            .as_ref()
+            .is_some_and(|work| work.join.is_finished());
+        if finished {
+            let work = self.worker.take().ok_or("missing decoder handle")?;
+            let result = work.join.join().map_err(|_| "fixed decoder panicked")?;
+            if self.active == Some(work.owner) && self.policy.cleanup(work.owner).is_none() {
+                self.source = Some(result?);
+            }
+        }
+        Ok(())
+    }
+
+    fn fit_webview(&self, size: PhysicalSize<u32>, split: bool) -> Trial<()> {
+        let canvas = if split {
+            PhysicalSize::new(size.width / 2 - GAP / 2, size.height)
+        } else {
+            size
+        };
+        let origin = PhysicalPosition::new(0, 0);
+        self.web.set_bounds(TauriRect {
+            position: origin.into(),
+            size: canvas.into(),
+        })?;
+        if self.web.size()? != canvas || self.web.position()? != origin {
+            return Err("controls bounds were not verified".into());
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, session: Session, outcome: Outcome) -> Trial<()> {
+        if let Some(surface) = self.surface.take() {
+            surface.close()?;
+        }
+        if !self.policy.cleaned(session) {
+            return Err("preview cleanup was not acknowledged".into());
+        }
+        self.active = None;
+        self.disarm_timer()?;
+        if unsafe { IsIconic(self.parent) } == 0 {
+            self.fit_webview(self.window.inner_size()?, false)?;
+        }
+        self.set_status(match outcome {
+            _ if self.unavailable => Status::Unavailable,
+            Outcome::Stopped if self.source.is_none() && self.attempted_decode => Status::Unavailable,
+            Outcome::Stopped => Status::Stopped,
+            Outcome::Completed => Status::Complete,
+            Outcome::Failed => Status::Unavailable,
+        })
+    }
+
+    fn pulse(&mut self) -> Trial<()> {
+        self.reap_finished()?;
+        let Some(session) = self.active else {
+            return self.disarm_timer();
+        };
+
+        if let Some(outcome) = self.policy.cleanup(session) {
+            if self.worker.is_none() {
+                self.finish(session, outcome)?;
+            } else if self.started_at.elapsed() > PREPARATION_LIMIT {
+                // In-process COM is not interruptible. The UI stays usable:
+                // the pane is already gone, no late render or restart is
+                // permitted, and closing the app ends its owned process.
+                self.unavailable = true;
+                self.set_status(Status::Unavailable)?;
+            }
+            return Ok(());
+        }
+
+        let now = self.clock.elapsed() / SLOW_MOTION;
+        if unsafe { IsIconic(self.parent) } != 0 {
+            self.policy.visibility(session, false, now);
+            if let Some(surface) = self.surface.as_ref() {
+                surface.painter.pause(self.paints).map_err(|why| why.0)?;
+            }
+            return self.set_status(Status::Paused);
+        }
+
+        let size = self.window.inner_size()?;
+        if !(648..=8192).contains(&size.width) || !(300..=4320).contains(&size.height) {
+            // Do not paint when a monitor or platform constraint makes the
+            // verified side-by-side rectangle unavailable.
+            self.policy.visibility(session, false, now);
+            if let Some(surface) = self.surface.as_ref() {
+                surface.painter.pause(self.paints).map_err(|why| why.0)?;
+                unsafe { pane::ShowWindow(surface.child.0, 0) };
+            }
+            self.fit_webview(size, false)?;
+            return self.set_status(Status::Paused);
+        }
+        if self.surface.is_none() {
+            let Some(frames) = self.source.as_ref() else {
+                if self.started_at.elapsed() > PREPARATION_LIMIT {
+                    return Err("fixed clip preparation exceeded the budget".into());
+                }
+                return Ok(());
+            };
+            self.fit_webview(size, true)?;
+            self.surface = Some(Surface::open(self.parent, size, frames.clone())?);
+            self.layout = size;
+            if !self.policy.ready(session, now) {
+                return Err("could not attach the fixed preview".into());
+            }
+        }
+        if let Some(surface) = self.surface.as_ref() {
+            if size != self.layout || self.status == Status::Paused {
+                self.policy.visibility(session, false, now);
+                surface.painter.pause(self.paints).map_err(|why| why.0)?;
+                self.fit_webview(size, true)?;
+                surface.apply_split(self.parent, size)?;
+                unsafe { pane::ShowWindow(surface.child.0, 4) };
+                self.layout = size;
+            }
+            self.policy.visibility(session, true, now);
+            if let Some(permit) = self.policy.next_paint(session, now) {
+                if !self.policy.owns_paint(permit) {
+                    return Err("stale fixed media paint permit".into());
+                }
+                surface.painter.paint(permit.index()).map_err(|why| why.0)?;
+                if !self.policy.painted(permit) {
+                    return Err("fixed media paint acknowledgement rejected".into());
+                }
+                self.paints += 1;
+                self.set_status(Status::Playing)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn decode() -> DecodeResult {
+    let (luma, pts) = pane::decode().map_err(|why| why.0)?;
+    if pts != pane::EXPECTED {
+        return Err("fixed clip timestamps failed verification");
+    }
+    pane::materialize(&luma).map_err(|why| why.0)
+}
+
+/// Exact owned UI timer. No worker sends a callback into the WebView.
+unsafe extern "system" fn on_timer(hwnd: isize, _message: u32, id: usize, _time: u32) {
+    if id != TIMER_ID || !pane::owned(hwnd) {
+        return;
+    }
+    let result = std::panic::catch_unwind(|| {
+        PLAYER.with(|state| {
+            if let Ok(mut slot) = state.try_borrow_mut() {
+                if let Some(player) = slot.as_mut() {
+                    if player.parent == hwnd && player.pulse().is_err() {
+                        player.fail();
+                    }
+                }
+            }
+        });
+    });
+    if result.is_err() {
+        // Never unwind through the native timer ABI. A probe cannot claim
+        // normal close or playback if the owner thread panicked.
+        std::process::exit(1);
+    }
+}
+
+pub(crate) fn run(context: Context<Wry>) -> Trial<()> {
+    let _sta = pane::Sta::enter().map_err(|why| why.0)?;
+    tauri::Builder::default()
+        .setup(|app| {
+            let config = &app.config().app.windows[0];
+            let play = MenuItem::with_id(app, PLAY, "Play fixed test clip", true, None::<&str>)?;
+            let stop = MenuItem::with_id(app, STOP, "Stop fixed test clip", true, None::<&str>)?;
+            let group = Submenu::with_items(app, "Fixed offline preview", true, &[&play, &stop])?;
+            let menu = Menu::with_items(app, &[&group])?;
+            let window = WindowBuilder::from_config(app, config)?
+                .title(Status::Idle.title())
+                .min_inner_size(720., 400.)
+                .menu(menu)
+                .on_menu_event(|window, event| {
+                    let action: &str = event.id().as_ref();
+                    PLAYER.with(|state| {
+                        if let Ok(mut slot) = state.try_borrow_mut() {
+                            if let Some(player) = slot.as_mut() {
+                                if player.allowed_window(window) {
+                                    let result = match action {
+                                        PLAY => player.play(),
+                                        STOP => player.stop(),
+                                        _ => Ok(()),
+                                    };
+                                    if result.is_err() {
+                                        player.fail();
+                                    }
+                                }
+                            }
+                        }
+                    });
+                })
+                .build()?;
+            let parent = window.hwnd()?.0 as isize;
+            if !pane::owned(parent) {
+                return Err("unowned fixed preview window".into());
+            }
+            let size = window.inner_size()?;
+            let web = window.add_child(
+                WebviewBuilder::from_config(config)
+                    .on_navigation(allow_demo_navigation)
+                    .on_new_window(|_, _| NewWindowResponse::Deny)
+                    .on_download(|_, _| false),
+                PhysicalPosition::new(0, 0),
+                size,
+            )?;
+            PLAYER.with(|state| {
+                *state.borrow_mut() = Some(Player {
+                    window: window.clone(),
+                    web,
+                    parent,
+                    layout: size,
+                    clock: Instant::now(),
+                    started_at: Instant::now(),
+                    policy: Preview::default(),
+                    active: None,
+                    source: None,
+                    surface: None,
+                    worker: None,
+                    attempted_decode: false,
+                    unavailable: false,
+                    timer: false,
+                    paints: 0,
+                    status: Status::Idle,
+                });
+            });
+            window.on_window_event(|event| {
+                PLAYER.with(|state| {
+                    if let Ok(mut slot) = state.try_borrow_mut() {
+                        if matches!(event, WindowEvent::CloseRequested { .. }) {
+                            if let Some(mut player) = slot.take() {
+                                if player.stop().and_then(|_| player.disarm_timer()).is_err() {
+                                    std::process::exit(1);
+                                }
+                                // No completion can update UI after close.
+                                // A still-running isolated COM call belongs
+                                // exclusively to this process and has no GUI
+                                // references. Normal process exit ends it.
+                            }
+                        } else if matches!(
+                            event,
+                            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+                        ) {
+                            if let Some(player) = slot.as_mut() {
+                                if player.active.is_none()
+                                    && unsafe { IsIconic(player.parent) } == 0
+                                {
+                                    if let Ok(size) = player.window.inner_size() {
+                                        if player.fit_webview(size, false).is_err() {
+                                            player.fail();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+            Ok(())
+        })
+        .run(context)?;
+    Ok(())
+}

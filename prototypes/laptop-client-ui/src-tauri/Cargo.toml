@@ -14,6 +14,7 @@ tauri-build = { version = "=2.8.0", default-features = false, features = ["confi
 [features]
 hosted-layout-probe = ["tauri/unstable"]
 hosted-media-probe = ["tauri/unstable"]
+private-fixed-preview = ["tauri/unstable"]
 
 [[bin]]
 name = "stream-io-layout-probe"
