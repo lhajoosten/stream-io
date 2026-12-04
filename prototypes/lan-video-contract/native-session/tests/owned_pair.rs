@@ -1,7 +1,10 @@
 //! Opt-in local integration test; profiles are generated outside the repository.
 use std::{
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use stream_io_native_session::{Profile, connect, serve};
@@ -20,15 +23,21 @@ fn authenticated_open_ack_close() {
             .spawn()
             .unwrap();
         std::thread::sleep(Duration::from_millis(250));
-        let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let delayed_cancel = cancel.clone();
         let mut handle = String::new();
+        let mut timer = None;
         connect(&client, &cancel, |id| {
             assert_eq!(id.len(), 32);
             assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
             handle = id.to_owned();
-            cancel.store(true, Ordering::SeqCst);
+            timer = Some(std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(750));
+                delayed_cancel.store(true, Ordering::SeqCst);
+            }));
         })
         .unwrap();
+        timer.unwrap().join().unwrap();
         let output = server.wait_with_output().unwrap();
         assert!(output.status.success());
         let stdout = String::from_utf8(output.stdout).unwrap();

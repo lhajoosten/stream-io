@@ -9,7 +9,7 @@ use std::{
     error::Error,
     fs,
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     path::Path,
     sync::{
         Arc,
@@ -221,26 +221,30 @@ pub fn connect(profile: &Profile, cancel: &AtomicBool, connected: impl FnOnce(&s
         connected(&handle(&id));
     }
     let deadline = Instant::now() + MAX_SESSION;
-    s.sock.phase(MAX_SESSION, Duration::from_millis(250));
+    // A timed-out blocking Winsock receive must not be reused. Poll only
+    // while idle, then restore blocking mode for the bounded close exchange.
+    s.sock.phase(MAX_SESSION + IO_TIMEOUT, IO_TIMEOUT);
+    s.sock.tcp.set_nonblocking(true)?;
     while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
         let mut unexpected = [0; 1];
         match s.read(&mut unexpected) {
             Ok(_) => return Err("peer closed or sent unexpected data".into()),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             Err(e) => return Err(e.into()),
         }
     }
+    s.sock.tcp.set_nonblocking(false)?;
     s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
     write_record(&mut s, b"CLOS", &id)?;
     receive(&mut s, b"DONE", &id)?;
     s.conn.send_close_notify();
     s.flush()?;
+    // The client sends the first TCP FIN, keeping TIME_WAIT off the fixed host port.
+    s.sock.tcp.shutdown(Shutdown::Write)?;
     let mut b = [0; 1];
-    if s.read(&mut b)? != 0 {
+    if s.read(&mut b)? != 0 || s.sock.read(&mut b)? != 0 {
         return Err("unexpected data after close".into());
     }
     Ok(())
@@ -272,6 +276,8 @@ pub fn serve(profile: &Profile, window: Duration) -> Result<()> {
     if peer.ip() != IpAddr::V4(profile.client_ip) {
         return Err("source address does not match enrolled client".into());
     }
+    // Winsock accepted sockets inherit the listener's nonblocking mode.
+    socket.set_nonblocking(false)?;
     let mut socket = DeadlineSocket::new(socket);
     let mut conn = ServerConnection::new(profile.server_config()?)?;
     while conn.is_handshaking() {
@@ -294,11 +300,12 @@ pub fn serve(profile: &Profile, window: Duration) -> Result<()> {
     s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
     write_record(&mut s, b"DONE", &id)?;
     let mut b = [0; 1];
-    if s.read(&mut b)? != 0 {
+    if s.read(&mut b)? != 0 || s.sock.read(&mut b)? != 0 {
         return Err("unexpected data after close".into());
     }
     s.conn.send_close_notify();
     s.flush()?;
+    s.sock.tcp.shutdown(Shutdown::Write)?;
     println!("closed session {}", handle(&id));
     Ok(())
 }

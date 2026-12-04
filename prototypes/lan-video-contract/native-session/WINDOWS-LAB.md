@@ -8,7 +8,7 @@ On each device obtain the **exact reviewed revision** through the lab's approved
 
 ```powershell
 cd prototypes/lan-video-contract/native-session
-cargo +1.100.1 build --release --locked --target x86_64-pc-windows-msvc --bin stream-io-host
+cargo +1.100.1 build --release --locked --target-dir target --target x86_64-pc-windows-msvc --bin stream-io-host
 if ($LASTEXITCODE -ne 0) { throw "Host build failed; do not hash or run an older artifact" }
 $hostExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-host.exe).Path
 Get-FileHash $hostExe -Algorithm SHA256
@@ -24,7 +24,8 @@ if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
 npm run build
 if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
 cd src-tauri
-cargo +1.100.1 build --release --locked --target x86_64-pc-windows-msvc --features native-session --bin stream-io-laptop-shell
+Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
+cargo +1.100.1 build --release --locked --target-dir target --target x86_64-pc-windows-msvc --features native-session --bin stream-io-laptop-shell
 if ($LASTEXITCODE -ne 0) { throw "Laptop build failed; do not hash or run an older artifact" }
 $clientExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-laptop-shell.exe).Path
 Get-FileHash $clientExe -Algorithm SHA256
@@ -108,7 +109,7 @@ $env:STREAM_IO_PAIR_DIR = $pair
 & $clientExe
 ```
 
-In the native **Session** menu select **Connect to paired GameDesktop**. Read the 32-character hexadecimal ephemeral handle in the window title after it says Connected and compare it to the host console's `connected session` handle. Select **Disconnect**; require laptop Disconnected and host `closed session` with the same handle and a zero exit status. Failure or timeout is not a pass. Restart the host listener and explicitly connect again to demonstrate a fresh handle and clean reconnect. Perform the unpaired-client admission check below; preserve the real profile. Also exercise closing the laptop window during connection/session and confirm the host exits and no listener remains. For a local observation record, manually transcribe the title handle and both host console events to a small lab log outside the pair directory immediately after each session; record whether they match and whether the app showed Disconnected. The handle is an ephemeral correlation identifier, not a credential. Never paste identities or keys into reports; report only matching/nonmatching handles, statuses, build hashes, signature status and observed outcomes.
+In the native **Session** menu select **Connect to paired GameDesktop**. Read the 32-character hexadecimal ephemeral handle in the window title after it says Connected and compare it to the host console's `connected session` handle. Hold the connection idle for at least 2 seconds, confirm the title remains Connected, then select **Disconnect**; require laptop Disconnected and host `closed session` with the same handle and a zero exit status. Failure or timeout is not a pass. Restart the host listener and explicitly connect again to demonstrate a fresh handle and clean reconnect. Perform the unpaired-client admission check below; preserve the real profile. Also exercise closing the laptop window during connection/session and confirm the host exits and no listener remains. For a local observation record, manually transcribe the title handle and both host console events to a small lab log outside the pair directory immediately after each session; record whether they match and whether the app showed Disconnected. The handle is an ephemeral correlation identifier, not a credential. Never paste identities or keys into reports; report only matching/nonmatching handles, statuses, build hashes, signature status and observed outcomes.
 
 ## Unpaired-client admission check
 
