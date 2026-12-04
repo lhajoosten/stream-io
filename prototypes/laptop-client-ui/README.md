@@ -124,9 +124,21 @@ real hardware qualification.
 `stream-io-laptop-shell` entry point, not the hosted fault-test executable.
 It opts into the pinned Tauri split-window API and links the same pinned
 local software decoder ABI as the fixture. The no-feature `cargo run` and
-the bundled **Connect to demo** flow are unchanged. The hosted workflow
-compiles the private feature to its own target directory with the Windows
-SDK/MSVC pins; nothing is distributed or added to installer packaging.
+the bundled **Connect to demo** flow are unchanged. The
+[Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml)
+compiles the private feature to its own target directory with the
+Windows SDK/MSVC pins; nothing is distributed or added to installer packaging.
+
+For a private local build, use the workflow's pinned Node/npm to rebuild
+the embedded assets, then use an x64 MSVC 14.44 developer prompt with
+Windows SDK 10.0.26100.0 and the pinned Rust toolchain from `src-tauri/`.
+The workflow's **Link the opt-in fixed media PE** step shows how to produce
+`verified_clip.lib` from the exact in-repository reference. From
+`src-tauri/`, with that library present, use the workflow's **Build private
+preview using the normal app entry point** command (substitute your own
+private temporary library/target directories). Launch the resulting
+`stream-io-laptop-shell.exe` manually when you are ready; never override
+the default no-feature target with this experimental executable.
 
 When selected at build time, the native **Fixed offline preview** menu has
 two no-argument Play/Stop actions alongside the same embedded controls.
