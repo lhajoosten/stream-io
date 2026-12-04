@@ -46,13 +46,26 @@ pub(crate) fn decode() -> Trial<(Vec<u8>, [i64; 4])> {
 }
 
 #[derive(Default)]
-struct Ledger { next: Cell<usize>, failed: Cell<bool> }
+#[allow(unexpected_cfgs, reason = "standalone native pane rustc probe only")]
+struct Ledger {
+    next: Cell<usize>,
+    failed: Cell<bool>,
+    #[cfg(native_pane_diagnostics)]
+    first_frame_acks: Cell<u8>,
+}
+#[allow(unexpected_cfgs, reason = "standalone native pane rustc probe only")]
 impl Ledger {
     fn record(&self, index: usize, ok: bool) {
         let next = self.next.get();
         if !ok || index >= 4 || !(index == next || next.checked_sub(1) == Some(index)) {
             self.failed.set(true);
-        } else if index == next {
+            return;
+        }
+        #[cfg(native_pane_diagnostics)]
+        if index == 0 {
+            self.first_frame_acks.set(self.first_frame_acks.get().saturating_add(1));
+        }
+        if index == next {
             self.next.set(next + 1);
         }
     }
@@ -255,6 +268,7 @@ pub(crate) struct Painter {
     pane: Box<Pane>,
 }
 
+#[allow(unexpected_cfgs, reason = "standalone native pane rustc probe only")]
 impl Painter {
     pub(crate) fn attach(child: &Window, frames: [Vec<u32>; 4]) -> Trial<Self> {
         expect(owned(child.0) && frames.iter().all(|f| f.len() == PLANE) &&
@@ -274,6 +288,18 @@ impl Painter {
         expect(self.painted(count), "pause-paint-state")?;
         self.pane.index.set(None);
         Ok(())
+    }
+
+    /// Repaint the same first frame in the same child and require a second actual GDI ack.
+    #[cfg(native_pane_diagnostics)]
+    pub(crate) fn verify_first_frame_repaint(&self) -> Trial {
+        let hwnd = self.pane.hwnd;
+        expect(owned(hwnd) && self.pane.index.get() == Some(0) && self.painted(1) &&
+               self.pane.ledger.first_frame_acks.get() == 1, "first-frame-ack-before-repaint")?;
+        // Do not change index or pump another window. Force synchronous WM_PAINT on this child.
+        expect(unsafe { RedrawWindow(hwnd, ptr::null(), 0, 0x0101) } != 0 &&
+               self.pane.ledger.first_frame_acks.get() == 2 && self.painted(1),
+               "first-frame-repaint-ack-without-new-presentation")
     }
 
     pub(crate) fn paint(&self, index: usize) -> Trial {

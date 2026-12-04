@@ -51,7 +51,7 @@ jobs:
           pushd "%out%" || exit /b 1
           cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MD /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DSTREAM_IO_TEST_PANE_ABI /c "%src%\inbox-h264\main.cpp" "%src%\pattern\pattern.cpp" || exit /b 1
           lib /nologo /OUT:verified_clip.lib main.obj pattern.obj || exit /b 1
-          rustc --edition=2024 --target x86_64-pc-windows-msvc -C opt-level=2 -L native=. -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib "%src%\native-pane-four\main.rs" -o native-pane-four.exe || exit /b 1
+          rustc --edition=2024 --target x86_64-pc-windows-msvc --cfg native_pane_diagnostics -C opt-level=2 -L native=. -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib "%src%\native-pane-four\main.rs" -o native-pane-four.exe || exit /b 1
           dumpbin /imports native-pane-four.exe > imports.txt || exit /b 1
           findstr /r /i /c:"^[ ]*d3d[0-9][0-9]*\.dll" /c:"^[ ]*dxgi\.dll" /c:"^[ ]*webview2.*\.dll" imports.txt && exit /b 1
           exit /b 0
@@ -70,7 +70,7 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
           Write-Output "Fixture SHA-256 $hash"
           "sha=$hash" >> $env:GITHUB_OUTPUT
-      - name: Verify native-only software decode and four owned paints
+      - name: Verify native-only software decode, unique paints, and repeat
         shell: pwsh
         env:
           FIXTURE_SHA: ${{ steps.fixture.outputs.sha }}

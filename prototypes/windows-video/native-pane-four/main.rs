@@ -43,6 +43,11 @@ fn pane(
                      "paint_1000000_entered"][i])?;
         painter.paint(i)?;
         phase(file, ["paint_0", "paint_333333", "paint_666666", "paint_1000000"][i])?;
+        if i == 0 {
+            phase(file, "same_frame_repaint_entered")?;
+            painter.verify_first_frame_repaint()?;
+            phase(file, "same_frame_repaint_two_acks_one_unique")?;
+        }
     }
     while start.elapsed() < Duration::from_nanos(1_333_333 * 100) {
         pump();
