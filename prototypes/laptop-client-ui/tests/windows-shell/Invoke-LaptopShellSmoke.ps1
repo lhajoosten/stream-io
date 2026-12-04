@@ -5,7 +5,8 @@ param(
     [int] $OwnedPid = 0,
     [switch] $LayoutProbe,
     [switch] $MediaProbe,
-    [switch] $PrivatePreview
+    [switch] $PrivatePreview,
+    [switch] $StatusProof
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -13,10 +14,10 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-host
     $env:RUNNER_OS -ne 'Windows') {
     throw 'The startup smoke is restricted to disposable GitHub-hosted Windows runners.'
 }
-if (@($LayoutProbe, $MediaProbe, $PrivatePreview).Where({ $_.IsPresent }).Count -gt 1) {
+if (@($LayoutProbe, $MediaProbe, $PrivatePreview, $StatusProof).Where({ $_.IsPresent }).Count -gt 1) {
     throw 'Conflict between hosted probe modes.'
 }
-$ownedProbe = $LayoutProbe -or $MediaProbe -or $PrivatePreview
+$ownedProbe = $LayoutProbe -or $MediaProbe -or $PrivatePreview -or $StatusProof
 $sources = @(Join-Path $PSScriptRoot 'DesktopSmokeNative.cs')
 if ($LayoutProbe) { $sources += Join-Path $PSScriptRoot 'GeometryMenuSmokeNative.cs' }
 if ($MediaProbe -or $PrivatePreview) { $sources += Join-Path $PSScriptRoot 'FixedMediaSmokeNative.cs' }
@@ -33,6 +34,7 @@ if ($Hwnd -ne 0) {
         [Windows.Automation.AutomationElement]::ControlTypeProperty,
         [Windows.Automation.ControlType]::Document)
     $hasDocument = $false
+    $statusMask = 0
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     while ($deadline.Elapsed.TotalSeconds -lt 12) {
         if (![DesktopSmokeNative]::OwnsWindow($Hwnd, $OwnedPid)) { exit 21 }
@@ -40,7 +42,15 @@ if ($Hwnd -ne 0) {
         if ($document) {
             $hasDocument = $true
             $present = $true
-            foreach ($text in 'Connect to a host', 'Demo hosts', 'Connect to demo') {
+            $expectedText = if ($StatusProof) {
+                @('Fixed preview status audit', 'Fixed preview audit listener ready',
+                    'Received fixed preview ready', 'Received fixed preview playing')
+            } else {
+                @('Connect to a host', 'Demo hosts', 'Connect to demo')
+            }
+            $statusMask = 0
+            for ($index = 0; $index -lt $expectedText.Count; $index++) {
+                $text = $expectedText[$index]
                 $condition = [Windows.Automation.PropertyCondition]::new(
                     [Windows.Automation.AutomationElement]::NameProperty, $text)
                 if ($text -eq 'Connect to demo') {
@@ -49,12 +59,19 @@ if ($Hwnd -ne 0) {
                         [Windows.Automation.ControlType]::Button)
                     $condition = [Windows.Automation.AndCondition]::new($condition, $button)
                 }
-                if (!$document.FindFirst($scope, $condition)) { $present = $false }
+                if (!$document.FindFirst($scope, $condition)) {
+                    $present = $false
+                } elseif ($StatusProof) {
+                    $statusMask = $statusMask -bor (1 -shl $index)
+                }
             }
             if ($present) { exit 0 }
         }
         Start-Sleep -Milliseconds 250
     }
+    # The audit reports only a fixed presence mask (heading, listener,
+    # Ready, Playing), never arbitrary accessibility text.
+    if ($hasDocument -and $StatusProof) { exit (32 + $statusMask) }
     if ($hasDocument) { exit 22 } # provider responded but content was wrong
     exit 20                      # document accessibility unavailable
 }
@@ -106,10 +123,13 @@ if (!$env:RUNNER_TEMP -or $ExpectedSha -cnotmatch '^[A-F0-9]{64}$') {
     throw 'Missing verified hosted PE receipt.'
 }
 $resolved = (Resolve-Path -LiteralPath $Image).Path
-$name = if ($MediaProbe) { 'stream-io-media-probe.exe' }
+$name = if ($StatusProof) { 'stream-io-status-proof.exe' }
+    elseif ($MediaProbe) { 'stream-io-media-probe.exe' }
     elseif ($LayoutProbe) { 'stream-io-layout-probe.exe' }
     else { 'stream-io-laptop-shell.exe' }
-$target = if ($PrivatePreview) { 'stream-io-tauri-private-ui' } else { 'stream-io-tauri' }
+$target = if ($StatusProof) { 'stream-io-tauri-status' }
+    elseif ($PrivatePreview) { 'stream-io-tauri-private-ui' }
+    else { 'stream-io-tauri' }
 $expected = Join-Path $env:RUNNER_TEMP "$target\x86_64-pc-windows-msvc\release\$name"
 if ($resolved -ne $expected -or (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash -cne $ExpectedSha) {
     throw 'Refusing to launch a binary outside the verified release build.'
@@ -163,7 +183,8 @@ try {
 
     $worker = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $self = '"' + $PSCommandPath + '"'
-    $ax = Start-Process -FilePath $worker -ArgumentList "-NoLogo -NoProfile -NonInteractive -File $self -Hwnd $window -OwnedPid $($child.Id)" -WindowStyle Hidden -PassThru
+    $statusArgument = if ($StatusProof) { ' -StatusProof' } else { '' }
+    $ax = Start-Process -FilePath $worker -ArgumentList "-NoLogo -NoProfile -NonInteractive -File $self -Hwnd $window -OwnedPid $($child.Id)$statusArgument" -WindowStyle Hidden -PassThru
     $code = 20
     if ($ax.WaitForExit(17000)) {
         $code = $ax.ExitCode
@@ -275,7 +296,10 @@ try {
     }
     if ($childJob.ActiveProcesses() -ne 0) { throw 'Owned WebView2 processes did not exit normally.' }
 
-    if ($PrivatePreview) {
+    if ($StatusProof) {
+        if ($code -ne 0) { throw 'Owned WebView2 audit did not receive both exact finite statuses.' }
+        $result = "PASS hosted one-way WebView2 status: exact main audit Ready and Playing, regular close and drained owned Job (Evergreen $runtime)."
+    } elseif ($PrivatePreview) {
         $result = "PASS private normal app binary: fixed native Playing, Stop, complete restart, and close while active with drained Job (Evergreen $runtime)."
     } elseif ($MediaProbe) {
         foreach ($entry in $mediaReceipts.GetEnumerator()) {
