@@ -23,8 +23,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@374cd9c43636af7a4529e57a9915da025d96cf49
+    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@8b7a79f635bed388d11dd274c00183695a4ac8ae
     with:
+      runner: '["self-hosted", "linux", "x64", "stream-io-pr-linux"]'
       bot: ${{ vars.ROLLING_RELEASE_BOT }}
       start-sha: ${{ vars.ROLLING_RELEASE_START_SHA }}
 
@@ -43,8 +44,9 @@ jobs:
       contents: write
       pull-requests: write
       packages: write
-    uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@374cd9c43636af7a4529e57a9915da025d96cf49
+    uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@8b7a79f635bed388d11dd274c00183695a4ac8ae
     with:
+      runner: ${{ vars.ROLLING_RELEASE_RUNNER }}
       retry-pr: ${{ inputs.retry-pr }}
       write-enabled: ${{ vars.RELEASE_LOG_WRITE_ENABLED == 'true' && 'true' || 'false' }}
       image-enabled: "false"
