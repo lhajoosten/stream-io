@@ -123,6 +123,19 @@ try {
         throw 'Verified shell did not create an owned window before the deadline.'
     }
 
+    if ($LayoutProbe) {
+        # Defer the live controls check until the probe has remeasured both
+        # restored rectangles. Do not read receipt contents until Job drain.
+        $receiptPath = Join-Path $temp 'tauri-layout-receipt'
+        do {
+            if ($child.HasExited -or $timer.Elapsed.TotalSeconds -ge 20) {
+                throw 'Hosted geometry did not reach restored-layout verification before the startup deadline.'
+            }
+            if (Test-Path -LiteralPath $receiptPath -PathType Leaf) { break }
+            Start-Sleep -Milliseconds 100
+        } while ($true)
+    }
+
     $worker = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $self = '"' + $PSCommandPath + '"'
     $ax = Start-Process -FilePath $worker -ArgumentList "-NoLogo -NoProfile -NonInteractive -File $self -Hwnd $window -OwnedPid $($child.Id)" -WindowStyle Hidden -PassThru
