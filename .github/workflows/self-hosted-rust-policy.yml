@@ -10,7 +10,7 @@ jobs:
     if: github.ref == 'refs/heads/ci/verify-windows-policy-f22f889' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     permissions:
       contents: read
-    timeout-minutes: 5
+    timeout-minutes: 10
     runs-on: [stream-io-win]
     steps:
       - name: Run exact-main native Rust policy tests without a window
@@ -54,14 +54,56 @@ jobs:
             Remove-Item Env:PILOT_TOKEN
             $headers.Clear()
 
-            $rustc = (Get-Command rustc.exe -CommandType Application).Source
+            $linker = Get-Command link.exe -CommandType Application -ErrorAction SilentlyContinue
+            $vcvars = $null
+            if (!$linker -or !$env:LIB) {
+              $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+              if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+                throw 'Install Visual Studio Build Tools with MSVC x64 and a Windows SDK for the runner account.'
+              }
+              $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+              if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'MSVC x64 tools are not installed.' }
+              $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat'
+              if (!(Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'MSVC environment setup is unavailable.' }
+            }
+
+            $rust = Get-Command rustc.exe -CommandType Application -ErrorAction SilentlyContinue
+            $rustc = if ($rust) { $rust.Source } else { Join-Path $env:USERPROFILE '.cargo/bin/rustc.exe' }
+            $version = @()
+            if (Test-Path -LiteralPath $rustc -PathType Leaf) { $version = @(& $rustc -vV) }
+            if ($version -cnotcontains 'release: 1.100.1' -or
+                $version -cnotcontains 'host: x86_64-pc-windows-msvc') {
+              $env:CARGO_HOME = Join-Path $scratch 'cargo'
+              $env:RUSTUP_HOME = Join-Path $scratch 'rustup'
+              $installer = Join-Path $scratch 'rustup-init.exe'
+              Invoke-WebRequest -UseBasicParsing -Uri 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe' -MaximumRedirection 0 -TimeoutSec 90 -OutFile $installer
+              if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ine
+                  '38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db') {
+                throw 'Unexpected Rust installer SHA-256.'
+              }
+              & $installer -y --no-modify-path --default-host x86_64-pc-windows-msvc --default-toolchain 1.100.1 --profile minimal
+              if ($LASTEXITCODE -ne 0) { throw 'Installing Rust into the pilot scratch directory failed.' }
+              $rustc = Join-Path $env:CARGO_HOME 'bin/rustc.exe'
+            }
+
             $version = @(& $rustc -vV)
             if ($LASTEXITCODE -ne 0 -or $version -cnotcontains 'release: 1.100.1' -or
                 $version -cnotcontains 'host: x86_64-pc-windows-msvc') {
-              throw 'The pilot requires installed Rust 1.100.1 for x64 Windows MSVC.'
+              throw 'The pilot requires Rust 1.100.1 for x64 Windows MSVC.'
             }
             $test = Join-Path $scratch 'policy-tests.exe'
-            & $rustc --edition=2024 --test (Join-Path $scratch 'lib.rs') -o $test
+            if ($vcvars) {
+              $build = Join-Path $scratch 'build.cmd'
+              @(
+                '@echo off',
+                ('call "{0}" x64 || exit /b 1' -f $vcvars),
+                ('"{0}" --edition=2024 --test "{1}" -o "{2}"' -f $rustc, (Join-Path $scratch 'lib.rs'), $test),
+                'exit /b %errorlevel%'
+              ) | Set-Content -LiteralPath $build -Encoding ASCII
+              & cmd.exe /d /c $build
+            } else {
+              & $rustc --edition=2024 --test (Join-Path $scratch 'lib.rs') -o $test
+            }
             if ($LASTEXITCODE -ne 0) { throw 'Policy test compilation failed.' }
             & $test
             if ($LASTEXITCODE -ne 0) { throw 'Policy tests failed.' }
