@@ -97,8 +97,14 @@ callbacks and destroy the owned pane before a new session can start.
 The runner requires a real first GDI paint, deterministic cancellation at
 the first test-only gate, and a fresh complete four-frame timed restart
 with the same verified native decoded source (not a second decode).
-Finally it closes during a third one-paint session and checks cleanup.
+During the restart, the runner requests an owned resize after its first
+paint, verifies the measured native pane and Tauri-reported controls
+bounds, observes a one-paint minimized pause, restores the exact resized
+parent, and reapplies both child rectangles after deliberate perturbation.
+The same native session continues at the next ordered paint, without
+opening another worker, pane, or WebView. A third start closes while active.
+
 Receipts are fixed metadata read only after the Job drains. This is
 offline software fixture evidence, not scanout, measured cadence,
-window-event robustness, production renderer selection, LAN, or real
-hardware qualification.
+general window-event robustness, production renderer selection, LAN, or
+real hardware qualification.

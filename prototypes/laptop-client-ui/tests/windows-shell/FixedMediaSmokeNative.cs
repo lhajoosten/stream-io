@@ -24,13 +24,41 @@ public static class FixedMediaSmokeNative
         return id;
     }
 
-    // The test runner supplies only a fixed intent on its own child.
-    public static void Send(DesktopSmokeNative ownedJob, long handle, bool play) {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out WindowRect rect);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after,
+        int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int command);
+
+    private static IntPtr OwnedWindow(DesktopSmokeNative ownedJob, long handle) {
         var child = ownedJob.Child;
         if (child == null || child.HasExited || ownedJob.ActiveProcesses() == 0 ||
             !DesktopSmokeNative.OwnsWindow(handle, child.Id))
             throw new InvalidOperationException("Fixed media target is not the owned Job child.");
-        var window = new IntPtr(handle);
+        return new IntPtr(handle);
+    }
+
+    public static void Resize(DesktopSmokeNative ownedJob, long handle) {
+        var window = OwnedWindow(ownedJob, handle);
+        WindowRect original;
+        const uint NoMoveNoZOrderNoActivateAsync = 0x4016;
+        if (!GetWindowRect(window, out original) ||
+            !SetWindowPos(window, IntPtr.Zero, 0, 0, checked(original.Right - original.Left + 80),
+                checked(original.Bottom - original.Top + 60), NoMoveNoZOrderNoActivateAsync))
+            throw new InvalidOperationException("Could not request the fixed owned media resize.");
+    }
+
+    public static void Visibility(DesktopSmokeNative ownedJob, long handle, bool minimized) {
+        const int Minimize = 6, Restore = 9;
+        if (!ShowWindowAsync(OwnedWindow(ownedJob, handle), minimized ? Minimize : Restore))
+            throw new InvalidOperationException("Could not request the fixed owned media visibility transition.");
+    }
+
+    // The test runner supplies only a fixed intent on its own child.
+    public static void Send(DesktopSmokeNative ownedJob, long handle, bool play) {
+        var window = OwnedWindow(ownedJob, handle);
+        var child = ownedJob.Child;
         var menu = GetMenu(window);
         var group = GetSubMenu(menu, 0);
         if (menu == IntPtr.Zero || group == IntPtr.Zero || GetMenuItemCount(menu) != 1 || GetMenuItemCount(group) != 2)
