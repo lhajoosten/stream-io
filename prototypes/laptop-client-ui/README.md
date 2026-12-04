@@ -102,7 +102,16 @@ paint, verifies the measured native pane and Tauri-reported controls
 bounds, observes a one-paint minimized pause, restores the exact resized
 parent, and reapplies both child rectangles after deliberate perturbation.
 The same native session continues at the next ordered paint, without
-opening another worker, pane, or WebView. A third start closes while active.
+opening another worker, pane, or WebView. A final start closes while active.
+
+A separate synthetic worker is held in-process before the one verified
+decode. Stop fences its exact attempt; a Play sent while that worker
+remains pending proves restart is denied and releases the worker. On
+completion the worker is joined and its payload-free stale result is
+discarded before a fresh start. This is not a test of interrupting the
+Windows decoder. A separate setup-failure case attaches a real native pane
+and fails before arming any paint permits; it requires no frame presented,
+pane retirement, and a fresh explicit start afterward.
 
 Receipts are fixed metadata read only after the Job drains. This is
 offline software fixture evidence, not scanout, measured cadence,
