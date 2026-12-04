@@ -11,7 +11,9 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-host
     $env:RUNNER_OS -ne 'Windows') {
     throw 'The startup smoke is restricted to disposable GitHub-hosted Windows runners.'
 }
-Add-Type -Path (Join-Path $PSScriptRoot 'DesktopSmokeNative.cs')
+$sources = @(Join-Path $PSScriptRoot 'DesktopSmokeNative.cs')
+if ($LayoutProbe) { $sources += Join-Path $PSScriptRoot 'GeometryMenuSmokeNative.cs' }
+Add-Type -Path $sources
 
 if ($Hwnd -ne 0) {
     # Separate worker: UI Automation's out-of-process provider can block.
@@ -148,6 +150,22 @@ try {
         $ax.Kill()
         if (!$ax.WaitForExit(3000)) { throw 'Owned accessibility worker did not stop.' }
         Write-Output 'Scoped accessibility worker timed out before the close request.'
+    }
+
+    if ($LayoutProbe) {
+        # The Job owner sends only the IDs of this exact owned Win32 menu.
+        # Do not drive JavaScript, synthetic keyboard input, or other windows.
+        if ($code -ne 0) { throw 'Hosted native intent probe requires verified bundled controls.' }
+        [GeometryMenuSmokeNative]::Run($childJob, $window)
+        $intentPath = Join-Path $temp 'tauri-native-intent-receipt'
+        $intents = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($child.HasExited -or $intents.Elapsed.TotalSeconds -ge 5) {
+                throw 'Expected the fixed owned native menu intent receipt.'
+            }
+            if (Test-Path -LiteralPath $intentPath -PathType Leaf) { break }
+            Start-Sleep -Milliseconds 100
+        } while ($true)
     }
 
     # Close only the same owned HWND and separate close failures from absent AX.
