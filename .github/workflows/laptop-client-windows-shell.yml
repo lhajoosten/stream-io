@@ -53,15 +53,27 @@ jobs:
           allow = re.compile(rb"prototypes/laptop-client-ui/README[.]md")
           base, head = (os.environ[key] for key in ("BASE_SHA", "HEAD_SHA"))
           sha = re.compile(r"[0-9a-f]{40}")
-          paths = None
-          if sha.fullmatch(base) and sha.fullmatch(head):
-              result = subprocess.run(
-                  ["git", "diff", "--raw", "--no-renames", "-z", f"{base}...{head}", "--"],
+          def exact_diff(base: str, head: str) -> list[bytes] | None:
+              """Use one unambiguous merge base or leave the suite enabled."""
+              if not (sha.fullmatch(base) and sha.fullmatch(head)):
+                  return None
+              merge_base = subprocess.run(
+                  ["git", "merge-base", "--all", base, head],
                   capture_output=True,
                   check=False,
               )
-              if result.returncode == 0:
-                  paths = result.stdout.split(b"\0")
+              bases = merge_base.stdout.splitlines()
+              if (merge_base.returncode != 0 or merge_base.stderr or len(bases) != 1
+                      or not re.fullmatch(rb"[0-9a-f]{40}", bases[0])):
+                  return None
+              result = subprocess.run(
+                  ["git", "diff", "--raw", "--no-renames", "-z", bases[0].decode("ascii"), head, "--"],
+                  capture_output=True,
+                  check=False,
+              )
+              if result.returncode != 0 or result.stderr:
+                  return None
+              return result.stdout.split(b"\0")
 
           def reviewed_prose_only(records: list[bytes] | None) -> bool:
               """Recognize nonempty diffs containing only ordinary prose edits."""
@@ -77,7 +89,7 @@ jobs:
                       return False
               return True
 
-          skip = reviewed_prose_only(paths)
+          skip = reviewed_prose_only(exact_diff(base, head))
           print("CI decision: reviewed prose only" if skip else "CI decision: run full suite")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"run_heavy={'false' if skip else 'true'}", file=output)
