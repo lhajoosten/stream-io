@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   presenter-contract:
-    runs-on: [self-hosted, Windows, X64, stream-io-win, stream-io-pr-windows]
+    runs-on: [self-hosted, Windows, X64, stream-io-native-execution]
     timeout-minutes: 8
     steps:
       - name: Check out source

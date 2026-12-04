@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   compile-and-inspect:
-    runs-on: [self-hosted, Windows, X64, stream-io-win, stream-io-pr-windows]
+    runs-on: [self-hosted, Windows, X64, stream-io-native-execution]
     timeout-minutes: 10
     steps:
       - name: Check out source

@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   inbox-software-round-trip:
-    runs-on: [self-hosted, Windows, X64, stream-io-win, stream-io-pr-windows]
+    runs-on: [self-hosted, Windows, X64, stream-io-native-execution]
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
