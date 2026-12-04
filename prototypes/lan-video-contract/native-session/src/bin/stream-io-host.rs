@@ -10,8 +10,15 @@ fn main() {
         let profile = stream_io_native_session::Profile::load(Path::new(&args[1]))?;
         stream_io_native_session::serve(&profile, Duration::from_secs(seconds))
     })();
-    if result.is_err() {
-        eprintln!("session failed or listener expired");
+    if let Err(error) = result {
+        if error
+            .downcast_ref::<stream_io_native_session::ListenerExpired>()
+            .is_some()
+        {
+            eprintln!("listener expired");
+        } else {
+            eprintln!("connection refused or session failed");
+        }
         std::process::exit(1);
     }
 }

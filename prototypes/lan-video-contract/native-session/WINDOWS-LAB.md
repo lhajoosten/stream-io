@@ -1,6 +1,6 @@
 # T051 owned-pair Windows lab recipe
 
-This is a no-media, one-pair experiment. Use the reviewed commit supplied by the coordinator, the owner's private IPv4 addresses and the existing policy-approved firewall procedure. It does not configure Windows policy, discovery, network enrollment or system trust. Stop if the devices, addresses, fingerprints or policy are not confirmed. This recipe requires locally available Rust 1.100.1, MSVC build tools, Node 24.22.3/npm 11.19.1, WebView2, and OpenSSL. Install or provision those under the lab's existing authorization and policy. Do not copy private keys or CA signing key between devices or into the repository, task records, logs, or chat.
+This is a no-media, one-pair experiment. Use the reviewed commit supplied by the coordinator, the owner's private IPv4 addresses and the existing policy-approved firewall procedure. It does not configure Windows policy, discovery, network enrollment or system trust. Stop if the devices, addresses, fingerprints or policy are not confirmed. This recipe requires locally available Rust 1.100.1, x64 MSVC 14.44 and Windows SDK 10.0.26100.0 developer PowerShell, Node 24.22.3/npm 11.19.1, WebView2, and OpenSSL. Install or provision those under the lab's existing authorization and policy. Do not copy private keys or CA signing key between devices or into the repository, task records, logs, or chat.
 
 ## Build and policy evidence
 
@@ -8,8 +8,9 @@ On each device obtain the **exact reviewed revision** through the lab's approved
 
 ```powershell
 cd prototypes/lan-video-contract/native-session
-cargo +1.100.1 build --release --locked --bin stream-io-host
-$hostExe = (Resolve-Path target/release/stream-io-host.exe).Path
+cargo +1.100.1 build --release --locked --target x86_64-pc-windows-msvc --bin stream-io-host
+if ($LASTEXITCODE -ne 0) { throw "Host build failed; do not hash or run an older artifact" }
+$hostExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-host.exe).Path
 Get-FileHash $hostExe -Algorithm SHA256
 Get-AuthenticodeSignature $hostExe | Format-List Status,StatusMessage,SignerCertificate
 ```
@@ -19,10 +20,13 @@ On the laptop:
 ```powershell
 cd prototypes/laptop-client-ui
 npm ci
+if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
 npm run build
+if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
 cd src-tauri
-cargo +1.100.1 build --release --locked --features native-session --bin stream-io-laptop-shell
-$clientExe = (Resolve-Path target/release/stream-io-laptop-shell.exe).Path
+cargo +1.100.1 build --release --locked --target x86_64-pc-windows-msvc --features native-session --bin stream-io-laptop-shell
+if ($LASTEXITCODE -ne 0) { throw "Laptop build failed; do not hash or run an older artifact" }
+$clientExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-laptop-shell.exe).Path
 Get-FileHash $clientExe -Algorithm SHA256
 Get-AuthenticodeSignature $clientExe | Format-List Status,StatusMessage,SignerCertificate
 ```
@@ -54,6 +58,8 @@ Verify the directory has no unexpected inherited or explicit read/write principa
 ```powershell
 openssl req -new -newkey rsa:3072 -nodes -subj '/CN=T051 laptop' -keyout laptop-key.pem -out laptop.csr
 openssl pkcs8 -topk8 -nocrypt -in laptop-key.pem -outform DER -out identity-key.der
+if ($LASTEXITCODE -ne 0 -or !(Test-Path identity-key.der)) { throw "Key conversion failed; stop" }
+Remove-Item laptop-key.pem
 Get-FileHash laptop.csr -Algorithm SHA256
 ```
 
@@ -70,6 +76,8 @@ openssl x509 -in ca.pem -outform DER -out root.der
 openssl x509 -in host.pem -outform DER -out identity.der
 openssl x509 -in laptop.pem -outform DER -out peer.der
 openssl pkcs8 -topk8 -nocrypt -in host-key.pem -outform DER -out identity-key.der
+if ($LASTEXITCODE -ne 0 -or !(Test-Path identity-key.der)) { throw "Key conversion failed; stop" }
+Remove-Item host-key.pem
 Get-FileHash root.der,identity.der,peer.der -Algorithm SHA256
 ```
 
@@ -100,6 +108,36 @@ $env:STREAM_IO_PAIR_DIR = $pair
 & $clientExe
 ```
 
-In the native **Session** menu select **Connect to paired GameDesktop**. Read the 32-character hexadecimal ephemeral handle in the window title after it says Connected and compare it to the host console's `connected session` handle. Select **Disconnect**; require laptop Disconnected and host `closed session` with the same handle and a zero exit status. Failure or timeout is not a pass. Restart the host listener and explicitly connect again to demonstrate a fresh handle and clean reconnect. With a separately generated unpaired laptop certificate/profile, require connection failure and no Connected title; preserve the real profile. Also exercise closing the laptop window during connection/session and confirm the host exits and no listener remains. Never paste identities or keys into reports; report only matching/nonmatching handles, statuses, build hashes, signature status and observed outcomes.
+In the native **Session** menu select **Connect to paired GameDesktop**. Read the 32-character hexadecimal ephemeral handle in the window title after it says Connected and compare it to the host console's `connected session` handle. Select **Disconnect**; require laptop Disconnected and host `closed session` with the same handle and a zero exit status. Failure or timeout is not a pass. Restart the host listener and explicitly connect again to demonstrate a fresh handle and clean reconnect. Perform the unpaired-client admission check below; preserve the real profile. Also exercise closing the laptop window during connection/session and confirm the host exits and no listener remains. For a local observation record, manually transcribe the title handle and both host console events to a small lab log outside the pair directory immediately after each session; record whether they match and whether the app showed Disconnected. The handle is an ephemeral correlation identifier, not a credential. Never paste identities or keys into reports; report only matching/nonmatching handles, statuses, build hashes, signature status and observed outcomes.
+
+## Unpaired-client admission check
+
+Use a new owner-only disposable profile on the same laptop, with the **same real source IP and endpoint** and the **correct pinned host certificate and root**. Do not edit the enrolled host profile or its `peer.der`. The host must receive a correctly CA-signed, client-authentication certificate whose leaf differs from that enrolled pin; an invalid local profile or bad host pin does not establish host rejection.
+
+On the laptop, create and inspect a separate ACL-protected directory as above. Copy only the enrolled public `root.der`, `peer.der`, `host-address.txt` and `client-ip.txt` into it, preserving the original profile. Generate a new private key and CSR locally:
+
+```powershell
+$unpaired = Join-Path $env:USERPROFILE 'stream-io-t051-unpaired'
+New-Item -ItemType Directory -Path $unpaired -ErrorAction Stop | Out-Null
+icacls $unpaired /inheritance:r /grant:r "$($env:USERDOMAIN)\$($env:USERNAME):(OI)(CI)F"
+icacls $unpaired
+Copy-Item "$pair\root.der", "$pair\peer.der", "$pair\host-address.txt", "$pair\client-ip.txt" $unpaired
+Set-Location $unpaired
+openssl req -new -newkey rsa:3072 -nodes -subj '/CN=T051 unpaired test' -keyout unpaired-key.pem -out unpaired.csr
+openssl pkcs8 -topk8 -nocrypt -in unpaired-key.pem -outform DER -out identity-key.der
+if ($LASTEXITCODE -ne 0 -or !(Test-Path identity-key.der)) { throw "Key conversion failed; stop" }
+Remove-Item unpaired-key.pem
+Get-FileHash unpaired.csr -Algorithm SHA256
+```
+
+Transfer only the CSR to GameDesktop and verify its hash out of band. On GameDesktop, in its protected `$pair` directory, sign the new CSR using the same CA and `laptop.ext` (which includes the same laptop IP SAN and clientAuth EKU):
+
+```powershell
+openssl x509 -req -in 'REPLACE_TRANSFER_FOLDER\unpaired.csr' -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 7 -extfile laptop.ext -out unpaired.pem
+openssl x509 -in unpaired.pem -outform DER -out unpaired-public.der
+Get-FileHash unpaired-public.der,peer.der -Algorithm SHA256
+```
+
+Verify the two leaf hashes differ. Transfer only `unpaired-public.der` to the laptop as `$unpaired\identity.der`, verify its hash matches, and inspect its IP SAN, clientAuth EKU and validity with `openssl x509 -inform DER -in identity.der -text -noout`. Confirm the copied host pin and root hashes still match the enrolled profile, and the unpaired directory ACL has no unauthorized access. The unpaired key remains on the laptop. For the actual test, start a fresh host listener, wait for `listener open`, set `$env:STREAM_IO_PAIR_DIR = $unpaired` in the laptop launch shell, start the app and select Connect. Require host `connection received; authenticating` followed by `connection refused or session failed`, nonzero host exit, and laptop connection failure without Connected. `listener expired`, no received event, or local setup failure is inconclusive; investigate rather than count it as a pass. Restore `$env:STREAM_IO_PAIR_DIR = $pair` before subsequent enrolled tests. Remove the disposable profile under the owner's established local key-disposal procedure after the run.
 
 The session expires at two minutes even if the user does not disconnect. The listener lasts at most its specified window, and is dropped after one accepted socket. On completion or failure, terminate any remaining lab process, confirm its listener has gone, and have the assigned owner remove the scoped temporary rule by its agreed expiry. No unattended listener is intended. Offline demo remains the default shell build without `--features native-session`.

@@ -22,6 +22,15 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SESSION: Duration = Duration::from_secs(120);
 
+#[derive(Debug)]
+pub struct ListenerExpired;
+impl std::fmt::Display for ListenerExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("listener expired")
+    }
+}
+impl Error for ListenerExpired {}
+
 pub struct Profile {
     root: CertificateDer<'static>,
     identity: CertificateDer<'static>,
@@ -221,10 +230,7 @@ pub fn connect(profile: &Profile, cancel: &AtomicBool, connected: impl FnOnce(&s
                 if matches!(
                     e.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             Err(e) => return Err(e.into()),
         }
     }
@@ -251,7 +257,7 @@ pub fn serve(profile: &Profile, window: Duration) -> Result<()> {
     println!("listener open for {} seconds", window.as_secs());
     let (socket, peer) = loop {
         if Instant::now() >= deadline {
-            return Err("listener window expired".into());
+            return Err(Box::new(ListenerExpired));
         }
         match listener.accept() {
             Ok(v) => break v,
@@ -262,6 +268,7 @@ pub fn serve(profile: &Profile, window: Duration) -> Result<()> {
         }
     };
     drop(listener);
+    println!("connection received; authenticating");
     if peer.ip() != IpAddr::V4(profile.client_ip) {
         return Err("source address does not match enrolled client".into());
     }

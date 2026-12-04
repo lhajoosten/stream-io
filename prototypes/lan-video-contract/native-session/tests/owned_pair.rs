@@ -9,22 +9,42 @@ use stream_io_native_session::{Profile, connect, serve};
 #[ignore = "requires two disposable owner-generated profiles and an approved local bind"]
 fn authenticated_open_ack_close() {
     let host_dir = std::env::var("STREAM_IO_TEST_HOST").unwrap();
-    let client_dir = std::env::var("STREAM_IO_TEST_CLIENT").unwrap();
-    let host = Profile::load(Path::new(&host_dir)).unwrap();
-    let client = Profile::load(Path::new(&client_dir)).unwrap();
-    let server = std::thread::spawn(move || serve(&host, Duration::from_secs(10)).unwrap());
-    std::thread::sleep(Duration::from_millis(250));
-    let cancel = AtomicBool::new(false);
-    let seen = AtomicBool::new(false);
-    connect(&client, &cancel, |id| {
-        assert_eq!(id.len(), 32);
-        assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
-        seen.store(true, Ordering::SeqCst);
-        cancel.store(true, Ordering::SeqCst);
-    })
-    .unwrap();
-    assert!(seen.load(Ordering::SeqCst));
-    server.join().unwrap();
+    let client =
+        Profile::load(Path::new(&std::env::var("STREAM_IO_TEST_CLIENT").unwrap())).unwrap();
+    let mut previous = String::new();
+    for _ in 0..2 {
+        let server = std::process::Command::new(env!("CARGO_BIN_EXE_stream-io-host"))
+            .arg(&host_dir)
+            .arg("10")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        let cancel = AtomicBool::new(false);
+        let mut handle = String::new();
+        connect(&client, &cancel, |id| {
+            assert_eq!(id.len(), 32);
+            assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+            handle = id.to_owned();
+            cancel.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+        let output = server.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line == format!("connected session {handle}"))
+        );
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line == format!("closed session {handle}"))
+        );
+        assert_ne!(handle, previous);
+        previous = handle;
+    }
 }
 
 #[test]

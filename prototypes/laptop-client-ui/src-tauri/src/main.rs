@@ -26,14 +26,14 @@ fn main() {
             let config = &app.config().app.windows[0];
             let builder = WebviewWindowBuilder::from_config(app, config)?;
             #[cfg(feature = "native-session")]
-            let (builder, active, closing) = native_session::attach(app, builder)?;
+            let (builder, state) = native_session::attach(app, builder)?;
             let window = builder
                 .on_navigation(allow_demo_navigation)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false)
                 .build()?;
             #[cfg(feature = "native-session")]
-            native_session::install_close(&window, active, closing);
+            native_session::install_close(&window, state);
             #[cfg(not(feature = "native-session"))]
             let _ = window;
             Ok(())
