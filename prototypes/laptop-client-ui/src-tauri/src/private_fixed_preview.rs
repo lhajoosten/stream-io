@@ -164,7 +164,6 @@ impl Surface {
     }
 }
 
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Status {
     Idle,
@@ -222,7 +221,9 @@ impl Player {
         window.label() == "main"
             && self.web.label() == "main"
             && pane::owned(self.parent)
-            && window.hwnd().is_ok_and(|hwnd| hwnd.0 as isize == self.parent)
+            && window
+                .hwnd()
+                .is_ok_and(|hwnd| hwnd.0 as isize == self.parent)
             && self.web.url().is_ok_and(|url| allow_demo_navigation(&url))
     }
 
@@ -350,7 +351,9 @@ impl Player {
         }
         self.set_status(match outcome {
             _ if self.unavailable => Status::Unavailable,
-            Outcome::Stopped if self.source.is_none() && self.attempted_decode => Status::Unavailable,
+            Outcome::Stopped if self.source.is_none() && self.attempted_decode => {
+                Status::Unavailable
+            }
             Outcome::Stopped => Status::Stopped,
             Outcome::Completed => Status::Complete,
             Outcome::Failed => Status::Unavailable,
