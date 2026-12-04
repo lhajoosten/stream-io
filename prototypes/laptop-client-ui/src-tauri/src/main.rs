@@ -7,6 +7,8 @@ use tauri::{Context, Wry, generate_context};
 #[cfg(not(feature = "private-fixed-preview"))]
 use tauri::{WebviewWindowBuilder, webview::NewWindowResponse};
 
+#[cfg(all(feature = "native-session", not(feature = "private-fixed-preview")))]
+mod native_session;
 mod offline_navigation;
 #[cfg(feature = "private-fixed-preview")]
 mod private_fixed_preview;
@@ -22,11 +24,18 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let config = &app.config().app.windows[0];
-            WebviewWindowBuilder::from_config(app, config)?
+            let builder = WebviewWindowBuilder::from_config(app, config)?;
+            #[cfg(feature = "native-session")]
+            let (builder, active, closing) = native_session::attach(app, builder)?;
+            let window = builder
                 .on_navigation(allow_demo_navigation)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false)
                 .build()?;
+            #[cfg(feature = "native-session")]
+            native_session::install_close(&window, active, closing);
+            #[cfg(not(feature = "native-session"))]
+            let _ = window;
             Ok(())
         })
         .run(demo_context())
