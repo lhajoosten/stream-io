@@ -4,6 +4,8 @@
 //! policy gives it one session at a time and never authorizes paths, commands,
 //! WebView IPC, or a live source. The adapter supplies a monotonic clock.
 
+pub mod fixture_diagnostics;
+
 use std::time::Duration;
 
 const OFFSETS: [Duration; 4] = [
