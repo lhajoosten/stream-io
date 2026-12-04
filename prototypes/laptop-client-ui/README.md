@@ -75,3 +75,11 @@ startup setup, perturbs the children after restore, and reapplies and
 remeasures both exact separated rectangles. It is not a test of a production
 window-event handler, playback, new permissions, or an end-user feature.
 Executables are not published.
+
+The same hosted probe also exposes two fixed native test intents. After
+owned accessibility verification, the Job runner resolves the two menu
+command IDs from exact item labels and sends a bounded command sequence
+only to its own window. A native-only receipt proves start, busy rejection,
+stop, idle stop, fresh restart, and final stop. The probe owns no decoder,
+media, timer, WebView IPC, or production command. Test menu geometry and
+intent delivery do not imply actual video playback.
