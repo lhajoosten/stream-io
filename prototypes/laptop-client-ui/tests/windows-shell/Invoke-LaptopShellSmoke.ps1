@@ -127,7 +127,9 @@ $name = if ($StatusProof) { 'stream-io-status-proof.exe' }
     elseif ($MediaProbe) { 'stream-io-media-probe.exe' }
     elseif ($LayoutProbe) { 'stream-io-layout-probe.exe' }
     else { 'stream-io-laptop-shell.exe' }
-$target = if ($PrivatePreview) { 'stream-io-tauri-private-ui' } else { 'stream-io-tauri' }
+$target = if ($StatusProof) { 'stream-io-tauri-status' }
+    elseif ($PrivatePreview) { 'stream-io-tauri-private-ui' }
+    else { 'stream-io-tauri' }
 $expected = Join-Path $env:RUNNER_TEMP "$target\x86_64-pc-windows-msvc\release\$name"
 if ($resolved -ne $expected -or (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash -cne $ExpectedSha) {
     throw 'Refusing to launch a binary outside the verified release build.'
