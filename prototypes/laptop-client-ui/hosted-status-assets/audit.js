@@ -1,4 +1,5 @@
 const audit = document.getElementById("audit");
+const listener = document.getElementById("audit-listening");
 const states = ["ready", "playing"];
 const labels = Object.freeze({
   ready: "Received fixed preview ready",
@@ -29,10 +30,11 @@ function displayStatus(data) {
   accepted.add(data.state);
   const item = document.createElement("li");
   item.textContent = labels[data.state];
+  item.setAttribute("aria-label", labels[data.state]);
   audit.append(item);
 }
 
-if (local && audit && window.chrome?.webview) {
+if (local && audit && listener && window.chrome?.webview) {
   // Reject malformed input before enabling the display audit. No status
   // request, WebView postMessage, IPC call, or in-page command is used.
   for (const invalid of [
@@ -48,4 +50,5 @@ if (local && audit && window.chrome?.webview) {
   window.chrome.webview.addEventListener("message", (event) => {
     displayStatus(event.data);
   });
+  listener.hidden = false;
 }

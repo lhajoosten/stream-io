@@ -161,6 +161,8 @@ evaluate scripts, change web-message settings, or add capabilities.
 Before publishing either of two fixed status JSON values, it rechecks the
 owned main and native top-level WebView2 source; a hidden owned decoy must
 be rejected. The status UI only displays schema-checked, ordered text.
-The owned Windows AX check and ordinary Job teardown are required.
+The owned Windows AX check requires the audit heading, a static listener
+readiness marker, and both received states. Failures report only a fixed
+presence mask, not arbitrary AX content. Normal Job teardown is required.
 No default behavior, binary distribution, or product status integration
 is implied by a hosted proof.

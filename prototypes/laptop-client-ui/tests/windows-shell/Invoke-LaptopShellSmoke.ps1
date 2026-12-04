@@ -34,6 +34,7 @@ if ($Hwnd -ne 0) {
         [Windows.Automation.AutomationElement]::ControlTypeProperty,
         [Windows.Automation.ControlType]::Document)
     $hasDocument = $false
+    $statusMask = 0
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     while ($deadline.Elapsed.TotalSeconds -lt 12) {
         if (![DesktopSmokeNative]::OwnsWindow($Hwnd, $OwnedPid)) { exit 21 }
@@ -42,11 +43,14 @@ if ($Hwnd -ne 0) {
             $hasDocument = $true
             $present = $true
             $expectedText = if ($StatusProof) {
-                @('Fixed preview status audit', 'Received fixed preview ready', 'Received fixed preview playing')
+                @('Fixed preview status audit', 'Fixed preview audit listener ready',
+                    'Received fixed preview ready', 'Received fixed preview playing')
             } else {
                 @('Connect to a host', 'Demo hosts', 'Connect to demo')
             }
-            foreach ($text in $expectedText) {
+            $statusMask = 0
+            for ($index = 0; $index -lt $expectedText.Count; $index++) {
+                $text = $expectedText[$index]
                 $condition = [Windows.Automation.PropertyCondition]::new(
                     [Windows.Automation.AutomationElement]::NameProperty, $text)
                 if ($text -eq 'Connect to demo') {
@@ -55,12 +59,19 @@ if ($Hwnd -ne 0) {
                         [Windows.Automation.ControlType]::Button)
                     $condition = [Windows.Automation.AndCondition]::new($condition, $button)
                 }
-                if (!$document.FindFirst($scope, $condition)) { $present = $false }
+                if (!$document.FindFirst($scope, $condition)) {
+                    $present = $false
+                } elseif ($StatusProof) {
+                    $statusMask = $statusMask -bor (1 -shl $index)
+                }
             }
             if ($present) { exit 0 }
         }
         Start-Sleep -Milliseconds 250
     }
+    # The audit reports only a fixed presence mask (heading, listener,
+    # Ready, Playing), never arbitrary accessibility text.
+    if ($hasDocument -and $StatusProof) { exit (32 + $statusMask) }
     if ($hasDocument) { exit 22 } # provider responded but content was wrong
     exit 20                      # document accessibility unavailable
 }
