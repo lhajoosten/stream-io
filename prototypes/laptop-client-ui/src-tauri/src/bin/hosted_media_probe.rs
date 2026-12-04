@@ -323,7 +323,9 @@ impl Player {
     }
 
     fn worker_finished(&self) -> bool {
-        self.worker.as_ref().is_some_and(|work| work.join.is_finished())
+        self.worker
+            .as_ref()
+            .is_some_and(|work| work.join.is_finished())
     }
 
     /// Reap only finished workers, and never cache/present a stale lease.
@@ -371,7 +373,10 @@ impl Player {
             if self.worker.is_none() || self.worker_finished() {
                 return Err("synthetic worker was not still pending".into());
             }
-            self.mark("media-worker-pending", b"synthetic_worker_pending=1 paints=0")?;
+            self.mark(
+                "media-worker-pending",
+                b"synthetic_worker_pending=1 paints=0",
+            )?;
             self.pending_probe.observed = true;
         } else if now.saturating_sub(self.started_at) > RECEIPT_LIMIT {
             return Err("synthetic worker did not start".into());
