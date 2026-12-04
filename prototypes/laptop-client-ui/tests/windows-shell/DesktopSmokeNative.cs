@@ -61,6 +61,8 @@ public sealed class DesktopSmokeNative : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateProcess(IntPtr h, uint exitCode);
     [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateJobObject(SafeFileHandle h, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint ResumeThread(IntPtr h);
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr h);
@@ -152,6 +154,14 @@ public sealed class DesktopSmokeNative : IDisposable
             CloseHandle(info.Thread);
             CloseHandle(info.Process);
         }
+    }
+
+    // Only the failed fixture's created, unnamed Job is eligible. Keep the
+    // handle open so the caller still has to verify active-process accounting.
+    public void TerminateAfterFailure() {
+        if (job == null || job.IsInvalid || job.IsClosed || Child == null)
+            throw new InvalidOperationException("No live owned fixture Job.");
+        if (!TerminateJobObject(job, 1)) throw new Win32Exception();
     }
 
     public uint ActiveProcesses() {

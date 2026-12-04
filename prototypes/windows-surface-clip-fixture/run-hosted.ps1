@@ -72,9 +72,9 @@ function Read-OwnedPhaseDiagnostic([string] $Root) {
 
 function Report-FailedOwnedPhase($Job, [string] $Root) {
     try {
-        # Keep the Job handle to prove the entire owned process set is empty.
-        # If terminating the direct child cannot drain its descendants, do not read.
-        if (!$Job.Child.HasExited) { $Job.Child.Kill() }
+        # This is failure cleanup, not a way to pass the normal exit gate.
+        # Terminate descendants too, then prove empty accounting on the same handle.
+        if ($Job.ActiveProcesses() -ne 0) { $Job.TerminateAfterFailure() }
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while ($Job.ActiveProcesses() -ne 0 -and $timer.Elapsed.TotalSeconds -lt 8) {
             Start-Sleep -Milliseconds 200
