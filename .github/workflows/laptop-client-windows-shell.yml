@@ -61,6 +61,19 @@ jobs:
           if exist "%out%\x86_64-pc-windows-msvc\release\stream-io-layout-probe.exe" exit /b 1
           git diff --exit-code -- Cargo.lock || exit /b 1
           dumpbin /headers "%out%\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe"
+      - name: Verify the default run target and explicit probe feature
+        working-directory: prototypes/laptop-client-ui/src-tauri
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $app = $metadata.packages | Where-Object name -eq 'stream-io-laptop-shell'
+          $probe = $app.targets | Where-Object name -eq 'stream-io-layout-probe'
+          if ($app.default_run -cne 'stream-io-laptop-shell' -or
+              ($probe.'required-features' -join ',') -cne 'hosted-layout-probe' -or
+              $app.features.PSObject.Properties.Name -contains 'default') {
+            throw 'Unexpected default run target or implicit geometry feature.'
+          }
       - name: Verify the GUI subsystem and record the PE hash
         id: pe
         shell: pwsh

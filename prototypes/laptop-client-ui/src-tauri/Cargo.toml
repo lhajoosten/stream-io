@@ -3,6 +3,7 @@ name = "stream-io-laptop-shell"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "stream-io-laptop-shell"
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "custom-protocol"] }
