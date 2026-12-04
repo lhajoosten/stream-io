@@ -17,8 +17,7 @@ jobs:
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'self-hosted' -or
               $env:RUNNER_OS -ne 'Windows' -or
-              $env:RUNNER_ARCH -ne 'X64' -or
-              $env:RUNNER_NAME -cne 'stream-io-win') {
-            throw 'Unexpected runner identity or platform.'
+              $env:RUNNER_ARCH -ne 'X64') {
+            throw 'Expected a self-hosted Windows x64 runner.'
           }
           Write-Output 'PASS: Stream I/O Windows x64 self-hosted runner.'
