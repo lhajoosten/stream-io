@@ -309,17 +309,26 @@ jobs:
 
       - name: Link the separate hosted-only one-way status proof
         working-directory: prototypes/laptop-client-ui/src-tauri
-        shell: cmd
+        shell: pwsh
         run: |
-          @echo off
-          setlocal
-          set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-tauri"
-          set "TAURI_CONFIG="
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
-          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
-          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
-          cargo build --frozen --release --target x86_64-pc-windows-msvc --features hosted-status-proof --bin stream-io-status-proof || exit /b 1
-          git diff --exit-code -- Cargo.lock || exit /b 1
+          $default = Get-Content -LiteralPath 'tauri.conf.json' -Raw | ConvertFrom-Json
+          $audit = Get-Content -LiteralPath 'tauri.hosted-status.conf.json' -Raw | ConvertFrom-Json
+          # Allow only these fixture-specific differences from the default app.
+          $default.productName = 'Stream I/O Hosted Status Audit'
+          $default.build.frontendDist = '../hosted-status-assets'
+          $default.app.windows[0].title = 'Stream I/O Hosted Status Audit'
+          $compact = $audit | ConvertTo-Json -Depth 20 -Compress
+          if ($compact -cne ($default | ConvertTo-Json -Depth 20 -Compress)) {
+            throw 'Hosted audit config differs from the exact allowed fixture overrides.'
+          }
+          $env:TAURI_CONFIG = $compact
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'stream-io-tauri-status'
+          try {
+            & '..\tests\windows-shell\Build-HostedStatusProof.cmd'
+            if ($LASTEXITCODE -ne 0) { throw 'Hosted status proof build failed.' }
+          } finally {
+            Remove-Item Env:TAURI_CONFIG, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+          }
       - name: Verify the exact owned one-way WebView2 status audit
         if: runner.environment == 'github-hosted'
         shell: pwsh
@@ -333,7 +342,7 @@ jobs:
               !$audit.app.windows[0].useHttpsScheme -or $audit.app.windows[0].url -cne 'index.html') {
             throw 'Hosted audit must retain the exact default origin, CSP and capability boundary.'
           }
-          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-status-proof.exe'
+          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri-status\x86_64-pc-windows-msvc\release\stream-io-status-proof.exe'
           $pe = [IO.File]::ReadAllBytes($binary)
           $header = [BitConverter]::ToInt32($pe, 0x3c)
           if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or

@@ -186,6 +186,40 @@ fn check_fixed_guards() -> Trial<()> {
     Ok(())
 }
 
+fn verify_audit_assets(index: &[u8], script: &[u8]) -> Trial<()> {
+    let html = std::str::from_utf8(index)?;
+    if !html.contains("<h1>Fixed preview status audit</h1>")
+        || !html.contains("Fixed preview audit listener ready")
+        || !html.contains("src=\"./audit.js\"")
+        || html.contains("Connect to a host")
+        || script != include_bytes!("../../../hosted-status-assets/audit.js")
+    {
+        return Err("compiled hosted audit assets do not match the fixed fixture".into());
+    }
+    Ok(())
+}
+
+fn verify_audit_context(context: &tauri::Context<tauri::Wry>) -> Trial<()> {
+    use tauri::utils::config::FrontendDist;
+
+    let config = context.config();
+    if config.product_name.as_deref() != Some("Stream I/O Hosted Status Audit")
+        || !matches!(&config.build.frontend_dist, Some(FrontendDist::Directory(path))
+            if path == std::path::Path::new("../hosted-status-assets"))
+    {
+        return Err("compiled Tauri context is not the fixed hosted audit".into());
+    }
+    let index = context
+        .assets()
+        .get(&"index.html".into())
+        .ok_or("compiled hosted audit index is missing")?;
+    let script = context
+        .assets()
+        .get(&"audit.js".into())
+        .ok_or("compiled hosted audit script is missing")?;
+    verify_audit_assets(index.as_ref(), script.as_ref())
+}
+
 fn main() -> Trial<()> {
     if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
@@ -195,6 +229,10 @@ fn main() -> Trial<()> {
         return Err("only disposable hosted status proof is allowed".into());
     }
     check_fixed_guards()?;
+    // The pinned codegen reads conventional tauri.conf.json and merges TAURI_CONFIG.
+    // Prove the resulting embedded config and assets before creating any HWND.
+    let context = generate_context!();
+    verify_audit_context(&context)?;
 
     tauri::Builder::default()
         .setup(|app| {
@@ -251,6 +289,6 @@ fn main() -> Trial<()> {
             })?;
             Ok(())
         })
-        .run(generate_context!("tauri.hosted-status.conf.json"))?;
+        .run(context)?;
     Ok(())
 }
