@@ -54,3 +54,21 @@ and can also run the [optional startup smoke](https://github.com/lhajoosten/stre
 when hosted prerequisites are available; it publishes no installer or artifact.
 The shell still contains only the offline
 demo, with no native commands exposed to the UI and no renderer integration.
+
+## Hosted split-layout experiment
+
+A separate hosted-only binary compares the pinned Tauri 2.13 split-window API
+with the existing standalone Wry geometry fixture. It uses
+`Window::add_child` behind the explicit `hosted-layout-probe` Cargo feature;
+Tauri calls that API unstable, so the default laptop shell neither enables it
+nor builds the probe. No choice of production composition API is made here.
+
+The probe creates a bounded initial split once in startup setup, never in a
+synchronous command or window/menu event. The existing embedded demo page
+keeps its same exact-origin navigation, no-download and no-new-window rules,
+config and CSP. A fixed Win32 black rectangle has no paint callback or media
+data. The hosted runner verifies Tauri-reported WebView bounds, obtains the
+sibling rectangle from Win32 in parent coordinates, sees the bundled controls
+by owned Window UI Automation, and checks regular exit and Job cleanup. This
+is startup geometry only: no resize/minimize/restore receipt, playback, new
+permissions, or end-user feature. Executables are not published.

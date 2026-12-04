@@ -9,3 +9,11 @@ tauri = { version = "=2.13.0", default-features = false, features = ["wry", "cus
 
 [target.'cfg(windows)'.build-dependencies]
 tauri-build = { version = "=2.8.0", default-features = false, features = ["config-json"] }
+
+[features]
+hosted-layout-probe = ["tauri/unstable"]
+
+[[bin]]
+name = "stream-io-layout-probe"
+path = "src/bin/hosted_layout_probe.rs"
+required-features = ["hosted-layout-probe"]
