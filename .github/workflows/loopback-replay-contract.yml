@@ -31,3 +31,5 @@ jobs:
           openssl version
       - name: Run authenticated loopback replay tests
         run: python3 -B prototypes/lan-video-contract/test_replay_contract.py
+      - name: Verify synthetic enrollment revocation without media
+        run: python3 -B prototypes/lan-video-contract/test_enrollment_policy.py

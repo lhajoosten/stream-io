@@ -2,7 +2,10 @@ param(
     [string] $Image,
     [string] $ExpectedSha,
     [long] $Hwnd = 0,
-    [int] $OwnedPid = 0
+    [int] $OwnedPid = 0,
+    [switch] $LayoutProbe,
+    [switch] $MediaProbe,
+    [switch] $PrivatePreview
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -10,7 +13,14 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-host
     $env:RUNNER_OS -ne 'Windows') {
     throw 'The startup smoke is restricted to disposable GitHub-hosted Windows runners.'
 }
-Add-Type -Path (Join-Path $PSScriptRoot 'DesktopSmokeNative.cs')
+if (@($LayoutProbe, $MediaProbe, $PrivatePreview).Where({ $_.IsPresent }).Count -gt 1) {
+    throw 'Conflict between hosted probe modes.'
+}
+$ownedProbe = $LayoutProbe -or $MediaProbe -or $PrivatePreview
+$sources = @(Join-Path $PSScriptRoot 'DesktopSmokeNative.cs')
+if ($LayoutProbe) { $sources += Join-Path $PSScriptRoot 'GeometryMenuSmokeNative.cs' }
+if ($MediaProbe -or $PrivatePreview) { $sources += Join-Path $PSScriptRoot 'FixedMediaSmokeNative.cs' }
+Add-Type -Path $sources
 
 if ($Hwnd -ne 0) {
     # Separate worker: UI Automation's out-of-process provider can block.
@@ -49,6 +59,19 @@ if ($Hwnd -ne 0) {
     exit 20                      # document accessibility unavailable
 }
 
+function Wait-OwnedPreviewTitle($Child, [long] $Window, [string] $Expected) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $Child.Refresh()
+        if ($Child.HasExited -or ![DesktopSmokeNative]::OwnsWindow($Window, $Child.Id)) {
+            throw 'Private preview lost its owned window.'
+        }
+        if ($Child.MainWindowTitle -ceq $Expected) { return }
+        Start-Sleep -Milliseconds 50
+    } while ($clock.Elapsed.TotalSeconds -lt 6)
+    throw 'Private preview did not publish the expected finite native status.'
+}
+
 function Report([string] $line) {
     Write-Output $line
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $line }
@@ -56,6 +79,7 @@ function Report([string] $line) {
 
 if (![DesktopSmokeNative]::InteractiveDesktop()) {
     Report 'NOT RUN: runner has no accessible current interactive input desktop.'
+    if ($ownedProbe) { exit 78 }
     exit 0
 }
 
@@ -74,6 +98,7 @@ foreach ($key in @(
 }
 if (!$runtime) {
     Report 'NOT RUN: installed Evergreen WebView2 runtime version could not be verified.'
+    if ($ownedProbe) { exit 78 }
     exit 0
 }
 
@@ -81,7 +106,11 @@ if (!$env:RUNNER_TEMP -or $ExpectedSha -cnotmatch '^[A-F0-9]{64}$') {
     throw 'Missing verified hosted PE receipt.'
 }
 $resolved = (Resolve-Path -LiteralPath $Image).Path
-$expected = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe'
+$name = if ($MediaProbe) { 'stream-io-media-probe.exe' }
+    elseif ($LayoutProbe) { 'stream-io-layout-probe.exe' }
+    else { 'stream-io-laptop-shell.exe' }
+$target = if ($PrivatePreview) { 'stream-io-tauri-private-ui' } else { 'stream-io-tauri' }
+$expected = Join-Path $env:RUNNER_TEMP "$target\x86_64-pc-windows-msvc\release\$name"
 if ($resolved -ne $expected -or (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash -cne $ExpectedSha) {
     throw 'Refusing to launch a binary outside the verified release build.'
 }
@@ -91,6 +120,7 @@ foreach ($override in 'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', 'WEBVIEW2_USER_DATA_
     'WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER') {
     if ([Environment]::GetEnvironmentVariable($override)) {
         Report 'NOT RUN: preexisting WebView2 override would make the smoke ambiguous.'
+        if ($ownedProbe) { exit 78 }
         exit 0
     }
 }
@@ -118,6 +148,19 @@ try {
         throw 'Verified shell did not create an owned window before the deadline.'
     }
 
+    if ($LayoutProbe) {
+        # Defer the live controls check until the probe has remeasured both
+        # restored rectangles. Do not read receipt contents until Job drain.
+        $receiptPath = Join-Path $temp 'tauri-layout-receipt'
+        do {
+            if ($child.HasExited -or $timer.Elapsed.TotalSeconds -ge 20) {
+                throw 'Hosted geometry did not reach restored-layout verification before the startup deadline.'
+            }
+            if (Test-Path -LiteralPath $receiptPath -PathType Leaf) { break }
+            Start-Sleep -Milliseconds 100
+        } while ($true)
+    }
+
     $worker = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $self = '"' + $PSCommandPath + '"'
     $ax = Start-Process -FilePath $worker -ArgumentList "-NoLogo -NoProfile -NonInteractive -File $self -Hwnd $window -OwnedPid $($child.Id)" -WindowStyle Hidden -PassThru
@@ -130,6 +173,90 @@ try {
         $ax.Kill()
         if (!$ax.WaitForExit(3000)) { throw 'Owned accessibility worker did not stop.' }
         Write-Output 'Scoped accessibility worker timed out before the close request.'
+    }
+
+    if ($LayoutProbe) {
+        # The Job owner sends only the IDs of this exact owned Win32 menu.
+        # Do not drive JavaScript, synthetic keyboard input, or other windows.
+        if ($code -ne 0) { throw 'Hosted native intent probe requires verified bundled controls.' }
+        [GeometryMenuSmokeNative]::Run($childJob, $window)
+        $intentPath = Join-Path $temp 'tauri-native-intent-receipt'
+        $intents = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($child.HasExited -or $intents.Elapsed.TotalSeconds -ge 5) {
+                throw 'Expected the fixed owned native menu intent receipt.'
+            }
+            if (Test-Path -LiteralPath $intentPath -PathType Leaf) { break }
+            Start-Sleep -Milliseconds 100
+        } while ($true)
+    }
+
+    if ($MediaProbe) {
+        if ($code -ne 0) { throw 'Hosted media probe requires verified bundled controls.' }
+        $mediaReceipts = [ordered]@{
+            'media-worker-pending' = 'synthetic_worker_pending=1 paints=0'
+            'media-pending-stopped' = 'worker_pending_during_stop=1 paints=0'
+            'media-pending-restart-denied' = 'restart_denied=1 worker_pending=1'
+            'media-stale-joined' = 'worker_joined=1 stale_discarded=1 paints=0 restart_available=1'
+            'media-setup-failed' = 'setup_failed_after_attach=1 paints=0 pane_released=1'
+            'media-first-painted' = 'native_first_paint=1 pts=0'
+            'media-stopped' = 'stopped=1 pane_released=1'
+            'media-restart-first' = 'native_restart_first=1 pts=0'
+            'media-resized' = 'native_resized_split=1 paints=1'
+            'media-minimized' = 'native_minimized=1 paints=1'
+            'media-restored' = 'native_restored_split=1 paints_before_resume=1'
+            'media-completed' = 'fresh_paints=4 ordered_pts=0,333333,666666,1000000 pane_released=1'
+            'media-close-active' = 'native_active_at_close=1 pts=0'
+            'media-closed' = 'worker_joined=1 cache_released=1 timer_disarmed=1'
+        }
+        $mediaActions = [ordered]@{
+            'media-worker-pending' = 'play'
+            'media-pending-stopped' = 'stop'
+            'media-pending-restart-denied' = 'play'
+            'media-stale-joined' = 'none'
+            'media-first-painted' = 'play'
+            'media-stopped' = 'stop'
+            'media-restart-first' = 'play'
+            'media-resized' = 'resize'
+            'media-minimized' = 'minimize'
+            'media-restored' = 'restore'
+            'media-completed' = 'none'
+            'media-setup-failed' = 'play'
+            'media-close-active' = 'play'
+        }
+        foreach ($item in $mediaActions.GetEnumerator()) {
+            switch ($item.Value) {
+                'play' { [FixedMediaSmokeNative]::Send($childJob, $window, $true) }
+                'stop' { [FixedMediaSmokeNative]::Send($childJob, $window, $false) }
+                'resize' { [FixedMediaSmokeNative]::Resize($childJob, $window) }
+                'minimize' { [FixedMediaSmokeNative]::Visibility($childJob, $window, $true) }
+                'restore' { [FixedMediaSmokeNative]::Visibility($childJob, $window, $false) }
+                'none' { }
+                default { throw 'Unexpected fixed media action.' }
+            }
+            $marker = $item.Key
+            $phase = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                if ($child.HasExited -or $phase.Elapsed.TotalSeconds -ge 8) {
+                    throw "Owned fixed-media step did not finish: $marker."
+                }
+                if (Test-Path -LiteralPath (Join-Path $temp $marker) -PathType Leaf) { break }
+                Start-Sleep -Milliseconds 100
+            } while ($true)
+        }
+    }
+
+    if ($PrivatePreview) {
+        if ($code -ne 0) { throw 'Private preview requires verified bundled controls.' }
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview ready'
+        [FixedMediaSmokeNative]::Send($childJob, $window, $true)
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Playing fixed clip (slow motion)'
+        [FixedMediaSmokeNative]::Send($childJob, $window, $false)
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview stopped'
+        [FixedMediaSmokeNative]::Send($childJob, $window, $true)
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview complete'
+        [FixedMediaSmokeNative]::Send($childJob, $window, $true)
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Playing fixed clip (slow motion)'
     }
 
     # Close only the same owned HWND and separate close failures from absent AX.
@@ -148,7 +275,36 @@ try {
     }
     if ($childJob.ActiveProcesses() -ne 0) { throw 'Owned WebView2 processes did not exit normally.' }
 
-    if ($code -eq 20) {
+    if ($PrivatePreview) {
+        $result = "PASS private normal app binary: fixed native Playing, Stop, complete restart, and close while active with drained Job (Evergreen $runtime)."
+    } elseif ($MediaProbe) {
+        foreach ($entry in $mediaReceipts.GetEnumerator()) {
+            $file = Get-Item -LiteralPath (Join-Path $temp $entry.Key)
+            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $file.Length -ne $entry.Value.Length -or
+                (Get-Content -LiteralPath $file.FullName -Raw -Encoding ascii) -cne $entry.Value) {
+                throw 'Invalid owned fixed-media receipt.'
+            }
+        }
+        $result = "PASS hosted fixed-media pending stop/stale join, setup failure with zero paints, active resize/minimize/restore, ordered restart, active close, and drained Job (Evergreen $runtime)."
+    } elseif ($LayoutProbe) {
+        $receipt = Get-Item -LiteralPath (Join-Path $temp 'tauri-layout-receipt')
+        $marker = 'PASS hosted Tauri split layout initial-resized-minimized-restored'
+        if ($receipt.PSIsContainer -or ($receipt.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $receipt.Length -ne $marker.Length -or
+            (Get-Content -LiteralPath $receipt.FullName -Raw -Encoding ascii) -cne $marker -or
+            $code -ne 0) {
+            throw 'Geometry probe lacked the fixed native receipt or bundled controls.'
+        }
+        $intent = Get-Item -LiteralPath (Join-Path $temp 'tauri-native-intent-receipt')
+        $intentMarker = 'PASS native menu intent start-busy-stop-idle-start-stop'
+        if ($intent.PSIsContainer -or ($intent.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $intent.Length -ne $intentMarker.Length -or
+            (Get-Content -LiteralPath $intent.FullName -Raw -Encoding ascii) -cne $intentMarker) {
+            throw 'Unexpected owned native intent receipt.'
+        }
+        $result = "$marker with bundled controls, verified native menu intents, natural close, and drained owned Job (Evergreen $runtime)."
+    } elseif ($code -eq 20) {
         $result = "NOT RUN: owned shell closed, but WebView2 document accessibility was unavailable (Evergreen $runtime)."
     } elseif ($code -eq 0) {
         $result = "PASS: exact release PE opened its bundled demo controls and closed normally (Evergreen $runtime)."

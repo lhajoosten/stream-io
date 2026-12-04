@@ -6,17 +6,98 @@ on:
     paths:
       - "prototypes/laptop-client-ui/**"
       - ".github/workflows/laptop-client-windows-shell.yml"
+      - "prototypes/windows-video/inbox-h264/main.cpp"
+      - "prototypes/windows-video/native-pane-four/pane_support.rs"
+      - "prototypes/windows-video/pattern/pattern.*"
   push:
     branches: [main]
     paths:
       - "prototypes/laptop-client-ui/**"
       - ".github/workflows/laptop-client-windows-shell.yml"
+      - "prototypes/windows-video/inbox-h264/main.cpp"
+      - "prototypes/windows-video/native-pane-four/pane_support.rs"
+      - "prototypes/windows-video/pattern/pattern.*"
+
+# Cancel superseded PR runs of this workflow only; never cancel main runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  classify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      run_heavy: ${{ steps.decision.outputs.run_heavy }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify the exact pull request diff
+        id: decision
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          # Only ordinary edits to reviewed prose qualify. Everything else runs.
+          allow = re.compile(rb"prototypes/laptop-client-ui/README[.]md")
+          base, head = (os.environ[key] for key in ("BASE_SHA", "HEAD_SHA"))
+          sha = re.compile(r"[0-9a-f]{40}")
+          def exact_diff(base: str, head: str) -> list[bytes] | None:
+              """Use one unambiguous merge base or leave the suite enabled."""
+              if not (sha.fullmatch(base) and sha.fullmatch(head)):
+                  return None
+              merge_base = subprocess.run(
+                  ["git", "merge-base", "--all", base, head],
+                  capture_output=True,
+                  check=False,
+              )
+              bases = merge_base.stdout.splitlines()
+              if (merge_base.returncode != 0 or merge_base.stderr or len(bases) != 1
+                      or not re.fullmatch(rb"[0-9a-f]{40}", bases[0])):
+                  return None
+              result = subprocess.run(
+                  ["git", "diff", "--raw", "--no-renames", "-z", bases[0].decode("ascii"), head, "--"],
+                  capture_output=True,
+                  check=False,
+              )
+              if result.returncode != 0 or result.stderr:
+                  return None
+              return result.stdout.split(b"\0")
+
+          def reviewed_prose_only(records: list[bytes] | None) -> bool:
+              """Recognize nonempty diffs containing only ordinary prose edits."""
+              if records is None or len(records) < 3 or records[-1] != b"":
+                  return False
+              pairs = records[:-1]
+              if len(pairs) % 2:
+                  return False
+              for header, path in zip(pairs[::2], pairs[1::2], strict=True):
+                  if not re.fullmatch(rb":100644 100644 [0-9a-f]+ [0-9a-f]+ M", header):
+                      return False
+                  if not allow.fullmatch(path):
+                      return False
+              return True
+
+          skip = reviewed_prose_only(exact_diff(base, head))
+          print("CI decision: reviewed prose only" if skip else "CI decision: run full suite")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"run_heavy={'false' if skip else 'true'}", file=output)
+          PY
+
   compile-and-inspect:
+    needs: classify
+    if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_heavy != 'false') }}
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
@@ -58,8 +139,26 @@ jobs:
           cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --release --target x86_64-pc-windows-msvc || exit /b 1
           cargo build --frozen --release --target x86_64-pc-windows-msvc || exit /b 1
+          if exist "%out%\x86_64-pc-windows-msvc\release\stream-io-layout-probe.exe" exit /b 1
+          if exist "%out%\x86_64-pc-windows-msvc\release\stream-io-media-probe.exe" exit /b 1
           git diff --exit-code -- Cargo.lock || exit /b 1
           dumpbin /headers "%out%\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe"
+      - name: Verify the default run target and explicit probe feature
+        working-directory: prototypes/laptop-client-ui/src-tauri
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $app = $metadata.packages | Where-Object name -eq 'stream-io-laptop-shell'
+          $probe = $app.targets | Where-Object name -eq 'stream-io-layout-probe'
+          $media = $app.targets | Where-Object name -eq 'stream-io-media-probe'
+          if ($app.default_run -cne 'stream-io-laptop-shell' -or
+              ($probe.'required-features' -join ',') -cne 'hosted-layout-probe' -or
+              ($media.'required-features' -join ',') -cne 'hosted-media-probe' -or
+              ($app.features.'private-fixed-preview' -join ',') -cne 'tauri/unstable' -or
+              $app.features.PSObject.Properties.Name -contains 'default') {
+            throw 'Unexpected default run target or implicit geometry feature.'
+          }
       - name: Verify the GUI subsystem and record the PE hash
         id: pe
         shell: pwsh
@@ -97,3 +196,110 @@ jobs:
         run: |
           Write-Warning 'Windows shell startup/content/close smoke failed. This does not invalidate build-only evidence.'
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'FAIL: optional Windows shell startup/content/close smoke. See the smoke step.'
+
+      - name: Build the opt-in geometry experiment, not part of the default binary
+        working-directory: prototypes/laptop-client-ui/src-tauri
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-tauri"
+          set "CARGO_TARGET_DIR=%out%"
+          set "TAURI_CONFIG="
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          cargo build --frozen --release --target x86_64-pc-windows-msvc --features hosted-layout-probe --bin stream-io-layout-probe || exit /b 1
+          git diff --exit-code -- Cargo.lock || exit /b 1
+      - name: Verify the opt-in AMD64 GUI geometry experiment
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-layout-probe.exe'
+          $pe = [IO.File]::ReadAllBytes($binary)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
+              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
+              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664 -or
+              [BitConverter]::ToUInt16($pe, ($header + 24)) -ne 0x20b -or
+              [BitConverter]::ToUInt16($pe, ($header + 92)) -ne 2) {
+            throw 'Expected an AMD64 PE32+ Windows GUI binary'
+          }
+          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+          Write-Output "Geometry PE SHA-256 $hash"
+          .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -LayoutProbe
+
+      - name: Link the opt-in fixed media PE with the existing private C ABI
+        working-directory: prototypes/laptop-client-ui/src-tauri
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-tauri-media-abi"
+          set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-tauri"
+          set "src=%GITHUB_WORKSPACE%\prototypes\windows-video"
+          set "TAURI_CONFIG="
+          mkdir "%out%" || exit /b 1
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          set "CL="
+          set "_CL_="
+          set "LINK="
+          set "_LINK_="
+          pushd "%out%" || exit /b 1
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MD /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DSTREAM_IO_TEST_PANE_ABI /c "%src%\inbox-h264\main.cpp" "%src%\pattern\pattern.cpp" || exit /b 1
+          lib /nologo /OUT:verified_clip.lib main.obj pattern.obj || exit /b 1
+          popd || exit /b 1
+          cargo rustc --frozen --release --target x86_64-pc-windows-msvc --features hosted-media-probe --bin stream-io-media-probe -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib || exit /b 1
+          git diff --exit-code -- Cargo.lock || exit /b 1
+      - name: Verify native fixed clip start, stop, and restart beside embedded controls
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-media-probe.exe'
+          $pe = [IO.File]::ReadAllBytes($binary)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
+              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
+              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664 -or
+              [BitConverter]::ToUInt16($pe, ($header + 24)) -ne 0x20b -or
+              [BitConverter]::ToUInt16($pe, ($header + 92)) -ne 2) {
+            throw 'Expected an AMD64 PE32+ Windows GUI binary'
+          }
+          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+          Write-Output "Fixed-media PE SHA-256 $hash"
+          .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -MediaProbe
+
+      - name: Build private preview using the normal app entry point
+        working-directory: prototypes/laptop-client-ui/src-tauri
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-tauri-media-abi"
+          set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-tauri-private-ui"
+          set "TAURI_CONFIG="
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.26100.0 -vcvars_ver=14.44 || exit /b 1
+          if not "%VCToolsVersion:~0,6%"=="14.44." exit /b 1
+          if not "%WindowsSDKVersion%"=="10.0.26100.0\" exit /b 1
+          if not exist "%out%\verified_clip.lib" exit /b 1
+          cargo rustc --frozen --release --target x86_64-pc-windows-msvc --features private-fixed-preview --bin stream-io-laptop-shell -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib || exit /b 1
+          git diff --exit-code -- Cargo.lock || exit /b 1
+      - name: Verify the private normal application plays the fixed native preview
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri-private-ui\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe'
+          $pe = [IO.File]::ReadAllBytes($binary)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
+              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
+              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664 -or
+              [BitConverter]::ToUInt16($pe, ($header + 24)) -ne 0x20b -or
+              [BitConverter]::ToUInt16($pe, ($header + 92)) -ne 2) {
+            throw 'Expected an AMD64 PE32+ Windows GUI binary'
+          }
+          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+          Write-Output "Private normal app SHA-256 $hash"
+          .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -PrivatePreview

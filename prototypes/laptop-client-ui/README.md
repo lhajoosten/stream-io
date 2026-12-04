@@ -54,3 +54,99 @@ and can also run the [optional startup smoke](https://github.com/lhajoosten/stre
 when hosted prerequisites are available; it publishes no installer or artifact.
 The shell still contains only the offline
 demo, with no native commands exposed to the UI and no renderer integration.
+
+## Hosted split-layout experiment
+
+A separate hosted-only binary compares the pinned Tauri 2.13 split-window API
+with the existing standalone Wry geometry fixture. It uses
+`Window::add_child` behind the explicit `hosted-layout-probe` Cargo feature;
+Tauri calls that API unstable, so the default laptop shell neither enables it
+nor builds the probe. No choice of production composition API is made here.
+
+The probe creates a bounded initial split once in startup setup, never in a
+synchronous command or window/menu event. The existing embedded demo page
+keeps its same exact-origin navigation, no-download and no-new-window rules,
+config and CSP. A fixed Win32 black rectangle has no paint callback or media
+data. The hosted runner verifies Tauri-reported WebView bounds, obtains the
+sibling rectangle from Win32 in parent coordinates, sees the bundled controls
+by owned Window UI Automation, and checks regular exit and Job cleanup. This
+is geometry only: it scripts an owned resize, minimize, and restore in
+startup setup, perturbs the children after restore, and reapplies and
+remeasures both exact separated rectangles. It is not a test of a production
+window-event handler, playback, new permissions, or an end-user feature.
+Executables are not published.
+
+The same hosted probe also exposes two fixed native test intents. After
+owned accessibility verification, the Job runner resolves the two menu
+command IDs from exact item labels and sends a bounded command sequence
+only to its own window. A native-only receipt proves start, busy rejection,
+stop, idle stop, fresh restart, and final stop. The probe owns no decoder,
+media, timer, WebView IPC, or production command. Test menu geometry and
+intent delivery do not imply actual video playback.
+
+## Hosted fixed-media experiment
+
+A second explicit feature, `hosted-media-probe`, builds a disposable binary
+using the existing fixed decoder ABI and native painter. It does not ship,
+accept media or paths, register a WebView command, or change the default
+shell. An exact owned native menu starts one worker; the GUI timer joins
+only after the worker finishes, owns the verified pixels and presenter,
+and admits only exact monotonic paint permits. Both stops and close fence
+callbacks and destroy the owned pane before a new session can start.
+
+The runner requires a real first GDI paint, deterministic cancellation at
+the first test-only gate, and a fresh complete four-frame timed restart
+with the same verified native decoded source (not a second decode).
+During the restart, the runner requests an owned resize after its first
+paint, verifies the measured native pane and Tauri-reported controls
+bounds, observes a one-paint minimized pause, restores the exact resized
+parent, and reapplies both child rectangles after deliberate perturbation.
+The same native session continues at the next ordered paint, without
+opening another worker, pane, or WebView. A final start closes while active.
+
+A separate synthetic worker is held in-process before the one verified
+decode. Stop fences its exact attempt; a Play sent while that worker
+remains pending proves restart is denied and releases the worker. On
+completion the worker is joined and its payload-free stale result is
+discarded before a fresh start. This is not a test of interrupting the
+Windows decoder. A separate setup-failure case attaches a real native pane
+and fails before arming any paint permits; it requires no frame presented,
+pane retirement, and a fresh explicit start afterward.
+
+Receipts are fixed metadata read only after the Job drains. This is
+offline software fixture evidence, not scanout, measured cadence,
+general window-event robustness, production renderer selection, LAN, or
+real hardware qualification.
+
+## Private normal-app fixed preview build
+
+`private-fixed-preview` is an explicit Windows feature for the normal
+`stream-io-laptop-shell` entry point, not the hosted fault-test executable.
+It opts into the pinned Tauri split-window API and links the same pinned
+local software decoder ABI as the fixture. The no-feature `cargo run` and
+the bundled **Connect to demo** flow are unchanged. The
+[Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml)
+compiles the private feature to its own target directory with the
+Windows SDK/MSVC pins; nothing is distributed or added to installer packaging.
+
+For a private local build, use the workflow's pinned Node/npm to rebuild
+the embedded assets, then use an x64 MSVC 14.44 developer prompt with
+Windows SDK 10.0.26100.0 and the pinned Rust toolchain from `src-tauri/`.
+The workflow's **Link the opt-in fixed media PE** step shows how to produce
+`verified_clip.lib` from the exact in-repository reference. From
+`src-tauri/`, with that library present, use the workflow's **Build private
+preview using the normal app entry point** command (substitute your own
+private temporary library/target directories). Launch the resulting
+`stream-io-laptop-shell.exe` manually when you are ready; never override
+the default no-feature target with this experimental executable.
+
+When selected at build time, the native **Fixed offline preview** menu has
+two no-argument Play/Stop actions alongside the same embedded controls.
+Play is always explicit; the ordinary demo never connects to a host. The
+window title shows finite native status. The WebView receives no preview
+events, commands, paths, or buffers and acquires no capabilities; WebView
+preview status is deliberately not implemented. The four verified native
+test frames play in fixed slow motion, not at a claimed streaming rate.
+After a stop during initial decode, reopening may be required: a stale
+process-once decoder result is discarded rather than delivered to a new
+session. No owner-device or renderer qualification is implied.

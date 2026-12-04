@@ -13,6 +13,7 @@ tests; it does not yet ship a playable host and client.
 | [Offline video fixture](prototypes/windows-video/fixture-gen/README.md) | Generate and software-decode a synthetic 60-picture H.264 stream with a checked frame index and hashes. | Native decode before EOS, rendering, or network delivery. |
 | [Windows preflight](prototypes/windows-api-probe/README.md) and [DXGI metadata probe](prototypes/windows-dxgi-capture/README.md) | Hosted x64 MSVC builds, with safe rejection tests for the metadata probe. | Successful acquisition on the intended PC or laptop. |
 | [Windows encode reference](prototypes/windows-video/encode/README.md) and [decode reference](prototypes/windows-video/decode/README.md) | Hosted MSVC builds and documented local experiments using synthetic input. | A verified end-to-end video path on the intended devices. |
+| [Private laptop preview](prototypes/laptop-client-ui/README.md#private-normal-app-fixed-preview-build) | The normal Windows app entry point has an explicit private build feature for a fixed native test clip. [Hosted Windows CI](https://github.com/lhajoosten/stream-io/actions/runs/47271486470/job/144834884969) observed native Play, Stop, complete restart and normal close while active. | Default-feature availability, WebView preview status, real LAN or GPU validation, or a distributed binary. |
 
 Run the portable suite from the repository root with Bash, a C++17 compiler,
 and Python 3:
@@ -36,6 +37,9 @@ p95 target of 50 ms, game audio, authorized keyboard and mouse control, an
 authenticated and encrypted paired session, and a continuous 60-minute
 run. These gates must be demonstrated on the intended Windows PC and laptop;
 a successful hosted build or a software fixture run does not satisfy them.
+Use the [manual physical-test handoff](docs/operations/physical-test-handoff.md) to separate the requested
+owner action, separately approved scope, and sanitized evidence. A task or
+issue state is not hardware evidence.
 
 A separate 1440p60 software loopback passed, but 1080p60 remains the first
 target-hardware milestone. For [Microsoft’s H.264 decoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder#format-constraints),
