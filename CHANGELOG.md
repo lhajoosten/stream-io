@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.2.0
+
+### ✨ Features
+
+- add native preview lifecycle policy ([#102](https://github.com/lhajoosten/stream-io/pull/102)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- prove one-way WebView status on the owned main window ([#115](https://github.com/lhajoosten/stream-io/pull/115)) by [@lhajoosten](https://github.com/lhajoosten)
+- add a self-hosted Windows Rust policy test ([#123](https://github.com/lhajoosten/stream-io/pull/123)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.1.0...v0.2.0](https://github.com/lhajoosten/stream-io/compare/v0.1.0...v0.2.0)
+
 ## v0.1.0
 
 ### ✨ Features
