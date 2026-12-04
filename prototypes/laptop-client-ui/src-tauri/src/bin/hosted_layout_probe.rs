@@ -82,7 +82,10 @@ fn scratch() -> ProbeResult<PathBuf> {
     }
     let root = env::current_dir()?;
     let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing runner temp")?);
-    let name = root.file_name().and_then(|part| part.to_str()).unwrap_or("");
+    let name = root
+        .file_name()
+        .and_then(|part| part.to_str())
+        .unwrap_or("");
     let suffix = name.strip_prefix("stream-io-shell-smoke-").unwrap_or("");
     let metadata = fs::symlink_metadata(&root)?;
     if !metadata.is_dir()

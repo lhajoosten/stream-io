@@ -3,9 +3,7 @@
 #[cfg(not(windows))]
 compile_error!("The laptop shell is currently qualified only on Windows.");
 
-use tauri::{
-    Context, WebviewWindowBuilder, Wry, generate_context, webview::NewWindowResponse,
-};
+use tauri::{Context, WebviewWindowBuilder, Wry, generate_context, webview::NewWindowResponse};
 
 mod offline_navigation;
 use offline_navigation::allow_demo_navigation;
