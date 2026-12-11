@@ -1,5 +1,7 @@
-"""Disposable no-media integration runner. No supplied devices or addresses."""
+"""Disposable integration runner. No supplied devices or addresses."""
 
+import argparse
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -79,17 +81,46 @@ def prepare(folder):
     issue(folder, test_ca(other), "foreign", 9)
 
 
+def prepare_video(bundle, folder):
+    import media_replay_test_harness as media
+    import pre_eof_test_harness as decoder
+
+    # Only the existing local generator output and its canonical v1 index.
+    for name, size, digest in [
+        (media.FIXTURE_NAME, media.FIXTURE_SIZE, media.FIXTURE_SHA256),
+        ("synthetic-60.csv", 1926, "d3438b28895849976e046f82c4798d1d40931562b10a3bc22637061299d40419"),
+    ]:
+        source = bundle / name
+        if source.is_symlink() or not source.is_file():
+            raise SystemExit("Expected a regular fixture file.")
+        with source.open("rb") as stream:
+            payload = stream.read(size + 1)
+        if len(payload) != size or hashlib.sha256(payload).hexdigest() != digest:
+            raise SystemExit("Synthetic fixture pin mismatch.")
+        (folder / name).write_bytes(payload)
+    reference = decoder.offline_hashes((folder / media.FIXTURE_NAME).read_bytes())
+    (folder / "offline.sha256").write_bytes(b"\n".join(reference))
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--synthetic-video", type=Path, metavar="BUNDLE",
+                        help="also verify only the pinned synthetic 1080p60 fixture")
+    args = parser.parse_args()
     if sys.platform != "win32":
         os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="stream-io-native-") as temp:
         folder = Path(temp)
+        filters = ["--skip", "video::"]
+        if args.synthetic_video is not None:
+            prepare_video(args.synthetic_video, folder)
+            filters = ["--show-output"]
         prepare(folder)
         env = os.environ.copy()
         env["STREAM_IO_FIXTURE_ROOT"] = temp
         subprocess.run(
             ["cargo", "test", "--frozen", "--features", "loopback-fixture",
-             "--test", "owned_pair", "--", "--ignored", "--test-threads=1"],
+             "--test", "owned_pair", "--", "--ignored", "--test-threads=1", *filters],
             cwd=CRATE, env=env, check=True,
         )
     if folder.exists():

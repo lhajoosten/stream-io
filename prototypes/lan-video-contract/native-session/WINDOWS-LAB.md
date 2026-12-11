@@ -18,6 +18,24 @@ python -E -B tests/run_owned_pair.py
 
 The Python entry point runs the otherwise ignored tests with fresh short-lived synthetic certificates under a disposable private directory. It starts only the test host executable and Rust client on 127.0.0.1. The fixture build rejects LAN addresses and omits the Windows dialogs. The standard build rejects loopback, and neither build installs trust. The fixture exercises full TLS 1.3, both exact pins, missing credentials, mismatched profiles, disconnect, reconnect, revocation from either side, failed persistence, stale approval and key rotation. It checks listener expiry and process cleanup. Delete no user profiles. Keep only the test revision and coarse outcomes.
 
+### Optional synthetic video on loopback
+
+The [#144](https://github.com/lhajoosten/stream-io/issues/144) experiment is separate from the Windows device test. From the repository root, follow the [1080p60 fixture recipe](../../windows-video/fixture-gen/README.md#build-generate-and-verify) through generation and verification of `$build/first`. Use the same Bash session, with local FFmpeg and FFprobe 7.1.5, OpenSSL 3 and the frozen Cargo dependencies available for your local target. The runner refuses a different compressed stream or v1 index, even if a different encoder build produced a valid clip.
+
+```sh
+cd prototypes/lan-video-contract/native-session
+cargo test --frozen --lib --features loopback-fixture
+python3 -E -B tests/run_owned_pair.py --synthetic-video "$build/first"
+```
+
+This runs the no-media tests and adds a disposable host process and Rust client on 127.0.0.1. Only the fixture build includes the extra host flag and client subscription function. Without explicit opt-in on **both** ends the video opening fails. The standard host and laptop builds have no video protocol. No generated media, keys or frame hashes belong in source control.
+
+After a fresh pinned mutual TLS 1.3 handshake, the opening tag `V601` replaces `OPEN` for exactly one synthetic clip. It carries the same fresh 16-byte session ID and requires the normal authorized acknowledgment. Requests contain `NEXT`, that ID and a one-based u32 picture number. Responses contain `AU01`, the ID, picture number, u64 synthetic PTS in 100 ns units, u32 byte count and one Annex B access unit. Integers are big endian. Both sides independently pin all 21,243 bytes and derive each picture boundary from the access unit delimiters. The client also checks the wire bytes against its local copy before exposing the **received** buffer. Each request and response write checks current enrollment under the policy lock. The client rechecks local approval and cancellation before delivery.
+
+The client pulls one picture at a time into a 4,096-byte buffer. The next request waits for the bounded test sink. A stale, skipped, truncated or malformed picture aborts the dependent sequence without retry. Each socket operation has a five-second cap within one 15-second transfer deadline. After 60 pictures the peers use the normal authenticated close exchange. A cancelled or failed transfer drops the socket.
+
+The test compares IDs, offsets, lengths and timestamps with the canonical CSV. It feeds FFmpeg in software, keeping stdin open and withholding picture 31 until the first decoded SHA-256 matches the offline reference. All 60 decoded hashes must match. The decoder has a 20-second watchdog and a 32 KiB receipt cap. A second session verifies fresh delivery. The harness also exercises cancellation, revocation on either side, interruption and stalled consumption. These are software checks only. Physical LAN delivery, live capture, hardware codecs, native presentation, cadence and latency remain unverified.
+
 ## Windows builds
 
 Device work requires [separate authorization and preflight](../../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above. Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
