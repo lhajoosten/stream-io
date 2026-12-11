@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use stream_io_laptop_shell::{Outcome, Preview, Session};
+use stream_io_laptop_shell::{
+    Outcome, Preview, Session,
+    fixture_diagnostics::{ClipPhase as Status, ClipSampler, ClipSnapshot, Reading},
+};
 use tauri::{
     Context, PhysicalPosition, PhysicalSize, Rect as TauriRect, Webview, Window, WindowEvent, Wry,
     menu::{Menu, MenuItem, Submenu},
@@ -164,30 +167,90 @@ impl Surface {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Status {
-    Idle,
-    Preparing,
-    Playing,
-    Paused,
-    Stopping,
-    Stopped,
-    Complete,
-    Unavailable,
+fn title(status: Status) -> &'static str {
+    match status {
+        Status::Idle => "Stream I/O Laptop Demo | Fixed preview ready",
+        Status::Preparing => "Stream I/O Laptop Demo | Preparing fixed clip",
+        Status::Playing => "Stream I/O Laptop Demo | Playing fixed clip (slow motion)",
+        Status::Paused => "Stream I/O Laptop Demo | Fixed preview paused",
+        Status::Stopping => "Stream I/O Laptop Demo | Stopping fixed preview",
+        Status::Stopped => "Stream I/O Laptop Demo | Fixed preview stopped",
+        Status::Complete => "Stream I/O Laptop Demo | Fixed preview complete",
+        Status::Unavailable => "Stream I/O Laptop Demo | Fixed preview unavailable (reopen app)",
+    }
 }
 
-impl Status {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Idle => "Stream I/O Laptop Demo | Fixed preview ready",
-            Self::Preparing => "Stream I/O Laptop Demo | Preparing fixed clip",
-            Self::Playing => "Stream I/O Laptop Demo | Playing fixed clip (slow motion)",
-            Self::Paused => "Stream I/O Laptop Demo | Fixed preview paused",
-            Self::Stopping => "Stream I/O Laptop Demo | Stopping fixed preview",
-            Self::Stopped => "Stream I/O Laptop Demo | Fixed preview stopped",
-            Self::Complete => "Stream I/O Laptop Demo | Fixed preview complete",
-            Self::Unavailable => "Stream I/O Laptop Demo | Fixed preview unavailable (reopen app)",
-        }
+/// Read-only, app-owned menu. No media or arbitrary text crosses this boundary.
+struct DiagnosticsMenu {
+    connection: Submenu<Wry>,
+    phase: MenuItem<Wry>,
+    age: MenuItem<Wry>,
+    count: MenuItem<Wry>,
+    cadence: MenuItem<Wry>,
+}
+
+impl DiagnosticsMenu {
+    fn new(app: &tauri::App) -> tauri::Result<Self> {
+        let panel = Submenu::new(app, "Diagnostics", true)?;
+        let row = |label: &str| -> tauri::Result<MenuItem<Wry>> {
+            let item = MenuItem::new(app, label, false, None::<&str>)?;
+            panel.append(&item)?;
+            Ok(item)
+        };
+        row("Source    Synthetic fixed clip (slow motion)")?;
+        let phase = row("Phase    Idle")?;
+        row("Health    Unknown (short clip)")?;
+        let age = row("Sample age    Unknown (no marker)")?;
+        let count = row("Unique software markers    Unknown")?;
+        let cadence = row("Presentation cadence    Unknown (need two markers)")?;
+        row("Network RTT    Unavailable")?;
+        row("TCP retransmissions    Unavailable")?;
+        row("Packet loss    Unavailable")?;
+        row("Media arrival variation    Unavailable")?;
+        row("Capture-to-presentation latency    Unavailable")?;
+        Ok(Self {
+            connection: Submenu::with_items(app, "Connection", true, &[&panel])?,
+            phase,
+            age,
+            count,
+            cadence,
+        })
+    }
+
+    fn render(&self, snapshot: ClipSnapshot) -> tauri::Result<()> {
+        let (age, count) = match snapshot.reading {
+            Reading::WaitingForWindow => ("Unknown (no marker)".into(), "Unknown".into()),
+            Reading::Stale { age } => (
+                format!("{} s (stale)", age.as_secs()),
+                "Unknown (stale)".into(),
+            ),
+            Reading::Fresh {
+                age,
+                unique_presentations_in_window: n,
+                ..
+            } => {
+                let age = if snapshot.phase == Status::Complete {
+                    format!("{} ms at completion", age.as_millis())
+                } else if age.as_secs() == 0 {
+                    "< 1 s".into()
+                } else {
+                    format!("{} s", age.as_secs())
+                };
+                (age, n.to_string())
+            }
+        };
+        let cadence = match (snapshot.cadence(), snapshot.span) {
+            (Some(rate), Some(span)) => format!("{rate:.2} fps over {} ms", span.as_millis()),
+            _ if matches!(snapshot.reading, Reading::Stale { .. }) => "Unknown (stale)".into(),
+            _ => "Unknown (need two markers)".into(),
+        };
+        self.age.set_text(format!("Sample age    {age}"))?;
+        self.count
+            .set_text(format!("Unique software markers    {count}"))?;
+        self.cadence
+            .set_text(format!("Presentation cadence    {cadence}"))?;
+        self.phase
+            .set_text(format!("Phase    {:?}", snapshot.phase))
     }
 }
 
@@ -214,6 +277,9 @@ struct Player {
     timer: bool,
     paints: usize,
     status: Status,
+    sampler: ClipSampler,
+    diagnostics: Option<DiagnosticsMenu>,
+    next_refresh: Duration,
 }
 
 impl Player {
@@ -229,10 +295,27 @@ impl Player {
 
     fn set_status(&mut self, status: Status) -> Trial<()> {
         if self.status != status {
-            self.window.set_title(status.title())?;
+            if status != Status::Playing {
+                self.sampler.transition(status);
+                self.refresh_diagnostics();
+            }
+            self.window.set_title(title(status))?;
             self.status = status;
         }
         Ok(())
+    }
+
+    // Rendering a reading has no authority over playback. Keep using the
+    // existing media timer only while active. Completion freezes a summary.
+    fn refresh_diagnostics(&mut self) {
+        let now = self.clock.elapsed();
+        self.next_refresh = now + Duration::from_secs(1);
+        if let Some(menu) = &self.diagnostics
+            && menu.render(self.sampler.snapshot(now)).is_err()
+        {
+            let _ = menu.connection.set_enabled(false);
+            self.diagnostics = None;
+        }
     }
 
     fn arm_timer(&mut self) -> Trial<()> {
@@ -414,6 +497,13 @@ impl Player {
                 return Err("could not attach the fixed preview".into());
             }
         }
+        if size != self.layout {
+            // A synchronous resize pauses the painter without changing the
+            // player's title or schedule. Do not span it with an interval.
+            self.sampler.transition(Status::Paused);
+            self.sampler.transition(self.status);
+            self.refresh_diagnostics();
+        }
         if let Some(surface) = self.surface.as_ref() {
             if size != self.layout || self.status == Status::Paused {
                 self.policy.visibility(session, false, now);
@@ -433,7 +523,15 @@ impl Player {
                     return Err("fixed media paint acknowledgement rejected".into());
                 }
                 self.paints += 1;
+                // Observe the policy's exact accepted index on the unscaled
+                // monotonic clock. Repaints and rejected permits never enter.
+                self.sampler.transition(Status::Playing);
+                self.sampler
+                    .acknowledged(permit.index(), self.clock.elapsed());
+                self.refresh_diagnostics();
                 self.set_status(Status::Playing)?;
+            } else if self.status == Status::Playing && self.clock.elapsed() >= self.next_refresh {
+                self.refresh_diagnostics();
             }
         }
         Ok(())
@@ -480,8 +578,11 @@ pub(crate) fn run(context: Context<Wry>) -> Trial<()> {
             let stop = MenuItem::with_id(app, STOP, "Stop fixed test clip", true, None::<&str>)?;
             let group = Submenu::with_items(app, "Fixed offline preview", true, &[&play, &stop])?;
             let menu = Menu::with_items(app, &[&group])?;
+            let diagnostics = DiagnosticsMenu::new(app)
+                .ok()
+                .filter(|view| menu.append(&view.connection).is_ok());
             let window = WindowBuilder::from_config(app, config)?
-                .title(Status::Idle.title())
+                .title(title(Status::Idle))
                 .min_inner_size(720., 400.)
                 .menu(menu)
                 .on_menu_event(|window, event| {
@@ -535,6 +636,9 @@ pub(crate) fn run(context: Context<Wry>) -> Trial<()> {
                     timer: false,
                     paints: 0,
                     status: Status::Idle,
+                    sampler: ClipSampler::default(),
+                    diagnostics,
+                    next_refresh: Duration::ZERO,
                 });
             });
             window.on_window_event(|event| {
