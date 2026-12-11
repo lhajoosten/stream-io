@@ -11,6 +11,25 @@ deployment. The Windows shell is a separate check.
 See the [laptop client style guide](STYLE_GUIDE.md) for components, states,
 colors, spacing, responsive behavior, and conventions for new controls.
 
+## Try recovery offline
+
+The usual **Connect to demo** opens the illustration after 650 ms. Choose
+either simulation to explore a failure with the selected fictional device.
+
+- **Simulate timeout** starts a separate two-second attempt. **Retry** tries
+  the same host once. It times out again after two seconds, leaving only
+  **Back to host picker** in the controls.
+- During a preview, open **Connection actions** and choose **Simulate
+  interruption**. The scene clears immediately. **Retry** restores the same
+  host's illustration after 650 ms.
+
+Both errors offer **Back to host picker** without requiring a retry. The
+previous row stays selected and receives focus. **Cancel** stops any pending
+attempt, including a retry. Nothing retries or switches hosts automatically.
+All timings are local demo fixtures.
+
+## Run and test locally
+
 Use Node and npm versions from `.nvmrc` and `package.json`, then from this
 directory run:
 

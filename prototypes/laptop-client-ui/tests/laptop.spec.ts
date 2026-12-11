@@ -140,3 +140,195 @@ test("cancels a single pending demo, reconnects to the same host and switches vi
   await expect(page.getByText("Offline demo")).toBeVisible();
   expect(externalRequests).toEqual([]);
 });
+
+async function openRecoveryDemo(page: Page) {
+  const requests = await blockExternalRequests(page);
+  await page.clock.install({ time: new Date("2026-01-01T12:00:00Z") });
+  await page.goto("/");
+  await page.clock.pauseAt(new Date("2026-01-01T12:00:10Z"));
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  return {
+    button,
+    status: page.getByRole("status"),
+    artwork: page.getByTestId("preview").locator(".artwork"),
+    requests,
+  };
+}
+
+for (const outcome of [
+  { start: "Simulate timeout", duration: 2000, next: "Retry Windows desktop", status: "Connection timed out · Windows desktop" },
+  { start: "Connect to demo", duration: 650, next: "Disconnect", status: "Demo preview active" },
+]) {
+  for (const input of ["Space", "mouse", "Shift+Tab"]) {
+    test(`${outcome.start} preserves intent when ${input} crosses the deadline`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 750 });
+      const { button, status, requests } = await openRecoveryDemo(page);
+      const home = page.getByRole("link", { name: "Stream I/O demo home" });
+      await button(outcome.start).press("Enter");
+      await page.clock.runFor(outcome.duration - 100);
+      await expect(button("Cancel")).toBeFocused();
+      if (input === "mouse") {
+        await button("Cancel").hover();
+        await page.mouse.down();
+      } else if (input === "Space") {
+        await page.keyboard.down("Space");
+      } else {
+        await page.keyboard.press("Shift+Tab");
+        await expect(home).toBeFocused();
+      }
+
+      await page.clock.runFor(100);
+      await expect(status).toHaveText(outcome.status);
+      if (input === "mouse") await page.mouse.up();
+      if (input === "Space") await page.keyboard.up("Space");
+      await expect(input === "Shift+Tab" ? home : button(outcome.next)).toBeFocused();
+      await expect(status).toHaveText(outcome.status);
+      expect(requests).toEqual([]);
+    });
+  }
+}
+
+test("a timeout allows just one explicit same-host retry, then only the picker", async ({ page }) => {
+  const { button, status, artwork, requests } = await openRecoveryDemo(page);
+  const host = button("Living room demo PC");
+  const back = button("Back to host picker");
+  const retry = button("Retry Living room demo PC");
+
+  await button("Spare desktop").press("Enter");
+  await expect(button("Simulate timeout")).toHaveCount(0);
+  await host.press("Enter");
+  await button("Simulate timeout").dblclick();
+  await expect(status).toHaveText("Connecting to demo host: Living room demo PC");
+  await expect(button("Cancel")).toBeFocused();
+  await page.clock.runFor(1999);
+  await expect(retry).toHaveCount(0);
+  await page.clock.runFor(1);
+  await expect(status).toHaveText("Connection timed out · Living room demo PC");
+  await expect(retry).toBeFocused();
+  await expect(back).toBeVisible();
+  await expect(button("Windows desktop")).toBeDisabled();
+  await expect(host).toHaveAttribute("aria-pressed", "true");
+  await expect(artwork).toHaveCount(0);
+  await page.clock.runFor(10000);
+  await expect(retry).toBeFocused();
+
+  await retry.dblclick();
+  await expect(status).toHaveText("Retrying demo host: Living room demo PC");
+  await expect(button("Cancel")).toBeFocused();
+  await expect(back).toHaveCount(0);
+  await page.clock.runFor(2000);
+  await expect(status).toHaveText("Connection timed out again · Living room demo PC · No retries left");
+  await expect(retry).toHaveCount(0);
+  await expect(button("Connect to demo")).toHaveCount(0);
+  await expect(back).toBeFocused();
+  await page.clock.runFor(10000);
+  await expect(back).toBeFocused();
+  await expect(artwork).toHaveCount(0);
+
+  await back.press("Enter");
+  await expect(host).toBeFocused();
+  await expect(status).toHaveText("Choose a demo host");
+  await button("Connect to demo").press("Enter");
+  await page.clock.runFor(650);
+  await expect(status).toHaveText("Demo preview active");
+  expect(requests).toEqual([]);
+});
+
+test("canceling a timeout retry invalidates its deadline even when reopening the same host", async ({ page }) => {
+  const { button, status, artwork, requests } = await openRecoveryDemo(page);
+  await button("Simulate timeout").press("Enter");
+  await page.clock.runFor(2000);
+  await button("Retry Windows desktop").press("Space");
+  await page.clock.runFor(1700);
+  await button("Cancel").press("Enter");
+  await expect(status).toHaveText("Demo connection canceled");
+  await expect(button("Connect to demo")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.clock.runFor(301);
+  await expect(status).toHaveText("Connecting to demo host: Windows desktop");
+  await expect(button("Cancel")).toBeFocused();
+  await expect(artwork).toHaveCount(0);
+  await page.clock.runFor(349);
+  await expect(status).toHaveText("Demo preview active");
+  await expect(artwork).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
+test("an interrupted preview drops the scene until explicit retry or return to picker", async ({ page }) => {
+  const { button, status, artwork, requests } = await openRecoveryDemo(page);
+  const host = button("Living room demo PC");
+  const interrupt = button("Simulate interruption");
+  const retry = button("Retry Living room demo PC");
+  await host.press("Enter");
+  await button("Connect to demo").press("Enter");
+  await page.clock.runFor(650);
+  await expect(artwork).toBeVisible();
+  await button("Connection actions").press("Enter");
+  await interrupt.focus();
+  await page.keyboard.down("Enter");
+  await expect(retry).toBeFocused();
+  await page.keyboard.down("Enter"); // Held key repeats after the focus change.
+  await page.keyboard.up("Enter");
+  await expect(status).toHaveText("Preview interrupted · Living room demo PC");
+  await expect(artwork).toHaveCount(0);
+  await expect(button("Connection actions")).toHaveCount(0);
+  await expect(button("Windows desktop")).toBeDisabled();
+  await page.clock.runFor(10000);
+  await expect(retry).toBeFocused();
+
+  await retry.press("Enter");
+  await expect(status).toHaveText("Retrying demo host: Living room demo PC");
+  await expect(button("Cancel")).toBeFocused();
+  await expect(artwork).toHaveCount(0);
+  await page.clock.runFor(650);
+  await expect(artwork).toBeVisible();
+  await expect(button("Disconnect")).toBeFocused();
+  await expect(page.getByText("Living room demo PC · Local illustration, not video")).toBeVisible();
+
+  await button("Connection actions").press("Enter");
+  await interrupt.press("Space");
+  await page.keyboard.press("Tab");
+  await expect(button("Back to host picker")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(host).toBeFocused();
+  await page.clock.runFor(10000);
+  await expect(status).toHaveText("Choose a demo host");
+  await expect(artwork).toHaveCount(0);
+  expect(requests).toEqual([]);
+});
+
+test("recovery actions fit the viewer on laptop, narrow and intermediate layouts", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { button, requests } = await openRecoveryDemo(page);
+  await button("Living room demo PC").click();
+  async function checkLayout() {
+    // At 681px the picker moves beside the viewer, narrowing it again.
+    for (const width of [320, 360, 361, 494, 495, 680, 681, 803, 804, 1013, 1014, 1280]) {
+      await page.setViewportSize({ width, height: width === 1280 ? 720 : 750 });
+      const fits = await page.evaluate(() => {
+        const panel = document.querySelector(".viewer")!.getBoundingClientRect();
+        return document.documentElement.scrollWidth === innerWidth &&
+          [...document.querySelectorAll("footer button")].every((button) => {
+            const box = button.getBoundingClientRect();
+            return box.left >= panel.left && box.right <= panel.right && button.scrollWidth <= button.clientWidth;
+          });
+      });
+      expect(fits, `actions fit at ${width}px`).toBe(true);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    for (const action of await page.locator("footer button:visible").all()) {
+      await expect(action).toBeInViewport({ ratio: 1 });
+    }
+  }
+  await checkLayout();
+  await button("Connect to demo").click();
+  await page.clock.runFor(650);
+  await button("Connection actions").click();
+  await expect(button("Simulate interruption")).toBeVisible();
+  await checkLayout();
+  await button("Simulate interruption").dblclick();
+  await expect(button("Retry Living room demo PC")).toBeFocused();
+  await expect(page.getByText("Simulated demo failure")).toBeVisible();
+  await checkLayout();
+  expect(requests).toEqual([]);
+});
