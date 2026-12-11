@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 
 const themes = [
@@ -9,9 +9,7 @@ const themes = [
   { id: "system", name: "System", tone: "Auto" },
 ] as const;
 type Theme = (typeof themes)[number];
-const preferenceKey = "stream-io.theme";
-
-function savedTheme() {
+function savedTheme(preferenceKey: string) {
   try {
     const id = localStorage.getItem(preferenceKey);
     return themes.find((theme) => theme.id === id) ?? themes[0];
@@ -26,9 +24,31 @@ function Swatch({ theme }: { theme: Theme }) {
     : <span aria-hidden="true" className="swatch" data-theme={theme.id} />;
 }
 
+export function useAppearance(role: "laptop" | "host") {
+  const preferenceKey = role === "laptop" ? "stream-io.theme" : "stream-io.host-theme";
+  const [selected, setSelected] = useState<Theme>(() => savedTheme(preferenceKey));
+  const [temporary, setTemporary] = useState(false);
+
+  function choose(theme: Theme) {
+    setSelected(theme);
+    try {
+      localStorage.setItem(preferenceKey, theme.id);
+      setTemporary(false);
+    } catch {
+      setTemporary(true);
+    }
+  }
+
+  return { selected, choose, temporary, reset: () => choose(themes[0]) };
+}
+
+export const Appearance = createContext<ReturnType<typeof useAppearance> | null>(null);
+
 export function ThemePicker({ disabled }: { disabled: boolean }) {
   const menu = useRef<HTMLDivElement>(null);
-  const [selected, setSelected] = useState<Theme>(savedTheme);
+  const appearance = useContext(Appearance);
+  if (!appearance) throw new Error("Missing appearance provider");
+  const { selected, choose } = appearance;
 
   useLayoutEffect(() => {
     const system = window.matchMedia("(prefers-color-scheme: light)");
@@ -41,15 +61,6 @@ export function ThemePicker({ disabled }: { disabled: boolean }) {
     system.addEventListener("change", apply);
     return () => system.removeEventListener("change", apply);
   }, [selected]);
-
-  function choose(theme: Theme) {
-    setSelected(theme);
-    try {
-      localStorage.setItem(preferenceKey, theme.id);
-    } catch {
-      // Storage can be blocked in a WebView. Keep the choice for this page.
-    }
-  }
 
   return (
     <div onBlur={({ currentTarget, relatedTarget }) => {

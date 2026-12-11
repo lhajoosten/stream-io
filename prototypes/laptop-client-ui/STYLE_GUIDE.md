@@ -41,6 +41,37 @@ downloads are needed. See the [control/presentation decision](../../docs/adr/000
 
 The standby message and live status explain why an offline host cannot connect. See the [demo instructions](README.md#try-recovery-offline) for timings and the [connection specification](../../docs/spec/003-laptop-connection-controls.md) for future inventory and cleanup states.
 
+## Everyday play rehearsal
+
+The [rehearsal](src/everyday/index.tsx) shares the shell, theme picker,
+buttons, icons and focus conventions. Its [styles](src/everyday/everyday.css)
+scope additions to the new screens and demo entry controls. Keep the
+simulation label in the header and the limits in visible text. The paired
+device artwork uses palette tokens and is decorative. Never substitute a
+screen capture or preview for this illustration.
+
+- **Laptop** and **Host center** switch roles in the same window. The
+  idle role owns Preferences and its theme. The setup step names the role
+  and next device. A paired bookmark stays separate from availability,
+  the current session and host approval. Only preset device names appear.
+- Setup, picking and approval each have a single heading and one most
+  prominent next action. Focus the new heading after navigation, Cancel
+  while connecting, Stop sharing after approval, and Retry cleanup when
+  shutdown is uncertain. Confirmation dialogs start on Cancel and support
+  Escape. Preserve the existing demo’s keyboard path during pending actions.
+- Show selected display, audio and input independently. Simulation controls
+  live in a disclosure apart from approval. Never let a saved setting grant
+  a permission. Clear the active scene before offering a reconnect.
+- At narrow widths, stack the role controls and panels. Keep the main
+  action ahead of secondary and simulation controls in each panel. Use a
+  real select, checkbox, summary or button as appropriate. Never rely on
+  animation or color alone for a state transition.
+
+See the [walkthrough](README.md#rehearse-everyday-play) for storage,
+failure cases and the boundary with native enrollment. The [browser checks](tests/everyday.spec.ts)
+cover setup resumption, role transitions, approval and removal, cleanup,
+forced colors and keyboard focus.
+
 ## Color and appearance
 
 [Theme tokens](src/themes.css) define the canvas, panel, raised surface,
@@ -68,8 +99,8 @@ attempts to preserve the direct keyboard path from Cancel back to Home.
 CSS anchor positioning places the picker under its button in supporting
 browsers. Otherwise the native popover uses its centered placement.
 
-Only a recognized theme ID is restored from `stream-io.theme` in local
-storage. Missing or invalid values default to Ocean Depths. If storage is
+Only a recognized theme ID is restored from local storage. The laptop uses
+`stream-io.theme` and the simulated gaming PC uses `stream-io.host-theme`. Missing or invalid values default to Ocean Depths. If storage is
 unavailable, changes stay in memory. System maps the light media query to
 Arctic Bloom and dark to Ocean Depths. Only System subscribes to changes.
 

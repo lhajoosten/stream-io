@@ -5,11 +5,65 @@ host, cancel the short simulated connect, or open the local scene. Use
 **Connection actions** to reconnect to the same fictional host or return to
 the picker before selecting and connecting to another; **Disconnect** remains
 visible. The unavailable example remains selectable without enabling Connect. Device names, availability and the SVG scene are fixtures:
-there is no discovery, pairing, video playback, telemetry, network back end,
-deployment. The Windows shell is a separate check.
+there is no discovery, real pairing, video playback, telemetry, network back
+end or deployment. The Windows shell is a separate check.
 
 See the [laptop client style guide](STYLE_GUIDE.md) for components, states,
 colors, spacing, responsive behavior, and conventions for new controls.
+
+## Rehearse everyday play
+
+**Everyday play** and **Host center** in the demo header open a separate
+local simulation. Both Windows roles run in this one page. No device,
+network, audio, input, certificate, display or native session API is
+involved in rehearsal. Return to **Offline demo** from either idle role.
+The default launch always shows the original demo picker.
+
+1. Choose **Everyday play** → **Pair a PC**. Pick fictional labels on the
+   laptop and gaming PC. Compare each complete example fingerprint and the
+   sample endpoint. Confirm the PC on the laptop, then the laptop on the PC.
+   **Cancel setup** keeps the last confirmed step. After a reload, choose
+   **Everyday play** → **Resume setup**. The two comparisons share a two-minute
+   window. Try **Simulate mismatch** or **Expire confirmation** under
+   **Simulation controls**. Either clears the attempt.
+2. **Test your setup** opens a time-limited generated scene. The LAN stages
+   remain unverified. **Return home** goes to the saved PC with availability
+   **Not checked**. Only **Connect** begins a simulated 750 ms attempt.
+   Cancel before completion to stay on the laptop.
+3. At the gaming PC, select one fictional display. Audio and input start
+   off for each request. **Approve sharing** applies only to this session.
+   **View on laptop** opens the local scene. Try fullscreen, playback settings,
+   diagnostics and a simulated interruption. A retry needs a new Connect
+   and host approval. **Last session** is an in-memory summary.
+4. Use **Stop sharing** to end the session while keeping the pair.
+   In the host center, try **Delay cleanup confirmation** and
+   **Remove selected display**. The normal simulated close takes 750 ms.
+   Unconfirmed cleanup blocks the next connection until **Retry cleanup**
+   succeeds or the rehearsal is exited. Display loss requires a fresh
+   selection. There is no live desktop or thumbnail.
+5. On the laptop, **Forget this PC** ends an active session before removing
+   its association and quality choice. On the host, **Revoke laptop access**
+   blocks the practice pairing immediately. Both require confirmation.
+   **Change PC address** on the laptop also requires fresh pairing.
+   Use **Preferences** in each idle role to review or reset local choices.
+
+### Local data and boundaries
+
+The optional browser bookmark `stream-io.rehearsal.v1` contains only preset
+labels, a fictional endpoint letter, the step, a timestamp and a random rehearsal number. It is editable
+tutorial progress. It has no authority over access, authentication, sessions
+or devices. Expiry and comparison examples are scripted. Genuine checks
+belong to [native enrollment](../../docs/spec/003-lan-device-enrollment.md).
+Never use this flow with real identifiers. Reload drops every active action
+and permission. A forget interrupted during cleanup must be finished before
+pairing again.
+
+The rehearsal keeps separate role themes, local laptop volume and mute, and
+a quality request scoped to the current practice pair. Forgetting the PC
+leaves volume, mute and themes untouched. With unavailable browser storage,
+changes may last only in this page. If deletion fails, a previous rehearsal
+bookmark may return after reload. For a disposable run, use a fresh browser
+profile and discard that profile when finished.
 
 ## Choose a theme
 
@@ -22,7 +76,7 @@ mode and Arctic Bloom in light mode.
 Click an option or use the arrow keys to apply it immediately. Escape returns
 to the theme button. The client remembers the theme locally when browser
 storage is available. If storage is blocked, the choice lasts until reload.
-Host selection and demo sessions stay in memory only. The theme button pauses
+The original demo’s host selection and sessions stay in memory only. The theme button pauses
 during a pending connection so Cancel stays next to Home in the tab order.
 
 The landscape behind **Standby** is decoration. Connecting opens the local
