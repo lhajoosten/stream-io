@@ -6,8 +6,9 @@ if not exist "%VSWHERE%" (
     exit /b 1
 )
 
+rem VS 2022 can ship 14.44 as the default toolset. Select and verify its version below.
 set "STREAM_IO_VS="
-for /f "delims=" %%I in ('call "%VSWHERE%" -latest -products * -version "[17.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64 -property installationPath') do set "STREAM_IO_VS=%%I"
+for /f "delims=" %%I in ('call "%VSWHERE%" -latest -products * -version "[17.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do set "STREAM_IO_VS=%%I"
 if not defined STREAM_IO_VS (
     echo Visual Studio 2022 with MSVC 14.44 x64 is required. 1>&2
     exit /b 1

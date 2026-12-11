@@ -20,9 +20,8 @@ on:
       - "prototypes/windows-video/native-pane-four/pane_support.rs"
       - "prototypes/windows-video/pattern/pattern.*"
 
-# Cancel superseded PR runs of this workflow only; never cancel main runs.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -31,7 +30,7 @@ permissions:
 jobs:
   classify:
     if: github.event_name == 'pull_request'
-    runs-on: [self-hosted, Linux, X64, stream-io-pr-linux]
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
       run_heavy: ${{ steps.decision.outputs.run_heavy }}
@@ -100,7 +99,7 @@ jobs:
   compile-and-inspect:
     needs: classify
     if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_heavy != 'false') }}
-    runs-on: [self-hosted, Windows, X64, stream-io-interactive]
+    runs-on: windows-2022
     timeout-minutes: 30
     defaults:
       run:
@@ -121,13 +120,14 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: prototypes/laptop-client-ui/.nvmrc
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: prototypes/laptop-client-ui/package-lock.json
       - name: Build the unchanged offline demo from the npm lock
         shell: pwsh
         run: |
           if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
           if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
-          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
       - name: Link the release PE and run only no-window tests

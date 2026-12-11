@@ -20,12 +20,16 @@ on:
       - 'prototypes/windows-video/pattern/pattern.*'
       - 'prototypes/laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   native-only-pane:
-    runs-on: [self-hosted, Windows, X64, stream-io-interactive]
+    runs-on: windows-2022
     timeout-minutes: 8
     env:
       STREAM_IO_INTERACTIVE_CI: "1"

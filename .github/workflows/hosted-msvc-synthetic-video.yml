@@ -30,12 +30,16 @@ on:
       - prototypes/windows-video/fixture_index.hpp
       - prototypes/windows-video/pattern/pattern.*
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   compile-and-inspect:
-    runs-on: [self-hosted, Windows, X64, stream-io-native-execution]
+    runs-on: windows-2022
     timeout-minutes: 10
     steps:
       - name: Check out source
