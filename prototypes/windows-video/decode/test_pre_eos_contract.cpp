@@ -1,4 +1,4 @@
-#include "pre_eos_contract.hpp"
+#include "continuous_contract.hpp"
 
 #include <iostream>
 
@@ -105,6 +105,77 @@ void exercise_drain_only(std::size_t count) {
            "a clean drain does not prove pre-EOS output");
 }
 
+void exercise_continuous() {
+    rejects<std::logic_error>([] { ReplayProgress invalid(61); });
+    rejects<std::logic_error>([] { ReplayProgress invalid(60, true); });
+    ReplayProgress progress(continuous_frames, true);
+    ContinuousStats stats;
+    // Model a decoder that holds two frames until drain. Repeated local tick
+    // 0 must never make the previous GOP's identity eligible again.
+    for (std::size_t i = 0; i < continuous_frames; ++i) {
+        expect(synthetic_pts(i) == (i / 60) * 10'000'000 + (i % 60) * 10'000'000 / 60,
+               "PTS discontinuity");
+        expect(ContinuousStats::can_submit(progress), "unexpected queue saturation");
+        progress.submitted_one();
+        stats.submitted(progress, synthetic_pts(i));
+        if (i >= 2) {
+            expect(!progress.eligible(i), "out of order output");
+            progress.verified_one(i - 2);
+            expect(!progress.eligible(i - 2), "duplicate output");
+            stats.presented(progress, synthetic_pts(i));
+        }
+    }
+    expect(synthetic_pts(continuous_frames) == 100'000'000 && progress.early() == 598 &&
+               stats.pre_eos_blits == 598 && stats.peak_pending == 3 && !stats.within_limits(),
+           "incorrect pre-EOS accounting");
+    progress.begin_drain();
+    for (std::size_t i = 598; i < 600; ++i) {
+        progress.verified_one(i);
+        stats.presented(progress, synthetic_pts(i + 2));
+    }
+    expect(progress.result() == ReplayResult::pre_eos_output && stats.blits == 600 &&
+               stats.unfinished_gap(105'000'000) == 0 &&
+               stats.pre_eos_blits == 598 && stats.within_limits() &&
+               ContinuousStats::pending(progress) == 0 && !ContinuousStats::can_submit(progress),
+           "incorrect drain accounting");
+    rejects<std::logic_error>([&] { stats.presented(progress, stats.last_blit); });
+    stats.cadence_outliers = 29;
+    expect(stats.within_limits(), "permitted cadence variation");
+    stats.cadence_outliers = 30;
+    expect(!stats.within_limits(), "more than 5% cadence outliers");
+}
+
+void exercise_interruptions() {
+    // Fresh instances model independent starts after stopping with pending work.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        ReplayProgress progress(continuous_frames, true);
+        ContinuousStats stats;
+        expect(!stats.blits && !stats.peak_pending, "stale counters after restart");
+        while (ContinuousStats::can_submit(progress)) {
+            progress.submitted_one();
+            stats.submitted(progress, synthetic_pts(progress.submitted()));
+        }
+        expect(progress.submitted() == 60 && stats.late_inputs == 60 &&
+                   stats.peak_pending == 60 && !stats.within_limits(), "queue cap or input deadline");
+        rejects<std::logic_error>([&] { stats.presented(progress, 1); });
+        progress.verified_one(0);
+        stats.presented(progress, 1'000'000);
+        expect(!stats.stalls && !stats.missed_deadlines && ContinuousStats::can_submit(progress),
+               "exact deadline should count");
+        progress.verified_one(1);
+        rejects<std::logic_error>([&] { stats.presented(progress, 0); });
+        stats.presented(progress, 2'000'001);
+        expect(stats.blits == 2 && stats.stalls == 1 && stats.cadence_outliers == 1 &&
+                   stats.missed_deadlines == 1 && stats.max_gap == 1'000'001,
+               "missed late presentation");
+        progress.verified_one(2); // stop between conversion and paint
+        expect(progress.submitted() - stats.blits == 58 && progress.verified() == 3 &&
+                   stats.unfinished_gap(4'000'001) == 2'000'000 &&
+                   progress.result() == ReplayResult::incomplete && !stats.within_limits(),
+               "missing paint counted as a presented frame");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -113,6 +184,8 @@ int main() {
         exercise_early_output();
         exercise_drain_only(60);
         exercise_drain_only(6);
+        exercise_continuous();
+        exercise_interruptions();
         std::cout << "pre-EOS fixture and phase checks passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -78,5 +78,15 @@ int main() {
     require(bridge.count() == 60 && bridge.frame()[0] == 255 && bridge.frame()[bgra_size - 1] == 255);
     const auto frame = std::move(bridge).take_frame();
     require(frame.size() == bgra_size && frame[0] == 255);
+    PresentationBridge continuous(true);
+    for (std::size_t id = 1; id <= 61; ++id) {
+        if (id == 61) {
+            require(!continuous.accept(1, 0, visible.data(), visible.size(), frame_width, visible_rows));
+            require(!continuous.accept(id, 0, visible.data(), visible.size(), frame_width, visible_rows));
+        }
+        require(continuous.accept(id, (id - 1) * 10'000'000ull / 60,
+                                  visible.data(), visible.size(), frame_width, visible_rows));
+    }
+    require(continuous.count() == 61 && continuous.frame().size() == bgra_size);
     std::cout << "reference bridge layout, ownership and ordered frame contract passed\n";
 }

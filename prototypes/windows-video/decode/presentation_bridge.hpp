@@ -11,10 +11,12 @@ namespace windows_video::decode_fixture {
 // Owns at most one BGRA frame; no producer pointers survive accept().
 class PresentationBridge {
 public:
+    explicit PresentationBridge(bool continuous = false)
+        : limit_(continuous ? continuous_frames : pre_eos_frame_count) {}
+
     bool accept(std::size_t frame_id, std::uint64_t pts, const std::uint8_t* bytes,
                 std::size_t byte_count, std::size_t pitch, std::size_t coded_rows) {
-        if (count_ == pre_eos_frame_count || frame_id != count_ + 1 ||
-            pts != count_ * pre_eos_end_pts / pre_eos_frame_count ||
+        if (count_ == limit_ || frame_id != count_ + 1 || pts != synthetic_pts(count_) ||
             !present_reference::convert_rows(bytes, byte_count, pitch, coded_rows, frame_)) {
             return false;
         }
@@ -27,6 +29,7 @@ public:
     std::vector<std::uint8_t> take_frame() && { return std::move(frame_); }
 
 private:
+    const std::size_t limit_;
     std::vector<std::uint8_t> frame_;
     std::size_t count_ = 0;
 };
