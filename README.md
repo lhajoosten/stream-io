@@ -1,9 +1,12 @@
 # Stream I/O
 
-Stream I/O is a local-first game-streaming project for a Windows gaming PC
-and a Windows laptop on the same network. The first goal is a playable LAN
-session. The repository currently contains feasibility tools and repeatable
-tests; it does not yet ship a playable host and client.
+[![Open the Stream I/O concept trailer — Leave the desk. Keep the game.](docs/media/stream-io-wide.png)](docs/media/stream-io-wide.mp4?raw=true)
+
+**[Watch the concept trailer (22 seconds, MP4)](docs/media/stream-io-wide.mp4?raw=true)** · [Run the offline demo](prototypes/laptop-client-ui/README.md#run-and-test-locally)
+
+We’re building Stream I/O so you can leave a game running on your Windows PC
+and keep playing on a Windows laptop over your home network. Today’s demo
+simulates the connection. Live game streaming is still in development.
 
 ## What you can run today
 
