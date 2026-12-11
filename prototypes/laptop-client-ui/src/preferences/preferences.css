@@ -25,8 +25,7 @@
 .pref-heading p { margin-top: 6px; }
 .pref-layout {
   display: grid;
-  grid-template-columns: clamp(210px, 22vw, 280px) minmax(0, 1fr);
-  align-items: start;
+  grid-template-columns: var(--panel-pair);
   gap: 24px;
 }
 .pref-tabs, .pref-select, #pref-body, .prefs dialog {
@@ -48,6 +47,15 @@
   border-radius: 10px;
   background: transparent;
 }
+.pref-tabs button::after {
+  content: "";
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  border-top: 1.5px solid;
+  border-right: 1.5px solid;
+  transform: rotate(45deg);
+}
 .pref-tabs button:hover { color: var(--text); background: var(--surface); }
 .pref-tabs [aria-selected="true"] {
   border-color: var(--rim);
@@ -56,7 +64,7 @@
 }
 .pref-select { display: none; }
 #pref-body, .prefs dialog { padding: clamp(18px, 2.5vw, 32px); box-shadow: 0 16px 36px var(--shadow); }
-#pref-body { display: grid; align-content: start; gap: 20px; container-type: inline-size; }
+#pref-body { display: grid; align-content: center; gap: 20px; container-type: inline-size; }
 .prefs h2 { font-size: 23px; letter-spacing: -.025em; }
 .pref-device, .pref-presets label {
   border-radius: 12px;

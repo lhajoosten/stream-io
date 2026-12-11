@@ -96,15 +96,15 @@ export function Setup({ pair, step, advance, cancel, reject, demo }: {
           <p>Pairing lets this laptop request a connection. Display sharing, audio and input stay off until the host approves them for one session.</p>
           {step === "laptop" &&
             <button type="button" className="ep-link" onClick={demo}><Icon name="offline" /> Offline demo</button>}
-          {check && <details className="ep-fixtures">
-            <summary>Simulation controls</summary>
-            <button type="button" className="action secondary"
-              onClick={() => reject("Fingerprints don’t match. Check both devices and pair again.")}>
-              Simulate mismatch
-            </button>
-            <button type="button" className="action secondary" onClick={() => reject(timeout)}>Expire confirmation</button>
-          </details>}
         </aside>
+        {check && <details className="ep-fixtures">
+          <summary>Simulation controls</summary>
+          <button type="button" className="action secondary"
+            onClick={() => reject("Fingerprints don’t match. Check both devices and pair again.")}>
+            Simulate mismatch
+          </button>
+          <button type="button" className="action secondary" onClick={() => reject(timeout)}>Expire confirmation</button>
+        </details>}
       </div>
     </>
   );

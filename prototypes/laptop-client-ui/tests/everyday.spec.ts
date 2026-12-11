@@ -258,3 +258,79 @@ test("saved pairing cannot replace a fresh check when another window has revoked
   await expect(button(page, "Pair a PC")).toBeVisible();
   await expect(button(page, "View on laptop")).toHaveCount(0);
 });
+
+async function panelBounds(page: Page, selector: string, widths: number[], breakpoint = 780) {
+  const panels = page.locator(selector);
+  await expect(panels).toHaveCount(2);
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 720 });
+    const [left, right] = await panels.evaluateAll(nodes => nodes.map(node => {
+      const { x, y, width, bottom, right } = node.getBoundingClientRect();
+      return { x, y, width, bottom, right };
+    }));
+    const context = selector + " at " + width + "px";
+    expect(left.width, context).toBeGreaterThan(0);
+    expect(left.width, context).toBeCloseTo(right.width, 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), context).toBe(width);
+    if (width > breakpoint) {
+      expect(left.right, context).toBeLessThanOrEqual(right.x);
+      expect(left.y, context).toBeCloseTo(right.y, 1);
+      expect(left.bottom, context).toBeCloseTo(right.bottom, 1);
+    } else {
+      expect(left.x, context).toBeCloseTo(right.x, 1);
+      expect(left.bottom, context).toBeLessThanOrEqual(right.y);
+    }
+  }
+}
+
+const sizes = [320, 780, 781, 1024, 1440, 1280];
+const cards = ".ep-layout > :is(section, aside, form)";
+
+test("demo panel edges match through selection, preview and expanded actions", async ({ page }) => {
+  await start(page);
+  const panels = ".workspace > section";
+  await panelBounds(page, panels, sizes);
+  await choose(page, "Living room demo PC", "Connect to demo");
+  await panelBounds(page, panels, [1280]);
+  await page.clock.runFor(651);
+  await panelBounds(page, panels, sizes);
+  await choose(page, "Connection actions");
+  await panelBounds(page, panels, sizes);
+  await expect(button(page, "Simulate interruption")).toBeInViewport({ ratio: 1 });
+});
+
+test("setup, saved PC and host cards have equal bounds with separate simulation controls", async ({ page }) => {
+  await start(page);
+  await choose(page, ...pairSteps.slice(0, 2));
+  await panelBounds(page, cards, sizes);
+  await choose(page, ...pairSteps.slice(2, 4));
+  await panelBounds(page, cards, sizes);
+  await page.getByText("Simulation controls").click();
+  await panelBounds(page, cards, [1280]);
+  await choose(page, ...pairSteps.slice(4), "Return home");
+  await panelBounds(page, cards, sizes);
+  await choose(page, "Host center");
+  await panelBounds(page, cards, sizes);
+  await choose(page, "Laptop");
+  await connect(page);
+  await panelBounds(page, cards, sizes);
+  await choose(page, "Approve sharing");
+  await panelBounds(page, cards, sizes);
+  await page.getByText("Simulation controls").click();
+  await panelBounds(page, cards, [320, 1280]);
+});
+
+test("preferences and test stages share equal space on wide screens", async ({ page }) => {
+  await start(page);
+  await choose(page, ...pairSteps, "Return home", "Preferences");
+  await panelBounds(page, ".pref-layout > :visible", sizes);
+  await page.getByRole("tab", { name: "Streaming" }).click();
+  await panelBounds(page, ".pref-layout > :visible", sizes);
+  await choose(page, "Back", "Test your setup");
+  await panelBounds(page, ".sp-test > *", [320, 900, 901, 1280], 900);
+  await page.clock.fastForward(15_000);
+  await expect(heading(page)).toHaveText("Closing session…");
+  await page.clock.fastForward(800);
+  await expect(heading(page)).toHaveText("Test complete");
+  await panelBounds(page, ".sp-outcome > *", [320, 900, 901, 1280], 900);
+});

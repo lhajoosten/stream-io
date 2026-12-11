@@ -8,8 +8,9 @@ async function select(page: Page, ...actions: string[]) {
 }
 
 async function setup(page: Page, kind: "test" | "play" = "play", audio = false) {
-  await page.clock.install();
+  await page.clock.install({ time: new Date("2026-01-02T00:00:00Z") });
   await page.goto("./");
+  if (kind === "test") await page.clock.pauseAt(new Date("2026-01-02T00:00:10Z"));
   await select(page, "Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop");
   if (kind === "test") await select(page, "Test your setup");
   else {
@@ -47,7 +48,9 @@ test("a bounded local scene neither passes a LAN test nor starts play", async ({
   await page.clock.runFor(250);
   expect(await flock.getAttribute("transform")).not.toBe(paused);
   await page.clock.fastForward(15_000);
-  await page.clock.fastForward(800);
+  // Closing mounts a separate cleanup timer. Let React commit that phase first.
+  await expect(page.getByRole("heading", { name: "Closing session…" })).toBeVisible();
+  await page.clock.runFor(800);
   await expect(page.getByRole("heading", { name: "Test complete" })).toBeVisible();
   await expect(scene(page)).toHaveCount(0);
   await expect(stages.getByText("Unverified", { exact: true })).toHaveCount(4);

@@ -51,12 +51,12 @@
 }
 .ep-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.36fr) minmax(0, 1fr);
+  grid-template-columns: var(--panel-pair);
   gap: 22px;
-  align-items: start;
 }
 .ep-panel, .ep-aside {
   display: grid;
+  align-content: center;
   gap: 16px;
   min-width: 0;
   padding: clamp(20px, 2.5vw, 32px);
@@ -66,12 +66,13 @@
   background: var(--panel);
   box-shadow: 0 16px 36px var(--shadow);
 }
-.ep-aside { background: transparent; box-shadow: none; }
+.ep-layout > :only-child { grid-column: 1 / -1; }
+.ep-aside { background: radial-gradient(ellipse at 50% 10%, var(--selected), transparent 55%), var(--panel); }
 .ep-panel > *, .ep-aside > * { min-width: 0; }
 .ep-panel > button, .ep-aside > button { justify-self: start; }
 .ep-panel .ep-link, .ep-aside .ep-link { margin-inline: -8px; }
 .ep-hero {
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  grid-template-columns: var(--panel-pair);
   align-items: center;
   padding: clamp(24px, 4vw, 56px);
   background:
@@ -79,7 +80,7 @@
     var(--panel);
 }
 .ep h2 { font-size: 21px; line-height: 1.2; letter-spacing: -.025em; }
-.ep-aside h2 + p { margin-top: 8px; }
+.ep-aside div > h2 + p { margin-top: 8px; }
 .ep-hero h2 { margin-block: 14px; font-size: clamp(24px, 2.4vw, 32px); }
 .ep-kicker { color: var(--accent); font-weight: 680; font-size: 14px; }
 .ep p + p { margin-top: 10px; }
@@ -128,9 +129,9 @@
 .ep-samples { display: grid; gap: 12px; padding: 14px; background: var(--canvas); border-radius: 12px; }
 .ep-samples strong { font-size: 13px; color: var(--muted); }
 .ep-samples code { display: block; max-width: 40ch; margin-top: 4px; font-size: 14px; line-height: 1.4; }
-.ep-fixtures { margin-top: 16px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.ep-fixtures { grid-column: 1 / -1; border-top: 1px dashed var(--line); padding-top: 8px; }
 .ep-fixtures summary { cursor: pointer; line-height: 28px; }
-.ep-fixtures button { margin-top: 8px; }
+.ep-fixtures button { display: inline-flex; margin: 8px 8px 0 0; }
 .ep-confirm { max-width: min(440px, 100% - 32px); }
 .ep-confirm:not([open]) { display: none; }
 .ep-confirm::backdrop { background: color-mix(in srgb, var(--canvas) 82%, transparent); }
@@ -169,7 +170,7 @@
   .ep-tabs button, .ep-link { font-size: 13px; gap: 6px; }
   .ep-panel, .ep-aside { border-radius: 14px; padding: 18px; gap: 12px; }
   .ep-actions, .ep-checks { gap: 8px; }
-  .ep-actions > *, .ep-panel > .action, .ep-fixtures button { width: 100%; justify-content: center; }
+  .ep-actions > *, .ep-panel > .action, .ep-aside > .action, .ep-fixtures button { width: 100%; justify-content: center; }
   .ep-stats > div { flex-basis: 7rem; }
   .ep-hero .ep-devices { max-width: 190px; }
 }

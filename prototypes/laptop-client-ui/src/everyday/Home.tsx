@@ -82,6 +82,7 @@ export function Empty({ pair, host, start, demo }: {
 export function TestChoice({ test, done, home }: { test: () => void; done?: boolean; home?: () => void }) {
   return (
     <section className={done ? "ep-panel ep-hero" : "ep-aside"}>
+      {!done && <Devices paired />}
       <div>
         <h2>{done ? "Both devices confirmed" : "Check playback first"}</h2>
         {done && <p>This laptop is paired in the rehearsal. Nothing is connected.</p>}
@@ -142,13 +143,13 @@ export function Laptop({ pair, prefs, session, connect, stop, forget, test, view
           {!pending && <button type="button" className="ep-link" onClick={forget}>Forget this PC</button>}
         </div>
       </section>
-      {idle && <div>
+      {idle && <>
         <TestChoice test={test} />
         <details className="ep-fixtures">
           <summary>Simulation controls</summary>
           <button type="button" className="action secondary" onClick={change}>Change PC address</button>
         </details>
-      </div>}
+      </>}
     </div>
   );
 }
@@ -190,7 +191,6 @@ export function Host({ pair, session, display, missing, choose, approve, stop, v
           <p>Stopping clears the laptop picture, ends audio and releases input. The game keeps running and the laptop stays paired.</p>
           <div className="ep-actions">
             <button type="button" className="action" data-ep-focus onClick={stop}><Icon name="close" /> Stop sharing</button>
-            <button type="button" className="action secondary" onClick={view}>View on laptop</button>
           </div>
         </> : connected ?
           <div className="ep-actions">
@@ -198,38 +198,43 @@ export function Host({ pair, session, display, missing, choose, approve, stop, v
           </div> : <p>Connect from the laptop to request a session.</p>}
         <button type="button" className="ep-link" onClick={revoke}>Revoke laptop access</button>
       </section>
-      <div>
-        {!sharing &&
-          <form className="ep-panel" onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            if (connected && display) approve(data.has("audio"), data.has("input"));
-          }}>
-            <h2>Share one display</h2>
-            <label className="ep-field">Selected display
-              <select value={display ?? ""} onChange={(e) => choose(e.target.value as Display || null)}>
-                <option value="" disabled>Choose a display</option>
-                {(["Display 1", "Display 2"] as const).map(item =>
-                  !missing.includes(item) && <option key={item}>{item}</option>)}
-              </select>
-            </label>
-            {!display && <p>Select a new display before sharing.{missing.length === 2 && " Restore a display in Simulation controls."}</p>}
-            {connected && <>
-              <p>Approval applies only to this session on {pair.laptop}.</p>
-              <div className="ep-checks">
-                <label><input type="checkbox" name="audio" /> Allow audio</label>
-                <label><input type="checkbox" name="input" /> Allow input</label>
-              </div>
-              <button type="submit" className="action" disabled={!display}>Approve sharing</button>
-            </>}
-          </form>}
-        <details className="ep-fixtures">
-          <summary>Simulation controls</summary>
-          <label><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} /> Delay cleanup confirmation</label>
-          {display && <button type="button" className="action secondary" onClick={lose}>Remove selected display</button>}
-          {missing.length > 0 && <button type="button" className="action secondary" onClick={restore}>Restore displays</button>}
-        </details>
-      </div>
+      {sharing ?
+        <section className="ep-aside">
+          <Devices paired />
+          <h2>{display}</h2>
+          <p>Only this display is shared for the current session. Open the laptop view to see the simulated scene.</p>
+          <button type="button" className="action secondary" onClick={view}>View on laptop</button>
+        </section> :
+        <form className="ep-panel" onSubmit={(event) => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          if (connected && display) approve(data.has("audio"), data.has("input"));
+        }}>
+          <h2>Share one display</h2>
+          {!connected && <p>Choose the display to offer. Sharing stays off until you approve a request from the laptop.</p>}
+          <label className="ep-field">Selected display
+            <select value={display ?? ""} onChange={(e) => choose(e.target.value as Display || null)}>
+              <option value="" disabled>Choose a display</option>
+              {(["Display 1", "Display 2"] as const).map(item =>
+                !missing.includes(item) && <option key={item}>{item}</option>)}
+            </select>
+          </label>
+          {!display && <p>Select a new display before sharing.{missing.length === 2 && " Restore a display in Simulation controls."}</p>}
+          {connected && <>
+            <p>Approval applies only to this session on {pair.laptop}.</p>
+            <div className="ep-checks">
+              <label><input type="checkbox" name="audio" /> Allow audio</label>
+              <label><input type="checkbox" name="input" /> Allow input</label>
+            </div>
+            <button type="submit" className="action" disabled={!display}>Approve sharing</button>
+          </>}
+        </form>}
+      <details className="ep-fixtures">
+        <summary>Simulation controls</summary>
+        <label><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} /> Delay cleanup confirmation</label>
+        {display && <button type="button" className="action secondary" onClick={lose}>Remove selected display</button>}
+        {missing.length > 0 && <button type="button" className="action secondary" onClick={restore}>Restore displays</button>}
+      </details>
     </div>
   );
 }

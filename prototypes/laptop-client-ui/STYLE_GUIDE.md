@@ -110,15 +110,19 @@ Arctic Bloom and dark to Ocean Depths. Only System subscribes to changes.
   from 30 to 42 px. The standby title scales from 22 to 36 px. Device names
   use 14–15 px, actions 14 px, and supporting copy 12–16 px. Reserve tracked
   uppercase type for phase labels.
-- Center the shell up to 1240 px. Use an 80 px header, a 256–326 px picker
-  and a flexible viewer. Tighten gutters and rows at 1120 px. The viewer
-  adapts to width and available window height, and grows for wrapped copy.
+- Center the shell up to 1240 px. Use an 80 px header and two equal
+  columns for the host picker and viewer. Use the same `--panel-pair`
+  tracks for setup, saved PC, host center, preferences and the test scene.
+  Let the taller panel size the row so both top and bottom edges line up.
+  Keep simulation disclosures below the paired cards. Tighten gutters and
+  rows at 1120 px. The viewer can grow for wrapped copy.
 - At 780 px and below, stack hosts and viewer, reduce the header to 64 px
   and omit secondary context. Below 521 px show the current swatch and
   chevron with the full accessible button name. At 360 px and below use
   12 px gutters.
-- At viewer widths up to 700 px, stack the status above the actions.
-  At 500 px and below use full-width actions, at least 44 px tall. The
+- The player test scene stacks with its stage report at 900 px and below.
+  Stack demo status above the actions. At viewer widths of 500 px and
+  below use full-width actions at least 44 px tall. The
   primary action fits at 1280 × 720 and 375 × 812. Secondary controls can
   scroll into view on short screens.
 - Use a 3 px keyboard focus outline offset by 3 px. Forced colors use system
@@ -140,5 +144,7 @@ Arctic Bloom and dark to Ocean Depths. Only System subscribes to changes.
 
 - Run `npm ci`, `npm run build`, and `npm test` from this directory using the pinned tool versions and Chromium. See the [demo README](README.md) for installing or selecting the test browser.
 - [Existing Playwright coverage](tests/laptop.spec.ts) exercises keyboard host selection, the unavailable state, preview activation, same-button focus retention, disconnect, and no external page requests at **1280 × 720**. The deterministic pending-state test covers cancellation, the old deadline passing, and explicit reconnect/switch. Recovery tests cover interrupted previews, timeouts, retry limits, stale outcomes, held keys and focus. Layout checks include **320 × 750**, nearby breakpoints and reduced motion. Theme checks cover switching, storage failure, persistence, system changes, layout and forced-color focus. Browser loopback coverage is not platform egress evidence.
+- [Panel checks](tests/everyday.spec.ts) compare widths, top and bottom
+  edges at desktop sizes and verify stacked panels on narrow screens.
 - For visual or interaction changes, also check both sides of altered breakpoints (780/781, 520/521 and 360/361 where relevant), short laptop heights, hover/focus/disabled states, zoom and longer labels. Prefer asserting roles, names, focus, and layout bounds over implementation-specific class lists.
 - Record evidence from the environment you actually ran. A browser pass does not prove a native window lifecycle, keyboard behavior in Windows WebView2, playback, or LAN readiness. Hardware and rendering claims require separate target-specific evidence.
