@@ -125,8 +125,11 @@ function App() {
   }, [session]);
 
   useEffect(() => {
-    if (previousKind.current === session.kind) return;
+    const previous = previousKind.current;
+    if (previous === session.kind) return;
     previousKind.current = session.kind;
+    // Removing Cancel leaves focus on the body unless the user moved it.
+    if (previous === "pending" && document.activeElement !== document.body) return;
     if (session.kind === "idle" && session.notice === "switched") selectedHost.current?.focus();
     else action.current?.focus();
   }, [session]);
@@ -255,7 +258,9 @@ function App() {
                 <p>{context}</p>
               </div>
               <div className="control-actions">
+                {/* A press on Cancel must not complete on Retry or Disconnect. */}
                 <button
+                  key={session.kind}
                   ref={action}
                   type="button"
                   className={active || pending ? "action secondary" : "action"}

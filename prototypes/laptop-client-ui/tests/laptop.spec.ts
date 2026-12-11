@@ -155,6 +155,39 @@ async function openRecoveryDemo(page: Page) {
   };
 }
 
+for (const outcome of [
+  { start: "Simulate timeout", duration: 2000, next: "Retry Windows desktop", status: "Connection timed out · Windows desktop" },
+  { start: "Connect to demo", duration: 650, next: "Disconnect", status: "Demo preview active" },
+]) {
+  for (const input of ["Space", "mouse", "Shift+Tab"]) {
+    test(`${outcome.start} preserves intent when ${input} crosses the deadline`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 750 });
+      const { button, status, requests } = await openRecoveryDemo(page);
+      const home = page.getByRole("link", { name: "Stream I/O demo home" });
+      await button(outcome.start).press("Enter");
+      await page.clock.runFor(outcome.duration - 100);
+      await expect(button("Cancel")).toBeFocused();
+      if (input === "mouse") {
+        await button("Cancel").hover();
+        await page.mouse.down();
+      } else if (input === "Space") {
+        await page.keyboard.down("Space");
+      } else {
+        await page.keyboard.press("Shift+Tab");
+        await expect(home).toBeFocused();
+      }
+
+      await page.clock.runFor(100);
+      await expect(status).toHaveText(outcome.status);
+      if (input === "mouse") await page.mouse.up();
+      if (input === "Space") await page.keyboard.up("Space");
+      await expect(input === "Shift+Tab" ? home : button(outcome.next)).toBeFocused();
+      await expect(status).toHaveText(outcome.status);
+      expect(requests).toEqual([]);
+    });
+  }
+}
+
 test("a timeout allows just one explicit same-host retry, then only the picker", async ({ page }) => {
   const { button, status, artwork, requests } = await openRecoveryDemo(page);
   const host = button("Living room demo PC");
