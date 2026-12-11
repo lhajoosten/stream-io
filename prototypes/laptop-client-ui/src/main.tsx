@@ -11,10 +11,17 @@ const hosts = [
 type Host = (typeof hosts)[number];
 type Session =
   | { kind: "idle"; notice?: "canceled" | "switched" }
-  | { kind: "pending"; attempt: number; host: Host; reconnect: boolean }
+  | { kind: "pending"; host: Host; mode: "connect" | "reconnect" | "retry"; timeout: boolean }
+  | { kind: "error"; host: Host; reason: "timeout" | "interrupted" | "exhausted" }
   | { kind: "preview"; host: Host };
 
 const DEMO_CONNECT_MS = 650;
+const DEMO_TIMEOUT_MS = 2000;
+const errors = {
+  timeout: { title: "Connection timed out", hint: "You can retry this demo host once." },
+  interrupted: { title: "Preview interrupted", hint: "Retry to reopen the local illustration." },
+  exhausted: { title: "Connection timed out again", hint: "No retries left. Return to the host picker." },
+};
 
 function DisplayIcon() {
   return (
@@ -67,7 +74,6 @@ function App() {
   const [selected, setSelected] = useState<Host>(hosts[0]);
   const [session, setSession] = useState<Session>({ kind: "idle" });
   const [actionsOpen, setActionsOpen] = useState(false);
-  const nextAttempt = useRef(0);
   const action = useRef<HTMLButtonElement>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const selectedHost = useRef<HTMLButtonElement>(null);
@@ -75,24 +81,46 @@ function App() {
 
   const active = session.kind === "preview";
   const pending = session.kind === "pending";
+  const error = session.kind === "error" ? errors[session.reason] : undefined;
+  const exhausted = session.kind === "error" && session.reason === "exhausted";
+  let actionLabel = "Connect to demo";
+  let context = selected.name + " · Demo device";
+  let tag = "STANDBY";
+  let hint = selected.available ? "Connect to view a local sample." : "Select an available demo host.";
   let status: string;
-  if (session.kind === "preview") status = "Demo preview active";
-  else if (session.kind === "pending") {
-    status = `${session.reconnect ? "Reconnecting" : "Connecting"} to demo host: ${session.host.name}`;
+  if (session.kind === "preview") {
+    actionLabel = "Disconnect";
+    context = session.host.name + " · Local illustration, not video";
+    tag = "SYNTHETIC SCENE";
+    status = "Demo preview active";
+  } else if (session.kind === "pending") {
+    actionLabel = "Cancel";
+    if (session.timeout) context = "Simulating a timeout";
+    tag = "DEMO CONNECTION";
+    hint = "Waiting for the local demo.";
+    const progress = { connect: "Connecting to", reconnect: "Reconnecting to", retry: "Retrying" };
+    status = `${progress[session.mode]} demo host: ${session.host.name}`;
+  } else if (session.kind === "error") {
+    actionLabel = exhausted ? "Back to host picker" : `Retry ${session.host.name}`;
+    context = "Simulated demo failure";
+    tag = "DEMO ERROR";
+    hint = errors[session.reason].hint;
+    status = `${errors[session.reason].title} · ${session.host.name}${exhausted ? " · No retries left" : ""}`;
   } else if (session.notice === "canceled") status = "Demo connection canceled";
   else if (session.notice === "switched") status = "Choose a demo host";
   else status = selected.available ? "Ready to preview" : "Demo host unavailable";
 
   useEffect(() => {
     if (session.kind !== "pending") return;
-    const { attempt, host } = session;
+    const { host, mode, timeout } = session;
     const timer = window.setTimeout(() => {
-      setSession((current) =>
-        current.kind === "pending" && current.attempt === attempt
-          ? { kind: "preview", host }
-          : current,
-      );
-    }, DEMO_CONNECT_MS);
+      setSession((current) => {
+        // Each attempt owns a fresh pending object, even on the same host.
+        if (current !== session) return current;
+        if (timeout) return { kind: "error", host, reason: mode === "retry" ? "exhausted" : "timeout" };
+        return { kind: "preview", host };
+      });
+    }, timeout ? DEMO_TIMEOUT_MS : DEMO_CONNECT_MS);
     return () => window.clearTimeout(timer);
   }, [session]);
 
@@ -109,36 +137,52 @@ function App() {
     setSession({ kind: "idle" });
   }
 
-  function beginPreview(reconnect: boolean) {
+  function beginPreview(simulateTimeout = false) {
     if (session.kind === "pending") return;
-    if (reconnect && session.kind !== "preview") return;
-    if (!reconnect && (session.kind !== "idle" || !selected.available)) return;
-    const attempt = ++nextAttempt.current;
-    const host = session.kind === "preview" ? session.host : selected;
-    const from = session.kind;
+    if (session.kind === "error" && session.reason === "exhausted") return;
+    const host = session.kind === "idle" ? selected : session.host;
+    if (!host.available) return;
+    const mode = session.kind === "idle" ? "connect" : session.kind === "preview" ? "reconnect" : "retry";
+    const timeout = session.kind === "error" ? session.reason === "timeout" : simulateTimeout;
     setActionsOpen(false);
     // The local illustration is owned by preview state. Leaving it releases
     // it in this commit; the next illustration enters only after the timer.
     setSession((current) =>
-      current.kind === from ? { kind: "pending", attempt, host, reconnect } : current,
+      current === session ? { kind: "pending", host, mode, timeout } : current,
+    );
+  }
+
+  function interruptPreview() {
+    if (session.kind !== "preview") return;
+    setActionsOpen(false);
+    setSession((current) =>
+      current === session ? { kind: "error", host: session.host, reason: "interrupted" } : current,
     );
   }
 
   function stopPreview(switchHost = false) {
     setActionsOpen(false);
     setSession((current) => {
-      if (current.kind === "pending" && !switchHost) return { kind: "idle", notice: "canceled" };
-      if (current.kind === "preview") return switchHost ? { kind: "idle", notice: "switched" } : { kind: "idle" };
+      if (current !== session) return current;
+      if (switchHost && (current.kind === "preview" || current.kind === "error")) return { kind: "idle", notice: "switched" };
+      if (current.kind === "pending") return { kind: "idle", notice: "canceled" };
+      if (current.kind === "preview") return { kind: "idle" };
       return current;
     });
   }
 
-  const context = session.kind === "preview"
-    ? session.host.name + " · Local illustration, not video"
-    : selected.name + " · Demo device";
-
   return (
-    <main className="shell">
+    <main
+      className="shell"
+      onMouseDownCapture={(event) => {
+        // A second press may land outside the footer when actions collapse.
+        if (event.detail > 1 && document.activeElement === action.current) event.preventDefault();
+      }}
+      onKeyDown={(event) => {
+        // Holding a key through a focus change must not activate its new target.
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      }}
+    >
       <header className="topbar">
         <a className="brand" href="./" aria-label="Stream I/O demo home">
           <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
@@ -165,7 +209,7 @@ function App() {
                 type="button" className="host" key={host.id}
                 aria-label={host.name} aria-pressed={selected.id === host.id}
                 ref={selected.id === host.id ? selectedHost : undefined}
-                disabled={active || pending} onClick={() => selectHost(host)}
+                disabled={session.kind !== "idle"} onClick={() => selectHost(host)}
               >
                 <span className="host-icon"><DisplayIcon /></span>
                 <span className="host-copy"><strong>{host.name}</strong><small>{host.detail}</small></span>
@@ -181,18 +225,22 @@ function App() {
             {active ? <PreviewArtwork /> : <div className="empty-grid" aria-hidden="true" />}
             <div className="viewport-tags">
               <span>CLIENT PREVIEW</span>
-              <span>{active ? "SYNTHETIC SCENE" : pending ? "DEMO CONNECTION" : "STANDBY"}</span>
+              <span>{tag}</span>
             </div>
             {!active && (
               <div className="empty-view">
                 <span className="display"><DisplayIcon /></span>
-                <h2 id="preview-heading">No preview open</h2>
-                <p>{pending ? "Waiting for the local demo." : selected.available ? "Connect to view a local sample." : "Select an available demo host."}</p>
+                <h2 id="preview-heading">{error?.title ?? "No preview open"}</h2>
+                <p>{hint}</p>
               </div>
             )}
             {active && <h2 className="sr-only" id="preview-heading">Synthetic scene preview</h2>}
           </div>
           <footer
+            onClickCapture={(event) => {
+              // Ignore repeated clicks on a control whose purpose just changed.
+              if (event.detail > 1) event.stopPropagation();
+            }}
             onKeyDown={(event) => {
               if (event.key === "Escape" && actionsOpen) {
                 event.preventDefault();
@@ -203,7 +251,7 @@ function App() {
           >
             <div className="controls">
               <div>
-                <span className={active ? "status active-status" : "status"} role="status">{status}</span>
+                <span className={active ? "status active-status" : error ? "status error-status" : "status"} role="status">{status}</span>
                 <p>{context}</p>
               </div>
               <div className="control-actions">
@@ -211,20 +259,25 @@ function App() {
                   ref={action}
                   type="button"
                   className={active || pending ? "action secondary" : "action"}
-                  onClick={(event) => {
-                    // A second pointer click on the same spot must not
-                    // activate the new action after a phase transition.
-                    if (event.detail > 1) return;
+                  onClick={() => {
                     if (active || pending) stopPreview();
-                    else beginPreview(false);
+                    else if (exhausted) stopPreview(true);
+                    else beginPreview();
                   }}
-                  onKeyDown={(event) => {
-                    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
-                  }}
-                  disabled={!active && !pending && !selected.available}
+                  disabled={session.kind === "idle" && !selected.available}
                 >
-                  {active ? "Disconnect" : pending ? "Cancel" : "Connect to demo"}
+                  {actionLabel}
                 </button>
+                {session.kind === "idle" && selected.available && (
+                  <button type="button" className="action secondary" onClick={() => beginPreview(true)}>
+                    Simulate timeout
+                  </button>
+                )}
+                {error && !exhausted && (
+                  <button type="button" className="action secondary" onClick={() => stopPreview(true)}>
+                    Back to host picker
+                  </button>
+                )}
                 {active && (
                   <button
                     ref={actionsTrigger}
@@ -241,11 +294,14 @@ function App() {
             </div>
             {session.kind === "preview" && (
               <div id="connection-actions" className="connection-actions" hidden={!actionsOpen}>
-                <button type="button" className="action secondary" onClick={() => beginPreview(true)}>
+                <button type="button" className="action secondary" onClick={() => beginPreview()}>
                   Reconnect to {session.host.name}
                 </button>
                 <button type="button" className="action secondary" onClick={() => stopPreview(true)}>
                   Switch host
+                </button>
+                <button type="button" className="action secondary" onClick={interruptPreview}>
+                  Simulate interruption
                 </button>
               </div>
             )}
