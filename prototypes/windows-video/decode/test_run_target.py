@@ -95,6 +95,35 @@ class NativeOperator(unittest.TestCase):
                                                       call(path, ["--pre-eos60", "2"], b"pinned pair")])
 
 
+    def test_continuous_requires_explicit_opt_in_probe_and_pins(self):
+        with tempfile.TemporaryDirectory() as root, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            path = (Path(root) / "not-a-decoder.exe").resolve()
+            path.touch()
+            base = ["--decoder", str(path)]
+            adapter = ["--adapter-index", "0", "--fixture-dir", root]
+            replay = [*base, *adapter, "--show-continuous60"]
+            with (patch.object(target.sys, "platform", "win32"),
+                  patch.object(target, "run_native") as run):
+                for bad in ([*base, "--list-adapters", "--show-continuous60"],
+                            [*replay, "--show-final-ms", "200"],
+                            [*base, *adapter, "--show-continuous"],
+                            [*base, "--adapter-index", "0", "--show-continuous60"]):
+                    with self.assertRaises(SystemExit):
+                        target.main(bad)
+                self.assertEqual(target.main(replay), 2)  # missing pins
+                run.assert_not_called()
+                with patch.object(target, "read_pinned_bundle", return_value=b"pinned pair"):
+                    run.return_value = 3
+                    self.assertEqual(target.main(replay), 3)
+                    run.assert_called_once_with(path, ["--probe", "0"])
+                    run.reset_mock()
+                    run.side_effect = [0, 4]
+                    self.assertEqual(target.main(replay), 4)
+                    self.assertEqual(run.call_args_list, [
+                        call(path, ["--probe", "0"]),
+                        call(path, ["--show-continuous60", "0"], b"pinned pair",
+                             timeout=target.CONTINUOUS_DEADLINE)])
+
     def test_preview_validates_arguments_and_uses_one_pinned_watchdog_child(self):
         with tempfile.TemporaryDirectory() as root, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             path = (Path(root) / "not-a-decoder.exe").resolve()

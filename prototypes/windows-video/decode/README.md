@@ -1,6 +1,6 @@
-# Headless synthetic H.264 decode
+# Synthetic H.264 decode and opt-in native presentation
 
-`video-decode` replays exactly the six samples in the T043 synthetic fixture. It checks the SHA-256 of both the index and compressed stream before starting Media Foundation. The binary consumes the index bytes followed immediately by the stream bytes on standard input, with EOF immediately after the stream. It accepts a pipe or redirected file. T043's [encoder](../encode/README.md) generated the fixture from the same application's color bars and changing counter. Use its original `native-a.csv` and `native-a.h264` or regenerate both and compare their hashes.
+`video-decode --adapter <index>` replays exactly the six samples in the T043 synthetic fixture. It checks the SHA-256 of both the index and compressed stream before starting Media Foundation. The binary consumes the index bytes followed immediately by the stream bytes on standard input, with EOF immediately after the stream. It accepts a pipe or redirected file. T043's [encoder](../encode/README.md) generated the fixture from the same application's color bars and changing counter. Use its original `native-a.csv` and `native-a.h264` or regenerate both and compare their hashes.
 
 | Input | Bytes | SHA-256 |
 | --- | ---: | --- |
@@ -18,7 +18,7 @@ src=prototypes/windows-video
   -static "$src/decode/main.cpp" "$src/conversion/synthetic_nv12.cpp" \
   "$src/pattern/pattern.cpp" "$src/fixture_index.cpp" \
   -o "$build/video-decode.exe" -Wl,--no-insert-timestamp \
-  -ld3d11 -ldxgi -ldxguid -lmfplat -lmfuuid -lwmcodecdspuuid -lole32 -lbcrypt
+  -ld3d11 -ldxgi -ldxguid -lmfplat -lmfuuid -lwmcodecdspuuid -lole32 -lbcrypt -luser32 -lgdi32
 ```
 
 With local WSL Windows interop available, list the current adapters and select the intended hardware index for each run. The example uses index 0. Keep standard input binary and close it after the fixture. The timeout bounds the caller's wait.
@@ -93,3 +93,99 @@ Hosted Windows builds the decoder and exercises CPU-only stride, crop and identi
 On an approved Windows target only, add `--show-final-ms 1000` to the native `run_target.py` adapter/fixture command. This is a separate opt-in from the decode-only modes. It checks the complete pinned input and sends it via a temporary disk file to the decoder with a 20-second direct-child watchdog. The decoder accepts only disk stdin for this preview; invalid input, invalid duration, or expired preparation checks fail before opening a window. The single window receives only the owned final BGRA frame after all 60 frame identities and pixels validate, replay finishes, and the decoder and DXGI owners are released.
 
 The requested 100–5000 ms duration limits the window loop. Direct Win32 calls are synchronous and can overrun local time checks, so use the operator helper when a child watchdog is needed. The watchdog does not time the helper's own input-file reads. This is a fixed synthetic final-frame correctness reference, not continuous playback or timing evidence. Hosted CI only compiles and verifies invalid inputs and CPU-only contracts; it never opens the preview or runs successful native decode.
+
+## Opt-in continuous reference for [#142](https://github.com/lhajoosten/stream-io/issues/142)
+
+**Requires separate approval for laptop execution and display.** The command
+opens a borderless 1920 × 1080 window at the top left of the primary display.
+The earlier six-frame, headless and single-frame preview commands retain
+their own behavior. No capture, host, network or WebView is involved.
+
+The fixed workload repeats the pinned `synthetic-60` pair ten times in one
+Media Foundation stream. Each second starts with SPS/PPS and an IDR followed
+by 59 P pictures. The color bars and changing counter repeat. This is limited
+motion, with no B pictures or host encoder input. Global frame IDs 1–600
+use PTS `floor((id - 1) * 10,000,000 / 60)` and duration to the next tick.
+There is a single EOS and drain after the last submission. Frames must arrive
+in order with unique PTS, matching selected-device NV12 surfaces and valid
+pixels. Each output passes through the native CPU BGRA reference above.
+One thread owns the decoder and window, holding one converted frame. The
+mapping and sample are released before synchronous painting.
+
+### Fixed diagnostic limits
+
+The 10-second input schedule starts after stream start, with no warm-up
+exclusion. Input pacing waits for each absolute PTS on the steady clock.
+Late work runs immediately without skipping reference frames. A pending
+depth of 60 after pulling available output stops further submission.
+All input, verification, conversion, logging and GDI costs during playback
+affect the results. Times in the transcript are elapsed 100 ns units.
+
+| Counter | Definition and limit |
+| --- | --- |
+| `late_inputs` | `ProcessInput` returns at or after the next tick. Allow zero. |
+| `distinct_gdi_blits` | Require 600 unique verified IDs with a successful synchronous `StretchDIBits` paint and `GdiFlush`. Repaints add no IDs. Require output and blits before EOS. |
+| `missed_blit_deadlines` | A successful marker falls more than 100 ms after its nominal PTS. Allow zero. |
+| `cadence_outliers` | Adjacent marker interval differs from the corresponding nominal PTS interval by more than 8 ms. Allow at most 5% of 599 intervals. |
+| `stalls`, `max_gap_100ns` | Gaps over 100 ms from start to first marker or between markers. Include the unfinished tail on abort. Allow zero stalls. |
+| `pending`, `peak_pending` | Accepted inputs minus verified outputs, including decoder buffering. This does not measure a driver or display queue. |
+| `drops`, `unsubmitted` | Accepted inputs without a successful marker at exit, and scheduled inputs never accepted, respectively. Allow zero of either. |
+
+### Approved-target procedure
+
+First complete the [native target check](../../../docs/research/004-native-decoder-target-check.md)
+including the exact pins, reviewed build, selected adapter and early-output
+check. Record the limits above before the run. With the same PowerShell
+variables and a primary display of at least 1920 × 1080, run from the root.
+Use a new private log file for each run.
+
+```powershell
+python -B $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-continuous60 > "$env:TEMP\continuous-01.log" 2>&1
+"decoder runner exit=$LASTEXITCODE"
+```
+
+The helper rechecks pins, probes, then runs `video-decode --show-continuous60 <index>`
+with one verified pair as disk stdin. It waits up to 15 seconds for the
+probe and 40 seconds for the direct playback child. Native checks bound
+preparation to 12 seconds and playback including drain to 20 seconds between
+calls. A blocking call can overrun these checks. Exit 124 indicates a
+watchdog timeout and may leave no summary.
+
+Preserve the complete transcript. Check the per-ID `continuous_input`
+and `continuous_output` records, `first_verified_pre_eos` before
+`begin_eos_drain`, the drain and end markers, and `continuous_summary`
+with separate pre-EOS and drain totals. Require exit 0 and
+`status=continuous_reference_complete frames=600`. A limit miss after
+complete replay returns exit 4 with `stage=continuous-diagnostic-limits`.
+Escape, closing or minimizing the window interrupts playback. In a separate
+approved run, interrupt mid-stream and check nonzero exit, partial counts,
+flush/end cleanup results, and that both window and process disappear.
+Restart with a fresh log and require a full replay from ID 1. Preserve
+failures and stop on unexpected device, timeout or teardown errors.
+
+Record revision, binary and fixture hashes, commands, Windows build, CPU,
+adapter index/LUID, driver, primary display mode and scaling, observed
+interruptions and cleanup. Repeat independently. GDI completion is a software
+marker. Visibility, physical scanout, dedicated decode-engine use, host output
+compatibility and sustained game performance remain unverified. Corroborate
+hardware use with [device-specific evidence](../../../docs/research/001-windows-video-feasibility.md#native-experiment)
+and separately qualify the integrated path against the [LAN spec](../../../docs/spec/001-playable-lan.md).
+
+### Portable checks
+
+From the repository root, exercise deterministic timing, queue saturation,
+restart and phase accounting, CPU conversion across an IDR boundary and
+the helper's argument, pin and watchdog behavior without device access.
+
+```bash
+bash tools/check-portable.sh
+src=prototypes/windows-video/decode
+build=$(mktemp -d)
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror "$src/test_presentation_bridge.cpp" -o "$build/bridge"
+"$build/bridge"
+python3 -B "$src/test_run_target.py"
+```
+
+These tests replace the native timing and presentation events with supplied
+values. Real decoder, window, device-loss and teardown behavior still require
+the approved Windows runs.

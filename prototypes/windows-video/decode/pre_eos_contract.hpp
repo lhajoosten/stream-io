@@ -9,6 +9,14 @@ namespace windows_video::decode_fixture {
 
 inline constexpr std::size_t pre_eos_frame_count = 60;
 inline constexpr std::uint64_t pre_eos_end_pts = 10'000'000;
+inline constexpr std::size_t continuous_seconds = 10;
+inline constexpr std::size_t continuous_frames = continuous_seconds * pre_eos_frame_count;
+
+// Each independently decodable second starts with the same SPS/PPS + IDR.
+// Only the byte ranges and pattern ticks repeat. The stream clock never resets.
+constexpr std::uint64_t synthetic_pts(std::size_t index) {
+    return index * pre_eos_end_pts / pre_eos_frame_count;
+}
 
 // Bytes have already passed canonical v1 parsing and trusted hash checks.
 inline void require_pre_eos_index(const Fixture& fixture) {
@@ -20,7 +28,7 @@ inline void require_pre_eos_index(const Fixture& fixture) {
     for (std::size_t i = 0; i < fixture.frames.size(); ++i) {
         const auto& frame = fixture.frames[i];
         const auto id = static_cast<std::uint64_t>(i) + 1;
-        const auto pts = (id - 1) * pre_eos_end_pts / pre_eos_frame_count;
+        const auto pts = synthetic_pts(i);
         if (frame.id != id || frame.acquire_start_qpc != id ||
             frame.acquire_return_qpc != id || frame.source_update_qpc != id ||
             frame.pts_100ns != pts) {
@@ -34,8 +42,9 @@ enum class ReplayResult { incomplete, drain_only, pre_eos_output };
 // Records an output only after the caller validates PTS and the decoded surface.
 class ReplayProgress {
 public:
-    explicit ReplayProgress(std::size_t expected) : expected_(expected) {
-        if (expected == 0 || expected > seen_.size()) {
+    explicit ReplayProgress(std::size_t expected, bool continuous = false)
+        : expected_(expected), continuous_(continuous) {
+        if (continuous ? expected != continuous_frames : !expected || expected > pre_eos_frame_count) {
             throw std::logic_error("invalid bounded replay size");
         }
     }
@@ -48,7 +57,8 @@ public:
     }
 
     bool eligible(std::size_t index) const {
-        return index < submitted_ && !seen_[index];
+        // The continuous I/P-only stream must be in order, even across IDRs.
+        return index < submitted_ && !seen_[index] && (!continuous_ || index == verified_);
     }
 
     void verified_one(std::size_t index) {
@@ -88,7 +98,8 @@ public:
 
 private:
     const std::size_t expected_;
-    std::array<bool, pre_eos_frame_count> seen_{};
+    const bool continuous_;
+    std::array<bool, continuous_frames> seen_{};
     std::size_t submitted_ = 0;
     std::size_t verified_ = 0;
     std::size_t early_ = 0;

@@ -4,7 +4,7 @@
 #include "fixture.hpp"
 #include "pre_eos_fixture.hpp"
 #include "presentation_bridge.hpp"
-#include "../present/owned_window.hpp"
+#include "continuous_playback.hpp"
 
 #include <d3d11_4.h>
 #include <mfapi.h>
@@ -186,11 +186,19 @@ struct DecodeInput {
     bool require_pre_eos;
     bool reference_bridge;
     Clock::time_point deadline = Clock::time_point::max();
+    bool continuous = false;
+
+    std::size_t total() const { return continuous ? fixture::continuous_frames : count; }
+    LONGLONG pts(std::size_t index) const {
+        if (continuous) {
+            return static_cast<LONGLONG>(fixture::synthetic_pts(index));
+        }
+        return index == count ? end_pts : entries[index].pts;
+    }
 };
 
 ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index) {
-    const auto& entry = input.entries[index];
-    const auto end = index + 1 == input.count ? input.end_pts : input.entries[index + 1].pts;
+    const auto& entry = input.entries[index % input.count];
     ComPtr<IMFMediaBuffer> buffer;
     check(MFCreateMemoryBuffer(entry.length, buffer.GetAddressOf()), "create-input-buffer");
     BYTE* bytes = nullptr;
@@ -209,9 +217,9 @@ ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index) {
     ComPtr<IMFSample> sample;
     check(MFCreateSample(sample.GetAddressOf()), "create-input-sample");
     check(sample->AddBuffer(buffer.Get()), "add-input-buffer");
-    check(sample->SetSampleTime(entry.pts), "set-input-pts");
-    check(sample->SetSampleDuration(end - entry.pts), "set-input-duration");
-    if (index == 0) {
+    check(sample->SetSampleTime(input.pts(index)), "set-input-pts");
+    check(sample->SetSampleDuration(input.pts(index + 1) - input.pts(index)), "set-input-duration");
+    if (index % input.count == 0) {
         check(sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE), "input-clean-point");
     }
     return sample;
@@ -271,7 +279,8 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
         {1454, 376}, {1520, 426}, {1520, 525}, {1454, 574},
         {1388, 525}, {1388, 426}, {1454, 475}
     }};
-    pattern.draw(static_cast<std::uint32_t>(index));
+    // The pinned counter starts again at zero after each 60-picture IDR group.
+    pattern.draw(static_cast<std::uint32_t>(index % fixture::pre_eos_frame_count));
     unsigned mask = 0;
     for (std::size_t i = 0; i < digit.size(); ++i) {
         const auto [x, y] = digit[i];
@@ -441,9 +450,10 @@ void reject_inband_events(IMFCollection& events, ID3D11Device& device) {
 
 struct Decoder {
     Decoder(IMFTransform& source, Streams ids, const VideoDevice& device, const DecodeInput& data)
-        : transform(source), streams(ids), graphics(device), input(data), progress(data.count) {
-        if (input.reference_bridge) {
-            bridge.emplace();
+        : transform(source), streams(ids), graphics(device), input(data),
+          progress(data.total(), data.continuous) {
+        if (input.reference_bridge || input.continuous) {
+            bridge.emplace(data.continuous);
         }
     }
 
@@ -452,9 +462,11 @@ struct Decoder {
     const VideoDevice& graphics;
     const DecodeInput& input;
     PatternFrame pattern{pattern_width, pattern_height};
-    const Clock::time_point deadline = std::min(Clock::now() + decode_timeout, input.deadline);
+    Clock::time_point deadline = std::min(Clock::now() + decode_timeout, input.deadline);
     fixture::ReplayProgress progress;
     std::optional<fixture::PresentationBridge> bridge;
+    // Destroy the window before the bridge pixels or progress it borrows.
+    std::optional<fixture::ContinuousPlayback> playback;
     bool changed = false;
 
     void pull() {
@@ -506,12 +518,16 @@ struct Decoder {
                 throw Failure{"unexpected-output", Exit::error, hr};
             }
             const auto index = frame_index(*sample.Get());
-            verify_surface(*sample.Get(), graphics, pattern, index, input.entries[index].pts,
+            verify_surface(*sample.Get(), graphics, pattern, index, input.pts(index),
                            deadline, bridge ? &*bridge : nullptr);
             progress.verified_one(index);
             if (input.require_pre_eos && !progress.draining() && progress.early() == 1) {
                 std::printf("first_verified_pre_eos frame_id=%zu pts=%lld after_inputs=%zu\n",
-                            index + 1, input.entries[index].pts, progress.first_early_after_inputs());
+                            index + 1, input.pts(index), progress.first_early_after_inputs());
+            }
+            if (playback) {
+                sample.Reset();
+                playback->present(bridge->frame());
             }
         }
     }
@@ -520,8 +536,9 @@ private:
     std::size_t frame_index(IMFSample& sample) const {
         LONGLONG pts = 0;
         check(sample.GetSampleTime(&pts), "output-pts");
-        for (std::size_t i = 0; i < progress.submitted(); ++i) {
-            if (input.entries[i].pts == pts && progress.eligible(i)) {
+        const auto first = input.continuous ? progress.verified() : 0;
+        for (std::size_t i = first; i < progress.submitted(); ++i) {
+            if (progress.eligible(i) && input.pts(i) == pts) {
                 std::printf("output frame_id=%zu pts=%lld\n", i + 1, pts);
                 return i;
             }
@@ -537,15 +554,31 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
     Streaming streaming(transform, *graphics.device.Get());
     Decoder decoder(transform, streams, graphics, input);
     auto& progress = decoder.progress;
+    if (input.continuous) {
+        fixture::ContinuousPlayback::describe();
+    }
     streaming.start();
-    for (std::size_t i = 0; i < input.count; ++i) {
+    if (input.continuous) {
+        if (Clock::now() >= input.deadline) {
+            throw Failure{"continuous-preparation-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
+        }
+        decoder.playback.emplace(progress);
+        decoder.deadline = decoder.playback->deadline();
+    }
+    for (std::size_t i = 0; i < input.total(); ++i) {
+        if (decoder.playback) {
+            decoder.playback->pace(i);
+        }
         const auto sample = input_sample(input, i);
-        const auto& entry = input.entries[i];
+        const auto& entry = input.entries[i % input.count];
         check(transform.ProcessInput(streams.input, sample.Get(), 0), "process-input",
               graphics.device.Get());
         progress.submitted_one();
+        if (decoder.playback) {
+            decoder.playback->submitted();
+        }
         std::printf("submitted frame_id=%zu offset=%zu bytes=%lu pts=%lld\n",
-                    i + 1, entry.offset, entry.length, entry.pts);
+                    i + 1, entry.offset, entry.length, input.pts(i));
         decoder.pull();
     }
     if (input.require_pre_eos) {
@@ -566,13 +599,16 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
         throw Failure{"no-verified-output-before-eos", Exit::mismatch};
     }
     if (decoder.bridge) {
-        if (decoder.bridge->count() != fixture::pre_eos_frame_count) {
+        if (decoder.bridge->count() != input.total()) {
             throw Failure{"reference-frame-count", Exit::mismatch};
         }
         std::printf("reference_bgra_frames=%zu\n", decoder.bridge->count());
         if (final_frame) {
             *final_frame = std::move(*decoder.bridge).take_frame();
         }
+    }
+    if (decoder.playback) {
+        decoder.playback->finish();
     }
 }
 
@@ -646,7 +682,9 @@ int main(int argc, char** argv) {
                          present_reference::parse_duration(std::string_view(argv[3]), duration);
     const bool reference_bridge = argc == 3 && std::string_view(argv[1]) == "--reference-bgra60" &&
                                   parse_adapter_index(argv[2], index);
-    const bool pre_eos = preview || reference_bridge ||
+    const bool continuous = argc == 3 && std::string_view(argv[1]) == "--show-continuous60" &&
+                            parse_adapter_index(argv[2], index);
+    const bool pre_eos = preview || reference_bridge || continuous ||
                          (argc == 3 && std::string_view(argv[1]) == "--pre-eos60" &&
                           parse_adapter_index(argv[2], index));
     if (!list && !probe && !decode_frames && !pre_eos) {
@@ -654,15 +692,17 @@ int main(int argc, char** argv) {
                    "--adapter <index> < pinned-csv-then-h264 | "
                    "--pre-eos60 <index> < pinned-synthetic60-csv-then-h264 | "
                    "--reference-bgra60 <index> < pinned-synthetic60-csv-then-h264 | "
+                   "--show-continuous60 <index> < pinned-synthetic60-regular-file | "
                    "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
                    stderr);
         return static_cast<int>(Exit::usage);
     }
     try {
-        const auto prepare_by = preview ? Clock::now() + present_reference::preview_preparation_budget
+        const bool showing = preview || continuous;
+        const auto prepare_by = showing ? Clock::now() + present_reference::preview_preparation_budget
                                         : Clock::time_point::max();
         const auto ensure_preview_budget = [&] {
-            if (preview && !present_reference::preparation_open(Clock::now(), prepare_by)) {
+            if (showing && !present_reference::preparation_open(Clock::now(), prepare_by)) {
                 throw Failure{"preview-preparation-timeout", Exit::error,
                               HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
             }
@@ -670,9 +710,12 @@ int main(int argc, char** argv) {
         std::optional<fixture::PreEosInput> early_input;
         if (pre_eos) {
             // Complete length/hash/metadata checks before any DXGI or device work.
-            early_input.emplace(fixture::read_pre_eos(preview));
+            early_input.emplace(fixture::read_pre_eos(showing));
         }
         ensure_preview_budget();
+        if (continuous && !IsProcessDPIAware() && !SetProcessDPIAware()) {
+            throw Failure{"continuous-dpi-awareness", Exit::unsupported};
+        }
         std::vector<std::uint8_t> final_frame;
         {
             ComPtr<IDXGIFactory1> factory;
@@ -693,9 +736,13 @@ int main(int argc, char** argv) {
                 const DecodeInput data{reinterpret_cast<const BYTE*>(early_input->annex_b.data()),
                                        early_input->entries.data(), early_input->entries.size(),
                                        static_cast<LONGLONG>(fixture::pre_eos_end_pts), true,
-                                       preview || reference_bridge, prepare_by};
+                                       preview || reference_bridge, prepare_by, continuous};
                 run(selected, &data, preview ? &final_frame : nullptr);
-                std::printf("status=decoded_pre_eos frames=%zu\n", data.count);
+                if (continuous) {
+                    std::printf("status=continuous_reference_complete frames=%zu\n", data.total());
+                } else {
+                    std::printf("status=decoded_pre_eos frames=%zu\n", data.count);
+                }
             } else {
                 const auto bytes = fixture::read();
                 const DecodeInput data{bytes.data(), fixture::samples.data(), fixture::samples.size(),
@@ -703,7 +750,7 @@ int main(int argc, char** argv) {
                 run(selected, &data);
                 std::printf("status=decoded frames=%zu\n", fixture::samples.size());
             }
-        } // All DXGI, MFT, and D3D owners released before any window creation.
+        } // All native decode owners released before the optional final-frame preview.
         if (preview) {
             ensure_preview_budget();
             if (!present_reference::show_owned_frame(final_frame, duration, prepare_by)) {
