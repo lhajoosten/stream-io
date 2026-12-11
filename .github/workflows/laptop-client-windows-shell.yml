@@ -96,9 +96,13 @@ jobs:
               print(f"run_heavy={'false' if skip else 'true'}", file=output)
           PY
 
-  compile-and-inspect:
+  windows:
     needs: classify
     if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_heavy != 'false') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [default, private-preview, status]
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
@@ -130,7 +134,21 @@ jobs:
           npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
+      - name: Prepare the pinned Rust toolchain and locked dependencies
+        working-directory: prototypes/laptop-client-ui/src-tauri
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "TAURI_CONFIG="
+          call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt || exit /b 1
+          rustc -vV || exit /b 1
+          cargo --version || exit /b 1
+          cargo fmt --check || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
       - name: Link the release PE and run only no-window tests
+        if: matrix.variant == 'default'
         working-directory: prototypes/laptop-client-ui/src-tauri
         shell: cmd
         run: |
@@ -140,11 +158,6 @@ jobs:
           set "CARGO_TARGET_DIR=%out%"
           set "TAURI_CONFIG="
           call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
-          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt || exit /b 1
-          rustc -vV || exit /b 1
-          cargo --version || exit /b 1
-          cargo fmt --check || exit /b 1
-          cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --release --target x86_64-pc-windows-msvc || exit /b 1
           cargo build --frozen --release --target x86_64-pc-windows-msvc || exit /b 1
           if exist "%out%\x86_64-pc-windows-msvc\release\stream-io-layout-probe.exe" exit /b 1
@@ -153,6 +166,7 @@ jobs:
           git diff --exit-code -- Cargo.lock || exit /b 1
           dumpbin /headers "%out%\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe"
       - name: Verify the default run target and explicit probe feature
+        if: matrix.variant == 'default'
         working-directory: prototypes/laptop-client-ui/src-tauri
         shell: pwsh
         run: |
@@ -171,6 +185,7 @@ jobs:
             throw 'Unexpected default run target or implicit geometry feature.'
           }
       - name: Verify the GUI subsystem and record the PE hash
+        if: matrix.variant == 'default'
         id: pe
         shell: pwsh
         run: |
@@ -192,6 +207,7 @@ jobs:
           Write-Output "SHA-256 $hash"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "sha=$hash"
       - name: Optional WebView2 startup, bundled content, and close
+        if: matrix.variant == 'default'
         id: smoke
         continue-on-error: true
         shell: pwsh
@@ -208,6 +224,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'FAIL: optional Windows shell startup/content/close smoke. See the smoke step.'
 
       - name: Build the opt-in geometry experiment, not part of the default binary
+        if: matrix.variant == 'default'
         working-directory: prototypes/laptop-client-ui/src-tauri
         shell: cmd
         run: |
@@ -220,6 +237,7 @@ jobs:
           cargo build --frozen --release --target x86_64-pc-windows-msvc --features hosted-layout-probe --bin stream-io-layout-probe || exit /b 1
           git diff --exit-code -- Cargo.lock || exit /b 1
       - name: Verify the opt-in AMD64 GUI geometry experiment
+        if: matrix.variant == 'default'
         shell: pwsh
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-layout-probe.exe'
@@ -236,14 +254,14 @@ jobs:
           Write-Output "Geometry PE SHA-256 $hash"
           .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -LayoutProbe
 
-      - name: Link the opt-in fixed media PE with the existing private C ABI
+      - name: Compile verified_clip.lib for fixed media and private preview
+        if: matrix.variant == 'default' || matrix.variant == 'private-preview'
         working-directory: prototypes/laptop-client-ui/src-tauri
         shell: cmd
         run: |
           @echo off
           setlocal
           set "out=%RUNNER_TEMP%\stream-io-tauri-media-abi"
-          set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-tauri"
           set "src=%GITHUB_WORKSPACE%\prototypes\windows-video"
           set "TAURI_CONFIG="
           mkdir "%out%" || exit /b 1
@@ -256,9 +274,25 @@ jobs:
           cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MD /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DSTREAM_IO_TEST_PANE_ABI /c "%src%\inbox-h264\main.cpp" "%src%\pattern\pattern.cpp" || exit /b 1
           lib /nologo /OUT:verified_clip.lib main.obj pattern.obj || exit /b 1
           popd || exit /b 1
+      - name: Link the opt-in fixed media PE with the existing private C ABI
+        if: matrix.variant == 'default'
+        working-directory: prototypes/laptop-client-ui/src-tauri
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-tauri-media-abi"
+          set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-tauri"
+          set "TAURI_CONFIG="
+          call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
+          set "CL="
+          set "_CL_="
+          set "LINK="
+          set "_LINK_="
           cargo rustc --frozen --release --target x86_64-pc-windows-msvc --features hosted-media-probe --bin stream-io-media-probe -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib || exit /b 1
           git diff --exit-code -- Cargo.lock || exit /b 1
       - name: Verify native fixed clip start, stop, and restart beside embedded controls
+        if: matrix.variant == 'default'
         shell: pwsh
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-media-probe.exe'
@@ -276,6 +310,7 @@ jobs:
           .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -MediaProbe
 
       - name: Build private preview using the normal app entry point
+        if: matrix.variant == 'private-preview'
         working-directory: prototypes/laptop-client-ui/src-tauri
         shell: cmd
         run: |
@@ -289,6 +324,7 @@ jobs:
           cargo rustc --frozen --release --target x86_64-pc-windows-msvc --features private-fixed-preview --bin stream-io-laptop-shell -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib || exit /b 1
           git diff --exit-code -- Cargo.lock || exit /b 1
       - name: Verify the private normal application plays the fixed native preview
+        if: matrix.variant == 'private-preview'
         shell: pwsh
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri-private-ui\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe'
@@ -306,6 +342,7 @@ jobs:
           .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -PrivatePreview
 
       - name: Link the separate hosted-only one-way status proof
+        if: matrix.variant == 'status'
         working-directory: prototypes/laptop-client-ui/src-tauri
         shell: pwsh
         run: |
@@ -328,6 +365,7 @@ jobs:
             Remove-Item Env:TAURI_CONFIG, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
           }
       - name: Verify the exact owned one-way WebView2 status audit
+        if: matrix.variant == 'status'
         shell: pwsh
         run: |
           $default = Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
@@ -352,3 +390,12 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
           Write-Output "Hosted one-way audit SHA-256 $hash"
           .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -StatusProof
+
+  compile-and-inspect:
+    needs: [classify, windows]
+    if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_heavy != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require every Windows variant to pass
+        run: test "${{ needs.windows.result }}" = success
