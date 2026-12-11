@@ -52,3 +52,81 @@ jobs:
       app-id: ${{ vars.RELEASE_APP_ID }}
     secrets:
       app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  push-check:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Explain release eligibility
+        shell: bash
+        # Compare with the public rollout in docs/release/rolling-release.md.
+        # Only presence affects the release job, not the baseline comparisons.
+        env:
+          APP_SET: ${{ vars.RELEASE_APP_ID != '' }}
+          APP_MATCH: ${{ vars.RELEASE_APP_ID == '5768204' }}
+          BOT_SET: ${{ vars.ROLLING_RELEASE_BOT != '' }}
+          BOT_MATCH: ${{ vars.ROLLING_RELEASE_BOT == 'rolling-release-log[bot]' }}
+          START_SET: ${{ vars.ROLLING_RELEASE_START_SHA != '' }}
+          START_MATCH: ${{ vars.ROLLING_RELEASE_START_SHA == '4e61a1aa252dd047d81299c7b325c3fd5501ff10' }}
+          WRITE_SET: ${{ vars.RELEASE_LOG_WRITE_ENABLED != '' }}
+          WRITE_ENABLED: ${{ vars.RELEASE_LOG_WRITE_ENABLED == 'true' }}
+          WRITE_PAUSED: ${{ vars.RELEASE_LOG_WRITE_ENABLED == 'false' }}
+          IS_PUSH: ${{ github.event_name == 'push' }}
+          DEFAULT_MAIN: ${{ github.event.repository.default_branch == 'main' }}
+          MAIN_REF: ${{ github.ref == 'refs/heads/main' }}
+          PROTECTED: ${{ github.ref_protected }}
+        run: |
+          {
+            echo '## Rolling Release push checks'
+            eligible=true
+            setting() {
+              if [[ "$2" != true ]]; then
+                echo "- $1 is missing or empty."
+                eligible=false
+              elif [[ "$3" != true ]]; then
+                echo "- $1 is present but differs from the documented rollout."
+              else
+                echo "- $1 matches the documented rollout."
+              fi
+            }
+            setting RELEASE_APP_ID "$APP_SET" "$APP_MATCH"
+            setting ROLLING_RELEASE_BOT "$BOT_SET" "$BOT_MATCH"
+            setting ROLLING_RELEASE_START_SHA "$START_SET" "$START_MATCH"
+
+            if [[ "$WRITE_ENABLED" == true ]]; then
+              echo '- RELEASE_LOG_WRITE_ENABLED enables writes.'
+            else
+              eligible=false
+              if [[ "$WRITE_PAUSED" == true ]]; then
+                echo '- RELEASE_LOG_WRITE_ENABLED explicitly pauses writes.'
+              elif [[ "$WRITE_SET" == true ]]; then
+                echo '- RELEASE_LOG_WRITE_ENABLED is unrecognized.'
+              else
+                echo '- RELEASE_LOG_WRITE_ENABLED is missing or empty.'
+              fi
+            fi
+
+            if [[ "$IS_PUSH" != true ]]; then
+              echo
+              echo 'PR configuration check only. Branch protection and push eligibility are checked on push.'
+            else
+              if [[ "$DEFAULT_MAIN" == true && "$MAIN_REF" == true && "$PROTECTED" == true ]]; then
+                echo '- Push to protected default main.'
+              else
+                eligible=false
+                [[ "$DEFAULT_MAIN" == true ]] || echo '- The default branch differs from main.'
+                [[ "$MAIN_REF" == true ]] || echo '- The push ref differs from main.'
+                [[ "$PROTECTED" == true ]] || echo '- The push ref lacks protection.'
+              fi
+              echo
+              if [[ "$eligible" == true ]]; then
+                echo 'Push eligible. Inspect release / classify-push for the provider decision.'
+              else
+                echo 'Release skipped by the caller. See docs/release/rolling-release.md.'
+              fi
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
