@@ -48,13 +48,13 @@
   min-height: clamp(200px, 100dvh - 338px, 680px);
   background: #020509;
 }
-.sp-picture {
+.sp-picture, .sp-practice {
   position: absolute;
   width: min(100%, 177.77778cqh);
   height: auto;
   aspect-ratio: 16 / 9;
-  forced-color-adjust: none;
 }
+.sp-picture { forced-color-adjust: none; }
 .sp-screen .sp-show { position: absolute; bottom: 12px; width: auto; }
 .sp-picture .artwork { position: static; width: 100%; height: 100%; }
 .sp-tag {
@@ -154,4 +154,63 @@
 }
 @media (forced-colors: active) {
   .sp-view, .sp-tag, .sp-bar, .sp-outcome { border: 1px solid CanvasText; }
+}
+
+.sp-practice-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sp .sp-top .sp-practice-controls .action { width: 9rem; flex-shrink: 0; }
+.sp-practice-controls p { color: var(--muted); font-size: .8125rem; }
+.sp-practice {
+  cursor: pointer;
+  user-select: none;
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+.sp-track {
+  position: absolute;
+  pointer-events: none;
+  inset: 18px;
+}
+.sp-marker {
+  position: absolute;
+  width: 28px;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 3px solid var(--on-accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent), 0 2px 6px var(--shadow);
+}
+.sp-marker::before {
+  content: "";
+  position: absolute;
+  inset: 30%;
+  border-radius: inherit;
+  background: var(--on-accent);
+}
+@media (max-width: 760px) {
+  .sp-practice-controls { width: 100%; }
+  .sp .sp-top .sp-practice-controls .action { width: 8rem; }
+}
+/* Keep the entire practice picture clear of fullscreen controls. */
+.sp-live[data-practice-allowed]:fullscreen {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: 10px 12px;
+  background: var(--canvas);
+}
+.sp-live[data-practice-allowed]:fullscreen .sp-top { position: static; max-width: none; margin-bottom: 10px; }
+.sp-live[data-practice-allowed]:fullscreen .sp-bar {
+  position: static;
+  transform: none;
+  width: 100%;
+  max-height: 36dvh;
+  margin-top: 10px;
+}
+@media (forced-colors: active) {
+  .sp-marker { background: Highlight; border-color: Canvas; outline: 2px solid CanvasText; }
+  .sp-marker::before { background: Canvas; }
 }

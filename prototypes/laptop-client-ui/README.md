@@ -15,7 +15,7 @@ colors, spacing, responsive behavior, and conventions for new controls.
 
 **Everyday play** and **Host center** in the demo header open a separate
 local simulation. Both Windows roles run in this one page. No device,
-network, audio, input, certificate, display or native session API is
+network, audio, remote input, certificate, display or native session API is
 involved in rehearsal. Return to **Offline demo** from either idle role.
 The default launch always shows the original demo picker.
 
@@ -46,6 +46,20 @@ The default launch always shows the original demo picker.
    blocks the practice pairing immediately. Both require confirmation.
    **Change PC address** on the laptop also requires fresh pairing.
    Use **Preferences** in each idle role to review or reset local choices.
+
+### Practice input in the illustration
+
+At the simulated gaming PC, check **Allow input** before **Approve sharing**.
+Choose **View on laptop**, then **Start practice**. A ring appears in the
+local picture. Each plain arrow press moves it one step. A primary click
+places it in the picture. The black borders and player controls are outside
+the practice area. Holding a key or dragging never starts continuous motion.
+
+Press **Esc** in the picture or select **Stop practice**. Leaving the picture
+with Tab, opening a menu, switching windows or ending the session clears the
+ring. Starting again centers it. Reconnecting requires fresh approval.
+Practice is unavailable in **Test your setup**. No input is recorded or sent
+to a host, game or other window.
 
 ### Local data and boundaries
 
