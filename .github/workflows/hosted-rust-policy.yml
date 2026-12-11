@@ -1,0 +1,40 @@
+name: GitHub-hosted Stream I/O Rust policy tests
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  policy:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    runs-on: windows-2022
+    steps:
+      - name: Verify main dispatch
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/main' -or
+              $env:GITHUB_REPOSITORY -cne 'lhajoosten/stream-io' -or
+              $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Expected a commit on Stream I/O main.'
+          }
+      - name: Check out dispatched source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: prototypes/laptop-client-ui/src-tauri/src
+      - name: Run exact-main native Rust policy tests without a window
+        shell: pwsh
+        run: |
+          $toolchain = '1.100.1-x86_64-pc-windows-msvc'
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain installation failed.' }
+          rustup run $toolchain rustc --edition=2024 --test prototypes/laptop-client-ui/src-tauri/src/lib.rs -o policy-tests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Policy test compilation failed.' }
+          .\policy-tests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Policy tests failed.' }
+          Write-Output "PASS: exact-main no-window Rust policy tests at $env:GITHUB_SHA."

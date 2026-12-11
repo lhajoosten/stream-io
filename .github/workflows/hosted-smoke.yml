@@ -1,4 +1,4 @@
-name: Self-hosted runner smoke
+name: GitHub-hosted runner smoke
 
 on:
   workflow_dispatch:
@@ -10,14 +10,14 @@ jobs:
     # Never schedule automatically or run an unreviewed branch.
     if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     timeout-minutes: 3
-    runs-on: [self-hosted, Windows, X64, stream-io-win, stream-io-pr-windows]
+    runs-on: windows-2022
     steps:
       - name: Verify the Stream I/O Windows runner
-        shell: powershell
+        shell: pwsh
         run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'self-hosted' -or
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
               $env:RUNNER_OS -ne 'Windows' -or
               $env:RUNNER_ARCH -ne 'X64') {
-            throw 'Expected a self-hosted Windows x64 runner.'
+            throw 'Expected a GitHub-hosted Windows x64 runner.'
           }
-          Write-Output 'PASS: Stream I/O Windows x64 self-hosted runner.'
+          Write-Output 'PASS: Stream I/O Windows x64 GitHub-hosted runner.'
