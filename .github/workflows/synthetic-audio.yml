@@ -1,0 +1,42 @@
+name: Synthetic audio clock
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/synthetic-audio.yml
+      - prototypes/windows-audio/**
+      - '!prototypes/windows-audio/README.md'
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/synthetic-audio.yml
+      - prototypes/windows-audio/**
+      - '!prototypes/windows-audio/README.md'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  audio-clock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+      - name: Check offline playout and simulated audio timing
+        working-directory: prototypes/windows-audio
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --offline --all-targets -- -D warnings
+          cargo test --locked --offline
+          cargo run --locked --offline --quiet

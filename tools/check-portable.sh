@@ -18,6 +18,10 @@ printf '\n== Portable conversion model ==\n'
 "$cxx" "${flags[@]}" "$video/conversion/probe_test.cpp" "$build/pattern.o" -o "$build/conversion-test"
 "$build/conversion-test"
 
+printf '\n== Synthetic encoder policy ==\n'
+"$cxx" "${flags[@]}" "$video/encode/test_encode_policy.cpp" "$build/pattern.o" -o "$build/encode-policy-test"
+"$build/encode-policy-test"
+
 printf '\n== Fixture index CLI ==\n'
 "$cxx" "${flags[@]}" -c "$video/fixture_index.cpp" -o "$build/fixture_index.o"
 "$cxx" "${flags[@]}" "$video/main.cpp" "$build/fixture_index.o" -o "$build/fixture-check"
