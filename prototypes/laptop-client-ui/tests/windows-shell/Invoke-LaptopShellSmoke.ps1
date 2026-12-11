@@ -182,18 +182,20 @@ try {
         } while ($true)
     }
 
-    if ($PrivatePreview) {
-        # The Ready title precedes window.add_child. Give cold WebView2 startup
-        # its own deadline before probing the bundled controls through UIA.
+    if ($PrivatePreview -or $StatusProof) {
+        # Both standalone jobs can expose the main HWND before cold WebView2
+        # startup finishes. Scope the wait to that window, never the status
+        # proof's hidden sibling. UIA still has to verify the exact content.
+        $probe = if ($StatusProof) { 'Status proof' } else { 'Private preview' }
         $startup = [Diagnostics.Stopwatch]::StartNew()
         do {
             if ($startup.Elapsed.TotalSeconds -ge 45) {
-                throw 'Private preview WebView child did not become visible within 45 seconds.'
+                throw "$probe WebView child did not become visible within 45 seconds."
             }
             if ($childJob.HasVisibleWebViewChild($window)) { break }
             Start-Sleep -Milliseconds 100
         } while ($true)
-        Write-Output "Private preview WebView child visible $($startup.ElapsedMilliseconds) ms after window discovery."
+        Write-Output "$probe WebView child visible $($startup.ElapsedMilliseconds) ms after window discovery."
     }
 
     $worker = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

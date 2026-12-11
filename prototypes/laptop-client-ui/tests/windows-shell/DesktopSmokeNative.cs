@@ -128,7 +128,7 @@ public sealed class DesktopSmokeNative : IDisposable
 
     public bool HasVisibleWebViewChild(long handle) {
         if (Child.HasExited || !OwnsWindow(handle, Child.Id))
-            throw new InvalidOperationException("Private preview lost its owned window during startup.");
+            throw new InvalidOperationException("Shell lost its owned window during startup.");
 
         // Wry 0.58.2 creates the container before WebView2 starts. Its focus
         // handler targets the container's first child, the WebView document.
