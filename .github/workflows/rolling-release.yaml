@@ -25,7 +25,7 @@ jobs:
       pull-requests: read
     uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@8b7a79f635bed388d11dd274c00183695a4ac8ae
     with:
-      runner: '["self-hosted", "Linux", "X64", "stream-io-pr-linux"]'
+      runner: '"ubuntu-24.04"'
       bot: ${{ vars.ROLLING_RELEASE_BOT }}
       start-sha: ${{ vars.ROLLING_RELEASE_START_SHA }}
 

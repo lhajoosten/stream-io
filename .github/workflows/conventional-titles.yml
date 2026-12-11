@@ -4,13 +4,18 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
+# Each synchronize event checks a distinct commit range. Only coalesce title-only checks.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ (github.event.action == 'edited' || github.event.action == 'ready_for_review') && 'title' || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   titles:
     name: ${{ (github.event.action == 'edited' || github.event.action == 'ready_for_review') && 'Conventional PR title' || 'Conventional PR and new commit titles' }}
-    runs-on: [self-hosted, Linux, X64, stream-io-pr-linux]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
