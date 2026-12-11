@@ -11,6 +11,23 @@ deployment. The Windows shell is a separate check.
 See the [laptop client style guide](STYLE_GUIDE.md) for components, states,
 colors, spacing, responsive behavior, and conventions for new controls.
 
+## Choose a theme
+
+Open the gradient swatch next to **Offline demo**. **Ocean Depths** is the
+default dark theme. Try **Arctic Bloom** for a cool light theme, **Sunset
+Drift** for warm dusk colors or **Mint Breeze** for a light green palette.
+**System** follows changes to the OS color scheme, using Ocean Depths in dark
+mode and Arctic Bloom in light mode.
+
+Click an option or use the arrow keys to apply it immediately. Escape returns
+to the theme button. The client remembers the theme locally when browser
+storage is available. If storage is blocked, the choice lasts until reload.
+Host selection and demo sessions stay in memory only. The theme button pauses
+during a pending connection so Cancel stays next to Home in the tab order.
+
+The landscape behind **Standby** is decoration. Connecting opens the local
+lighthouse scene and labels it **Synthetic scene**. No live media is shown.
+
 ## Try recovery offline
 
 The usual **Connect to demo** opens the illustration after 650 ms. Choose

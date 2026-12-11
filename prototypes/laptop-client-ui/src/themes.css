@@ -1,0 +1,107 @@
+:root, [data-theme="ocean"] {
+  color-scheme: dark;
+  --canvas: #08111e;
+  --panel: #101e2d;
+  --surface: #17283b;
+  --line: #27394b;
+  --text: #f3f8fc;
+  --muted: #a6b8cb;
+  --accent: #56d9c6;
+  --on-accent: #052329;
+  --focus: #d7f9ee;
+  --available: #60e7ad;
+  --shadow: #03081155;
+
+  --swatch: linear-gradient(135deg, #d7f9ee, #56d9c6, #007f8b, #06244a);
+  --zenith: #06244a;
+  --sky: #007f8b;
+  --horizon: #d7f9ee;
+  --glow: #56d9c6;
+  --light: #d7f9ee;
+  --sun: #fff5cd;
+  --peaks: #288993;
+  --ridge: #13536b;
+  --shore: #0c3450;
+  --forest: #061c32;
+}
+
+[data-theme="arctic"] {
+  color-scheme: light;
+  --canvas: #f1f5fe;
+  --panel: #fff;
+  --surface: #e6edfe;
+  --line: #d3ddf0;
+  --text: #132449;
+  --muted: #506180;
+  --accent: #2355df;
+  --on-accent: #fff;
+  --focus: #163db0;
+  --available: #08785f;
+  --shadow: #223b771a;
+
+  --swatch: linear-gradient(135deg, #e6fbff, #7ee6ff, #2861ff, #c9a6ff);
+  --zenith: #384eb6;
+  --sky: #2861ff;
+  --horizon: #e6fbff;
+  --glow: #7ee6ff;
+  --light: #c9a6ff;
+  --sun: #fff2ff;
+  --peaks: #7979c7;
+  --ridge: #4156aa;
+  --shore: #253b82;
+  --forest: #122457;
+}
+
+[data-theme="sunset"] {
+  color-scheme: dark;
+  --canvas: #1b101c;
+  --panel: #291a2b;
+  --surface: #3b263c;
+  --line: #50344a;
+  --text: #fff6f1;
+  --muted: #cdb3c2;
+  --accent: #ffa978;
+  --on-accent: #38172a;
+  --focus: #ffd8b4;
+  --available: #7fe6ba;
+  --shadow: #11031255;
+
+  --swatch: linear-gradient(135deg, #ffd8b4, #e76a3c, #c0809b, #4b2145);
+  --zenith: #4b2145;
+  --sky: #c0809b;
+  --horizon: #ffd8b4;
+  --glow: #e76a3c;
+  --light: #ffd8b4;
+  --sun: #fff6cb;
+  --peaks: #a1556e;
+  --ridge: #69335e;
+  --shore: #462043;
+  --forest: #270f2c;
+}
+
+[data-theme="mint"] {
+  color-scheme: light;
+  --canvas: #f1faf6;
+  --panel: #fff;
+  --surface: #e0f6ec;
+  --line: #c4dfd5;
+  --text: #143b33;
+  --muted: #46665e;
+  --accent: #087456;
+  --on-accent: #fff;
+  --focus: #02583c;
+  --available: #087456;
+  --shadow: #053c2e1a;
+
+  --swatch: linear-gradient(135deg, #e8fff1, #b8f2d6, #3ed3a4, #0e8f6e);
+  --zenith: #0b6257;
+  --sky: #0e8f6e;
+  --horizon: #e8fff1;
+  --glow: #3ed3a4;
+  --light: #b8f2d6;
+  --sun: #fffbd9;
+  --peaks: #3e9a80;
+  --ridge: #1c6b5b;
+  --shore: #124e46;
+  --forest: #0a332e;
+}
