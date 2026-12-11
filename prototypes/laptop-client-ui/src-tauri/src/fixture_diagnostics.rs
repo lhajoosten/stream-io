@@ -1,6 +1,7 @@
-//! Offline health policy for explicitly continuous synthetic fixtures.
+//! Offline fixture diagnostics. The finite clip and continuous fixture have
+//! different evidence boundaries.
 //!
-//! The caller owns aggregation and evidence provenance. It supplies complete,
+//! For continuous fixtures the caller owns aggregation. It supplies complete,
 //! deduplicated rolling windows on a one-second timeline, not paint callbacks,
 //! single frame counts, or live transport metrics.
 
@@ -40,6 +41,112 @@ pub enum Reading {
         health: Health,
         unique_presentations_in_window: u32,
     },
+}
+
+/// Exact native preview states. No URL, session ID, frame ID or error payload.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ClipPhase {
+    #[default]
+    Idle,
+    Preparing,
+    Playing,
+    Paused,
+    Stopping,
+    Stopped,
+    Complete,
+    Unavailable,
+}
+
+/// Only aggregate evidence crosses into the native menu. The four-frame
+/// source never declares continuous playback or a minimum cadence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClipSnapshot {
+    pub phase: ClipPhase,
+    pub reading: Reading,
+    /// Time between the first and last unique software markers, if measurable.
+    pub span: Option<Duration>,
+}
+
+impl ClipSnapshot {
+    /// N unique markers cover N - 1 intervals. Exclude startup and idle time.
+    pub fn cadence(self) -> Option<f64> {
+        match (self.reading, self.span) {
+            (
+                Reading::Fresh {
+                    unique_presentations_in_window: n,
+                    ..
+                },
+                Some(span),
+            ) if n >= 2 && !span.is_zero() => Some(f64::from(n - 1) / span.as_secs_f64()),
+            _ => None,
+        }
+    }
+}
+
+/// UI-thread accumulator for the pinned four-frame fixture. Reduce events
+/// synchronously to two small counters and two timestamps. No queue or log.
+#[derive(Default)]
+pub struct ClipSampler {
+    phase: ClipPhase,
+    next: u8,
+    count: u8,
+    first: Duration,
+    last: Duration,
+}
+
+impl ClipSampler {
+    /// Only successful completion retains a final snapshot. New attempts,
+    /// pauses and abandoned playback erase any previous evidence.
+    pub fn transition(&mut self, phase: ClipPhase) {
+        if !matches!(phase, ClipPhase::Playing | ClipPhase::Complete) {
+            *self = Self::default();
+        }
+        self.phase = phase;
+    }
+
+    /// Accept only markers acknowledged by the current preview policy.
+    /// Time here is unscaled monotonic elapsed time, never the media PTS.
+    pub fn acknowledged(&mut self, index: usize, now: Duration) {
+        // The policy issues strictly ordered permits. Ignore stale callbacks
+        // even if the previous measurement has since expired.
+        if self.phase != ClipPhase::Playing || index >= 4 || index < usize::from(self.next) {
+            return;
+        }
+        self.next = index as u8 + 1;
+        if now < self.last || now - self.last > STALE_AFTER {
+            self.count = 0;
+        }
+        if self.count == 0 {
+            self.first = now;
+        }
+        self.last = now;
+        self.count += 1;
+    }
+
+    pub fn snapshot(&self, now: Duration) -> ClipSnapshot {
+        let mut snapshot = ClipSnapshot {
+            phase: self.phase,
+            reading: Reading::WaitingForWindow,
+            span: None,
+        };
+        if self.count == 0 {
+            return snapshot;
+        }
+        if let Some(age) = now.checked_sub(self.last) {
+            snapshot.reading = if age > STALE_AFTER {
+                Reading::Stale { age }
+            } else {
+                let span = self.last - self.first;
+                snapshot.span = (!span.is_zero()).then_some(span);
+                Reading::Fresh {
+                    age,
+                    health: Health::Unknown,
+                    unique_presentations_in_window: u32::from(self.count),
+                }
+            };
+        }
+        snapshot
+    }
 }
 
 /// Tracks one continuous observation epoch and its hysteresis counters.
@@ -159,6 +266,79 @@ mod tests {
             age: seconds(age),
             health,
             unique_presentations_in_window: count,
+        }
+    }
+
+    #[test]
+    fn finite_clip_counts_only_distinct_accepted_markers_on_elapsed_time() {
+        let mut clip = ClipSampler::default();
+        clip.acknowledged(0, seconds(1));
+        assert_eq!(clip.snapshot(seconds(1)).reading, Reading::WaitingForWindow);
+        clip.transition(ClipPhase::Playing);
+        clip.acknowledged(0, seconds(2));
+        clip.acknowledged(0, seconds(2));
+        clip.acknowledged(usize::MAX, seconds(2));
+        assert_eq!(
+            clip.snapshot(seconds(2)).reading,
+            fresh(0, Health::Unknown, 1)
+        );
+        assert_eq!(clip.snapshot(seconds(2)).cadence(), None);
+        // Two markers with the same timestamp do not imply an infinite rate.
+        clip.acknowledged(1, seconds(2));
+        assert_eq!(clip.snapshot(seconds(2)).cadence(), None);
+        clip.acknowledged(2, seconds(3));
+        clip.acknowledged(3, Duration::from_millis(3500));
+        clip.transition(ClipPhase::Complete);
+        let end = clip.snapshot(Duration::from_millis(3500));
+        assert_eq!(end.phase, ClipPhase::Complete);
+        assert_eq!(end.reading, fresh(0, Health::Unknown, 4));
+        assert_eq!(end.span, Some(Duration::from_millis(1500)));
+        assert_eq!(end.cadence(), Some(2.0));
+        clip.transition(ClipPhase::Preparing);
+        assert_eq!(clip.snapshot(seconds(4)).reading, Reading::WaitingForWindow);
+    }
+
+    #[test]
+    fn finite_clip_expiry_and_discontinuity_cannot_refresh_an_old_rate() {
+        let mut clip = ClipSampler::default();
+        clip.transition(ClipPhase::Playing);
+        clip.acknowledged(0, seconds(1));
+        clip.acknowledged(1, seconds(2));
+        assert_eq!(clip.snapshot(seconds(5)).cadence(), Some(1.0));
+        clip.acknowledged(1, seconds(6));
+        let stale = clip.snapshot(seconds(6));
+        assert_eq!(stale.reading, Reading::Stale { age: seconds(4) });
+        assert_eq!(stale.cadence(), None);
+        assert_eq!(stale.span, None);
+        clip.acknowledged(2, seconds(6));
+        assert_eq!(
+            clip.snapshot(seconds(6)).reading,
+            fresh(0, Health::Unknown, 1)
+        );
+        assert_eq!(clip.snapshot(seconds(5)).reading, Reading::WaitingForWindow);
+        clip.acknowledged(3, seconds(5));
+        assert_eq!(clip.snapshot(seconds(5)).cadence(), None);
+    }
+
+    #[test]
+    fn pause_stop_failure_and_restart_isolate_marker_history() {
+        let mut clip = ClipSampler::default();
+        for phase in [
+            ClipPhase::Paused,
+            ClipPhase::Stopping,
+            ClipPhase::Stopped,
+            ClipPhase::Unavailable,
+            ClipPhase::Preparing,
+        ] {
+            clip.transition(ClipPhase::Playing);
+            clip.acknowledged(0, seconds(0));
+            clip.acknowledged(1, seconds(1));
+            assert_eq!(clip.snapshot(seconds(1)).cadence(), Some(1.0));
+            clip.transition(phase);
+            clip.acknowledged(2, seconds(2));
+            assert_eq!(clip.snapshot(seconds(2)).reading, Reading::WaitingForWindow);
+            clip.transition(ClipPhase::Playing);
+            assert_eq!(clip.snapshot(seconds(2)).cadence(), None);
         }
     }
 

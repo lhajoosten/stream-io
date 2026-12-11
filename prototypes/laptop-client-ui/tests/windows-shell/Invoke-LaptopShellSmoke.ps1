@@ -283,16 +283,50 @@ try {
     }
 
     if ($PrivatePreview) {
+        function Assert-OwnedDiagnostics([string] $Phase) {
+            # Inspect only the fixed read-only menu on the original owned
+            # HWND. Never copy menu text into the runner log on a mismatch.
+            $rows = [FixedMediaSmokeNative]::Diagnostics($childJob, $window)
+            if ($rows[0] -cne 'Source    Synthetic fixed clip (slow motion)' -or
+                $rows[1] -cne "Phase    $Phase" -or $rows[2] -cne 'Health    Unknown (short clip)' -or
+                $rows[6] -cne 'Network RTT    Unavailable' -or
+                $rows[7] -cne 'TCP retransmissions    Unavailable' -or
+                $rows[8] -cne 'Packet loss    Unavailable' -or
+                $rows[9] -cne 'Media arrival variation    Unavailable' -or
+                $rows[10] -cne 'Capture-to-presentation latency    Unavailable') {
+                throw "Unexpected private diagnostic fields during $Phase."
+            }
+            if ($Phase -ceq 'Complete') {
+                if ($rows[3] -cnotmatch '^Sample age    [0-9]+ ms at completion$' -or
+                    $rows[4] -cne 'Unique software markers    4' -or
+                    $rows[5] -cnotmatch '^Presentation cadence    [0-9]+\.[0-9]{2} fps over [1-9][0-9]* ms$') {
+                    throw 'Missing final fixed software marker evidence.'
+                }
+            } elseif ($Phase -ceq 'Playing') {
+                if ($rows[3] -cne 'Sample age    < 1 s' -or
+                    $rows[4] -cnotmatch '^Unique software markers    [1-3]$') {
+                    throw 'Expected fresh fixed software markers after restart.'
+                }
+            } elseif ($rows[3] -cne 'Sample age    Unknown (no marker)' -or
+                $rows[4] -cne 'Unique software markers    Unknown' -or
+                $rows[5] -cne 'Presentation cadence    Unknown (need two markers)') {
+                throw "Unexpected retained fixed software markers during $Phase."
+            }
+        }
         if ($code -ne 0) { throw 'Private preview requires verified bundled controls.' }
         Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview ready'
-        [FixedMediaSmokeNative]::Send($childJob, $window, $true)
+        Assert-OwnedDiagnostics 'Idle'
+        [FixedMediaSmokeNative]::SendPrivate($childJob, $window, $true)
         Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Playing fixed clip (slow motion)'
-        [FixedMediaSmokeNative]::Send($childJob, $window, $false)
+        [FixedMediaSmokeNative]::SendPrivate($childJob, $window, $false)
         Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview stopped'
-        [FixedMediaSmokeNative]::Send($childJob, $window, $true)
+        Assert-OwnedDiagnostics 'Stopped'
+        [FixedMediaSmokeNative]::SendPrivate($childJob, $window, $true)
         Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview complete'
-        [FixedMediaSmokeNative]::Send($childJob, $window, $true)
+        Assert-OwnedDiagnostics 'Complete'
+        [FixedMediaSmokeNative]::SendPrivate($childJob, $window, $true)
         Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Playing fixed clip (slow motion)'
+        Assert-OwnedDiagnostics 'Playing'
     }
 
     # Close only the same owned HWND and separate close failures from absent AX.
@@ -315,7 +349,7 @@ try {
         if ($code -ne 0) { throw 'Owned WebView2 audit did not receive both exact finite statuses.' }
         $result = "PASS hosted one-way WebView2 status: exact main audit Ready and Playing, regular close and drained owned Job (Evergreen $runtime)."
     } elseif ($PrivatePreview) {
-        $result = "PASS private normal app binary: fixed native Playing, Stop, complete restart, and close while active with drained Job (Evergreen $runtime)."
+        $result = "PASS private normal app binary: fixed native Playing, Stop, complete restart, read-only Diagnostics with four software markers and reset, and close while active with drained Job (Evergreen $runtime)."
     } elseif ($MediaProbe) {
         foreach ($entry in $mediaReceipts.GetEnumerator()) {
             $file = Get-Item -LiteralPath (Join-Path $temp $entry.Key)

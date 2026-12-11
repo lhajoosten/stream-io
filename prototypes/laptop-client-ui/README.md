@@ -187,6 +187,30 @@ After a stop during initial decode, reopening may be required: a stale
 process-once decoder result is discarded rather than delivered to a new
 session. No owner-device or renderer qualification is implied.
 
+### Read the private fixture diagnostics
+
+Open **Connection → Diagnostics** in the native menu. It works offline,
+even before Play. The read-only rows describe the private synthetic clip
+only. Play and Stop still work without opening Diagnostics.
+
+- A unique software marker means the native painter succeeded and the
+  preview accepted its ordered frame. The first marker starts an interval.
+  Cadence is the number of intervals divided by elapsed time from the first
+  to the last marker, using the real monotonic clock. Repaints do not count.
+- A missing or stale sample shows **Unknown**. Completion retains a final
+  summary with sample age measured at completion. Pause, Stop, failure
+  and a new Play clear the old measurements. The app adds no sampling
+  thread, listener, log file or WebView bridge.
+- Health stays **Unknown** for this short, four-frame fixture. Network and
+  capture-to-presentation latency fields are **Unavailable**. A software
+  marker cannot confirm physical display output.
+
+The deterministic continuous-source health test is separate. Run
+`cargo test --frozen --lib --test fixture_health_timeline` in `src-tauri/`
+on the pinned Windows build environment after building the assets.
+The hosted private-preview smoke checks the actual decoder and menu,
+including all four markers, Stop, restart and close with playback active.
+
 ## Hosted one-way WebView status proof
 
 `hosted-status-proof` builds a separate disposable native binary and
