@@ -22,7 +22,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@d163b53b78078f5be714fa2fa4a28c9fc0a26808
+    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@c798880bc24a88ad5c0d5527019fb9569c555d5a
     with:
       bot: ${{ vars.ROLLING_RELEASE_BOT }}
       start-sha: ${{ vars.ROLLING_RELEASE_START_SHA }}
@@ -42,7 +42,7 @@ jobs:
       contents: write
       pull-requests: write
       packages: write
-    uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@d163b53b78078f5be714fa2fa4a28c9fc0a26808
+    uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@c798880bc24a88ad5c0d5527019fb9569c555d5a
     with:
       retry-pr: ${{ inputs.retry-pr }}
       write-enabled: ${{ vars.RELEASE_LOG_WRITE_ENABLED == 'true' && 'true' || 'false' }}
