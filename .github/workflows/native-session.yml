@@ -1,0 +1,95 @@
+name: Native no-media session
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-session.yml'
+      - '.github/scripts/stream-io-msvc.cmd'
+      - 'prototypes/lan-video-contract/native-session/**'
+      - 'prototypes/lan-video-contract/test_identities.py'
+      - 'prototypes/laptop-client-ui/src-tauri/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-session.yml'
+      - '.github/scripts/stream-io-msvc.cmd'
+      - 'prototypes/lan-video-contract/native-session/**'
+      - 'prototypes/lan-video-contract/test_identities.py'
+      - 'prototypes/laptop-client-ui/src-tauri/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Record revision and prepare the pinned toolchain
+        shell: cmd
+        run: |
+          git rev-parse HEAD || exit /b 1
+          rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal --component rustfmt --component clippy || exit /b 1
+          rustc -vV || exit /b 1
+          cargo --version || exit /b 1
+      - name: Verify native OpenSSL for disposable loopback certificates
+        shell: pwsh
+        run: |
+          $bin = @(
+            (Join-Path $env:ProgramFiles 'OpenSSL\bin'),
+            (Join-Path $env:ProgramFiles 'OpenSSL-Win64\bin')
+          ) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'openssl.exe') -PathType Leaf } | Select-Object -First 1
+          if (!$bin) { throw 'Native OpenSSL required.' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin
+      - name: Build host and pairing tools, then exercise the loopback-only variant
+        working-directory: prototypes/lan-video-contract/native-session
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-native"
+          call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
+          cargo fmt --check || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
+          cargo clippy --frozen --all-targets -- -D warnings || exit /b 1
+          cargo clippy --frozen --features loopback-fixture --all-targets -- -D warnings || exit /b 1
+          cargo build --frozen --release --bins --target x86_64-pc-windows-msvc || exit /b 1
+          cargo test --frozen || exit /b 1
+          cargo test --frozen --lib --features loopback-fixture || exit /b 1
+          openssl version || exit /b 1
+          python.exe -E -B tests\run_owned_pair.py || exit /b 1
+      - name: Link opt-in laptop and run no-window tests
+        working-directory: prototypes/laptop-client-ui/src-tauri
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-native"
+          set "TAURI_CONFIG="
+          call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
+          cargo fmt --check || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
+          cargo test --frozen --release --target x86_64-pc-windows-msvc --features native-session || exit /b 1
+          cargo build --frozen --release --target x86_64-pc-windows-msvc --features native-session --bin stream-io-laptop-shell || exit /b 1
+      - name: Record binary hashes and signing status without publishing
+        shell: pwsh
+        run: |
+          git diff --exit-code -- '**/Cargo.lock'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = Join-Path $env:RUNNER_TEMP 'stream-io-native\x86_64-pc-windows-msvc\release'
+          foreach ($name in 'stream-io-pair.exe', 'stream-io-host.exe', 'stream-io-laptop-shell.exe') {
+            $file = Join-Path $dir $name
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            $signature = (Get-AuthenticodeSignature -LiteralPath $file).Status
+            Write-Output "$name SHA-256 $hash signing status $signature"
+          }

@@ -7,13 +7,23 @@ use tauri::{Context, Wry, generate_context};
 #[cfg(not(feature = "private-fixed-preview"))]
 use tauri::{WebviewWindowBuilder, webview::NewWindowResponse};
 
+#[cfg(all(feature = "native-session", not(feature = "private-fixed-preview")))]
+mod native_page;
+#[cfg(all(feature = "native-session", not(feature = "private-fixed-preview")))]
+mod native_session;
 mod offline_navigation;
 #[cfg(feature = "private-fixed-preview")]
 mod private_fixed_preview;
 #[cfg(any(not(feature = "private-fixed-preview"), test))]
 use offline_navigation::allow_demo_navigation;
 
-fn demo_context() -> Context<Wry> {
+#[cfg(all(feature = "native-session", not(feature = "private-fixed-preview")))]
+fn shell_context() -> Context<Wry> {
+    generate_context!(assets = native_page::NativePage)
+}
+
+#[cfg(not(all(feature = "native-session", not(feature = "private-fixed-preview"))))]
+fn shell_context() -> Context<Wry> {
     generate_context!()
 }
 
@@ -22,26 +32,33 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let config = &app.config().app.windows[0];
-            WebviewWindowBuilder::from_config(app, config)?
+            let builder = WebviewWindowBuilder::from_config(app, config)?;
+            #[cfg(feature = "native-session")]
+            let (builder, state) = native_session::attach(app, builder)?;
+            let window = builder
                 .on_navigation(allow_demo_navigation)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false)
                 .build()?;
+            #[cfg(feature = "native-session")]
+            native_session::install_close(&window, state);
+            #[cfg(not(feature = "native-session"))]
+            let _ = window;
             Ok(())
         })
-        .run(demo_context())
-        .expect("could not run the Stream I/O offline demo shell");
+        .run(shell_context())
+        .expect("could not run the Stream I/O laptop shell");
 }
 
 #[cfg(feature = "private-fixed-preview")]
 fn main() {
-    private_fixed_preview::run(demo_context()).expect("could not run the private fixed preview");
+    private_fixed_preview::run(shell_context()).expect("could not run the private fixed preview");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::Path};
+    use std::path::Path;
     use tauri::{
         Url,
         utils::{assets::AssetKey, config::WebviewUrl},
@@ -74,7 +91,7 @@ mod tests {
 
     #[test]
     fn shell_config_is_local_and_has_no_permissions() {
-        let context = demo_context();
+        let context = shell_context();
         let config = context.config();
         assert_eq!(config.app.windows.len(), 1);
         let window = &config.app.windows[0];
@@ -100,9 +117,25 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "native-session", not(feature = "private-fixed-preview")))]
+    #[test]
+    fn native_context_serves_only_connection_instructions() {
+        let context = shell_context();
+        let assets = context.assets();
+        assert_eq!(assets.iter().count(), 2);
+        let html = assets.get(&AssetKey::from("/index.html")).unwrap();
+        let html = std::str::from_utf8(&html).unwrap();
+        assert!(html.contains("Connect to paired gaming PC"));
+        assert!(!html.contains("<script"));
+        assert!(assets.get(&AssetKey::from("/session.css")).is_some());
+        assert!(assets.get(&AssetKey::from("/assets/index.js")).is_none());
+    }
+
+    #[cfg(not(all(feature = "native-session", not(feature = "private-fixed-preview"))))]
     #[test]
     fn production_context_embeds_the_existing_demo() {
-        let context = demo_context();
+        use std::fs;
+        let context = shell_context();
         let assets = context.assets();
         let get = |path: &str| assets.get(&AssetKey::from(path));
         let html = get("/index.html").unwrap();

@@ -1,0 +1,442 @@
+//! One explicitly enrolled pair, with no system roots or network enrollment.
+#[cfg(all(windows, not(feature = "loopback-fixture")))]
+pub mod desktop;
+mod enrollment;
+#[cfg(windows)]
+mod key_usage;
+mod policy;
+#[cfg(windows)]
+mod private_storage;
+pub use enrollment::{Change, Role, review};
+use ring::rand::{SecureRandom, SystemRandom};
+use rustls::{
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName},
+    server::WebPkiClientVerifier,
+};
+use std::{
+    error::Error,
+    fs,
+    io::{self, Read, Write},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_SESSION: Duration = Duration::from_secs(120);
+
+#[derive(Debug)]
+pub struct ListenerExpired;
+impl std::fmt::Display for ListenerExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("listener expired")
+    }
+}
+impl Error for ListenerExpired {}
+
+fn check_storage(dir: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        if !private_storage::owner_only(dir) {
+            return Err("owner-only directory required".into());
+        }
+        for file in ["identity-key.der", "pair.policy", "pair.lock"] {
+            let path = dir.join(file);
+            if path.try_exists()? && !private_storage::owner_only(&path) {
+                return Err("owner-only storage required".into());
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = dir.symlink_metadata()?;
+        if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+            return Err("owner-only directory required".into());
+        }
+    }
+    Ok(())
+}
+
+fn read(dir: &Path, name: &str) -> Result<Vec<u8>> {
+    let path = dir.join(name);
+    if !path.symlink_metadata()?.is_file() {
+        return Err("invalid profile file".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(16385).read_to_end(&mut bytes)?;
+    if bytes.is_empty() || bytes.len() > 16384 {
+        return Err("invalid profile file length".into());
+    }
+    Ok(bytes)
+}
+
+struct Profile {
+    dir: PathBuf,
+    role: Role,
+    root: CertificateDer<'static>,
+    identity: CertificateDer<'static>,
+    key: Vec<u8>,
+    peer: CertificateDer<'static>,
+    host: SocketAddr,
+    client_ip: Ipv4Addr,
+}
+
+impl Profile {
+    fn load(dir: &Path, role: Role) -> Result<Self> {
+        check_storage(dir)?;
+        let read = |name| read(dir, name);
+        let text =
+            |name| -> Result<String> { Ok(String::from_utf8(read(name)?)?.trim().to_owned()) };
+        let host: SocketAddr = text("host-address.txt")?.parse()?;
+        let client_ip: Ipv4Addr = text("client-ip.txt")?.parse()?;
+        if !allowed_pair(host, client_ip) {
+            return Err("unsupported pair endpoints".into());
+        }
+        let profile = Self {
+            dir: dir.to_owned(),
+            role,
+            root: read("root.der")?.into(),
+            identity: read("identity.der")?.into(),
+            key: read("identity-key.der")?,
+            peer: read("peer.der")?.into(),
+            host,
+            client_ip,
+        };
+        profile.validate()?;
+        Ok(profile)
+    }
+    fn roots(&self) -> Result<RootCertStore> {
+        let mut roots = RootCertStore::empty();
+        roots.add(self.root.clone())?;
+        Ok(roots)
+    }
+    fn key(&self) -> Result<PrivateKeyDer<'static>> {
+        Ok(PrivateKeyDer::try_from(self.key.clone()).map_err(|_| "invalid DER private key")?)
+    }
+    fn client_config(&self) -> Result<Arc<ClientConfig>> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut c = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(self.roots()?)
+            .with_client_auth_cert(vec![self.identity.clone()], self.key()?)?;
+        c.resumption = rustls::client::Resumption::disabled();
+        c.enable_early_data = false;
+        Ok(Arc::new(c))
+    }
+    fn server_config(&self) -> Result<Arc<ServerConfig>> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(self.roots()?), provider.clone())
+                .build()?;
+        let mut c = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(vec![self.identity.clone()], self.key()?)?;
+        c.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+        c.send_tls13_tickets = 0;
+        c.max_early_data_size = 0;
+        Ok(Arc::new(c))
+    }
+}
+fn allowed_pair(host: SocketAddr, client_ip: Ipv4Addr) -> bool {
+    let IpAddr::V4(host_ip) = host.ip() else {
+        return false;
+    };
+    if host.port() == 0 {
+        return false;
+    }
+    if cfg!(feature = "loopback-fixture") {
+        host_ip == Ipv4Addr::LOCALHOST && client_ip == Ipv4Addr::LOCALHOST
+    } else {
+        host_ip.is_private() && client_ip.is_private() && host_ip != client_ip
+    }
+}
+
+// Every socket read and write is capped by an absolute phase deadline, even
+// when a peer drips partial TLS records. Polling uses a shorter per-read cap.
+struct DeadlineSocket {
+    tcp: TcpStream,
+    deadline: Instant,
+    read_cap: Duration,
+}
+impl DeadlineSocket {
+    fn new(tcp: TcpStream) -> Self {
+        Self {
+            tcp,
+            deadline: Instant::now() + IO_TIMEOUT,
+            read_cap: IO_TIMEOUT,
+        }
+    }
+    fn phase(&mut self, duration: Duration, read_cap: Duration) {
+        self.deadline = Instant::now() + duration;
+        self.read_cap = read_cap;
+    }
+    fn remaining(&self, cap: Duration) -> io::Result<Duration> {
+        let remaining = self
+            .deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "phase deadline"))?;
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "phase deadline"));
+        }
+        Ok(remaining.min(cap))
+    }
+}
+impl Read for DeadlineSocket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.tcp
+            .set_read_timeout(Some(self.remaining(self.read_cap)?))?;
+        self.tcp.read(buf)
+    }
+}
+impl Write for DeadlineSocket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp
+            .set_write_timeout(Some(self.remaining(IO_TIMEOUT)?))?;
+        self.tcp.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
+fn pin_and_name(
+    kind: Option<rustls::HandshakeKind>,
+    protocol: Option<rustls::ProtocolVersion>,
+    certs: Option<&[CertificateDer<'static>]>,
+    pin: &CertificateDer<'static>,
+    ip: IpAddr,
+) -> Result<()> {
+    if protocol != Some(rustls::ProtocolVersion::TLSv1_3)
+        || !matches!(
+            kind,
+            Some(rustls::HandshakeKind::Full | rustls::HandshakeKind::FullWithHelloRetryRequest)
+        )
+    {
+        return Err("expected full TLS 1.3".into());
+    }
+    let leaf = certs
+        .and_then(|c| c.first())
+        .ok_or("missing peer certificate")?;
+    if leaf.as_ref() != pin.as_ref() {
+        return Err("peer certificate does not match enrolled pin".into());
+    }
+    let cert = webpki::EndEntityCert::try_from(leaf)?;
+    cert.verify_is_valid_for_subject_name(&ServerName::IpAddress(ip.into()))?;
+    Ok(())
+}
+fn record(tag: &[u8; 4], id: &[u8; 16]) -> [u8; 20] {
+    let mut r = [0; 20];
+    r[..4].copy_from_slice(tag);
+    r[4..].copy_from_slice(id);
+    r
+}
+fn receive<S: Read>(s: &mut S, tag: &[u8; 4], id: &[u8; 16]) -> Result<()> {
+    let mut r = [0; 20];
+    s.read_exact(&mut r)?;
+    if r != record(tag, id) {
+        return Err("unexpected session record".into());
+    }
+    Ok(())
+}
+fn write_record<S: Write>(s: &mut S, tag: &[u8; 4], id: &[u8; 16]) -> Result<()> {
+    s.write_all(&record(tag, id))?;
+    s.flush()?;
+    Ok(())
+}
+/// A fresh profile and a full handshake are mandatory for every attempt.
+pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Result<()> {
+    let profile = Profile::load(dir, Role::Laptop)?;
+    profile.authorized(|| Ok(()))?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
+    let tcp = TcpStream::connect_timeout(&profile.host, IO_TIMEOUT)?;
+    if tcp.local_addr()?.ip() != IpAddr::V4(profile.client_ip) || tcp.peer_addr()? != profile.host {
+        return Err("socket endpoint does not match enrolled pair".into());
+    }
+    let mut socket = DeadlineSocket::new(tcp);
+    let name = ServerName::IpAddress(profile.host.ip().into());
+    let mut conn = ClientConnection::new(profile.client_config()?, name)?;
+    while conn.is_handshaking() {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        conn.complete_io(&mut socket)?;
+    }
+    pin_and_name(
+        conn.handshake_kind(),
+        conn.protocol_version(),
+        conn.peer_certificates(),
+        &profile.peer,
+        profile.host.ip(),
+    )?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
+    socket.phase(IO_TIMEOUT, IO_TIMEOUT);
+    let mut s = StreamOwned::new(conn, socket);
+    let mut id = [0; 16];
+    SystemRandom::new()
+        .fill(&mut id)
+        .map_err(|_| "random source failed")?;
+    profile.authorized(|| write_record(&mut s, b"OPEN", &id))?;
+    receive(&mut s, b"ACK!", &id)?;
+    if !cancel.load(Ordering::Acquire) {
+        profile.authorized(|| Ok(()))?;
+        connected();
+    }
+    let deadline = Instant::now() + MAX_SESSION;
+    // A timed-out blocking Winsock receive must not be reused. Poll only
+    // while idle, then restore blocking mode for the bounded close exchange.
+    s.sock.phase(MAX_SESSION + IO_TIMEOUT, IO_TIMEOUT);
+    s.sock.tcp.set_nonblocking(true)?;
+    while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
+        profile.authorized(|| Ok(()))?;
+        let mut unexpected = [0; 1];
+        match s.read(&mut unexpected) {
+            Ok(_) => return Err("peer closed or sent unexpected data".into()),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    s.sock.tcp.set_nonblocking(false)?;
+    s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
+    profile.authorized(|| write_record(&mut s, b"CLOS", &id))?;
+    receive(&mut s, b"DONE", &id)?;
+    s.conn.send_close_notify();
+    s.flush()?;
+    // The client sends the first TCP FIN, keeping TIME_WAIT off the fixed host port.
+    s.sock.tcp.shutdown(Shutdown::Write)?;
+    let mut b = [0; 1];
+    if s.read(&mut b)? != 0 || s.sock.read(&mut b)? != 0 {
+        return Err("unexpected data after close".into());
+    }
+    Ok(())
+}
+
+/// One listener, one client, one bounded session. No retry or concurrent admission.
+pub fn serve(dir: &Path, window: Duration) -> Result<()> {
+    if window.is_zero() || window > Duration::from_secs(300) {
+        return Err("listener window must be 1..300 seconds".into());
+    }
+    let profile = Profile::load(dir, Role::Host)?;
+    let listener = profile.authorized(|| Ok(TcpListener::bind(profile.host)?))?;
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + window;
+    println!("listener open for {} seconds", window.as_secs());
+    io::stdout().flush()?;
+    let (socket, peer) = loop {
+        if Instant::now() >= deadline {
+            return Err(Box::new(ListenerExpired));
+        }
+        profile.authorized(|| Ok(()))?;
+        match listener.accept() {
+            Ok(v) => break v,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    drop(listener);
+    println!("connection received; authenticating");
+    if peer.ip() != IpAddr::V4(profile.client_ip) {
+        return Err("source address does not match enrolled client".into());
+    }
+    // Winsock accepted sockets inherit the listener's nonblocking mode.
+    socket.set_nonblocking(false)?;
+    let mut socket = DeadlineSocket::new(socket);
+    let mut conn = ServerConnection::new(profile.server_config()?)?;
+    while conn.is_handshaking() {
+        conn.complete_io(&mut socket)?;
+    }
+    pin_and_name(
+        conn.handshake_kind(),
+        conn.protocol_version(),
+        conn.peer_certificates(),
+        &profile.peer,
+        peer.ip(),
+    )?;
+    socket.phase(IO_TIMEOUT, IO_TIMEOUT);
+    let mut s = StreamOwned::new(conn, socket);
+    profile.authorized(|| Ok(()))?;
+    let mut open = [0; 20];
+    s.read_exact(&mut open)?;
+    if &open[..4] != b"OPEN" {
+        return Err("unexpected opening record".into());
+    }
+    let id: [u8; 16] = open[4..].try_into()?;
+    profile.authorized(|| write_record(&mut s, b"ACK!", &id))?;
+    println!("connected (TLS 1.3, no media)");
+    // Check policy while idle, including between fragments of a close record.
+    s.sock.phase(MAX_SESSION + IO_TIMEOUT, IO_TIMEOUT);
+    s.sock.tcp.set_nonblocking(true)?;
+    let mut close = [0; 20];
+    let mut received = 0;
+    while received < close.len() {
+        profile.authorized(|| Ok(()))?;
+        match s.read(&mut close[received..]) {
+            Ok(0) => return Err("unexpected EOF".into()),
+            Ok(n) => received += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if close != record(b"CLOS", &id) {
+        return Err("unexpected session record".into());
+    }
+    s.sock.tcp.set_nonblocking(false)?;
+    s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
+    profile.authorized(|| write_record(&mut s, b"DONE", &id))?;
+    let mut b = [0; 1];
+    if s.read(&mut b)? != 0 || s.sock.read(&mut b)? != 0 {
+        return Err("unexpected data after close".into());
+    }
+    s.conn.send_close_notify();
+    s.flush()?;
+    s.sock.tcp.shutdown(Shutdown::Write)?;
+    println!("disconnected");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn production_and_disposable_endpoints_are_disjoint() {
+        let permits =
+            |host: &str, laptop: &str| allowed_pair(host.parse().unwrap(), laptop.parse().unwrap());
+        assert_eq!(
+            permits("127.0.0.1:1", "127.0.0.1"),
+            cfg!(feature = "loopback-fixture")
+        );
+        assert_eq!(
+            permits("192.168.1.1:1", "192.168.1.2"),
+            !cfg!(feature = "loopback-fixture")
+        );
+        for (host, laptop) in [
+            ("192.168.1.1:1", "192.168.1.1"),
+            ("192.168.1.1:0", "192.168.1.2"),
+            ("192.168.1.1:1", "127.0.0.1"),
+            ("127.0.0.1:1", "192.168.1.2"),
+            ("127.0.0.2:1", "127.0.0.1"),
+            ("[::1]:1", "127.0.0.1"),
+            ("0.0.0.0:1", "192.168.1.1"),
+            ("192.0.2.1:1", "192.168.1.1"),
+        ] {
+            assert!(!permits(host, laptop));
+        }
+    }
+}
