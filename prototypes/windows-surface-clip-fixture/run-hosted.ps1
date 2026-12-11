@@ -129,12 +129,19 @@ try {
     New-Item -ItemType Directory -Path $root | Out-Null
     $env:STREAM_IO_WRY_PANE_ROOT = $root
     $env:WEBVIEW2_USER_DATA_FOLDER = $profile
+    $childTimer = [Diagnostics.Stopwatch]::StartNew()
     $childJob.Start($binary, $root)
     $started = $true
     Remove-Item Env:STREAM_IO_WRY_PANE_ROOT, Env:WEBVIEW2_USER_DATA_FOLDER
 
-    if (!$childJob.Child.WaitForExit(20000)) {
-        throw 'Same-window fixture exceeded its job watchdog.'
+    # Allow cold WebView2 construction within a single bounded launch.
+    $remainingMs = [Math]::Max(0L, 60000L - $childTimer.ElapsedMilliseconds)
+    $exited = $childJob.Child.WaitForExit([int]$remainingMs)
+    $childTimer.Stop()
+    $elapsedMs = $childTimer.ElapsedMilliseconds
+    Report "Fixture child elapsed_ms=$elapsedMs"
+    if (!$exited -or $elapsedMs -gt 60000) {
+        throw 'Same-window fixture exceeded its 60-second job watchdog.'
     }
     if ($childJob.Child.ExitCode -eq 77) { throw 'UNAVAILABLE: exact synchronous software codec prerequisites.' }
     if ($childJob.Child.ExitCode -ne 0) {
@@ -155,6 +162,7 @@ try {
     $lines = @(Get-Content -LiteralPath $receipt.FullName)
     $patterns = @(
         ('^WebView2 ' + [regex]::Escape($runtime) + '$'),
+        '^Wry build_ms=[0-9]{1,5}$',
         '^geometry initial parent=\d+x\d+ web=\[\d+, \d+, \d+, \d+\] native=\[\d+, \d+, \d+, \d+\]$',
         '^geometry resized parent=\d+x\d+ web=\[\d+, \d+, \d+, \d+\] native=\[\d+, \d+, \d+, \d+\]$',
         '^geometry restored parent=\d+x\d+ web=\[\d+, \d+, \d+, \d+\] native=\[\d+, \d+, \d+, \d+\]$',
@@ -165,6 +173,11 @@ try {
     if ($lines.Count -ne $patterns.Count) { throw 'Unexpected fixture receipt order or size.' }
     for ($i = 0; $i -lt $patterns.Count; $i++) {
         if ($lines[$i] -cnotmatch $patterns[$i]) { throw "Invalid fixture evidence at row $i." }
+    }
+    # Only the measured build_as_child call is exempt from the original budget.
+    $buildMs = [int]($lines[1].Split('=')[1])
+    if ($buildMs -gt $elapsedMs -or ($elapsedMs - $buildMs) -gt 20000) {
+        throw "Invalid construction timing or exceeded 20-second fixture budget (build_ms=$buildMs)."
     }
 } catch {
     $failure = $_

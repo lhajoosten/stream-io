@@ -175,8 +175,9 @@ pub(crate) fn build_card(
     parent: &OwnedWindow,
     context: &mut WebContext,
     load_flag: Rc<Cell<bool>>,
+    receipt: &mut Vec<String>,
 ) -> TestResult<WebView> {
-    Ok(WebViewBuilder::new_with_web_context(context)
+    let builder = WebViewBuilder::new_with_web_context(context)
         .with_html(CARD)
         .with_incognito(true)
         .with_devtools(false)
@@ -190,8 +191,11 @@ pub(crate) fn build_card(
         .with_focused(false)
         .with_navigation_handler(|url| url == "about:blank")
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_download_started_handler(|_, _| false)
-        .build_as_child(parent)?)
+        .with_download_started_handler(|_, _| false);
+    let start = Instant::now();
+    let webview = builder.build_as_child(parent)?;
+    receipt.push(format!("Wry build_ms={}", start.elapsed().as_millis()));
+    Ok(webview)
 }
 
 pub(crate) fn resize_parent(parent_handle: HWND) -> TestResult {
@@ -243,7 +247,7 @@ fn run(profile: PathBuf, receipt: &mut Vec<String>, journal: &mut File) -> TestR
     let mut context = WebContext::new(Some(profile));
     let loaded = Rc::new(Cell::new(false));
     journal.write_all(format!("webview_build_entered:{}\n", apartment_label()).as_bytes())?;
-    let webview = build_card(&parent, &mut context, Rc::clone(&loaded))?;
+    let webview = build_card(&parent, &mut context, Rc::clone(&loaded), receipt)?;
     journal.write_all(format!("webview_built:{}\n", apartment_label()).as_bytes())?;
     let mut web_child = HWND::default();
     unsafe {
