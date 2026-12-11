@@ -1,7 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "annex_b.hpp"
-#include "../conversion/probe.hpp"
+#include "encode_policy.hpp"
 #include "../conversion/synthetic_nv12.hpp"
 
 #include <d3d11_4.h>
@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -187,10 +188,14 @@ ComPtr<IMFMediaType> video_type(const GUID& subtype) {
     return type;
 }
 
-void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& device) {
+void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& device, bool paced) {
     auto output = video_type(MFVideoFormat_H264);
     check(output->SetUINT32(MF_MT_AVG_BITRATE, average_bitrate), "h264-bitrate");
     check(output->SetUINT32(MF_MT_MPEG2_PROFILE, h264_main_profile), "h264-profile");
+    if (paced) {
+        check(output->SetUINT32(MF_MT_MAX_KEYFRAME_SPACING, sustained::max_idr_interval),
+              "h264-keyframe-spacing");
+    }
     check(transform.SetOutputType(streams.output, output.Get(), 0), "set-h264-output", &device);
 
     auto input = video_type(MFVideoFormat_NV12);
@@ -247,10 +252,6 @@ void renegotiate_h264(IMFTransform& transform, ID3D11Device& device, DWORD strea
     throw Failure{"no-compatible-updated-h264-type", Exit::unsupported};
 }
 
-LONGLONG pts(UINT frame) {
-    return static_cast<LONGLONG>(frame) * 10'000'000 / pattern_rate;
-}
-
 ComPtr<IMFSample> make_input(SyntheticNv12Converter& converter, ID3D11Device& device, UINT frame) {
     const auto texture = converter.make_output();
     converter.blit(*texture.Get(), frame, frame);
@@ -284,8 +285,15 @@ struct LockedBytes {
     ~LockedBytes() { buffer.Unlock(); }
 };
 
-bool read_output(IMFTransform& transform, ID3D11Device& device, DWORD stream, UINT frame,
-                 std::vector<BYTE>& fixture, bool& renegotiated) {
+struct EncodedSample {
+    LONGLONG timestamp;
+    DWORD size;
+    bool idr;
+};
+
+std::optional<EncodedSample> read_output(IMFTransform& transform, ID3D11Device& device, DWORD stream,
+                                         UINT frame, bool first, bool& renegotiated,
+                                         std::vector<BYTE>* fixture = nullptr) {
     MFT_OUTPUT_STREAM_INFO info{};
     check(transform.GetOutputStreamInfo(stream, &info), "get-output-stream-info", &device);
     ComPtr<IMFSample> supplied;
@@ -314,13 +322,13 @@ bool read_output(IMFTransform& transform, ID3D11Device& device, DWORD stream, UI
     if (result == MF_E_TRANSFORM_STREAM_CHANGE) {
         std::printf("output_format_change=requested status=0x%lx buffer_status=0x%lx\n",
                     status, output.dwStatus);
-        if (frame != 0 || renegotiated || status != 0 ||
+        if (!first || renegotiated || status != 0 ||
             output.dwStatus != MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE) {
             throw Failure{"unexpected-h264-stream-change", Exit::unsupported, result};
         }
         renegotiate_h264(transform, device, stream);
         renegotiated = true;
-        return false;
+        return std::nullopt;
     }
     check(result, "process-output", &device);
     if (!output.pSample || status != 0 ||
@@ -337,7 +345,7 @@ bool read_output(IMFTransform& transform, ID3D11Device& device, DWORD stream, UI
     }
     DWORD size = 0;
     check(sample.GetTotalLength(&size), "compressed-length");
-    if (!size || size > max_stream_bytes - fixture.size()) {
+    if (!size || size > max_stream_bytes - (fixture ? fixture->size() : 0)) {
         throw Failure{"compressed-size", Exit::mismatch};
     }
     ComPtr<IMFMediaBuffer> bytes;
@@ -348,17 +356,19 @@ bool read_output(IMFTransform& transform, ID3D11Device& device, DWORD stream, UI
     }
     const std::string_view payload(reinterpret_cast<const char*>(data.bytes), data.length);
     AnnexBMarkers markers;
-    if (!check_annex_b_sample(payload, frame == 0, markers)) {
+    if (!check_annex_b_sample(payload, first, markers)) {
         std::fprintf(stderr, "frame=%u sample_bytes=%lu sps=%d pps=%d idr=%d non_idr=%d\n",
                      frame, size, markers.sps, markers.pps, markers.idr, markers.non_idr);
         throw Failure{"h264-annex-b-markers", Exit::mismatch};
     }
-    const auto offset = fixture.size();
-    fixture.insert(fixture.end(), data.bytes, data.bytes + data.length);
-    std::printf("output frame=%u pts=%lld offset=%zu bytes=%lu sps=%d pps=%d idr=%d non_idr=%d\n",
-                frame, timestamp, offset, data.length, markers.sps, markers.pps, markers.idr,
-                markers.non_idr);
-    return true;
+    if (fixture) {
+        const auto offset = fixture->size();
+        fixture->insert(fixture->end(), data.bytes, data.bytes + data.length);
+        std::printf("output frame=%u pts=%lld offset=%zu bytes=%lu sps=%d pps=%d idr=%d non_idr=%d\n",
+                    frame, timestamp, offset, data.length, markers.sps, markers.pps, markers.idr,
+                    markers.non_idr);
+    }
+    return EncodedSample{timestamp, size, markers.idr};
 }
 
 class Streaming {
@@ -386,6 +396,32 @@ private:
     bool active_ = true;
 };
 
+std::optional<MediaEventType> poll_event(IMFMediaEventGenerator& events, ID3D11Device& device,
+                                         DWORD input_stream) {
+    ComPtr<IMFMediaEvent> event;
+    const auto result = events.GetEvent(MF_EVENT_FLAG_NO_WAIT, event.GetAddressOf());
+    if (result == MF_E_NO_EVENTS_AVAILABLE) {
+        return std::nullopt;
+    }
+    check(result, "get-mft-event", &device);
+    HRESULT status = S_OK;
+    check(event->GetStatus(&status), "get-mft-event-status", &device);
+    MediaEventType type{};
+    check(event->GetType(&type), "get-mft-event-type", &device);
+    if (FAILED(status)) {
+        std::fprintf(stderr, "mft_event_type=%u\n", static_cast<unsigned>(type));
+        check(status, "mft-event-status", &device);
+    }
+    if (type == METransformNeedInput) {
+        UINT32 id = 0;
+        check(event->GetUINT32(MF_EVENT_MFT_INPUT_STREAM_ID, &id), "need-input-stream-id");
+        if (id != input_stream) {
+            throw Failure{"unexpected-input-stream", Exit::mismatch};
+        }
+    }
+    return type;
+}
+
 std::vector<BYTE> encode(IMFTransform& transform, IMFMediaEventGenerator& events, Streams streams,
                          const VideoDevice& graphics,
                          std::array<ComPtr<IMFSample>, frame_count>& inputs) {
@@ -408,28 +444,14 @@ std::vector<BYTE> encode(IMFTransform& transform, IMFMediaEventGenerator& events
             check(device.GetDeviceRemovedReason(), "device-removed", &device);
             throw Failure{"mft-event-timeout", Exit::error};
         }
-        ComPtr<IMFMediaEvent> event;
-        const auto result = events.GetEvent(MF_EVENT_FLAG_NO_WAIT, event.GetAddressOf());
-        if (result == MF_E_NO_EVENTS_AVAILABLE) {
+        const auto event = poll_event(events, device, streams.input);
+        if (!event) {
             Sleep(1);
             continue;
         }
-        check(result, "get-mft-event", &device);
-        HRESULT status = S_OK;
-        check(event->GetStatus(&status), "get-mft-event-status", &device);
-        MediaEventType type{};
-        check(event->GetType(&type), "get-mft-event-type", &device);
-        if (FAILED(status)) {
-            std::fprintf(stderr, "mft_event_type=%u\n", static_cast<unsigned>(type));
-            check(status, "mft-event-status", &device);
-        }
+        const auto type = *event;
         switch (type) {
             case METransformNeedInput: {
-                UINT32 id = 0;
-                check(event->GetUINT32(MF_EVENT_MFT_INPUT_STREAM_ID, &id), "need-input-stream-id");
-                if (id != streams.input) {
-                    throw Failure{"unexpected-input-stream", Exit::mismatch};
-                }
                 ++need_input_events;
                 if (submitted == frame_count) {
                     // Requests already queued before END_OF_STREAM no longer authorize input.
@@ -454,7 +476,8 @@ std::vector<BYTE> encode(IMFTransform& transform, IMFMediaEventGenerator& events
                 if (received >= submitted) {
                     throw Failure{"unmatched-output", Exit::mismatch};
                 }
-                if (read_output(transform, device, streams.output, received, fixture, renegotiated)) {
+                if (read_output(transform, device, streams.output, received, received == 0,
+                                renegotiated, &fixture)) {
                     ++received;
                 }
                 break;
@@ -477,10 +500,193 @@ std::vector<BYTE> encode(IMFTransform& transform, IMFMediaEventGenerator& events
     }
 }
 
-std::vector<BYTE> run(IDXGIFactory1& factory, std::uint32_t index, bool probe) {
+std::uint64_t qpc() {
+    LARGE_INTEGER value{};
+    if (!QueryPerformanceCounter(&value)) {
+        throw Failure{"qpc-counter", Exit::error};
+    }
+    return static_cast<std::uint64_t>(value.QuadPart);
+}
+
+// A normal Sleep(1) can cost most of a 60 Hz frame on Windows. Keep polling
+// HaveOutput while holding early NeedInput credits until the next deadline.
+class PollTimer {
+public:
+    PollTimer()
+        : timer_(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                        SYNCHRONIZE | TIMER_MODIFY_STATE)) {
+        if (!timer_) {
+            throw Failure{"poll-timer", Exit::unsupported, HRESULT_FROM_WIN32(GetLastError())};
+        }
+    }
+    PollTimer(const PollTimer&) = delete;
+    PollTimer& operator=(const PollTimer&) = delete;
+    ~PollTimer() { CloseHandle(timer_); }
+
+    void wait() const {
+        LARGE_INTEGER delay{};
+        delay.QuadPart = -10'000; // Relative 1 ms in 100 ns units.
+        if (!SetWaitableTimer(timer_, &delay, 0, nullptr, nullptr, FALSE)) {
+            throw Failure{"set-poll-timer", Exit::error, HRESULT_FROM_WIN32(GetLastError())};
+        }
+        if (WaitForSingleObject(timer_, 250) != WAIT_OBJECT_0) {
+            throw Failure{"wait-poll-timer", Exit::error};
+        }
+    }
+
+private:
+    HANDLE timer_;
+};
+
+struct SustainedReport {
+    sustained::Progress progress;
+    const std::uint64_t epoch = qpc();
+    std::uint64_t elapsed = 0;
+    bool drained = false;
+
+    explicit SustainedReport(std::uint64_t frequency) : progress(frequency) {
+        std::printf("stream=started mode=sustained pid=%lu epoch_qpc=%llu qpc_frequency=%llu "
+                    "warmup_s=%u measured_s=%u timeout_s=%u slots=%u max_drops=%u max_gap_ms=%u "
+                    "max_idr_interval=%u engine=unverified\n",
+                    GetCurrentProcessId(), epoch, frequency, sustained::warmup_seconds,
+                    sustained::measured_seconds, sustained::timeout_seconds, sustained::slots,
+                    sustained::max_drops, sustained::max_gap_ms, sustained::max_idr_interval);
+    }
+
+    std::uint64_t now() {
+        elapsed = qpc() - epoch;
+        return elapsed;
+    }
+
+    ~SustainedReport() {
+        const auto& p = progress;
+        std::printf("drained=%d last_elapsed_qpc=%llu eos_elapsed_qpc=%llu submitted=%u "
+                    "distinct_outputs=%u pre_eos=%u drain_outputs=%u unmatched_inputs=%u "
+                    "peak_in_flight=%u peak_credits=%u overdue_idr_frames=%u\n",
+                    drained, elapsed, p.eos(), p.submitted(), p.received(),
+                    p.received() - p.drain_outputs(), p.drain_outputs(), p.pending(),
+                    p.peak_pending(), p.peak_credits(), p.overdue_idrs());
+        std::printf("warmup_submitted=%u warmup_skipped=%u measured_ticks=%u "
+                    "measured_skipped=%u measured_submitted=%u measured_pre_eos=%u\n",
+                    p.warmup().drawn, p.warmup().skipped, sustained::measured_ticks,
+                    p.measured().skipped, p.inputs().count, p.outputs().count);
+        if (p.draining()) {
+            std::printf("max_submission_gap_qpc=%llu max_output_gap_qpc=%llu\n",
+                        p.inputs().gap(p.window()), p.outputs().gap(p.window()));
+        }
+        for (unsigned i = 0; i < sustained::measured_seconds; ++i) {
+            std::printf("measured_second=%u submitted=%u validated_pre_eos=%u\n", i,
+                        p.inputs().bins[i], p.outputs().bins[i]);
+        }
+    }
+};
+
+void encode_sustained(IMFTransform& transform, IMFMediaEventGenerator& events, Streams streams,
+                      const VideoDevice& graphics,
+                      std::array<ComPtr<IMFSample>, frame_count>& inputs) {
+    static_assert(sustained::slots <= frame_count);
+    SyntheticNv12Converter converter(graphics);
+    auto& device = *graphics.device.Get();
+    const PollTimer timer;
+    LARGE_INTEGER frequency{};
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) {
+        throw Failure{"qpc-frequency", Exit::error};
+    }
+    bool renegotiated = false;
+    Streaming streaming(transform, device);
+    check(transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "start-of-stream",
+          &device);
+    SustainedReport report(static_cast<std::uint64_t>(frequency.QuadPart));
+    auto& progress = report.progress;
+    for (;;) {
+        const auto now = report.now();
+        if (progress.expired(now)) {
+            check(device.GetDeviceRemovedReason(), "device-removed", &device);
+            throw Failure{"sustained-timeout", Exit::error};
+        }
+        const bool send_eos = progress.advance(now, [&](UINT tick, unsigned slot) {
+            inputs[slot] = make_input(converter, device, tick);
+            check(transform.ProcessInput(streams.input, inputs[slot].Get(), 0),
+                  "process-dxgi-input", &device);
+            const auto accepted = report.now();
+            std::printf("input frame=%u pts=%lld elapsed_qpc=%llu in_flight=%u\n",
+                        tick, pts(tick), accepted, progress.pending() + 1);
+            return accepted;
+        });
+        if (send_eos) {
+            check(transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, streams.input),
+                  "end-of-stream", &device);
+            check(transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0), "command-drain", &device);
+            std::printf("stream=draining elapsed_qpc=%llu pre_eos=%u pending=%u\n",
+                        progress.eos(), progress.received(), progress.pending());
+        }
+
+        const auto event = poll_event(events, device, streams.input);
+        if (!event) {
+            timer.wait();
+            continue;
+        }
+        switch (*event) {
+            case METransformNeedInput:
+                if (!progress.request()) {
+                    throw Failure{"input-credit-overflow", Exit::mismatch};
+                }
+                break;
+            case METransformHaveOutput: {
+                if (!progress.pending()) {
+                    throw Failure{"unmatched-output", Exit::mismatch};
+                }
+                const auto tick = progress.expected_id();
+                const auto slot = progress.output_slot();
+                const auto sample = read_output(transform, device, streams.output, tick,
+                                                !progress.received(), renegotiated);
+                if (sample) {
+                    const auto validated = report.now();
+                    if (!progress.output(sample->timestamp, sample->idr, validated)) {
+                        throw Failure{"unmatched-output", Exit::mismatch};
+                    }
+                    // Release our reference only. Never write into a texture again,
+                    // even if the MFT retains references after producing its output.
+                    inputs[slot].Reset();
+                    std::printf("output frame=%u pts=%lld elapsed_qpc=%llu phase=%s "
+                                "bytes=%lu idr=%d in_flight=%u\n",
+                                tick, sample->timestamp, validated,
+                                progress.draining() ? "drain" : "pre_eos",
+                                sample->size, sample->idr, progress.pending());
+                }
+                break;
+            }
+            case METransformDrainComplete: {
+                report.drained = true;
+                const auto completed = report.now();
+                check(device.GetDeviceRemovedReason(), "device-removed", &device);
+                streaming.finish();
+                if (const auto failure = progress.failure(completed)) {
+                    const auto code = progress.expired(completed) ? Exit::error : Exit::mismatch;
+                    throw Failure{failure, code};
+                }
+                return;
+            }
+            default:
+                std::printf("mft_event_type=%u\n", static_cast<unsigned>(*event));
+                if (*event == MEError) {
+                    throw Failure{"mft-error-event", Exit::error};
+                }
+        }
+    }
+}
+
+std::vector<BYTE> run(IDXGIFactory1& factory, std::uint32_t index, EncodeMode mode) {
+    const bool paced = mode == EncodeMode::paced;
     const auto selected = select_adapter(factory, index);
     if (!factory.IsCurrent()) {
         throw Failure{"adapter-topology-changed", Exit::unsupported};
+    }
+    if (paced) {
+        LARGE_INTEGER version{};
+        const auto result = selected.adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version);
+        std::printf("dxgi_driver_hr=0x%08x dxgi_driver_version=0x%016llx\n",
+                    static_cast<unsigned>(result), static_cast<unsigned long long>(version.QuadPart));
     }
     ComApartment apartment;
     MediaFoundation mf;
@@ -500,7 +706,7 @@ std::vector<BYTE> run(IDXGIFactory1& factory, std::uint32_t index, bool probe) {
     check(MFCreateDXGIDeviceManager(&token, manager.GetAddressOf()), "create-dxgi-manager", &device);
     check(manager->ResetDevice(&device, token), "set-dxgi-device", &device);
 
-    // Every submitted surface is unique and retained until the transform shuts down.
+    // Unique surfaces outlive shutdown unless released after matching sustained output.
     std::array<ComPtr<IMFSample>, frame_count> inputs;
     OpenTransform encoder(activation);
     auto& transform = *encoder.transform.Get();
@@ -520,6 +726,9 @@ std::vector<BYTE> run(IDXGIFactory1& factory, std::uint32_t index, bool probe) {
         throw Failure{"hardware-async-d3d11-mft-required", Exit::unsupported};
     }
     check(attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE), "unlock-async-mft");
+    if (paced) {
+        check(attributes->SetUINT32(MF_LOW_LATENCY, TRUE), "request-low-latency");
+    }
     ComPtr<IMFMediaEventGenerator> events;
     check(encoder.transform.As(&events), "mft-event-generator");
     check(transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
@@ -527,10 +736,12 @@ std::vector<BYTE> run(IDXGIFactory1& factory, std::uint32_t index, bool probe) {
           "bind-mft-dxgi-manager", &device);
     std::puts("d3d_manager=bound");
     const auto streams = get_streams(transform);
-    negotiate(transform, streams, device);
+    negotiate(transform, streams, device, paced);
 
     std::vector<BYTE> fixture;
-    if (!probe) {
+    if (paced) {
+        encode_sustained(transform, *events.Get(), streams, graphics, inputs);
+    } else if (mode == EncodeMode::smoke) {
         fixture = encode(transform, *events.Get(), streams, graphics, inputs);
     }
     events.Reset();
@@ -567,27 +778,23 @@ void save_fixture(const char* path, const std::vector<BYTE>& fixture) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    const bool list = argc == 2 && std::string_view(argv[1]) == "--list-adapters";
     std::uint32_t index = 0;
-    const bool probe = argc == 3 && std::string_view(argv[1]) == "--probe" &&
-                       parse_adapter_index(argv[2], index);
-    const bool encode_frames = (argc == 3 || argc == 5) &&
-                               std::string_view(argv[1]) == "--adapter" &&
-                               parse_adapter_index(argv[2], index) &&
-                               (argc != 5 || (std::string_view(argv[3]) == "--output" && *argv[4]));
-    if (!list && !probe && !encode_frames) {
+    const auto mode = parse_encode_mode(argc, argv, index);
+    if (mode == EncodeMode::invalid) {
         std::fputs("usage: video-encode --list-adapters | --probe <index> | "
-                   "--adapter <index> [--output <new-file>]\n", stderr);
+                   "--sustained <index> | --adapter <index> [--output <new-file>]\n", stderr);
         return static_cast<int>(Exit::usage);
     }
     try {
         ComPtr<IDXGIFactory1> factory;
         check(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())), "dxgi-factory");
-        if (list) {
+        if (mode == EncodeMode::list) {
             list_adapters(*factory.Get());
         } else {
-            const auto fixture = run(*factory.Get(), index, probe);
-            if (probe) {
+            const auto fixture = run(*factory.Get(), index, mode);
+            if (mode == EncodeMode::paced) {
+                std::puts("status=sustained engine=unverified");
+            } else if (mode == EncodeMode::probe) {
                 std::puts("status=negotiated");
             } else {
                 if (argc == 5) {
