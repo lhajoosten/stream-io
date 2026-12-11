@@ -26,7 +26,7 @@ jobs:
       - name: Validate PR title and new commit subjects
         shell: bash
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json
           import os
           import re
@@ -78,10 +78,28 @@ jobs:
           ):
               raise SystemExit("Cannot identify the exact pull request commit range.")
 
-          # On a normal update, keep prior history intact and check all commits
-          # reachable from the new head but not the exact base or previous head.
-          # Missing or replaced prior history fails closed; do not infer a range.
-          exclude = [base]
+          # The event's base SHA can lag the target used by GitHub's test merge.
+          # Only trust the first parent of this run's exact pull_request merge,
+          # with the submitted head as second parent and the recorded base intact.
+          number = pull.get("number")
+          merge = os.environ.get("GITHUB_SHA")
+          if (
+              os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
+              or not isinstance(number, int) or number < 1
+              or os.environ.get("GITHUB_REF") != f"refs/pull/{number}/merge"
+              or not valid_sha(merge)
+          ):
+              raise SystemExit("Cannot identify the pull request test merge.")
+          checkout = git("rev-list", "--parents", "-1", "HEAD").decode("ascii").split()
+          if len(checkout) != 3 or checkout[0] != merge or checkout[2] != head:
+              raise SystemExit("Checkout does not match the pull request test merge.")
+          target = checkout[1]
+          if not is_ancestor(base, target):
+              raise SystemExit("Cannot verify the test merge target against the recorded base.")
+
+          # Exclude only the verified target and, on fast-forward updates,
+          # the previous head. Submitted merges still need valid subjects.
+          exclude = [target]
           before = event.get("before")
           if action == "synchronize":
               if not valid_sha(before) or not is_ancestor(before, head):
