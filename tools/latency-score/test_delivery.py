@@ -67,6 +67,47 @@ class DeliveryCLI(unittest.TestCase):
     def decisions(self, data):
         return self.report(data)["conditional_dispositions"]
 
+    def assert_rejected(self, data):
+        result = self.run_cli(json.dumps(data))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_outside_images_cannot_split_a_capture_epoch(self):
+        data = window(times=[1, 2, 3])
+        data["matched"] = [[0, 1, 0, 1], [0, 3, 0, 3]]
+        data["other_first_displays"] = [[0, 2, 2]]
+        data["evidence"]["captured"] = 2
+        for stage in ("encoded", "decoded"):
+            data["stage_bins"][stage][0] = 2
+        self.assert_rejected(data)
+        for epoch, frame_id in ((0, 0), (0, 4), (1, 2)):
+            data["other_first_displays"] = [[epoch, frame_id, 4]]
+            self.assertEqual(self.report(data)["nominal_client"]["unique"], 3)
+
+    def test_check_display_inversions_by_capture_bin(self):
+        data = window(times=[SECOND - 1, SECOND, SECOND + 1])
+        data["matched"][0][-1] = SECOND + 2  # order 1, 2, 0
+        counts = data["stage_bins"]["reordered_displays"]
+        self.assert_rejected(data)
+        counts[1] = 1  # correct total but wrong capture second
+        self.assert_rejected(data)
+        counts[:2] = [1, 0]
+        self.assertEqual(self.report(data)["observed_host_cohort_totals"]["reordered_displays"], 1)
+        data["stage_bins"]["reordered_displays"] = None
+        self.assertEqual(self.decisions(data)["permanent_drop"], "unverified")
+
+    def test_reordering_includes_drain_and_resets_per_epoch(self):
+        data = window(times=[DURATION - 2, DURATION - 1, DURATION])
+        # A later acquisition displayed first. Both earlier images are behind it.
+        data["matched"][0][-1] = DURATION + 1
+        data["matched"][1][-1] = DURATION + 2
+        data["stage_bins"]["reordered_displays"][-1] = 2
+        self.assertEqual(self.decisions(data)["permanent_drop"], "pass")
+        data["other_first_displays"][0][0] = 1
+        self.assert_rejected(data)
+        data["stage_bins"]["reordered_displays"][-1] = 0
+        self.assertEqual(self.decisions(data)["permanent_drop"], "pass")
+
     def test_endurance(self):
         data = window(3600)
         data["client_start_ns"] = [0, SECOND // 1000]

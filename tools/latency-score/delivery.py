@@ -29,6 +29,42 @@ def row(values, length):
     return values
 
 
+def check_capture_order(identities):
+    # Within each epoch the fixed host window selects a single interval of IDs.
+    previous_epoch = None
+    for identity in sorted(identities):
+        if identity[0] != previous_epoch:
+            previous_epoch = identity[0]
+            previous_second = None
+            past_window = False
+        second = identities[identity]
+        if second is None:
+            past_window = previous_second is not None
+        elif past_window or (previous_second is not None and second < previous_second):
+            raise ValueError("inconsistent capture order")
+        else:
+            previous_second = second
+
+
+def check_display_order(times, displays, identities, reported):
+    if reported is None:
+        return
+    highest = {}
+    counts = [0] * len(reported)
+    for time in times:
+        identity = displays[time]
+        epoch, frame_id = identity
+        if frame_id > highest.get(epoch, -1):
+            highest[epoch] = frame_id
+        else:
+            # Outside images affect order, but only host captures own bins.
+            second = identities[identity]
+            if second is not None:
+                counts[second] += 1
+    if counts != reported:
+        raise ValueError("unreconciled display order")
+
+
 def read_delivery(path):
     limit = 32 * 1024 * 1024
     with path.open("rb") as source:
@@ -67,7 +103,7 @@ def read_delivery(path):
 
     bins["captured"] = [0] * seconds
     identities = {}
-    displays = []
+    displays = {}
     for outcome in (*OUTCOMES, "other_first_displays"):
         rows = data[outcome]
         if not isinstance(rows, list):
@@ -88,19 +124,13 @@ def read_delivery(path):
                 bins["captured"][second] += 1
                 bins[outcome][second] += 1
             if outcome in ("matched", "other_first_displays"):
-                displays.append(frame[-1])
+                if frame[-1] in displays:
+                    raise ValueError("simultaneous displays on single output")
+                displays[frame[-1]] = identity
 
-    # Capture IDs increase within an epoch even if first displays reorder.
-    previous_epoch = previous_second = None
-    for identity in sorted(identities):
-        second = identities[identity]
-        if second is None:
-            continue
-        if identity[0] == previous_epoch and second < previous_second:
-            raise ValueError("inconsistent capture order")
-        previous_epoch, previous_second = identity[0], second
-    if len(set(displays)) != len(displays):
-        raise ValueError("simultaneous displays on single output")
+    check_capture_order(identities)
+    times = sorted(displays)
+    check_display_order(times, displays, identities, bins["reordered_displays"])
     for name, count in (("captured", sum(bins["captured"])), ("first_displays", len(displays))):
         if evidence[name] is not None and count != evidence[name]:
             raise ValueError("unreconciled count")
@@ -110,15 +140,13 @@ def read_delivery(path):
         if counts != sorted(counts, reverse=True):
             raise ValueError("inconsistent stage counts")
         encoded = bins["encoded"] if bins["encoded"] is not None else bins["captured"]
-        for stage, parents in (("reordered_displays", bins["matched"]),
-                               ("reordered_arrivals", encoded)):
-            if bins[stage] is not None and bins[stage][i] > parents[i]:
-                raise ValueError("invalid reordering count")
+        if bins["reordered_arrivals"] is not None and bins["reordered_arrivals"][i] > encoded[i]:
+            raise ValueError("invalid arrival reordering count")
         for stage, parents in (("coalesced", bins["captured"]), ("duplicate_arrivals", encoded),
                                ("repeated_displays", bins["matched"])):
             if bins[stage] is not None and bins[stage][i] and not parents[i]:
                 raise ValueError("stage events without originating images")
-    return seconds, bounds, evidence, bins, sorted(displays)
+    return seconds, bounds, evidence, bins, times
 
 
 def disposition_across_starts(lo, hi, ranges, inside, outside):
