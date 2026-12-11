@@ -74,6 +74,9 @@ public sealed class DesktopSmokeNative : IDisposable
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool GetUserObjectInformationW(IntPtr h, int index, IntPtr data, uint length, out uint needed);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string title);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
     [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
     private static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int information, out IntPtr buffer, out int size);
     [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr h);
@@ -121,6 +124,18 @@ public sealed class DesktopSmokeNative : IDisposable
         return handle != 0 &&
             GetWindowThreadProcessId(new IntPtr(handle), out owner) != 0 &&
             owner == (uint)pid;
+    }
+
+    public bool HasVisibleWebViewChild(long handle) {
+        if (Child.HasExited || !OwnsWindow(handle, Child.Id))
+            throw new InvalidOperationException("Private preview lost its owned window during startup.");
+
+        // Wry 0.58.2 creates the container before WebView2 starts. Its focus
+        // handler targets the container's first child, the WebView document.
+        var container = FindWindowExW(new IntPtr(handle), IntPtr.Zero, "WRY_WEBVIEW", null);
+        if (!OwnsWindow(container.ToInt64(), Child.Id)) return false;
+        var document = FindWindowExW(container, IntPtr.Zero, null, null);
+        return document != IntPtr.Zero && IsWindowVisible(document);
     }
 
     public void Start(string image, string directory) {
