@@ -89,7 +89,7 @@ fn run(profile: PathBuf, journal: &mut File, receipt: &mut Vec<String>) -> TestR
     let loaded = Rc::new(Cell::new(false));
     let mut context = WebContext::new(Some(profile));
     mark(journal, "webview_build_entered")?;
-    let view = geometry::build_card(&parent, &mut context, Rc::clone(&loaded))?;
+    let view = geometry::build_card(&parent, &mut context, Rc::clone(&loaded), receipt)?;
     mark(journal, "webview_built")?;
     let mut web = HWND::default();
     unsafe { view.controller().ParentWindow(&mut web)?; }
