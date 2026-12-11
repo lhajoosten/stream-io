@@ -10,7 +10,8 @@
   --pad: clamp(16px, 4vw, 26px);
   width: min(568px, 100% - 24px);
   max-width: none;
-  max-height: calc(100dvh - 24px);
+  /* At CSS zoom the modal's containing block can be shorter than 100dvh. */
+  max-height: calc(min(100%, 100dvh) - 24px);
   padding: 0;
   background: var(--panel);
   border: 1px solid var(--line);
