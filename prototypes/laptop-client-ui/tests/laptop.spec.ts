@@ -332,3 +332,97 @@ test("recovery actions fit the viewer on laptop, narrow and intermediate layouts
   await checkLayout();
   expect(requests).toEqual([]);
 });
+
+test("keyboard theme choices apply immediately, persist and follow the system only on request", async ({ page }) => {
+  const requests = await blockExternalRequests(page);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/");
+  const picker = page.getByRole("button", { name: /^Theme:/ });
+  const canvas = page.locator("html");
+  const option = (name: string) => page.getByRole("radio", { name });
+  await expect(picker).toHaveAccessibleName("Theme: Ocean Depths");
+  await expect(canvas).toHaveCSS("color-scheme", "dark");
+  await picker.press("Enter");
+  await expect(option("Ocean Depths")).toBeFocused();
+  for (const [name, id, scheme] of [
+    ["Arctic Bloom", "arctic", "light"],
+    ["Sunset Drift", "sunset", "dark"],
+    ["Mint Breeze", "mint", "light"],
+  ]) {
+    await page.keyboard.press("ArrowDown");
+    await expect(option(name)).toBeChecked();
+    await expect(canvas).toHaveAttribute("data-theme", id);
+    await expect(canvas).toHaveCSS("color-scheme", scheme);
+  }
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeFocused();
+  await page.reload();
+  await expect(picker).toHaveAccessibleName("Theme: Mint Breeze");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(canvas).toHaveAttribute("data-theme", "mint");
+  await picker.click();
+  await page.getByText("System", { exact: false }).click();
+  await expect(canvas).toHaveAttribute("data-theme", "ocean");
+  await page.reload();
+  await expect(picker).toHaveAccessibleName("Theme: System");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(canvas).toHaveAttribute("data-theme", "arctic");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(canvas).toHaveAttribute("data-theme", "ocean");
+  await picker.click();
+  await picker.click();
+  await expect(option("System")).toBeHidden();
+  await picker.press("Enter");
+  await expect(option("System")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Windows desktop" })).toBeFocused();
+  await expect(option("System")).toBeHidden();
+  expect(requests).toEqual([]);
+});
+
+test("blocked theme storage leaves the selected host and session usable", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      get() { throw new DOMException("Storage denied", "SecurityError"); },
+    });
+  });
+  const { button, status, artwork } = await openRecoveryDemo(page);
+  await button("Living room demo PC").click();
+  await button("Connect to demo").click();
+  await page.clock.runFor(650);
+  await button("Theme: Ocean Depths").click();
+  await page.getByText("Sunset Drift", { exact: false }).click();
+  await page.keyboard.press("Escape");
+  await expect(button("Theme: Sunset Drift")).toBeFocused();
+  await expect(status).toHaveText("Demo preview active");
+  await expect(artwork).toBeVisible();
+  await button("Disconnect").click();
+  await expect(button("Living room demo PC")).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(button("Theme: Ocean Depths")).toBeVisible();
+});
+
+test("the picker and main action fit small screens and retain visible forced-color focus", async ({ page }) => {
+  await page.goto("/");
+  const picker = page.getByRole("button", { name: /^Theme:/ });
+  for (const [width, height] of [[1280, 720], [375, 812], [320, 750]]) {
+    await page.setViewportSize({ width, height });
+    await expect(page.getByRole("button", { name: "Connect to demo" })).toBeInViewport({ ratio: 1 });
+    await picker.press("Enter");
+    await expect(page.getByRole("group", { name: "Theme" })).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+  await picker.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("radio", { name: "Arctic Bloom" })).toBeChecked();
+  await expect(page.locator("label:has(:focus-visible)")).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  const selected = page.getByRole("button", { name: "Windows desktop" });
+  await expect(selected).toBeFocused();
+  await expect(selected).toHaveCSS("outline-style", "solid");
+  await expect(selected).toHaveAccessibleDescription("Available");
+  await expect(page.getByRole("button", { name: "Spare desktop" })).toHaveAccessibleDescription("Offline");
+});
