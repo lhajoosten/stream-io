@@ -39,3 +39,6 @@ printf '\n== Pre-EOS fixture and phase accounting ==\n'
 
 printf '\n== Latency scoring CLI ==\n'
 python3 -B "$root/tools/latency-score/test_score.py"
+
+printf '\n== Delivery scoring CLI ==\n'
+python3 -B "$root/tools/latency-score/test_delivery.py"
