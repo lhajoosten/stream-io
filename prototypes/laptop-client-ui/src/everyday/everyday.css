@@ -1,0 +1,187 @@
+/* The demo keeps its own workspace, actions and keyboard order. */
+.practice-entry, .practice-entry button, .ep-tabs, .ep-tabs button, .ep-nav, .ep-nav > div,
+.ep-actions, .ep-device, .ep-link, .ep-checks, .ep-checks label, .ep-fixtures label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.practice-entry button, .ep-tabs button, .ep-link, .ep-fixtures summary {
+  background: none;
+  border: none;
+  padding: 8px;
+  min-height: 44px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+  border-radius: 8px;
+}
+.practice-entry button:hover:enabled, .ep-link:hover, .ep-tabs button:hover, .ep-fixtures summary:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.practice-entry button:disabled { opacity: .6; }
+.practice-entry button:first-child, .ep-link { color: var(--accent); }
+.ep-banner {
+  margin: 14px 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ep {
+  max-width: 1030px;
+  margin: clamp(20px, 4dvh, 48px) auto 0;
+}
+.ep-nav { justify-content: space-between; flex-wrap: wrap; }
+.ep-nav > div { gap: 4px; flex-wrap: wrap; }
+.ep-tabs {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 4px;
+  border-radius: 13px;
+}
+.ep-tabs button { padding-inline: 16px; }
+.ep-tabs [aria-pressed="true"] { background: var(--selected); color: var(--accent); }
+.ep-title { margin: 24px 0; }
+.ep-title h1:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 3px; }
+.ep-title p:not(:empty) { margin-top: 8px; }
+.ep p, .ep-stats dt {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.55;
+}
+.ep-layout {
+  display: grid;
+  grid-template-columns: var(--panel-pair);
+  gap: 22px;
+}
+.ep-panel, .ep-aside {
+  display: grid;
+  align-content: center;
+  gap: 16px;
+  min-width: 0;
+  padding: clamp(20px, 2.5vw, 32px);
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: 0 16px 36px var(--shadow);
+}
+.ep-layout > :only-child { grid-column: 1 / -1; }
+.ep-aside { background: radial-gradient(ellipse at 50% 10%, var(--selected), transparent 55%), var(--panel); }
+.ep-panel > *, .ep-aside > * { min-width: 0; }
+.ep-panel > button, .ep-aside > button { justify-self: start; }
+.ep-panel .ep-link, .ep-aside .ep-link { margin-inline: -8px; }
+.ep-hero {
+  grid-template-columns: var(--panel-pair);
+  align-items: center;
+  padding: clamp(24px, 4vw, 56px);
+  background:
+    radial-gradient(ellipse at 86% 50%, var(--selected), transparent 56%),
+    var(--panel);
+}
+.ep h2 { font-size: 21px; line-height: 1.2; letter-spacing: -.025em; }
+.ep-aside div > h2 + p { margin-top: 8px; }
+.ep-hero h2 { margin-block: 14px; font-size: clamp(24px, 2.4vw, 32px); }
+.ep-kicker { color: var(--accent); font-weight: 680; font-size: 14px; }
+.ep p + p { margin-top: 10px; }
+.ep-devices { display: block; width: min(100%, 400px); height: auto; margin: auto; }
+.ep-aside .ep-devices { max-width: 255px; }
+.ep-device { gap: 14px; }
+.ep-device .host-icon { color: var(--accent); }
+.ep-stats {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 16px 0;
+  border-block: 1px solid var(--line);
+}
+.ep-stats > div { flex: 1 1 9rem; }
+.ep-stats dt { font-size: 13px; }
+.ep-stats dd { margin: 4px 0 0; font-size: 16px; font-weight: 650; }
+.ep-actions { flex-wrap: wrap; gap: 12px; }
+.ep p + .ep-actions { margin-top: 6px; }
+.ep-hero p + .ep-actions, .ep-aside p + .ep-actions { margin-top: 22px; }
+.ep-field {
+  display: grid;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.ep-field select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--muted);
+  min-height: 44px;
+  max-width: 100%;
+  min-width: 0;
+}
+.ep :is(input, select, summary):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.ep-checks { flex-wrap: wrap; gap: 4px 20px; }
+.ep-checks label, .ep-fixtures label { font-size: 14px; min-height: 44px; cursor: pointer; }
+.ep input[type="checkbox"] { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; flex: none; }
+.ep-samples { display: grid; gap: 12px; padding: 14px; background: var(--canvas); border-radius: 12px; }
+.ep-samples strong { font-size: 13px; color: var(--muted); }
+.ep-samples code { display: block; max-width: 40ch; margin-top: 4px; font-size: 14px; line-height: 1.4; }
+.ep-fixtures { grid-column: 1 / -1; border-top: 1px dashed var(--line); padding-top: 8px; }
+.ep-fixtures summary { cursor: pointer; line-height: 28px; }
+.ep-fixtures button { display: inline-flex; margin: 8px 8px 0 0; }
+.ep-confirm { max-width: min(440px, 100% - 32px); }
+.ep-confirm:not([open]) { display: none; }
+.ep-confirm::backdrop { background: color-mix(in srgb, var(--canvas) 82%, transparent); }
+
+@media (max-width: 1100px) {
+  .demo-bar .client { display: none; }
+}
+@media (max-width: 870px) {
+  .demo-bar { gap: 10px; }
+  .practice-entry { gap: 4px; }
+  .practice-entry button { font-size: 13px; }
+  .practice-entry svg { display: none; }
+}
+@media (max-width: 780px) {
+  .ep { margin-top: 16px; }
+  .ep-layout, .ep-hero { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .ep-title { margin: 16px 0; }
+  .ep-hero .ep-devices { max-width: 240px; }
+  .ep-hero h2 { margin-block: 8px; }
+}
+@media (max-width: 720px) {
+  .demo-bar { flex-wrap: wrap; gap: 0 10px; padding-top: 8px; }
+  .practice-entry { order: 2; width: 100%; }
+  .practice-entry button { padding: 0 8px; min-height: 38px; }
+  .practice-entry svg { display: block; width: 16px; }
+  .demo-intro { padding-block: 14px; }
+  .demo-intro p { display: none; }
+}
+@media (max-width: 520px) {
+  .ep p { font-size: 14px; }
+  .ep-topbar, .demo-bar { column-gap: 6px; }
+  .ep-banner { font-size: 12px; margin-top: 10px; }
+  .ep-nav { gap: 0; }
+  .ep-tabs { width: 100%; }
+  .ep-tabs button { flex: 1; justify-content: center; padding-inline: 4px; }
+  .ep-tabs button, .ep-link { font-size: 13px; gap: 6px; }
+  .ep-panel, .ep-aside { border-radius: 14px; padding: 18px; gap: 12px; }
+  .ep-actions, .ep-checks { gap: 8px; }
+  .ep-actions > *, .ep-panel > .action, .ep-aside > .action, .ep-fixtures button { width: 100%; justify-content: center; }
+  .ep-stats > div { flex-basis: 7rem; }
+  .ep-hero .ep-devices { max-width: 190px; }
+}
+@media (max-width: 360px) {
+  .practice-entry button { gap: 6px; padding: 0 4px; }
+  .ep-topbar .brand, .demo-bar .brand { font-size: 16px; }
+  .ep-tabs button svg { display: none; }
+}
+@media (forced-colors: active) {
+  .ep-tabs [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
+  .ep-tabs button:focus-visible { outline-offset: 2px; }
+  .ep-panel, .ep-aside { border-color: CanvasText; }
+  .ep-devices { forced-color-adjust: none; }
+}

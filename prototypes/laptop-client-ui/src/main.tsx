@@ -2,8 +2,9 @@ import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Icon } from "./Icon";
 import { Landscape } from "./Landscape";
-import { ThemePicker } from "./ThemePicker";
+import { Appearance, ThemePicker, useAppearance } from "./ThemePicker";
 import "./style.css";
+import { Everyday, type Role } from "./everyday";
 
 const hosts = [
   { id: "desktop", name: "Windows desktop", available: true },
@@ -27,6 +28,22 @@ const errors = {
 };
 
 function App() {
+  const [role, setRole] = useState<Role | null>(null);
+  const [returning, setReturning] = useState(false);
+  const laptop = useAppearance("laptop");
+  const host = useAppearance("host");
+  const appearance = role === "host" ? host : laptop;
+
+  return (
+    <Appearance.Provider value={appearance}>
+      {role
+        ? <Everyday role={role} setRole={setRole} appearance={appearance} onDemo={() => { setReturning(true); setRole(null); }} />
+        : <Demo onOpen={setRole} returning={returning} />}
+    </Appearance.Provider>
+  );
+}
+
+function Demo({ onOpen, returning }: { onOpen: (role: Role) => void; returning: boolean }) {
   const [selected, setSelected] = useState<Host>(hosts[0]);
   const [session, setSession] = useState<Session>({ kind: "idle" });
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -142,18 +159,26 @@ function App() {
         if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
       }}
     >
-      <header className="topbar">
+      <header className="topbar demo-bar">
         <a className="brand" href="./" aria-label="Stream I/O demo home">
           <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
           Stream I/O
         </a>
         <span className="client"><Icon name="laptop" /> Laptop client</span>
         <span className="mode"><Icon name="offline" /> Offline demo</span>
+        <nav className="practice-entry" aria-label="Local simulations">
+          <button type="button" autoFocus={returning} disabled={session.kind !== "idle"} onClick={() => onOpen("laptop")}>
+            <Icon name="laptop" /> Everyday play
+          </button>
+          <button type="button" disabled={session.kind !== "idle"} onClick={() => onOpen("host")}>
+            <Icon name="monitor" /> Host center
+          </button>
+        </nav>
         {/* Keep the pending keyboard path between Cancel and Home. */}
         <ThemePicker disabled={pending} />
       </header>
 
-      <section className="intro" aria-labelledby="heading">
+      <section className="intro demo-intro" aria-labelledby="heading">
         <h1 id="heading">Connect to a host</h1>
         <p>Select a demo device for a local preview.</p>
       </section>

@@ -302,7 +302,7 @@ test("recovery actions fit the viewer on laptop, narrow and intermediate layouts
   const { button, requests } = await openRecoveryDemo(page);
   await button("Living room demo PC").click();
   async function checkLayout() {
-    // At 681px the picker moves beside the viewer, narrowing it again.
+    // Above 780px the picker moves beside the viewer, narrowing it again.
     for (const width of [320, 360, 361, 494, 495, 680, 681, 803, 804, 1013, 1014, 1280]) {
       await page.setViewportSize({ width, height: width === 1280 ? 720 : 750 });
       const fits = await page.evaluate(() => {

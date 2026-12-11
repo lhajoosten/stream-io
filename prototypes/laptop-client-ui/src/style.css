@@ -5,6 +5,7 @@
   font-synthesis: none;
   color: var(--text);
   background: var(--canvas);
+  --panel-pair: repeat(2, minmax(0, 1fr));
   --gutter: clamp(24px, 5vw, 72px);
   --selected: color-mix(in srgb, var(--accent) 11%, var(--panel));
   --rim: color-mix(in srgb, var(--accent) 76%, var(--panel));
@@ -84,19 +85,29 @@ svg { flex: none; width: 18px; height: 18px; }
 .intro { padding-block: clamp(28px, 5dvh, 60px) 28px; }
 h1 { font-size: clamp(30px, 3.2vw, 42px); line-height: 1.16; letter-spacing: -.045em; font-weight: 680; }
 .intro p { margin-top: 9px; color: var(--muted); font-size: 16px; line-height: 1.5; }
-.workspace { display: grid; grid-template-columns: clamp(256px, 25vw, 326px) minmax(0, 1fr); gap: 28px; align-items: start; }
+.workspace { display: grid; grid-template-columns: var(--panel-pair); gap: 24px; }
+.hosts, .viewer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 16px 36px var(--shadow);
+}
+.hosts { padding: clamp(16px, 1.8vw, 26px); }
 .hosts-head, .host, .host-copy small, .local-note { display: flex; align-items: center; }
 .hosts-head { justify-content: space-between; gap: 8px; padding: 2px 2px 16px; }
 .hosts-head h2 { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
 .count { font-size: 13px; color: var(--muted); }
-.host-list { display: grid; gap: 12px; }
+.host-list { display: grid; grid-auto-rows: 1fr; flex: 1; gap: 12px; }
 .host {
   text-align: left;
   min-width: 0;
   padding: 16px;
   gap: 14px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+  background: var(--surface);
+  border: 1px solid transparent;
   border-radius: 14px;
 }
 .host:enabled:hover { background: var(--surface); border-color: var(--muted); }
@@ -112,6 +123,7 @@ h1 { font-size: clamp(30px, 3.2vw, 42px); line-height: 1.16; letter-spacing: -.0
   background: var(--surface);
   border-radius: 10px;
 }
+.host .host-icon { background: var(--panel); }
 .host-icon svg { width: 23px; height: 23px; }
 .host[aria-pressed="true"] .host-icon {
   color: var(--accent);
@@ -127,15 +139,9 @@ h1 { font-size: clamp(30px, 3.2vw, 42px); line-height: 1.16; letter-spacing: -.0
 .local-note svg { margin-top: 2px; width: 16px; height: 16px; }
 
 /* Illustrated standby and local preview */
-.viewer {
-  container-type: inline-size;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  overflow: hidden;
-  box-shadow: 0 16px 36px var(--shadow);
-}
+.viewer { container-type: inline-size; overflow: hidden; }
 .viewport {
+  flex: 1;
   position: relative;
   display: grid;
   align-items: center;
@@ -167,11 +173,12 @@ h1 { font-size: clamp(30px, 3.2vw, 42px); line-height: 1.16; letter-spacing: -.0
 
 /* Connection controls */
 .controls, .control-actions, .connection-actions, .action { display: flex; align-items: center; }
-.controls { gap: 16px; justify-content: space-between; padding: 22px 24px; }
+.controls { flex-direction: column; align-items: flex-start; gap: 14px; padding: 16px; }
 .status { font-weight: 650; font-size: 16px; letter-spacing: -.02em; }
 .summary p { margin-top: 4px; line-height: 1.4; font-size: 13px; color: var(--muted); }
-.control-actions, .connection-actions { flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
-.connection-actions { padding: 0 24px 22px; }
+.control-actions, .connection-actions { flex-wrap: wrap; gap: 10px; }
+.control-actions { width: 100%; }
+.connection-actions { padding: 0 16px 16px; }
 .connection-actions[hidden] { display: none; }
 .action {
   justify-content: center;
@@ -211,14 +218,15 @@ h1 { font-size: clamp(30px, 3.2vw, 42px); line-height: 1.16; letter-spacing: -.0
   .mode { font-size: 12px; gap: 6px; }
   .intro { padding-block: 20px; }
   .intro p { font-size: 14px; margin-top: 5px; }
-  .workspace { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .workspace { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .hosts { padding: 10px 12px; }
   .hosts-head { padding-bottom: 10px; }
   .hosts-head h2 { font-size: 16px; }
   .host-list { gap: 8px; }
-  .host { padding: 10px 14px; border-radius: 10px; gap: 12px; }
+  .host { padding: 8px 10px; border-radius: 10px; gap: 12px; }
   .host-copy small { margin-top: 2px; font-size: 12px; }
   .local-note { display: none; }
-  .viewer { border-radius: 14px; }
+  .hosts, .viewer { border-radius: 14px; }
 }
 @media (max-width: 520px) {
   .theme-name { display: none; }
@@ -231,11 +239,16 @@ h1 { font-size: clamp(30px, 3.2vw, 42px); line-height: 1.16; letter-spacing: -.0
 }
 
 @container (max-width: 700px) {
-  .controls { flex-direction: column; align-items: flex-start; gap: 14px; padding: 16px; }
-  .control-actions, .connection-actions { justify-content: flex-start; }
-  .connection-actions { padding: 0 16px 16px; }
   .action { padding-inline: 12px; }
   .empty-view { max-width: 63%; }
+}
+@container (width > 500px) {
+  .control-actions .action { flex: 1; }
+  .connection-actions:not([hidden]) { display: grid; grid-template-columns: var(--panel-pair); }
+  .connection-actions .action:first-child { grid-column: 1 / -1; }
+  .summary { display: flex; width: 100%; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+  .summary p { margin: 0; }
+  .viewer:has(.connection-actions:not([hidden])) .viewport { min-height: 38cqw; }
 }
 @container (max-width: 500px) {
   .viewport { min-height: max(186px, 52cqw); }
@@ -248,12 +261,12 @@ h1 { font-size: clamp(30px, 3.2vw, 42px); line-height: 1.16; letter-spacing: -.0
   .empty-view p { font-size: 13px; text-wrap: balance; }
   .summary p { margin-top: 2px; }
   .status { font-size: 15px; }
-  .control-actions, .action { width: 100%; }
+  .action { width: 100%; }
   .action { min-height: 44px; }
 }
 @media (forced-colors: active) {
   :root { --focus: Highlight; }
-  .theme-trigger, .host, .viewer, #themes { border-color: ButtonText; }
+  .theme-trigger, .hosts, .host, .viewer, #themes { border-color: ButtonText; }
   .host[aria-pressed="true"], #themes label:has(:checked) { box-shadow: none; outline: 2px solid Highlight; }
   .swatch, .artwork { forced-color-adjust: none; }
   .selected svg, #themes svg:last-child { stroke: ButtonText; }
