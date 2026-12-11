@@ -29,6 +29,18 @@ async function play(page: Page, audio = false) {
   await go(page, "Approve sharing", "View on laptop");
 }
 
+test("enlarged keyboard focus stays visible when the paired Streaming panel grows", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto("/");
+  await go(page, "Everyday play");
+  await pair(page);
+  await go(page, "Preferences");
+  await page.evaluate(() => { document.documentElement.style.zoom = "200%"; });
+  await tab(page, "General").press("ArrowDown");
+  await expect(tab(page, "Streaming")).toBeFocused();
+  await expect(tab(page, "Streaming")).toBeInViewport({ ratio: 1 });
+});
+
 test("keyboard navigation, preview and reset affect only the current role", async ({ page }) => {
   await page.goto("/");
   await go(page, "Everyday play");

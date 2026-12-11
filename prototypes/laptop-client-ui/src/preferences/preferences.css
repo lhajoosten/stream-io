@@ -34,7 +34,7 @@
   border-radius: 16px;
   color: var(--text);
 }
-.pref-tabs { display: grid; padding: 10px; gap: 4px; }
+.pref-tabs { display: grid; align-content: start; padding: 10px; gap: 4px; }
 .pref-tabs button {
   display: flex;
   align-items: center;

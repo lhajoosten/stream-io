@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../Icon";
 import { LocalVolume, StorageWarning } from "./Playback";
 import { choices, profiles, supported, target, type Preferences, type Quality, type Role } from "./usePreferences";
@@ -7,7 +7,16 @@ import "./preferences.css";
 export { PlaybackOptions } from "./Playback";
 export { usePreferences, forgetPlaybackPreferences, type Preferences } from "./usePreferences";
 
+export type AccountTab = "Account" | "Security";
+export const AccountSections = createContext<{
+  flow: ReactNode;
+  initial: AccountTab;
+  content: (tab: AccountTab, change: (tab: AccountTab) => void) => ReactNode;
+} | null>(null);
+
 const sections = {
+  Account: "M8 8a4 4 0 1 1 8 0 4 4 0 0 1-8 0ZM4 21a8 8 0 0 1 16 0",
+  Security: "M12 2 3 6v6q0 7 9 10 9-3 9-10V6ZM8 12l3 3 5-6",
   General: "M3 7h3m5 0h10M6 4h5v6H6ZM3 17h10m5 0h3m-8-3h5v6h-5Z",
   Streaming: "M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2Zm6 4v8l6-4Z",
   Audio: "M3 9h4l5-4v14l-5-4H3ZM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12",
@@ -17,9 +26,11 @@ const sections = {
   Diagnostics: "M2 12h5l4-9 4 18 3-9h4",
 };
 type Section = keyof typeof sections;
-const names = Object.keys(sections) as Section[];
+const all = Object.keys(sections) as Section[];
+const local = all.filter((name) => name !== "Account" && name !== "Security");
 
 function Navigation({ section, change }: { section: Section; change: (name: Section) => void }) {
+  const names: Section[] = useContext(AccountSections) ? all : local;
   return (
     <>
       <div role="tablist" aria-label="Preferences" aria-orientation="vertical" className="pref-tabs"
@@ -50,7 +61,17 @@ function Navigation({ section, change }: { section: Section; change: (name: Sect
       </div>
       <select aria-label="Preferences section" className="pref-select"
         value={section} onChange={(event) => change(event.target.value as Section)}>
-        {names.map((name) => <option key={name}>{name}</option>)}
+        {names === all ? (
+          <>
+            <optgroup label="Profile">
+              <option>Account</option>
+              <option>Security</option>
+            </optgroup>
+            <optgroup label="This device">
+              {local.map((name) => <option key={name}>{name}</option>)}
+            </optgroup>
+          </>
+        ) : local.map((name) => <option key={name}>{name}</option>)}
       </select>
     </>
   );
@@ -158,7 +179,8 @@ type PanelProps = {
 };
 
 export function PreferencesPanel({ prefs, role, paired, onBack, onResetAppearance }: PanelProps) {
-  const [section, setSection] = useState<Section>("General");
+  const accounts = useContext(AccountSections);
+  const [section, setSection] = useState<Section>(accounts?.initial ?? "General");
   const [reset, setReset] = useState(false);
   const [notice, setNotice] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
@@ -169,6 +191,13 @@ export function PreferencesPanel({ prefs, role, paired, onBack, onResetAppearanc
 
   function content() {
     switch (section) {
+      case "Account":
+      case "Security":
+        return accounts?.content(section, (next) => {
+          setSection(next);
+          document.getElementById("pref-" + next)?.focus();
+          document.querySelector<HTMLSelectElement>(".pref-select")?.focus();
+        });
       case "General":
         return (
           <>
@@ -276,7 +305,7 @@ export function PreferencesPanel({ prefs, role, paired, onBack, onResetAppearanc
       <div className="pref-heading">
         <div>
           <h1 id="pref-heading" ref={heading} tabIndex={-1}>Preferences</h1>
-          <p>{device} · Local settings</p>
+          <p>{device} · {accounts ? "Account and device settings" : "Local settings"}</p>
         </div>
         <button type="button" className="action secondary" onClick={onBack}>Back</button>
       </div>

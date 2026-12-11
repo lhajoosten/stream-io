@@ -2,9 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 
 async function blockExternalRequests(page: Page) {
   const externalRequests: string[] = [];
+  const origin = new URL(test.info().project.use.baseURL!).origin;
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
-    if (url.origin === "http://127.0.0.1:4173") return route.continue();
+    if (url.origin === origin && !url.pathname.startsWith("/api/")) return route.continue();
     externalRequests.push(url.origin);
     return route.abort();
   });

@@ -6,10 +6,11 @@ function Pines({ trees }: { trees: [number, number, number][] }) {
   ));
 }
 
-export function Landscape({ active }: { active: boolean }) {
+export function Landscape({ active, portrait = false }: { active: boolean; portrait?: boolean }) {
   return (
     <svg className={active ? "artwork" : "backdrop"} aria-hidden="true"
-      viewBox="0 0 1000 500" preserveAspectRatio="xMaxYMid slice">
+      viewBox={portrait ? "455 0 395 500" : "0 0 1000 500"}
+      preserveAspectRatio={portrait ? "xMidYMid slice" : "xMaxYMid slice"}>
       <defs>
         <linearGradient id="sky" x2="0" y2="1">
           <stop stopColor="var(--zenith)" />
@@ -75,7 +76,13 @@ export function Landscape({ active }: { active: boolean }) {
         <path d="M0 237 293 315 327 326 371 328 418 357 537 387 593 408 526 419 0 460ZM1000 267 967 299 933 309 892 348 820 365 964 372 1000 371Z" />
         <Pines trees={[[348,340,.73],[366,344,.5],[384,352,.58],[395,357,.8],[415,363,.42],[435,379,.65],[457,377,.48],[469,384,.53],[489,385,.32],[510,387,.46],[519,388,.29],[891,356,.47],[906,351,.57],[926,337,.87],[939,327,.51],[955,316,.73],[971,306,.67]]} />
       </g>
-      {active && <Beacon />}
+      {active && (portrait ? (
+        <g fill="var(--forest)">
+          <path d="M383 303 511 353 574 336 609 330 646 332 660 351 698 360 652 366 690 389 617 411 587 500H383Z" />
+          <Pines trees={[[458,350,.92],[474,346,.68],[497,354,.42],[513,355,.55],[534,350,.29],[548,349,.57],[559,344,.38],[579,338,.43],[651,349,.41],[669,356,.27]]} />
+          <g transform="translate(908 42) scale(-.8 .8)"><Beacon /></g>
+        </g>
+      ) : <Beacon />)}
       <g fill="var(--forest)">
         <path d="M0 326 91 348 158 344 182 369 252 384 289 402 409 423 443 442 485 445 501 457 559 471 614 500H0ZM1000 345 967 368 932 378 902 397 864 401 831 417 800 425 726 471 626 500H1000Z" />
         <Pines trees={[[72,373,2.4],[113,370,1.9],[148,373,1.24],[163,375,1.8],[190,389,.7],[209,391,.98],[243,401,1.3],[282,418,.87],[300,421,1.1],[317,424,.65],[370,432,.81],[396,433,.46],[410,441,.61],[804,439,.52],[830,425,.78],[849,422,.48],[862,416,.66],[878,411,1.12],[901,403,.94],[933,393,1.73],[967,391,1.31],[993,378,2.12]]} />
@@ -84,7 +91,7 @@ export function Landscape({ active }: { active: boolean }) {
   );
 }
 
-// Only the synthetic preview has a lighthouse and its reflection.
+// The synthetic preview and optional profile screens share this lighthouse.
 function Beacon() {
   return (
     <>
