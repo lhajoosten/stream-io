@@ -177,8 +177,9 @@ acceptance run.
 
 From the repository root, exercise argument handling, pacing, credits,
 saturation, ID matching, phase boundaries, drain, timeout, cadence, IDRs and
-failed input using a simulated QPC clock. This test runs separately from
-`bash tools/check-portable.sh` and does not load Windows APIs.
+failed input using a simulated QPC clock. Run `bash tools/check-portable.sh`
+for the full suite or use the following commands for just the encoder policy.
+Neither loads Windows APIs.
 
 ```sh
 video=prototypes/windows-video
