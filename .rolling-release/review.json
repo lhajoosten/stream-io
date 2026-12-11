@@ -1,469 +1,157 @@
 {
   "schema": 1,
-  "producer": "374cd9c43636af7a4529e57a9915da025d96cf49",
+  "producer": "d163b53b78078f5be714fa2fa4a28c9fc0a26808",
   "publishImage": false,
   "repository": "lhajoosten/stream-io",
   "branch": "main",
-  "baseline": "4e61a1aa252dd047d81299c7b325c3fd5501ff10",
-  "source": "6e7479cff9b6ebf01a150b59362a811950c5f60e",
-  "previousVersion": null,
+  "baseline": "880846cf06d0a06a90c735d7516fcb1d5305d534",
+  "source": "317c641bc6ceeb0d8b616dfe7b9458d305d849ae",
+  "previousVersion": "0.1.0",
   "changes": [
     {
-      "number": 1,
-      "title": "docs(feasibility): plan Windows hardware video and latency measurement",
+      "number": 102,
+      "title": "feat(client): add native preview lifecycle policy",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 2,
-      "title": "feat(feasibility): validate offline video fixtures",
+      "number": 115,
+      "title": "test(client): prove one-way WebView status on the owned main window",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 3,
-      "title": "docs(governance): establish autonomous verified PR integration",
+      "number": 123,
+      "title": "ci(runners): add a self-hosted Windows Rust policy test",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 4,
-      "title": "feat(feasibility): add Windows graphics and media API probe",
+      "number": 125,
+      "title": "fix(ci): stage preview lifecycle in Windows Rust pilot",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 5,
-      "title": "feat(measurement): score reconciled frame latency bounds",
+      "number": 126,
+      "title": "ci: route workflows to self-hosted runners",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 6,
-      "title": "docs(architecture): define Rust engine and C++ reference boundary",
+      "number": 129,
+      "title": "ci: run automatic checks on GitHub-hosted images and trim repeated work",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 7,
-      "title": "docs(feasibility): preserve local Windows API probe evidence",
+      "number": 132,
+      "title": "perf(ci): build independent Windows shell variants in parallel",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 8,
-      "title": "ci(release): stage an explicitly paused Rolling Release preview",
+      "number": 133,
+      "title": "feat(client): recover from demo timeouts and interrupted previews",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 9,
-      "title": "feat(feasibility): render synthetic Windows video workload",
+      "number": 137,
+      "title": "ci: use hosted manual checks and adopt Rolling Release v0.10.2",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 10,
-      "title": "ci(release): add Rolling Release proposal automation",
+      "number": 139,
+      "title": "feat(client): add four themes and a responsive illustrated preview",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 11,
-      "title": "feat(feasibility): convert synthetic frames to D3D11 NV12",
+      "number": 140,
+      "title": "test(windows): separate cold WebView2 timing from fixture checks",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 13,
-      "title": "feat(feasibility): encode synthetic NV12 with Windows hardware MFT",
+      "number": 160,
+      "title": "fix(ci): explain skipped Rolling Release pushes",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 14,
-      "title": "feat(feasibility): decode synthetic H.264 to Windows decoder surfaces",
+      "number": 164,
+      "title": "fix(ci): wait for WebView startup before the isolated status audit",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 15,
-      "title": "ci: run the portable O001 checks on pull requests",
+      "number": 165,
+      "title": "feat(session): connect approved Windows peers without media",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 16,
-      "title": "ci: build and inspect the Windows API probe with MSVC",
+      "number": 166,
+      "title": "feat(diagnostics): show native fixed-clip playback measurements",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 17,
-      "title": "feat(feasibility): format validated fixture indexes for host handoff",
+      "number": 168,
+      "title": "feat(client): rehearse everyday play with equal responsive panels",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 20,
-      "title": "feat(feasibility): accumulate capture IDs and encoded fixture units",
+      "number": 169,
+      "title": "feat(video): measure sustained synthetic H.264 encoding",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 22,
-      "title": "feat(feasibility): probe DXGI Desktop Duplication frame metadata",
+      "number": 170,
+      "title": "feat(video): pace and measure continuous native decoder replay",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 24,
-      "title": "ci: qualify synthetic video references with hosted MSVC",
+      "number": 171,
+      "title": "docs(readme): introduce Stream I/O with the concept trailer",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 26,
-      "title": "feat(feasibility): generate verified synthetic 60-AU H.264 fixtures",
+      "number": 172,
+      "title": "fix(release): reconcile overlapping PRs in the release preview",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 28,
-      "title": "feat(feasibility): gate native pre-EOS decode for a trusted 60-AU fixture",
+      "number": 173,
+      "title": "feat(measurement): score frame delivery across uncertain clock boundaries",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 30,
-      "title": "test(feasibility): verify authenticated read-only loopback stub replay",
+      "number": 175,
+      "title": "fix(measurement): reject contradictory delivery ledgers",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 32,
-      "title": "docs: add project, contribution, ownership and private-source guides",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 34,
-      "title": "ci(replay): run the authenticated loopback contract",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 36,
-      "title": "docs(windows): document the pinned native decoder test",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 38,
-      "title": "test(video): add an opt-in 1440p60 H.264 software fixture",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 40,
-      "title": "test: decode pinned synthetic H.264 before authenticated loopback END",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 42,
-      "title": "test: verify matching software output before decoder stdin EOF",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 44,
-      "title": "test: verify matching software frame before localhost tail and END",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 46,
-      "title": "test: add a Windows-native pinned decoder operator path",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 48,
-      "title": "build(windows): share the pinned decoder build with CI",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 50,
-      "title": "test(replay): verify an early 1440p60 frame over localhost TLS",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 52,
-      "title": "test(replay): run the pinned 1080p60 replay in separate processes",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 54,
-      "title": "feat(probe): check NVIDIA host routing without opening capture",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 56,
-      "title": "feat(probe): pin the approved NVIDIA output during metadata observation",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 59,
-      "title": "ci: validate conventional PR and commit titles",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 61,
-      "title": "feat(playback): add a synthetic Windows CPU presentation reference",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 62,
-      "title": "feat(client): add an offline laptop controls demo",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 64,
-      "title": "feat(playback): bridge pinned decoder frames to owned CPU pixels",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 66,
-      "title": "build(client): qualify the Windows Tauri shell",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 69,
-      "title": "test(client): smoke-test hosted Windows shell startup",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 70,
-      "title": "feat(playback): preview the final verified synthetic decoder frame",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 71,
-      "title": "docs(client): separate laptop controls from native video",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 73,
-      "title": "test(transport): verify laptop disconnect and reconnect",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 75,
-      "title": "test(client): qualify isolated Wry surface geometry on Windows",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 77,
-      "title": "ci(transport): verify Windows authenticated loopback",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 85,
-      "title": "docs(client): document the laptop UI style guide",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 90,
-      "title": "test(client): localize hosted surface fixture stalls",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 91,
-      "title": "docs(diagnostics): specify native connection observability",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 92,
-      "title": "docs(release): document native Windows packaging and private delivery",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 93,
-      "title": "test(video): probe inbox software H.264 round trip",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 95,
-      "title": "test(video): paint decoded frames in a native pane",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 96,
-      "title": "test(video): paint decoded frames beside offline controls",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 97,
-      "title": "docs(client): specify the host picker and connection controls",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 98,
-      "title": "feat(client): add offline connection controls and host switching",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 99,
-      "title": "docs(diagnostics): specify local health and optional metrics export",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 101,
-      "title": "test(client): verify native fixture stop and restart",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 103,
-      "title": "test(client): probe pinned Tauri split layout",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 104,
-      "title": "feat(client): isolate deterministic native preview policy",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 105,
-      "title": "test(client): remeasure hosted Tauri split on restore",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 106,
-      "title": "test(client): prove fixed native preview menu intents",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 107,
-      "title": "test(client): play a fixed native clip beside hosted controls",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 108,
-      "title": "test(client): preserve active native preview across window changes",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 109,
-      "title": "test(client): fence stale preview workers and failed setup",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 110,
-      "title": "feat(client): add a private fixed preview to the normal laptop app",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 111,
-      "title": "docs(security): specify owner-approved lan device enrollment",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 113,
-      "title": "test(security): prove synthetic enrollment revocation",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 114,
-      "title": "test(security): reject wrong tls role and endpoint",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 116,
-      "title": "docs(integration): define the manual physical-test handoff",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 117,
-      "title": "feat(diagnostics): classify offline fixture presentation health",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 118,
-      "title": "test(diagnostics): replay continuous offline cadence evidence",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 119,
-      "title": "test(diagnostics): verify native repeat paint stays non-unique",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 120,
-      "title": "ci: limit expensive pull request runs",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 121,
-      "title": "ci: add opt-in self-hosted runner smoke check",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 122,
-      "title": "fix(ci): distinguish runner labels from display names",
+      "number": 176,
+      "title": "fix(ci): exclude verified target history from PR title checks",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "196ac4e1ad129d593851be3c641c21bc1ebef6be977ace71ba6e816c6e913d33"
+      "sha256": "34ffabcd294b0cf0220a5daf660bb4b3c94b5c3a6229aedf37393ba617d7dd12"
     }
   ]
 }
