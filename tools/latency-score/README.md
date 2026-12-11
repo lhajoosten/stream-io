@@ -51,3 +51,61 @@ Within a `p95` object, a `null` endpoint represents positive infinity. A `null` 
 The `conditional_latency_disposition` uses the caller's attestations. With an approved manifest, qualified measurement and known nonempty cohort, `fail` requires the all-capture lower p95 to exceed 50 ms. `pass` requires the upper p95 to be at most 50 ms and the completeness limits to hold. The remaining cases yield `unverified`. The `reason` field identifies the first applicable decision condition.
 
 The scorer's scope starts after ledger reconciliation, trace qualification, clock calibration and bound calculation. The report covers the supplied latency cohort. Hardware acceptance requires independent evidence from the target Windows run and separate evaluation of the cadence, loss and stall criteria. The CLI tests exercise synthetic cohorts, including the three published 100-frame examples, the cutoff and threshold, absent cohorts, invalid input and evidence gating.
+
+## Delivery scorer
+
+`delivery.py` implements the separate delivery calculations in [C3, execution step 3](../../docs/measurement/001-capture-to-presentation.md#execute-and-archive). Run once per reconciled window. The same JSON and exit conventions apply as for `score.py`.
+
+```sh
+python3 -B tools/latency-score/delivery.py delivery.json > delivery-report.json
+python3 -B tools/latency-score/test_delivery.py -v
+```
+
+### Proposed manifest for 1080p60
+
+Freeze the limits and obtain Chief of Staff approval **before qualification**. Use three separately scored 120 s windows, each after 30 s of representative motion and input, with at least 2 s of drain. Require each to meet the limits. Apply the same limits across the full uninterrupted 3,600 s endurance window with audio and input active. Keep failed attempts. Use all eligible acquisitions and every qualified first display. Do not pool runs or exclude slow frames.
+
+| Criterion | Proposed limit per full window |
+| --- | --- |
+| Cadence | At least 58.8 unique first displays/s on average (7,056 or 211,680). One-second bins are diagnostic. |
+| Stall | Longest gap ≤ 100 ms including both edges. An empty window has one full-duration gap. |
+| Permanent drop | At most 1% of all eligible host acquisitions confirmed permanently dropped. Require resolved outcomes and complete stage and upstream counts. Report coalesced updates separately from acquired images. |
+| Continuity | Full duration with zero reconnects and zero process restarts. A short or interrupted attempt fails continuity. |
+
+Score capture-initiation to first Windows display feedback **p95 ≤ 50 ms** separately with `score.py` on the same host cohort. The software display marker is distinct from photon timing and input-to-display latency. Neither scorer qualifies hardware, performs joins or calibration, proves trace completeness, infers network loss, or decides overall acceptance. Preserve the manifest, ledger, qualification and stage evidence for independent review and reproduction per C3.
+
+### Delivery file
+
+Use one UTF-8 JSON object (up to 32 MiB). Require every key below, unique keys, unsigned 64-bit integers for all numeric inputs, and JSON booleans for attestations. No identifiers beyond run-local numeric frame keys. This abbreviated workload is a valid synthetic example with unavailable stage evidence.
+
+```json
+{
+  "duration_s": 120,
+  "client_start_ns": [999900, 1000100],
+  "evidence": {
+    "manifest_approved": true, "measurement_qualified": true,
+    "captured": 2, "first_displays": 2, "trace_losses": 0,
+    "observed_ns": 120000000000, "reconnects": 0, "process_restarts": 0
+  },
+  "matched": [[0, 5, 0, 17000000]],
+  "dropped": [[0, 6, 0]],
+  "censored": [], "unknown": [],
+  "other_first_displays": [[0, 4, 2000000]],
+  "stage_bins": {
+    "encoded": null, "decoded": null, "coalesced": null,
+    "duplicate_arrivals": null, "reordered_arrivals": null,
+    "reordered_displays": null, "repeated_displays": null
+  }
+}
+```
+
+- `duration_s` is the planned 120 or 3600. Supply the actual observed scored duration in `observed_ns`, excluding warm-up and drain. Use `null` for any unavailable evidence counter. Set unavailable attestations to `false`. Approval covers this manifest. Qualification covers valid reconciliation, measurement and continuous coverage of the entire possible client window, including evidence ruling out earlier displays. Include ETW and consumer losses in `trace_losses`.
+- Use the four C2 outcomes above, one row per eligible capture, keyed by `[stream_epoch, frame_id, host_second]`. Append `first_display_ns` to each `matched` row, even for a display in the drain. The zero-based second is the floor of elapsed host time at capture initiation. Use `other_first_displays` for qualified first displays of images acquired outside the host cohort (e.g. warm-up), as `[stream_epoch, frame_id, first_display_ns]`. Supply the independent ledger counts `captured` (four outcomes) and `first_displays` (matched plus other). Require distinct identities across arrays and distinct first display times on the single output. Exclude repeats and synthesized pictures from first displays.
+- Each `stage_bins` series contains one observed count per host capture second or `null` for an unavailable series. Attribute events to the originating acquisition, including later completions. Count distinct images reaching encode and decode, additional source updates coalesced at acquisition, duplicate arrivals, first-arrival and first-display order inversions (images behind the previous highest capture order), and additional displays. Retain the raw stage timeline, queues and discard reasons separately. Unknown counts must never become zero.
+- Use one relative client QPC origin in integer nanoseconds. Supply `client_start_ns` as the inclusive, outward-rounded calibrated interval for the mapped host start, or `null` if unavailable. Include conversion uncertainty in qualification. For the nominal report, round the interval midpoint down. Count first displays in the equal-duration half-open window and its half-open one-second bins.
+
+### Delivery report
+
+The host bins and totals count observed rows and supplied stage observations. Consult the independent evidence counters for completeness. `nominal_client` reports the count, mean rate, bins and ordered gaps (including leading and trailing). Threshold decisions use integer comparisons. Cadence and stall each consider **every** integer start across the calibrated interval. The scorer checks coverage by ranges of starts that contain enough consecutive displays or overlap a gap beyond the limit. A mixed result leaves that criterion `unverified`, even when the two endpoints agree.
+
+`conditional_dispositions` reports each criterion separately. Missing continuity evidence or approval prevents a continuity pass. Delivery decisions require continuity, qualification, intact traces, known ledger counts and zero unknown outcomes. Without those or a calibrated start the client report is `null`. The fixed host drop criterion also requires a nonempty denominator, no censored outcomes and complete stage series. Exceeding the gap or drop limit by even one nanosecond or one frame fails the respective criterion when the evidence is conclusive.
