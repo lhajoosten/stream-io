@@ -1,0 +1,135 @@
+import { expect, test, type Page } from "@playwright/test";
+import { Session, rate, stale } from "../src/insights/history";
+import { explain, fixtureHealth, replay, type Example } from "../src/insights/examples";
+
+test("grades only complete continuous windows and requires sustained failure and recovery", () => {
+  const values = [10, 10, 10, 10, 10, 0, 0, 0, 0, 0, 10, 10, 10, 10, 10, 10, 10];
+  const samples = values.map((presented, i) => ({ presented, elapsedMs: 1000 * (i + 1) }));
+  expect(samples.map((_, i) => fixtureHealth(samples.slice(0, i + 1)))).toEqual([
+    "Unknown", "Unknown", "Unknown", "Unknown", "Stable", "Stable",
+    "Unstable", "Unstable", "Unstable", "Unstable", "Unstable", "Unstable",
+    "Unstable", "Unstable", "Unstable", "Unstable", "Stable",
+  ]);
+  expect(fixtureHealth([...samples, { elapsedMs: 18_000 }])).toBe("Unknown");
+  expect(fixtureHealth([...samples, { elapsedMs: 19_000, presented: 10 }])).toBe("Unknown");
+});
+
+test("describes only observed symptoms and keeps idle, missing and stale readings unknown", () => {
+  const cases: [Example, string, string][] = [
+    ["Slow encoding", "Unstable", "Encoding fell behind"],
+    ["Slow delivery", "Unstable", "Fewer frames arrived"],
+    ["Slow decoding", "Unstable", "Decoding fell behind"],
+    ["Presentation stall", "Unstable", "Presentation stalled"],
+    ["Idle source", "Unknown", "No new frames at the source"],
+    ["Overlapping symptoms", "Unstable", "Several stages slowed down"],
+    ["Missing measurements", "Unknown", "Insufficient data"],
+    ["Stale measurements", "Unknown", "Measurements are stale"],
+    ["Recovered playback", "Stable", "Playback looks steady"],
+  ];
+  for (const [name, expectedHealth, expectedExplanation] of cases) {
+    const { reading, health } = replay(name);
+    expect(health).toBe(expectedHealth);
+    expect(explain(reading, true, false)[0]).toBe(expectedExplanation);
+  }
+  expect(explain(replay("Slow delivery").reading, true, false)[1]).toContain("Packet loss is unknown");
+});
+
+test("bounds history, freezes the mark and distinguishes measured zero from stale and missing", () => {
+  const session = new Session("play", 100);
+  expect(explain(session.inspect(100), false, true)[0]).toBe("Insufficient data");
+  session.record({ elapsedMs: 500, presented: 0 }, 600);
+  session.record({ elapsedMs: 500, presented: 10 }, 600); // duplicate
+  session.record({ elapsedMs: 400, presented: 12 }, 600); // reordered
+  session.record({ elapsedMs: 1000, presented: 12 }, 600); // future
+  const mark = session.inspect(600);
+  expect(rate(mark.intervals.at(-1))).toBe(0);
+  expect(stale(session.inspect(3600))).toBe(false);
+  expect(stale(session.inspect(3601))).toBe(true);
+  session.record({ elapsedMs: 4000, presented: -1 }, 4100);
+  expect(rate(session.inspect(4100).intervals.at(-1))).toBeUndefined();
+  for (let i = 5; i <= 500; i++) {
+    session.record({ elapsedMs: 1000 * i, presented: 10 }, 1000 * i + 100);
+  }
+  expect(session.inspect(500_100).intervals).toHaveLength(5);
+  expect(session.inspect(1_100_100).intervals).toHaveLength(0);
+  expect(mark.intervals).toHaveLength(1);
+  expect(rate(mark.intervals.at(-1))).toBe(0);
+});
+
+test("keeps only safe aggregate fields and fixed reasons in a terminal summary", () => {
+  const session = new Session("test", 0);
+  const event = { elapsedMs: 1500, presented: 15, privateField: "canary" };
+  session.record(event, 1500);
+  expect(JSON.stringify(session.inspect(1500))).not.toContain("canary");
+  session.record({ elapsedMs: 2000 }, 2000);
+  expect(session.finish("Connection lost", 2500)).toEqual({
+    kind: "test", reason: "Connection lost", interruptions: 1, elapsedMs: 2500,
+    updates: 15, observedMs: 1500,
+  });
+  const clean = new Session("play", 2500);
+  expect(clean.inspect(2500).intervals).toHaveLength(0);
+  expect(clean.finish("Disconnected", 3000)).toMatchObject({
+    updates: 0, observedMs: 0, interruptions: 0, elapsedMs: 500,
+  });
+  expect(clean.finish("canary", 3000).reason).toBe("Session ended");
+});
+
+async function choose(page: Page, ...steps: string[]) {
+  for (const name of steps) await page.getByRole("button", { name, exact: true }).click();
+}
+
+async function pair(page: Page) {
+  await page.goto("/");
+  await choose(page, "Everyday play", "Pair a PC", "Continue on gaming PC",
+    "Compare on laptop", "Confirm PC", "Confirm laptop");
+}
+
+test("marks the preview, inspects separate examples and clears a private summary", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await pair(page);
+  await choose(page, "Return home", "Connect", "Approve sharing", "View on laptop", "Diagnostics");
+  const dialog = page.getByRole("dialog", { name: "Diagnostics" });
+  const view = dialog.getByRole("combobox", { name: "View" });
+  await expect(dialog).toContainText("0 updates/s");
+  await choose(page, "Mark a stutter");
+  await expect(dialog).toContainText("Insufficient data");
+  await expect(dialog.getByRole("status")).toContainText("Marked at");
+  await choose(page, "Return to now");
+  await view.selectOption("Presentation stall");
+  await expect(dialog).toContainText("Scripted example");
+  await expect(dialog).toContainText("Presentation stalled");
+  await dialog.getByText("Video measurements", { exact: true }).click();
+  await expect(dialog.getByText("0 frames/s", { exact: true }).last()).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 750 });
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+  await view.selectOption("Missing measurements");
+  await expect(dialog).toContainText("Unknown · missing");
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await view.selectOption("Stale measurements");
+  await expect(dialog).toContainText("Unknown · stale");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Diagnostics" })).toBeFocused();
+  await choose(page, "Disconnect", "Last session");
+  await expect(page.getByRole("heading", { name: "Last session" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Disconnected" })).toBeVisible();
+  await expect(page.getByText(/averaged 0 updates\/s/)).toBeVisible();
+  await expect(page.getByText("Unavailable", { exact: true })).toHaveCount(3);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await choose(page, "Back to home", "Last session", "Clear");
+  await expect(page.getByRole("button", { name: "Last session" })).toHaveCount(0);
+});
+
+test("reports a short interruption, then replaces it on a fresh synthetic test", async ({ page }) => {
+  await pair(page);
+  await choose(page, "Return home", "Connect", "Approve sharing", "View on laptop",
+    "Simulate", "Lost connection", "Back to PC picker", "Last session");
+  await expect(page.getByRole("heading", { name: "Connection lost" })).toBeVisible();
+  await expect(page.getByText("Interruptions").locator("..")).toContainText("1");
+  await choose(page, "Back to home", "Test your setup", "Cancel test", "Last session");
+  await expect(page.getByText("Synthetic setup test")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Test cancelled" })).toBeVisible();
+  await expect(page.getByText("Interruptions").locator("..")).toContainText("0");
+  await page.reload();
+  await choose(page, "Everyday play");
+  await expect(page.getByRole("button", { name: "Last session" })).toHaveCount(0);
+});
