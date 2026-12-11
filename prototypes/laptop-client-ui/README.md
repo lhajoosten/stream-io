@@ -132,8 +132,8 @@ Windows SDK/MSVC pins; nothing is distributed or added to installer packaging.
 For a private local build, use the workflow's pinned Node/npm to rebuild
 the embedded assets, then use an x64 MSVC 14.44 developer prompt with
 Windows SDK 10.0.26100.0 and the pinned Rust toolchain from `src-tauri/`.
-The workflow's **Link the opt-in fixed media PE** step shows how to produce
-`verified_clip.lib` from the exact in-repository reference. From
+Follow the workflow's **Compile verified_clip.lib for fixed media and
+private preview** step to build the library from the repository sources. From
 `src-tauri/`, with that library present, use the workflow's **Build private
 preview using the normal app entry point** command (substitute your own
 private temporary library/target directories). Launch the resulting
