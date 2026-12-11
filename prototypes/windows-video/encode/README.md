@@ -1,6 +1,6 @@
-# Headless Media Foundation H.264 smoke
+# Headless Media Foundation H.264 encoder
 
-`video-encode.exe` submits six 1920 × 1080 frames from the
+The `video-encode.exe --adapter` smoke submits six 1920 × 1080 frames from the
 [synthetic pattern](../pattern/README.md) and
 [shared D3D11 conversion](../conversion/README.md) to a hardware H.264
 Media Foundation transform (MFT) on one selected adapter. It uses no display
@@ -8,6 +8,10 @@ or capture API. The run exercises the Media Foundation alternative in the
 [Windows feasibility plan](../../../docs/research/001-windows-video-feasibility.md).
 Engine attribution needs a separate trace. The intended RTX host's direct
 NVENC experiment and the intended client's hardware decode remain separate gates.
+
+The separate [sustained mode](#sustained-synthetic-mode) exercises a fixed,
+paced workload without retaining a fixture. Target execution requires separate
+approval. Neither a successful build nor this procedure qualifies a GPU.
 
 ## Build
 
@@ -45,7 +49,7 @@ The harness matches the documented ABI and obtains the `MFTEnum2` export from
 the system's already loaded `mfplat.dll`. The selection fails if this export is
 unavailable. [Windows SDK declarations](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/mfapi.h)
 
-## Run
+## Smoke and probe
 
 In PowerShell, set `$encodeExe` to the built artifact. Select the current
 `software=0` index matching the intended PCI IDs and boot-local LUID. The
@@ -80,6 +84,111 @@ and 4 reports a validation mismatch. Selecting a listed software index or an
 absent index fails before the transform is opened. Re-run the encode command
 in a fresh process to check repeated initialization and teardown.
 
+## Sustained synthetic mode
+
+[Issue #143](https://github.com/lhajoosten/stream-io/issues/143) is a host-only
+experiment. The proposed protocol below must be approved **before** target
+execution. It uses no desktop capture, display, file input/output or network.
+It tests this MFT path separately from direct NVENC and the integrated LAN
+acceptance run.
+
+### Fixed workload and limits
+
+- Require x64 Windows 10 version 1803 or later for the high-resolution timer.
+  Use the intended RTX 4080 and the same executable, adapter and settings for
+  both runs. The shared BGRX color bars, changing counter and white rectangle
+  advancing 16 pixels per tick wrap at 1920 × 1080. Convert on that device to
+  progressive NV12, limited range BT.709. Request H.264 Main, 60/1, 8 Mb/s
+  average, low latency and maximum keyframe spacing of 60 pictures.
+- Keep the same Annex B validation as the smoke. Require SPS then PPS before
+  each IDR in its sample. The first submitted picture must be an IDR. Allow
+  earlier IDRs and fail on 60 consecutive non-IDR pictures. Media type and
+  attribute requests can be ignored or superseded during negotiation. The
+  harness checks observed markers, sizes and PTS. It cannot certify pixel
+  content, effective profile, rate control or a specific encoder implementation.
+- Use one QPC epoch after starting the stream. Warm up on ticks 0–299 for
+  5 seconds and measure ticks 300–899 over **[5, 15) seconds**. Frame ID is
+  the pattern tick. PTS is nominal, in 100 ns units, as in the smoke. Wait
+  for a NeedInput credit and a free slot, submit only the latest due tick,
+  and count skipped IDs without catching up. Bound saved credits at 64 and
+  submitted inputs without validated output at four. Exceeding the credit
+  limit fails. A full input queue delays submission and may cost ticks.
+- Each submission wraps a fresh NV12 texture. Hold the application's sample
+  reference until its matching output or transform shutdown. Never overwrite
+  a submitted texture. Account for the in-flight and credit high-water marks
+  separately from opaque driver buffering. Discard validated compressed bytes
+  immediately, with an 8 MiB limit per sample. There is no `--output` option.
+- Record QPC offsets after successful `ProcessInput` and after output sample
+  validation. Both include host overhead. Count only measured IDs observed
+  inside the measurement window, in one-second bins. Require **at least 588 of
+  600** scheduled IDs at each stage (at most 2% missed). Require **no gap over
+  100 ms** at either stage, including the start and end boundaries. Preserve
+  every input and output line so skipped IDs and timing can be reconstructed.
+  `measured_skipped` counts unsent ticks. A late submission or validated output
+  outside the window also misses the corresponding cadence count.
+- At the first loop iteration at or after 15 seconds, close input and issue EOS
+  and drain. Record all valid pre-EOS outputs, measured pre-EOS outputs and
+  drain outputs separately. Require one ordered, matching output per accepted
+  input including warm-up and drain. Duplicate, reordered or unmatched outputs
+  fail. Drain cannot improve measured counts. Require DrainComplete before
+  20 seconds from the epoch, successful stream end and transform shutdown.
+  An aborted run's summary is partial. Apply an outer timeout to cover
+  startup, blocking driver calls, logging and teardown.
+
+### Approved operator procedure
+
+1. Record the approved configuration, source SHA, x64 compiler and SDK
+   versions, executable SHA-256, Windows build, UTC start, power settings and
+   driver package/version. Use `--list-adapters` and compare PCI IDs and LUID
+   with the actual RTX device. Run `--probe` on that index first. Record the
+   selected CLSID and activation, binding and negotiation results separately.
+   `dxgi_driver_version` is the raw user-mode version queried during sustained
+   execution. Use it only when `dxgi_driver_hr` reports success. Confirm driver
+   inventory independently.
+2. With a 30-second process timeout, pass only `--sustained <index>`. For
+   example, after explicit approval and the inventory check above, with Python
+   3 and PowerShell, replacing index 0 as needed, run
+
+   ```powershell
+   python -c "import subprocess,sys; sys.exit(subprocess.run(sys.argv[1:], timeout=30).returncode)" $encodeExe --sustained 0
+   $LASTEXITCODE
+   ```
+
+   Keep stdout, stderr, exit code and timeout status. Check the per-frame
+   log against the bins, total counts, maximum gaps and high-water marks.
+   Require exit 0 and `status=sustained engine=unverified` for the software
+   check. Preserve failed, incomplete and unsupported runs with the same
+   evidence and first failing stage.
+3. Separately authorize the restricted trace and controls in the
+   [feasibility plan](../../../docs/research/001-windows-video-feasibility.md).
+   Correlate PID, QPC epoch and frequency, adapter LUID and codec-engine
+   execution throughout the measured window. Compare idle and synthetic
+   conversion-only controls. Reject software fallback. Missing attribution,
+   controls or target identity leaves hardware use unverified. Hardware MFT
+   registration, successful initialization and GPU-backed input alone are
+   insufficient evidence.
+4. Confirm the process exited and resources were reclaimed. Start a fresh
+   process with the same workload and repeat. Have an independent operator
+   rebuild, confirm target and driver identity, and repeat both runs. Keep
+   approved logs or redacted equivalents and the trace disposition for each
+   attempt. Do not publish raw system-wide traces.
+
+### Portable policy tests
+
+From the repository root, exercise argument handling, pacing, credits,
+saturation, ID matching, phase boundaries, drain, timeout, cadence, IDRs and
+failed input using a simulated QPC clock. This test runs separately from
+`bash tools/check-portable.sh` and does not load Windows APIs.
+
+```sh
+video=prototypes/windows-video
+build=$(mktemp -d)
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
+  "$video/encode/test_encode_policy.cpp" "$video/pattern/pattern.cpp" \
+  -o "$build/encode-policy-test"
+"$build/encode-policy-test"
+```
+
 ## Adapter and async contract
 
 - `MFTEnum2` uses the video encoder category, the hardware flag alone,
@@ -103,7 +212,7 @@ in a fresh process to check repeated initialization and teardown.
   level depend on the driver and require bitstream-level checks.
   [H.264 type requirements](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder) ·
   [Output change contract](https://learn.microsoft.com/en-us/windows/win32/api/mftransform/nf-mftransform-imftransform-processoutput)
-- After begin and start messages, the harness polls the async event queue
+- In the six-frame smoke, after begin and start messages, the harness polls the async event queue
   without blocking. It calls `ProcessInput` on each usable
   `METransformNeedInput` for the expected stream and `ProcessOutput` on each
   `METransformHaveOutput`. End-of-stream and drain follow the sixth input.
@@ -114,7 +223,7 @@ in a fresh process to check repeated initialization and teardown.
   [Async MFT protocol](https://learn.microsoft.com/en-us/windows/win32/medfound/asynchronous-mfts) ·
   [Nonblocking event retrieval](https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nf-mfobjects-imfmediaeventgenerator-getevent) ·
   [Activation teardown](https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nf-mfobjects-imfactivate-shutdownobject)
-- The input uses one RGB upload texture and six distinct default NV12 output
+- The smoke uses one RGB upload texture and six distinct default NV12 output
   textures. Each input sample wraps an NV12 subresource using
   `MFCreateDXGISurfaceBuffer` and is retained through MFT shutdown. The
   application performs no NV12 readback or software encoder selection.
