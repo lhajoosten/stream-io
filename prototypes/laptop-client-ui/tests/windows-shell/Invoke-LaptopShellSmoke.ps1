@@ -182,6 +182,20 @@ try {
         } while ($true)
     }
 
+    if ($PrivatePreview) {
+        # The Ready title precedes window.add_child. Give cold WebView2 startup
+        # its own deadline before probing the bundled controls through UIA.
+        $startup = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($startup.Elapsed.TotalSeconds -ge 45) {
+                throw 'Private preview WebView child did not become visible within 45 seconds.'
+            }
+            if ($childJob.HasVisibleWebViewChild($window)) { break }
+            Start-Sleep -Milliseconds 100
+        } while ($true)
+        Write-Output "Private preview WebView child visible $($startup.ElapsedMilliseconds) ms after window discovery."
+    }
+
     $worker = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $self = '"' + $PSCommandPath + '"'
     $statusArgument = if ($StatusProof) { ' -StatusProof' } else { '' }
