@@ -15,8 +15,9 @@ tests; it does not yet ship a playable host and client.
 | [Windows encode reference](prototypes/windows-video/encode/README.md) and [decode reference](prototypes/windows-video/decode/README.md) | Hosted MSVC builds and documented local experiments using synthetic input. | A verified end-to-end video path on the intended devices. |
 | [Private laptop preview](prototypes/laptop-client-ui/README.md#private-normal-app-fixed-preview-build) | The normal Windows app entry point has an explicit private build feature for a fixed native test clip. [Hosted Windows CI](https://github.com/lhajoosten/stream-io/actions/runs/47271486470/job/144834884969) observed native Play, Stop, complete restart and normal close while active. | Default-feature availability, WebView preview status, real LAN or GPU validation, or a distributed binary. |
 
-Run the portable suite from the repository root with Bash, a C++17 compiler,
-and Python 3:
+CI runs on GitHub-hosted `windows-2022` and `ubuntu-24.04` runners.
+To run the portable suite locally, use Bash, a C++17 compiler, and Python 3
+from the repository root.
 
 ```bash
 bash tools/check-portable.sh
@@ -61,5 +62,5 @@ and [OWNERS.md](OWNERS.md).
 
 ## License
 
-Stream I/O is private source. See the [private-source notice](LICENSE.md);
-no open-source license is granted.
+This repository is publicly visible. All rights reserved. Public access
+does not grant an open-source license. See [LICENSE.md](LICENSE.md).
