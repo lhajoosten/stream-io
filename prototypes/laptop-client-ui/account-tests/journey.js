@@ -189,9 +189,9 @@ async function exercise(browser, fixture, currentCode) {
     await signIn(first);
     await click("Use a recovery code");
     await field("Recovery code").fill(recovery);
-    await click("Verify and sign in", "Preferences");
-    await tab("Account");
-    await expect(page.getByText("Updated player", { exact: true })).toBeVisible();
+    // Signing in from Preferences returns directly to the Account section.
+    await click("Verify and sign in");
+    await expect(page.getByText("Updated player", { exact: true }).first()).toBeVisible();
     await signOut();
 
     step = "requesting and completing password reset";
