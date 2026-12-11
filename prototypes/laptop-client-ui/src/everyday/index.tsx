@@ -1,9 +1,9 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../Icon";
 import { ThemePicker, type useAppearance } from "../ThemePicker";
 import { LastSession, useInsights } from "../insights";
 import { Player } from "../player";
-import { forgetPlaybackPreferences, PreferencesPanel, usePreferences } from "../preferences";
+import { AccountSections, forgetPlaybackPreferences, PreferencesPanel, usePreferences } from "../preferences";
 import { ConfirmRemoval, Empty, Host, Laptop, TestChoice, type Display, type Removal, type Session } from "./Home";
 import { defaults, expired, key, useBookmark, type Bookmark } from "./pairing";
 import { Setup } from "./Setup";
@@ -20,6 +20,7 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
   onDemo: () => void;
 }) {
   const [screen, setScreen] = useState<Screen>("home");
+  const accounts = useContext(AccountSections);
   const [session, setSession] = useState<Session>({ phase: "idle" });
   const [notice, setNotice] = useState("");
   const [dialog, setDialog] = useState<Removal | null>(null);
@@ -163,6 +164,9 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
     if (paired && session.phase === "sharing" && recheck()) go("play", "laptop");
   }
 
+  // Keep the rehearsal mounted, including unsaved preferences and the current role.
+  if (accounts?.flow) return accounts.flow;
+
   const title = ending ? (session.phase === "uncertain" ? "Cleanup unconfirmed" : "Stopping session…")
     : removing ? "Finish removing this PC"
     : screen === "done" ? "Practice pairing complete"
@@ -184,7 +188,9 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
         <span className="mode"><Icon name="offline" /> Simulation</span>
         <ThemePicker disabled={false} />
       </header>
-      <p className="ep-banner">Local rehearsal only · Fictional devices · No network, capture or remote control</p>
+      <p className="ep-banner">{accounts
+        ? "Play is simulated · Accounts are optional · No capture or remote control"
+        : "Local rehearsal only · Fictional devices · No network, capture or remote control"}</p>
       {appearance.temporary && <p className="ep-banner" role="status">Theme couldn’t be saved and may reset on reload.</p>}
       {issue && <p className="ep-banner" role="alert">
         {issue === "invalid" ? "Unreadable practice pairing. Start again with Pair a PC."

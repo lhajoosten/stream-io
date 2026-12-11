@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useRef, useState } from "react";
+import { Fragment, StrictMode, useEffect, useRef, useState, type ComponentType, type PropsWithChildren } from "react";
 import { createRoot } from "react-dom/client";
 import { Icon } from "./Icon";
 import { Landscape } from "./Landscape";
@@ -27,18 +27,21 @@ const errors = {
   exhausted: { title: "Connection timed out again", hint: "No retries left. Return to the host picker." },
 };
 
-function App() {
-  const [role, setRole] = useState<Role | null>(null);
+function App({ Accounts }: { Accounts?: ComponentType<PropsWithChildren> }) {
+  const [role, setRole] = useState<Role | null>(Accounts ? "laptop" : null);
   const [returning, setReturning] = useState(false);
   const laptop = useAppearance("laptop");
   const host = useAppearance("host");
   const appearance = role === "host" ? host : laptop;
+  const Entry = Accounts ?? Fragment;
 
   return (
     <Appearance.Provider value={appearance}>
-      {role
-        ? <Everyday role={role} setRole={setRole} appearance={appearance} onDemo={() => { setReturning(true); setRole(null); }} />
-        : <Demo onOpen={setRole} returning={returning} />}
+      <Entry>
+        {role
+          ? <Everyday role={role} setRole={setRole} appearance={appearance} onDemo={() => { setReturning(true); setRole(null); }} />
+          : <Demo onOpen={setRole} returning={returning} />}
+      </Entry>
     </Appearance.Provider>
   );
 }
@@ -308,4 +311,11 @@ function Demo({ onOpen, returning }: { onOpen: (role: Role) => void; returning: 
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing application root");
-createRoot(root).render(<StrictMode><App /></StrictMode>);
+const client = createRoot(root);
+// Vite eliminates this import (including the API and QR renderer) from the offline build.
+if (import.meta.env.MODE === "accounts") {
+  document.title = "Stream I/O";
+  void import("./accounts").then(({ Accounts }) => client.render(<StrictMode><App Accounts={Accounts} /></StrictMode>));
+} else {
+  client.render(<StrictMode><App /></StrictMode>);
+}

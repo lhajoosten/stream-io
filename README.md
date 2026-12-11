@@ -12,6 +12,7 @@ simulates the connection. Live game streaming is still in development.
 
 | Area | Evidence on `main` | What it does not establish |
 | --- | --- | --- |
+| [Optional browser accounts](prototypes/account-service/README.md) | Run a self-hosted web profile with email verification, password reset and two-factor sign-in. Use Stalwart SMTP for mail or a disposable local mailbox for tests. | Live mail delivery, Windows app integration or permission to access a gaming PC. |
 | [Portable checks](tools/check-portable.sh) | C++ pattern and scheduler, conversion model, fixture validation and writing, frame accounting, and Python latency-scoring tests. | Windows APIs, GPU behavior, or live replay. |
 | [Offline video fixture](prototypes/windows-video/fixture-gen/README.md) | Generate and software-decode a synthetic 60-picture H.264 stream with a checked frame index and hashes. | Native decode before EOS, rendering, or network delivery. |
 | [Windows preflight](prototypes/windows-api-probe/README.md) and [DXGI metadata probe](prototypes/windows-dxgi-capture/README.md) | Hosted x64 MSVC builds, with safe rejection tests for the metadata probe. | Successful acquisition on the intended PC or laptop. |

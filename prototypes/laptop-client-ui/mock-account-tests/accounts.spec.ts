@@ -1,0 +1,307 @@
+import { randomUUID } from "node:crypto";
+import { expect, test as base, type Page } from "@playwright/test";
+
+const email = "sample@example.test";
+const name = "Sample Player";
+const password = randomUUID();
+const userId = randomUUID();
+const user = { id: userId, email, name, emailVerified: true, twoFactorEnabled: false };
+const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+const signedIn = { user, expiresAt };
+const protectedSession = { user: { ...user, twoFactorEnabled: true }, expiresAt };
+const login = { email, password, rememberMe: false };
+
+type Call = { path: string; fields?: object; response?: object; code?: string };
+const test = base.extend<{ mock: (call: Call) => void }>({
+  mock: async ({ page, baseURL }, use) => {
+    const queue: Call[] = [];
+    const errors: string[] = [];
+    await page.route("**/*", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== baseURL) {
+        errors.push("unexpected external request");
+        return route.abort();
+      }
+      if (!url.pathname.startsWith("/api/")) return route.continue();
+      const next = queue.shift();
+      if (!next || url.pathname !== "/api/auth/" + next.path || url.search) {
+        errors.push("unexpected account request");
+        return route.abort();
+      }
+      const fields = next.fields;
+      const body = request.postData() && request.postDataJSON();
+      if (fields ? request.method() !== "POST" || !body || Object.keys(body).length !== Object.keys(fields).length ||
+          !Object.entries(fields).every(([key, value]) => body[key] === value)
+        : request.method() !== "GET") errors.push("incorrect request for " + next.path);
+      if (next.code === "OFFLINE") return route.abort();
+      return route.fulfill({
+        status: next.code ? 400 : 200,
+        json: next.code ? { code: next.code } : next.response ?? { status: true },
+      });
+    });
+    await use((call) => queue.push(call));
+    expect(errors).toEqual([]);
+    expect(queue.length).toBe(0);
+    const persisted = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+    expect([name, email, password, userId].some((value) => persisted.includes(value))).toBe(false);
+  },
+});
+
+function button(page: Page, name: string) {
+  return page.getByRole("button", { name, exact: true });
+}
+
+async function go(page: Page, ...steps: string[]) {
+  for (const step of steps) await button(page, step).click();
+}
+
+function tab(page: Page, name: string) {
+  return page.getByRole("tab", { name, exact: true });
+}
+
+function field(page: Page, name: string) {
+  return page.getByLabel(name, { exact: true });
+}
+
+async function credentials(page: Page) {
+  await field(page, "Email address").fill(email);
+  await field(page, "Password").fill(password);
+}
+
+async function noOverflow(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+}
+
+test("Continue locally, both roles and all preferences work offline, including enlarged keyboard navigation", async ({ page, mock }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto("/");
+  await expect(button(page, "Continue locally")).toBeInViewport({ ratio: 1 });
+  const widths = await page.locator(".account-page > *").evaluateAll((els) => els.map(el => el.getBoundingClientRect().width));
+  expect(Math.abs(widths[0]! - widths[1]!)).toBeLessThanOrEqual(1);
+  await page.context().setOffline(true);
+  await button(page, "Continue locally").press("Enter");
+  await go(page, "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop", "Return home", "Preferences");
+  await expect(page.getByText("Local profile")).toBeVisible();
+  await expect(page.getByRole("tab")).toHaveCount(9);
+  await page.evaluate(() => { document.documentElement.style.zoom = "200%"; });
+  await tab(page, "General").click();
+  await tab(page, "General").press("ArrowDown");
+  await expect(tab(page, "Streaming")).toBeFocused();
+  await expect(tab(page, "Streaming")).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => { document.documentElement.style.zoom = "100%"; });
+  await go(page, "Back", "Host center", "Preferences");
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const label of ["Security", "Devices", "General", "Streaming", "Audio", "Input", "Appearance", "Diagnostics", "Account"]) {
+    await field(page, "Preferences section").selectOption(label);
+    await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
+    await noOverflow(page);
+  }
+});
+
+test("narrow registration validates input, supports resend and cancellation, and keeps sign-in optional during an outage", async ({ page, mock }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/");
+  await go(page, "Create an account");
+  await noOverflow(page);
+  await field(page, "Display name").fill(name);
+  await field(page, "Email address").fill(email);
+  await field(page, "Create password").fill("short");
+  await go(page, "Create account");
+  await expect(page.getByRole("alert")).toBeFocused();
+  await field(page, "Create password").fill(password);
+  mock({ path: "sign-up/email", fields: { name, email, password } });
+  await go(page, "Create account");
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeFocused();
+  mock({ path: "send-verification-email", fields: { email } });
+  await go(page, "Resend email");
+  await expect(page.getByRole("status")).toContainText("new link");
+  await go(page, "Back to sign in");
+  await expect(field(page, "Password")).toBeEmpty();
+  await credentials(page);
+  mock({ path: "sign-in/email", fields: login, code: "EMAIL_NOT_VERIFIED" });
+  await go(page, "Sign in", "Back to sign in");
+  await credentials(page);
+  mock({ path: "sign-in/email", fields: login, code: "OFFLINE" });
+  await go(page, "Sign in");
+  await expect(page.getByRole("alert")).toContainText("service unavailable");
+  await noOverflow(page);
+  await go(page, "Continue locally");
+  await expect(button(page, "Pair a PC")).toBeVisible();
+});
+
+test("mail tokens are cleared before confirmation, expired links can be re-requested and reset requires matching passwords", async ({ page, mock }) => {
+  const token = randomUUID();
+  await page.goto("/#verify=" + token);
+  await expect(button(page, "Verify email")).toBeVisible();
+  expect(await page.evaluate(() => !location.hash && !location.search)).toBe(true);
+  mock({ path: "verify-email", fields: { token }, code: "TOKEN_EXPIRED" });
+  await go(page, "Verify email");
+  await expect(page.getByRole("heading")).toContainText("expired");
+  await field(page, "Email address").fill(email);
+  mock({ path: "send-verification-email", fields: { email } });
+  await go(page, "Resend email");
+  await expect(page.getByRole("status")).toBeVisible();
+  await page.goto("/#reset=" + token);
+  await expect(button(page, "Reset password")).toBeVisible();
+  expect(await page.evaluate(() => !location.hash && !location.search)).toBe(true);
+  await field(page, "New password").fill(password);
+  await field(page, "Confirm password").fill(randomUUID());
+  await go(page, "Reset password");
+  await expect(page.getByRole("alert")).toContainText("don’t match");
+  await field(page, "Confirm password").fill(password);
+  mock({ path: "reset-password", fields: { token, newPassword: password }, code: "INVALID_TOKEN" });
+  await go(page, "Reset password", "Request another link");
+  await field(page, "Email address").fill(email);
+  mock({ path: "request-password-reset", fields: { email } });
+  await go(page, "Send reset link");
+  await expect(page.getByRole("heading")).toContainText("Check your email");
+  await go(page, "Back to sign in");
+  await expect(field(page, "Password")).toBeEmpty();
+});
+
+test("expired authenticator and used recovery codes stay retryable, loss of both methods offers only local play", async ({ page, mock }) => {
+  await page.goto("/");
+  await credentials(page);
+  mock({ path: "sign-in/email", fields: login, response: { twoFactorRedirect: true } });
+  await go(page, "Sign in");
+  const otp = field(page, "Authenticator code");
+  await otp.focus();
+  await page.keyboard.insertText("123 456");
+  mock({ path: "two-factor/verify-totp", fields: { code: "123456" }, code: "INVALID_CODE" });
+  await otp.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("expired");
+  await expect(page.getByRole("alert")).toBeFocused();
+  await go(page, "Use a recovery code");
+  const code = randomUUID().slice(0, 11);
+  await field(page, "Recovery code").fill(code);
+  mock({ path: "two-factor/verify-backup-code", fields: { code }, code: "INVALID_BACKUP_CODE" });
+  await go(page, "Verify and sign in");
+  await expect(page.getByRole("alert")).toContainText("already used");
+  await go(page, "I don’t have either method");
+  await expect(page.getByRole("heading")).toHaveText("Sign-in is blocked");
+  await go(page, "Continue locally", "Preferences");
+  await expect(page.getByText("Local profile")).toBeVisible();
+});
+
+test("host profile failures and cancellation keep the previous name, sign-out leaves local pairing and preferences intact", async ({ page, mock }) => {
+  await page.goto("/");
+  await go(page, "Continue locally", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop", "Return home",
+    "Host center", "Preferences", "Sign in");
+  await credentials(page);
+  mock({ path: "sign-in/email", fields: login, response: signedIn });
+  await go(page, "Sign in", "Edit name");
+  await field(page, "Display name").fill("Changed");
+  await go(page, "Cancel", "Edit name");
+  await expect(field(page, "Display name")).toHaveValue(name);
+  await field(page, "Display name").fill("Changed");
+  mock({ path: "update-user", fields: { userId, name: "Changed" }, code: "OFFLINE" });
+  await go(page, "Save changes");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await go(page, "Cancel");
+  await expect(page.getByText(name)).toHaveCount(2);
+  await go(page, "Sign out", "Cancel");
+  const before = await page.evaluate(() => JSON.stringify(localStorage));
+  mock({ path: "sign-out", fields: { userId } });
+  await go(page, "Sign out", "Sign out");
+  await expect(page.getByText("Local profile")).toBeVisible();
+  await expect(page.getByText(email)).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).toBe(before);
+  await go(page, "Back");
+  await expect(page.getByRole("heading", { name: "Gaming PC control center" })).toBeVisible();
+  await go(page, "Laptop");
+  await expect(button(page, "Connect")).toBeVisible();
+});
+
+test("two-factor setup, cancellation and sensitive changes require verification and one-time code acknowledgement", async ({ page, mock }) => {
+  await page.goto("/");
+  await credentials(page);
+  mock({ path: "sign-in/email", fields: login, response: signedIn });
+  await go(page, "Sign in", "Preferences", "Manage");
+  const secret = randomUUID().replaceAll("-", "");
+  const backupCodes = Array.from({ length: 10 }, () => randomUUID().slice(0, 11));
+  const setup = { totpURI: "otpauth://totp/local?secret=" + secret, backupCodes };
+  const fields = { userId, password };
+  async function begin() {
+    await go(page, "Set up 2FA");
+    await field(page, "Password").fill(password);
+    mock({ path: "two-factor/enable", fields, response: setup });
+    await go(page, "Continue");
+    await expect(page.getByRole("img", { name: "Authenticator setup QR code" })).toBeVisible();
+  }
+  await begin();
+  await go(page, "Cancel setup");
+  await begin();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await go(page, "Enter a setup key");
+  await noOverflow(page);
+  expect((await page.locator("code").textContent()) === secret).toBe(true);
+  await go(page, "Continue");
+  await field(page, "Authenticator code").fill("123456");
+  mock({ path: "two-factor/verify-totp", fields: { userId, code: "123456" }, code: "INVALID_CODE" });
+  await go(page, "Enable 2FA");
+  await expect(page.getByRole("alert")).toBeFocused();
+  await field(page, "Authenticator code").fill("654321");
+  mock({ path: "two-factor/verify-totp", fields: { userId, code: "654321" }, response: protectedSession });
+  await go(page, "Enable 2FA");
+  await expect(button(page, "Finish")).toBeDisabled();
+  await expect(page.locator("li code")).toHaveCount(10);
+  await noOverflow(page);
+  await page.getByRole("checkbox").check();
+  await go(page, "Finish", "Return to Security");
+  await expect(page.locator("li code")).toHaveCount(0);
+  await go(page, "Replace codes", "Cancel", "Turn off", "Cancel");
+  await go(page, "Replace codes");
+  await field(page, "Password").fill(password);
+  mock({ path: "two-factor/generate-backup-codes", fields, response: { backupCodes } });
+  await go(page, "Replace codes");
+  await page.getByRole("checkbox").check();
+  await go(page, "Finish", "Turn off");
+  await field(page, "Password").fill(password);
+  mock({ path: "two-factor/disable", fields, code: "INVALID_PASSWORD" });
+  await go(page, "Turn off 2FA");
+  await expect(page.getByRole("alert")).toContainText("password");
+  mock({ path: "two-factor/disable", fields });
+  await go(page, "Turn off 2FA");
+  await expect(button(page, "Set up 2FA")).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage))
+    .then(storage => [secret, ...backupCodes].some(value => storage.includes(value)))).toBe(false);
+});
+
+test("explicit session resume and cross-tab sign-out discard the profile and unfinished edits", async ({ page, mock }) => {
+  await page.goto("/");
+  mock({ path: "get-session", response: signedIn });
+  await go(page, "Continue locally", "Preferences", "Resume a session", "Check session", "Edit name");
+  await field(page, "Display name").fill("Changed");
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel("stream-io.account");
+    channel.postMessage("changed");
+    channel.close();
+  });
+  await expect(page.getByText("Local profile")).toBeVisible();
+  await expect(page.getByText(email)).toHaveCount(0);
+  await expect(page.getByRole("status")).toContainText("expired");
+});
+
+test("keyboard focus and local entry remain visible across themes, enlarged layouts and forced colors", async ({ page, mock }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto("/");
+  const emailField = field(page, "Email address");
+  await expect(emailField).toBeVisible();
+  for (const theme of ["Arctic Bloom", "Sunset Drift", "Mint Breeze", "Ocean Depths"]) {
+    await page.getByRole("button", { name: /^Theme:/ }).click();
+    await field(page, theme).press("Space");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Tab");
+    await expect(emailField).toBeFocused();
+    expect(await emailField.evaluate(el => getComputedStyle(el.parentElement!).outlineStyle)).toBe("solid");
+    await expect(page.locator(".account-art p")).toHaveCSS("color", "rgb(225, 236, 245)");
+    await noOverflow(page);
+  }
+  await page.evaluate(() => { document.documentElement.style.zoom = "200%"; });
+  await expect(page.locator(".account-art strong")).toBeHidden();
+  await noOverflow(page);
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+  await button(page, "Continue locally").press("Enter");
+  await expect(button(page, "Pair a PC")).toBeVisible();
+});

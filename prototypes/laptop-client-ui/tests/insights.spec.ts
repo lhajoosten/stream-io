@@ -84,6 +84,36 @@ async function pair(page: Page) {
     "Compare on laptop", "Confirm PC", "Confirm laptop");
 }
 
+test("keeps keyboard focus in view when marking a stutter at 200% zoom", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await pair(page);
+  await page.addStyleTag({ content: "html { zoom: 2 }" });
+  await choose(page, "Return home", "Connect", "Approve sharing", "View on laptop",
+    "Fullscreen", "Exit fullscreen", "Diagnostics");
+  const dialog = page.getByRole("dialog", { name: "Diagnostics" });
+  const close = dialog.getByRole("button", { name: "Close diagnostics" });
+  const mark = dialog.getByRole("button", { name: "Mark a stutter" });
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("combobox", { name: "View" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByText("Video measurements", { exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(mark).toBeFocused();
+  await expect(mark).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("status")).toContainText("Marked at");
+  // Chromium may visit browser chrome and the scrollable dialog before its first control.
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Tab");
+    if (await dialog.evaluate(el => document.hasFocus() && document.activeElement !== el)) break;
+  }
+  await expect(close).toBeFocused();
+  await expect(close).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Diagnostics" })).toBeFocused();
+});
+
 test("marks the preview, inspects separate examples and clears a private summary", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await pair(page);

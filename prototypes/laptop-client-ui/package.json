@@ -10,10 +10,13 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
+    "build:accounts": "tsc --noEmit && vite build --mode accounts --config vite.accounts.config.ts",
+    "test:accounts": "playwright test --config playwright.accounts.config.ts",
     "preview": "vite preview --host 127.0.0.1",
     "test": "playwright test"
   },
   "dependencies": {
+    "qrcode.react": "4.2.0",
     "react": "19.2.0",
     "react-dom": "19.2.0"
   },

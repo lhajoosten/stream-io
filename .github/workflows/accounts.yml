@@ -1,0 +1,66 @@
+name: Optional accounts
+on:
+  pull_request:
+    paths:
+      - "prototypes/account-service/**"
+      - "prototypes/laptop-client-ui/**"
+      - "!prototypes/laptop-client-ui/src-tauri/**"
+      - "!prototypes/laptop-client-ui/tests/**"
+      - "!prototypes/laptop-client-ui/hosted-status-assets/**"
+      - "!prototypes/**/README.md"
+      - "!prototypes/laptop-client-ui/STYLE_GUIDE.md"
+      - ".github/workflows/accounts.yml"
+  push:
+    branches: [main]
+    paths:
+      - "prototypes/account-service/**"
+      - "prototypes/laptop-client-ui/**"
+      - "!prototypes/laptop-client-ui/src-tauri/**"
+      - "!prototypes/laptop-client-ui/tests/**"
+      - "!prototypes/laptop-client-ui/hosted-status-assets/**"
+      - "!prototypes/**/README.md"
+      - "!prototypes/laptop-client-ui/STYLE_GUIDE.md"
+      - ".github/workflows/accounts.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  accounts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: prototypes/laptop-client-ui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: prototypes/laptop-client-ui/.nvmrc
+          cache: npm
+          cache-dependency-path: |
+            prototypes/account-service/package-lock.json
+            prototypes/laptop-client-ui/package-lock.json
+      - name: Check the service with disposable mail and database
+        working-directory: prototypes/account-service
+        run: |
+          npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
+          npm test
+      - name: Build both browser entry points
+        run: |
+          npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm run build:accounts
+          npx --no-install playwright install --with-deps --only-shell chromium
+      - name: Verify the offline build and account screens
+        run: |
+          node account-tests/journey.js --offline
+          npm run test:accounts
+      - name: Exercise signup, two-factor sign-in and reset through local SMTP
+        run: node account-tests/journey.js
