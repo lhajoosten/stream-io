@@ -38,6 +38,11 @@ and removed disposable profile are required. Missing runner prerequisites
 are labeled NOT RUN, not a successful combined check. A timeout is a
 failure with bounded phase evidence when the Job drains, without retries.
 
+The runner allows one launch with a 60-second watchdog through child exit.
+It reports total child time and checks the receipt after Job drain. Only the
+measured Wry `build_as_child` duration can extend the original 20-second
+budget. The two-second window predicate deadlines still apply.
+
 This tests native software GDI submission alongside the offline fixture
 card, not physical scanout, measured cadence, actual application UI,
 user-driven start/stop/restart, native GPU paths, LAN, or completion of #79.
