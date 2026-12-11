@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Icon } from "../Icon";
 import { Diagnostics } from "../insights";
 import { PlaybackOptions } from "../preferences";
+import { Practice } from "./Practice";
 import { Scene } from "./Scene";
 import type { PlayerProps, Reason } from ".";
 import { guardDoubleClick, guardRepeat, TestStages } from "./Shared";
@@ -25,6 +26,7 @@ export function Playback({ kind, prefs, insights, pcName = "Gaming PC", audioAll
   const player = useRef<HTMLElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const fullscreenButton = useRef<HTMLButtonElement>(null);
+  const practiceButton = useRef<HTMLButtonElement>(null);
   const simulateButton = useRef<HTMLButtonElement>(null);
   const diagnosticsButton = useRef<HTMLButtonElement>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -33,6 +35,19 @@ export function Playback({ kind, prefs, insights, pcName = "Gaming PC", audioAll
   const [simulate, setSimulate] = useState(false);
   const [diagnostics, setDiagnostics] = useState(false);
   const [settings, setSettings] = useState(false);
+  const [practice, setPractice] = useState(false);
+  const approved = !test && inputAllowed;
+  const available = approved && !simulate && !settings && !diagnostics;
+  const practicing = available && practice;
+  const stopPractice = useCallback(() => setPractice(false), []);
+  useLayoutEffect(() => {
+    if (!available) stopPractice();
+  }, [available, stopPractice]);
+  function exitPractice() {
+    stopPractice();
+    practiceButton.current?.focus();
+  }
+
   const [paused, setPaused] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [rate, setRate] = useState<number>();
   const [visible, setVisible] = useState(true);
@@ -73,11 +88,11 @@ export function Playback({ kind, prefs, insights, pcName = "Gaming PC", audioAll
   const reveal = useCallback(() => {
     window.clearTimeout(idle.current);
     setVisible(true);
-    if (test || simulate || diagnostics || settings) return;
+    if (test || simulate || diagnostics || settings || practicing) return;
     idle.current = window.setTimeout(() => {
       if (!bar.current?.contains(document.activeElement)) setVisible(false);
     }, 5000);
-  }, [test, simulate, diagnostics, settings]);
+  }, [test, simulate, diagnostics, settings, practicing]);
 
   useEffect(() => {
     reveal();
@@ -88,6 +103,7 @@ export function Playback({ kind, prefs, insights, pcName = "Gaming PC", audioAll
   const audio = !test && audioAllowed;
   return (
     <section className={test ? "sp sp-live" : "sp sp-live sp-play"} ref={player} aria-labelledby="sp-title"
+      data-practice-allowed={approved || undefined}
       onPointerMove={event => {
         if (!(event.target as Element).closest(".sp-show")) reveal();
       }}
@@ -114,6 +130,19 @@ export function Playback({ kind, prefs, insights, pcName = "Gaming PC", audioAll
             <Icon name="close" />Cancel test
           </button> :
           <>
+            {approved && <div className="sp-practice-controls">
+              <button type="button" ref={practiceButton} disabled={!available}
+                className={practicing ? "action" : "action secondary"}
+                aria-describedby="sp-instructions"
+                onMouseDown={event => { if (practicing) event.preventDefault(); }}
+                onClick={() => practicing ? exitPractice() : setPractice(true)}>
+                {practicing ? "Stop practice" : "Start practice"}
+              </button>
+              <div id="sp-instructions">
+                <strong>Local practice {practicing ? "on" : "off"}</strong>
+                <p>Click or use arrows · Esc to stop</p>
+              </div>
+            </div>}
             <button type="button" className="action secondary" onClick={() => stop("Host stopped sharing")}>
               <Icon name="monitor" />Stop sharing</button>
             <button type="button" className="action secondary" ref={fullscreenButton} onClick={toggleFullscreen}>
@@ -132,7 +161,8 @@ export function Playback({ kind, prefs, insights, pcName = "Gaming PC", audioAll
             reveal();
             fullscreenButton.current?.focus();
           }}>Show controls</button>}
-          <span className="sp-tag">{test ? "Local test scene" : "Simulated play"}</span>
+          {practicing ? <Practice stop={stopPractice} exit={exitPractice} /> :
+            <span className="sp-tag">{test ? "Local test scene" : "Simulated play"}</span>}
         </div>
         {test && <TestStages />}
       </div>
