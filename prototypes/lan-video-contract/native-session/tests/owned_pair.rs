@@ -13,6 +13,9 @@ use std::{
 };
 use stream_io_native_session::{Change, Role, connect, review};
 
+#[path = "owned_pair/video.rs"]
+mod video;
+
 fn fixtures() -> PathBuf {
     std::env::var_os("STREAM_IO_FIXTURE_ROOT").unwrap().into()
 }
@@ -79,7 +82,11 @@ struct Host(Child);
 
 impl Host {
     fn start(dir: &Path) -> Self {
-        let mut host = Self(host_command(dir, 5).spawn().unwrap());
+        Self::launch(&mut host_command(dir, 5))
+    }
+
+    fn launch(command: &mut Command) -> Self {
+        let mut host = Self(command.spawn().unwrap());
         let mut ready = String::new();
         BufReader::new(host.0.stdout.as_mut().unwrap())
             .read_line(&mut ready)

@@ -7,6 +7,8 @@ mod key_usage;
 mod policy;
 #[cfg(windows)]
 mod private_storage;
+#[cfg(feature = "loopback-fixture")]
+pub mod synthetic_video;
 pub use enrollment::{Change, Role, review};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{
@@ -250,8 +252,15 @@ fn write_record<S: Write>(s: &mut S, tag: &[u8; 4], id: &[u8; 16]) -> Result<()>
     s.flush()?;
     Ok(())
 }
-/// A fresh profile and a full handshake are mandatory for every attempt.
-pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Result<()> {
+type ClientStream = StreamOwned<ClientConnection, DeadlineSocket>;
+type HostStream = StreamOwned<ServerConnection, DeadlineSocket>;
+type SessionId = [u8; 16];
+
+fn open_client(
+    dir: &Path,
+    cancel: &AtomicBool,
+    opening: &[u8; 4],
+) -> Result<(Profile, ClientStream, SessionId)> {
     let profile = Profile::load(dir, Role::Laptop)?;
     profile.authorized(|| Ok(()))?;
     if cancel.load(Ordering::Acquire) {
@@ -286,8 +295,19 @@ pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Res
     SystemRandom::new()
         .fill(&mut id)
         .map_err(|_| "random source failed")?;
-    profile.authorized(|| write_record(&mut s, b"OPEN", &id))?;
+    profile.authorized(|| {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        write_record(&mut s, opening, &id)
+    })?;
     receive(&mut s, b"ACK!", &id)?;
+    Ok((profile, s, id))
+}
+
+/// A fresh profile and a full handshake are mandatory for every attempt.
+pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Result<()> {
+    let (profile, mut s, id) = open_client(dir, cancel, b"OPEN")?;
     if !cancel.load(Ordering::Acquire) {
         profile.authorized(|| Ok(()))?;
         connected();
@@ -309,6 +329,10 @@ pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Res
         }
     }
     s.sock.tcp.set_nonblocking(false)?;
+    close_client(profile, s, id)
+}
+
+fn close_client(profile: Profile, mut s: ClientStream, id: SessionId) -> Result<()> {
     s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
     profile.authorized(|| write_record(&mut s, b"CLOS", &id))?;
     receive(&mut s, b"DONE", &id)?;
@@ -323,8 +347,11 @@ pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Res
     Ok(())
 }
 
-/// One listener, one client, one bounded session. No retry or concurrent admission.
-pub fn serve(dir: &Path, window: Duration) -> Result<()> {
+fn open_host(
+    dir: &Path,
+    window: Duration,
+    opening: &[u8; 4],
+) -> Result<(Profile, HostStream, SessionId)> {
     if window.is_zero() || window > Duration::from_secs(300) {
         return Err("listener window must be 1..300 seconds".into());
     }
@@ -371,11 +398,17 @@ pub fn serve(dir: &Path, window: Duration) -> Result<()> {
     profile.authorized(|| Ok(()))?;
     let mut open = [0; 20];
     s.read_exact(&mut open)?;
-    if &open[..4] != b"OPEN" {
+    if &open[..4] != opening {
         return Err("unexpected opening record".into());
     }
     let id: [u8; 16] = open[4..].try_into()?;
     profile.authorized(|| write_record(&mut s, b"ACK!", &id))?;
+    Ok((profile, s, id))
+}
+
+/// One listener, one client, one bounded session. No retry or concurrent admission.
+pub fn serve(dir: &Path, window: Duration) -> Result<()> {
+    let (profile, mut s, id) = open_host(dir, window, b"OPEN")?;
     println!("connected (TLS 1.3, no media)");
     // Check policy while idle, including between fragments of a close record.
     s.sock.phase(MAX_SESSION + IO_TIMEOUT, IO_TIMEOUT);
@@ -397,6 +430,10 @@ pub fn serve(dir: &Path, window: Duration) -> Result<()> {
         return Err("unexpected session record".into());
     }
     s.sock.tcp.set_nonblocking(false)?;
+    close_host(profile, s, id)
+}
+
+fn close_host(profile: Profile, mut s: HostStream, id: SessionId) -> Result<()> {
     s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
     profile.authorized(|| write_record(&mut s, b"DONE", &id))?;
     let mut b = [0; 1];

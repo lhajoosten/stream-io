@@ -14,6 +14,15 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(feature = "loopback-fixture")]
+        [dir, window, flag, bundle] if flag == "--synthetic-video" => {
+            let seconds = window.to_str().ok_or("invalid window")?.parse()?;
+            stream_io_native_session::synthetic_video::serve(
+                Path::new(dir),
+                Duration::from_secs(seconds),
+                Path::new(bundle),
+            )
+        }
         [dir, window] => {
             let seconds = window.to_str().ok_or("invalid window")?.parse()?;
             serve(Path::new(dir), Duration::from_secs(seconds))
