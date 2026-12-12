@@ -110,8 +110,12 @@ and keyboard handling on the native element.
   still performs an action. Use an anchor for a destination.
 
 Tailwind v4 and its Vite plugin compile local TSX utility classes into both
-builds. [The accounts config](vite.accounts.config.ts) extends the default
-plugin configuration and retains its separate output and license banner.
+builds. The [shared build config](vite.config.ts) keeps React, React DOM,
+Scheduler and Tailwind CSS license notices in the served JavaScript and
+preserves the CSS banner. Only the [accounts build](vite.accounts.config.ts)
+adds the qrcode.react and Project Nayuki notices. The [bundle tests](unit/notices.test.ts)
+check the minified output of each configuration.
+
 There is no runtime stylesheet loader or CDN. Use complete class strings in
 TSX so the scanner can discover each variant. Keep the native reset in
 [style.css](src/style.css), which imports only Tailwind’s theme and
