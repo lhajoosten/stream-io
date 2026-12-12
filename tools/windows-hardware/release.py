@@ -15,7 +15,7 @@ from packages import CHECKSUMS, MAX_BYTES, REPOSITORY, TARGET, checksums, digest
 transport = import_module("windows-packages.release")
 
 AUTHORS = ("rolling-release-log[bot]", "github-actions[bot]")
-MOTION_RC = "v0.4.0-rc.2"
+MOTION_RC = "v0.4.0-rc.3"
 REVIEW = ".rolling-release/review.json"
 INVENTORY = "INVENTORY.txt"
 INSTALLERS = ("Stream-IO-Desktop.exe", "Stream-IO-Laptop.exe")
@@ -57,7 +57,7 @@ def select(env, event, publishing):
         tags = {
             ("o001/windows-hardware", "main"): preview,
             ("o001/windows-hardware", "o001/game-audio"): preview,
-            ("o001/motion-flow", "main"): MOTION_RC,
+            ("o001/motion-drain", "main"): MOTION_RC,
         }
         branches = pr["head"]["ref"], pr["base"]["ref"]
         require(branches in tags, "Unexpected rehearsal")

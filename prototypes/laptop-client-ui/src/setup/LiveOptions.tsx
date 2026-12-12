@@ -103,7 +103,11 @@ export function Review({
       </p>
       <Heading>{laptop ? "Receive the test pattern" : "Send the test pattern"}</Heading>
       <p>
-        <strong>{requestLabel(choice.preset)}</strong> · 1920 × 1080 at 60 pictures/s requested
+        <strong>
+          {requestLabel(choice.preset)}
+          {choice.preset === "Saved" && " · check the local prompt"}
+        </strong>{" "}
+        · 1920 × 1080 at 60 pictures/s requested
       </p>
       <Steps>
         <span>

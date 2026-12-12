@@ -6,6 +6,10 @@
 #include <cstdint>
 #include <vector>
 
+#if defined(_M_X64) || (defined(__x86_64__) && defined(__SSE2__))
+#include <emmintrin.h>
+#endif
+
 namespace present_reference {
 
 constexpr int width = 1920;
@@ -48,6 +52,45 @@ inline std::size_t nv12_span(std::size_t pitch, std::size_t source_rows) {
     return pitch * (source_rows + source_rows / 2);
 }
 
+#if defined(_M_X64) || (defined(__x86_64__) && defined(__SSE2__))
+namespace detail {
+
+inline __m128i coefficients(short a, short b) {
+    return _mm_setr_epi16(a, b, a, b, a, b, a, b);
+}
+
+inline __m128i centered_bytes(const std::uint8_t* src, short offset) {
+    const auto bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src));
+    return _mm_sub_epi16(_mm_unpacklo_epi8(bytes, _mm_setzero_si128()), _mm_set1_epi16(offset));
+}
+
+inline __m128i channel8(__m128i y_lo, __m128i y_hi, __m128i chroma) {
+    // Duplicate each chroma contribution across two adjacent pixels. Arithmetic
+    // shift rounds negative values down, but both paths clip them to zero.
+    const auto lo = _mm_add_epi32(y_lo, _mm_unpacklo_epi32(chroma, chroma));
+    const auto hi = _mm_add_epi32(y_hi, _mm_unpackhi_epi32(chroma, chroma));
+    return _mm_packs_epi32(_mm_srai_epi32(lo, 8), _mm_srai_epi32(hi, 8));
+}
+
+inline void convert8(const std::uint8_t* src, std::uint8_t* dst,
+                     __m128i blue, __m128i green, __m128i red) {
+    // Pair each luma with 1 to include the +128 rounding bias in the dot product.
+    const auto y = centered_bytes(src, 16);
+    const auto ones = _mm_set1_epi16(1);
+    const auto scale = coefficients(298, 128);
+    const auto lo = _mm_madd_epi16(_mm_unpacklo_epi16(y, ones), scale);
+    const auto hi = _mm_madd_epi16(_mm_unpackhi_epi16(y, ones), scale);
+    const auto br = _mm_packus_epi16(channel8(lo, hi, blue), channel8(lo, hi, red));
+    const auto ga = _mm_packus_epi16(channel8(lo, hi, green), _mm_set1_epi16(255));
+    const auto bg = _mm_unpacklo_epi8(br, ga);
+    const auto ra = _mm_unpackhi_epi8(br, ga);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), _mm_unpacklo_epi16(bg, ra));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + 16), _mm_unpackhi_epi16(bg, ra));
+}
+
+}  // namespace detail
+#endif
+
 // The caller owns a read-only input span disjoint from output.
 inline bool convert_rows(const std::uint8_t* input, std::size_t input_size,
                          std::size_t pitch, std::size_t source_rows,
@@ -57,6 +100,24 @@ inline bool convert_rows(const std::uint8_t* input, std::size_t input_size,
         return false;
     }
     output.resize(bgra_size);
+#if defined(_M_X64) || (defined(__x86_64__) && defined(__SSE2__))
+    // Each tile reads 8 bytes per source row and writes 32 per output row.
+    // The validated pitch covers every load, including the final unaligned one.
+    static_assert(frame_width % 8 == 0 && visible_rows % 2 == 0);
+    for (std::size_t row = 0; row < visible_rows; row += 2) {
+        const auto* y = input + row * pitch;
+        const auto* uv = input + (source_rows + row / 2) * pitch;
+        auto* dst = output.data() + row * frame_width * 4;
+        for (std::size_t x = 0; x < frame_width; x += 8) {
+            const auto pairs = detail::centered_bytes(uv + x, 128);
+            const auto blue = _mm_madd_epi16(pairs, detail::coefficients(541, 0));
+            const auto green = _mm_madd_epi16(pairs, detail::coefficients(-55, -136));
+            const auto red = _mm_madd_epi16(pairs, detail::coefficients(0, 459));
+            detail::convert8(y + x, dst + 4 * x, blue, green, red);
+            detail::convert8(y + pitch + x, dst + 4 * (frame_width + x), blue, green, red);
+        }
+    }
+#else
     for (std::size_t row = 0; row < visible_rows; ++row) {
         const auto y = row * pitch;
         const auto output_row = row * frame_width * 4;
@@ -70,6 +131,7 @@ inline bool convert_rows(const std::uint8_t* input, std::size_t input_size,
             }
         }
     }
+#endif
     return true;
 }
 

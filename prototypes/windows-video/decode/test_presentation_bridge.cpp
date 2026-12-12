@@ -1,4 +1,5 @@
 #include "presentation_bridge.hpp"
+#include "synthetic_bars.hpp"
 #include "../present/preview_policy.hpp"
 
 #include <algorithm>
@@ -18,7 +19,52 @@ void require_at(bool condition, int line) {
 
 #define require(condition) require_at((condition), __LINE__)
 
+void check_synthetic_bars(std::size_t height, std::size_t pitch) {
+    using namespace windows_video::decode_fixture;
+    std::vector<std::uint8_t> pixels(nv12_span(pitch, height), 0);
+    for (const auto& bar : windows_video::bar_samples) {
+        for (std::size_t y = 0; y < visible_rows; ++y) {
+            std::fill_n(pixels.data() + pitch * y + bar.x - 120, 240,
+                        static_cast<std::uint8_t>(bar.codes.y));
+        }
+        for (std::size_t y = 0; y < visible_rows / 2; ++y) {
+            auto* row = pixels.data() + pitch * (height + y);
+            for (int x = bar.x - 120; x < bar.x + 120; x += 2) {
+                row[x] = static_cast<std::uint8_t>(bar.codes.u);
+                row[x + 1] = static_cast<std::uint8_t>(bar.codes.v);
+            }
+        }
+    }
+
+    // Neither the moving box nor the counter has fixed colors.
+    std::fill_n(pixels.data() + pitch * 810, pitch * 108, std::uint8_t{0});
+    std::fill_n(pixels.data() + pitch * 327, pitch * 297, std::uint8_t{0});
+    const auto error = [&](bool live) { return bar_error(pixels.data(), pitch, height, live); };
+    require(error(true) == 0 && error(false) == 0);
+    for (const auto& bar : windows_video::bar_samples) {
+        const auto perturb = [&](std::uint8_t& value) {
+            const auto original = value;
+            const int direction = original >= 128 ? -1 : 1;
+            value = static_cast<std::uint8_t>(original + direction * pixel_tolerance);
+            require(error(true) == pixel_tolerance);
+            value = static_cast<std::uint8_t>(value + direction);
+            require(error(true) > pixel_tolerance && error(false) == 0);
+            value = original;
+        };
+        perturb(pixels[pitch * 160 + bar.x - 64]);
+        perturb(pixels[pitch * 704 + bar.x + 64]);
+        perturb(pixels[pitch * 1008 + bar.x]);
+        auto* uv = pixels.data() + pitch * (height + 1008 / 2) + bar.x;
+        perturb(uv[0]);
+        perturb(uv[1]);
+    }
+    pixels[pitch * 32 + windows_video::bar_samples.front().x] = 0;
+    require(error(true) > pixel_tolerance && error(false) > pixel_tolerance);
+}
+
 int main() {
+    check_synthetic_bars(visible_rows, frame_width);
+    check_synthetic_bars(coded_rows, frame_width + 32);
     std::uint32_t duration = 0;
     require(parse_duration(std::string_view{"100"}, duration) && duration == 100);
     require(parse_duration(std::wstring_view{L"5000"}, duration) && duration == 5000);

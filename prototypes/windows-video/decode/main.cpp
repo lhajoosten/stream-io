@@ -1,6 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "../conversion/probe.hpp"
+#include "synthetic_bars.hpp"
 #include "fixture.hpp"
 #include "pre_eos_fixture.hpp"
 #include "presentation_bridge.hpp"
@@ -33,7 +33,6 @@ constexpr UINT coded_height = 1088;
 constexpr UINT32 h264_main = 77;
 constexpr UINT32 h264_level = 42;
 constexpr auto decode_timeout = std::chrono::seconds(10);
-constexpr int pixel_tolerance = 12;
 // DXVA_NoEncrypt from dxva.h. Retained MinGW has its declaration without an import.
 constexpr GUID no_encryption{
     0x1b81bed0, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}
@@ -276,10 +275,6 @@ private:
     ID3D11Texture2D& staging_;
 };
 
-int code_error(int actual, int expected) {
-    return actual > expected ? actual - expected : expected - actual;
-}
-
 void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFrame& pattern,
                    std::size_t index, bool live) {
     if (!map.pData || map.RowPitch < static_cast<UINT>(pattern_width)) {
@@ -287,15 +282,7 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
     }
     const auto* pixels = static_cast<const BYTE*>(map.pData);
     const auto pitch = static_cast<std::size_t>(map.RowPitch);
-    int worst = 0;
-    for (const auto& reference : bar_samples) {
-        const auto x = reference.x;
-        const auto y = reference.y;
-        const auto* uv = pixels + pitch * (height + y / 2) + (x & ~1);
-        const auto luma = pixels[pitch * y + x];
-        worst = std::max({worst, code_error(luma, reference.codes.y),
-                          code_error(uv[0], reference.codes.u), code_error(uv[1], reference.codes.v)});
-    }
+    int worst = fixture::bar_error(pixels, pitch, height, live);
 
     // Interior points of segments A–G of the final digit. All six fixture ticks differ here.
     constexpr std::array<POINT, 7> digit = {{
@@ -313,13 +300,13 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
             const bool white = pattern.pixels()[y * pattern_width + x] == 0x00ffffff;
             const auto luma = pixels[pitch * y + x];
             const int expected = white ? 235 : 16;
-            worst = std::max(worst, code_error(luma, expected));
+            worst = std::max(worst, fixture::code_error(luma, expected));
             mask |= static_cast<unsigned>(luma >= 126) << (i + 7 * place);
         }
     }
     std::printf("content frame_id=%zu bars=8 digit_mask=0x%02x max_code_error=%d tolerance=%d\n",
-                index + 1, mask, worst, pixel_tolerance);
-    if (worst > pixel_tolerance) {
+                index + 1, mask, worst, fixture::pixel_tolerance);
+    if (worst > fixture::pixel_tolerance) {
         throw Failure{"decoded-content-mismatch", Exit::mismatch};
     }
 }

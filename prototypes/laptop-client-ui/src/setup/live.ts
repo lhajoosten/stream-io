@@ -38,7 +38,7 @@ export function startAction(choice: Choice): LiveAction {
 }
 
 export function requestLabel(preset: Choice["preset"]) {
-  return preset === "Saved" ? "Saved · check the local prompt" : `${preset} · ${profiles[preset].rate} Mbps`;
+  return preset === "Saved" ? preset : `${preset} · ${profiles[preset].rate} Mbps`;
 }
 
 export const stages = {

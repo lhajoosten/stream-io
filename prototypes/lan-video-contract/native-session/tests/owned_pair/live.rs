@@ -236,6 +236,13 @@ fn reject_truncation_trailers_disagreement_failed_exit_and_stalls() {
             String::from_utf8_lossy(&output.stderr).contains("ViewerClosed"),
             matches!(case, 5 | 11)
         );
+        if case == 6 {
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                error.contains("step=decoder_drain last=decoder_write limit=inactivity"),
+                "{error}"
+            );
+        }
         server.finish(false);
         assert!(start_time.elapsed() < Duration::from_secs(10));
         assert!(!laptop.join("live.quality").exists());
@@ -476,6 +483,89 @@ fn one_picture_drains_the_pending_ack_before_end() {
     assert!(received.contains("pictures=1 local_software_paints=1"));
     assert!(sent.lines().take(5).eq(received.lines().take(5)));
     released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn slow_decoder_bounds_unreported_pictures_and_drains_a_full_window() {
+    let (host, laptop) = pair("live-slow-decoder");
+    let mut server = start(&host, "Balanced", 24);
+    let start_time = Instant::now();
+    let output = command("laptop", &laptop, "Balanced", 24).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut sent = String::new();
+    server
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut sent)
+        .unwrap();
+    server.finish(true);
+    let received = String::from_utf8(output.stdout).unwrap();
+    assert!(received.contains("pictures=80 local_software_paints=80"));
+    assert!(received.contains("frame 80 158 16 "));
+    assert!(sent.contains("pictures=80"));
+    assert!(start_time.elapsed() > Duration::from_secs(5));
+    println!(
+        "80 tiny pictures, peak 16 unreported, final 16 at END, elapsed {:?}",
+        start_time.elapsed()
+    );
+    released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn decoder_receipt_wait_handles_stall_mismatch_and_stop() {
+    for (name, case) in [("stall", 25), ("mismatch", 26), ("stop", 25)] {
+        let marker = codecs().join("window-full");
+        if marker.exists() {
+            fs::remove_file(&marker).unwrap();
+        }
+        let (host, laptop) = pair(&format!("live-window-{name}"));
+        let server = start(&host, "Balanced", case);
+        let mut client = Host(
+            command("laptop", &laptop, "Balanced", case)
+                .arg("--save-working")
+                .spawn()
+                .unwrap(),
+        );
+        let mut errors = client.0.stderr.take().unwrap();
+        let mut stdout = client.0.stdout.take().unwrap();
+        let mut start_time = Instant::now();
+        if name == "stop" {
+            while !marker.exists() {
+                assert!(start_time.elapsed() < Duration::from_secs(3));
+                thread::sleep(Duration::from_millis(5));
+            }
+            start_time = Instant::now();
+            client.0.stdin.as_mut().unwrap().write_all(b"!").unwrap();
+        }
+        while client.0.try_wait().unwrap().is_none() {
+            assert!(start_time.elapsed() < Duration::from_secs(8));
+            thread::sleep(Duration::from_millis(10));
+        }
+        client.finish(false);
+        let elapsed = start_time.elapsed();
+        server.finish(false);
+        let mut error = String::new();
+        errors.read_to_string(&mut error).unwrap();
+        let (expected, budget) = match name {
+            "stall" => ("step=decoder_write last=receive limit=inactivity", 8_000),
+            "mismatch" => ("step=decoder_write last=receive limit=none", 3_000),
+            _ => ("Live test Cancelled.", 1_500),
+        };
+        assert!(error.contains(expected), "{error}");
+        assert!(elapsed < Duration::from_millis(budget), "{elapsed:?}");
+        assert_eq!(stdout.read(&mut [0]).unwrap(), 0);
+        assert!(!laptop.join("live.quality").exists());
+        println!("Full decoder window {name} ended after {elapsed:?}");
+        released();
+    }
 }
 
 #[test]

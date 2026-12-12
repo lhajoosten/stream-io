@@ -189,7 +189,7 @@ def package(destination, tag):
     require(re.fullmatch("[0-9a-f]{40}", revision), "Expected a full commit SHA")
     number = r"(?:0|[1-9][0-9]*)"
     release = len(tag) <= 64 and re.fullmatch(rf"v{number}\.{number}\.{number}", tag)
-    require(release or tag in ("v0.4.0-rc.2", f"hardware-preview-{revision[:12]}"),
+    require(release or tag in ("v0.4.0-rc.3", f"hardware-preview-{revision[:12]}"),
             "Invalid release tag or mismatched preview")
     print(f"Building unsigned hardware preview {tag} at {revision}", flush=True)
     with TemporaryDirectory(dir=destination.parent) as temp:

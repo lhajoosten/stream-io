@@ -65,24 +65,70 @@ struct Canvas {
         if (dc) DeleteDC(dc); // releases the selected bitmap and font
         if (bitmap) DeleteObject(bitmap);
     }
+
+    void create(RECT client) {
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = client.right;
+        info.bmiHeader.biHeight = -client.bottom;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* bits = nullptr;
+        require(dc != nullptr, "bars-dc");
+        bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        require(bitmap && bits && SelectObject(dc, bitmap) &&
+                PatBlt(dc, 0, 0, client.right, client.bottom, WHITENESS), "bars-bitmap");
+    }
 };
+
+void check_scaled_bars(Playback& playback, PlayerWindowProbe probe, PatternFrame& frame) {
+    constexpr RECT client{0, 0, 1440, 900};
+    constexpr auto fit = player::fit_picture(client.right, client.bottom);
+    static_assert(fit.width() == 1440 && fit.height() == 810 && fit.top == 45);
+    Canvas canvas;
+    canvas.create(client);
+    const auto dc = canvas.dc;
+    for (const auto tick : {779u, 780u, 781u, 899u}) {
+        frame.draw(tick);
+        std::memcpy(playback.pixels.data(), frame.pixels(), playback.pixels.size());
+        // Simulate small decode variations in a stationary strip. Adjacent
+        // values 3/4 (or 252/251) differ by one but AND to 0 (or 248).
+        // Alternate pairs so a stale frame also fails the next check.
+        const auto low = static_cast<std::uint8_t>(tick == 780 || tick == 899 ? 3 : 7);
+        const auto high = static_cast<std::uint8_t>(low + 1);
+        for (int y = 1000; y < 1016; ++y) {
+            auto* row = playback.pixels.data() + y * pattern_width * 4;
+            for (int x = 0; x < pattern_width; ++x) {
+                const auto delta = (x + y) % 2 ? low : high;
+                for (int c = 0; c < 3; ++c) {
+                    row[x * 4 + c] ^= delta;
+                }
+            }
+        }
+        require(SetStretchBltMode(dc, BLACKONWHITE) != 0, "bars-seed-mode");
+        require(probe.draw(dc, client, tick == 899) && GetStretchBltMode(dc) == COLORONCOLOR,
+                "bars-shrink");
+        const auto y = fit.top + 1008 * fit.height() / pattern_height;
+        for (const auto& bar : bar_samples) {
+            const auto center = fit.left + bar.x * fit.width() / pattern_width;
+            const auto color = RGB(bar.bgrx >> 16, bar.bgrx >> 8, bar.bgrx);
+            for (int x = center - 8; x < center + 8; ++x) {
+                const auto pixel = GetPixel(dc, x, y);
+                require(pixel == (color ^ RGB(low, low, low)) || pixel == (color ^ RGB(high, high, high)),
+                        "bars-mixed-color");
+            }
+        }
+        require(GetPixel(dc, 0, fit.top - 1) == 0 && GetPixel(dc, 0, fit.bottom) == 0,
+                "bars-scaled-letterbox");
+    }
+}
 
 void check_bars(Playback& playback, PlayerWindowProbe probe) {
     constexpr RECT client{0, 0, 1920, 1200};
     constexpr auto fit = player::fit_picture(client.right, client.bottom);
     Canvas canvas;
+    canvas.create(client);
     const auto dc = canvas.dc;
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = client.right;
-    info.bmiHeader.biHeight = -client.bottom;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    void* bits = nullptr;
-    require(dc != nullptr, "bars-dc");
-    canvas.bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    require(canvas.bitmap && bits && SelectObject(dc, canvas.bitmap) &&
-            PatBlt(dc, 0, 0, client.right, client.bottom, WHITENESS), "bars-bitmap");
 
     const auto stable = [&] {
         // Below the counter, controls and moving rectangle. Use the fitted
@@ -113,7 +159,8 @@ void check_bars(Playback& playback, PlayerWindowProbe probe) {
                     GetPixel(dc, 1454, fit.top + 376) == (tick == 1 ? 0 : white), "bars-motion");
         }
     }
-    std::fputs("fixed bars, intermediate border refresh, controls and motion passed\n", stderr);
+    check_scaled_bars(playback, probe, frame);
+    std::fputs("fixed and scaled bars, border refresh, controls and motion passed\n", stderr);
 }
 
 void key(Playback& playback, WPARAM vk) {

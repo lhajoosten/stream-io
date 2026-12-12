@@ -142,6 +142,26 @@ test("unavailable saved preference never downgrades or carries consent across re
 });
 
 for (const role of ["laptop", "host"]) {
+  test(`${role} · instructions cover both pending and completed approval without tracking either`, async ({
+    page,
+  }) => {
+    const poll = Promise.withResolvers<unknown>();
+    const calls = await load(page, role, [run, poll.promise]);
+    await start(page, role === "laptop" ? "Saved" : "Balanced");
+    await expect.poll(() => calls.length).toBe(2);
+    const main = page.getByRole("main");
+    await expect(main).toContainText("If approval is still pending");
+    await expect(main).not.toContainText("Saved · check the local prompt");
+    await expect(main).toContainText(role === "laptop" ? "Escape disconnects" : "within 60 seconds");
+    await expect(main).toContainText("After both approvals, just wait for the results");
+    await expect(main).toContainText("The player may take a moment to close");
+    await expect(main).toContainText("Stop the test if the picture flickers");
+    await expect(button(page, "Stop test")).toBeFocused();
+    poll.resolve(["cancelled", null, null]);
+    await expect(page.getByRole("heading")).toHaveText("Test cancelled");
+    expect(calls).toEqual([[role === "laptop" ? "live_saved" : "live_balanced"], ["live_status"]]);
+  });
+
   test(`${role} · held Enter on Start cannot activate Stop after focus moves`, async ({ page }) => {
     const opening = Promise.withResolvers<unknown>();
     const calls = await load(page, role, [opening.promise, ["cancelled", null, null]]);
@@ -251,8 +271,12 @@ test("forced colors and enlarged text fit small windows", async ({ page }) => {
   await start(page);
   await expect(page.getByRole("heading")).toHaveText("5-second inactivity limit reached");
   await expect(page.getByRole("main")).toContainText("Stopped while waiting for the decoder to finish");
-  await expect(page.getByRole("main")).toContainText("Check the laptop decoder");
+  await expect(page.getByRole("main")).toContainText("checking the final playback result");
+  await expect(page.getByRole("main")).toContainText("A completed write doesn’t confirm playback");
+  await expect(page.getByRole("main")).toContainText("The gaming PC may report waiting");
   await expect(page.locator("dl")).toContainText("Decoder pipe write completed");
+  await expect(page.locator("dl")).toContainText("DecodeTimed out");
+  await expect(page.locator("dl")).toContainText("Other device’s resultUnverified");
   await expect(page.locator("dl")).not.toContainText(/painted|paints\/s|verified ·|source ticks/);
   await fits(page);
 });

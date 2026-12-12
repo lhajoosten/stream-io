@@ -244,8 +244,9 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             watch.progress(Stage::Decode)?;
             let pipes = profile.try_authorized(|| watch.start(command))?;
             let mut pipe = pipes.input.ok_or("missing decoder pipe")?;
-            let reader =
-                thread::Builder::new().spawn(move || Receipt::read(pipes.output, length))?;
+            let (mut window, progress) = (!display).then(decoder::window).unzip();
+            let reader = thread::Builder::new()
+                .spawn(move || Receipt::read(pipes.output, length, progress))?;
             // On failure signal the supervisor before joining the reader.
             // Terminating the decoder also releases its stdout writer.
             let delivery = (|| -> Result<(u64, u64)> {
@@ -286,6 +287,12 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                         watch.progress(Stage::Decode)?;
                     } else {
                         watch.observe(Step::DecoderWrite)?;
+                    }
+                    // Await decoder capacity outside the permission check.
+                    // END must reach the decoder even with a full window.
+                    if !end && let Some(window) = &mut window {
+                        window.reserve(stream.frames.last().ok_or("missing frame")?.tick)?;
+                        watch.control.io_phase()?;
                     }
                     profile.try_authorized(|| {
                         pipe.write_all(&stream.packet)?;

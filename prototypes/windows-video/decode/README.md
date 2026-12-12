@@ -404,8 +404,11 @@ and PPS before the first IDR, progressive Main, 1920 × 1088 cropped to
 slices. Optional VUI fields can be absent. The prefix checks do not implement
 a full H.264 decoder. The inbox MFT receives a low-latency request and the
 same D3D11 surface and device checks used by the fixture path. Each output
-must match the next source tick's `floor(tick * 10000000 / 60)` timestamp,
-eight bar samples and the three changing counter digits before display.
+must match the next source tick's `floor(tick * 10000000 / 60)` timestamp
+and the three changing counter digits. Before conversion or display, the
+decoder checks ten fixed points per color bar, one at row 32 and three
+each at rows 160, 704 and 1008. These avoid the counter and moving box.
+A luma or chroma error above 12 codes at any point fails the trial.
 These samples check the synthetic pattern without authenticating the media.
 
 The reader holds one compressed unit at a time. At most 16 inputs may await
@@ -469,6 +472,10 @@ GDI drawing routines on a private bitmap. It samples eight stationary bar
 interiors below the moving rectangle, including after the border refresh
 and before replacement. It checks black letterboxing, verifies changes in
 the counter and rectangle, and repeats the bar check with controls visible.
+At 1440 × 900 it also checks the 1440 × 810 fitted picture on ticks 779,
+780, 781 and 899. A strip with small alternating color differences must
+retain source colors when shrunk, even with a bitwise stretch mode
+initially selected on the test bitmap.
 The test reads internal paint state without capturing any screen content.
 It leaves the desktop configuration unchanged. The authenticated supervisor,
 GPU decode, physical monitor transitions, observed picture and game
@@ -492,7 +499,9 @@ showing Diagnostics. A first click on hidden controls only reveals them.
 
 The picture uses the entire native client area with centered black borders.
 During ordinary updates only those borders are cleared. A single
-`StretchDIBits` replaces the picture. The waiting and interruption paths
+`StretchDIBits` replaces the picture. Each paint selects `COLORONCOLOR`
+so shrinking discards source pixels without bitwise color mixing. If
+selection fails, the paint fails. The waiting and interruption paths
 still clear the entire client.
 Controls overlay it without changing the fit. The live window follows the
 suggested windowed rectangle during a DPI change. Fullscreen follows the
