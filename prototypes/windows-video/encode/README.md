@@ -84,6 +84,55 @@ and 4 reports a validation mismatch. Selecting a listed software index or an
 absent index fails before the transform is opened. Re-run the encode command
 in a fresh process to check repeated initialization and teardown.
 
+## Live synthetic encoder pipe
+
+The opt-in `video-encode.exe --live-synthetic <index> --preset <name>` child
+produces a live synthetic trial for the authenticated LAN experiment. The
+supervisor must obtain fresh authorization for this trial, launch the trusted
+binary with a private synchronous byte pipe for stdout, keep stderr separate
+and enforce an outer process deadline for native calls and shutdown. The
+encoder has no network access of its own. It reads no input file or display
+and never starts from pairing. Target execution requires separate approval.
+
+Select exactly one of `Balanced` (8,000,000 bps), `Low Latency` (5,000,000 bps)
+or `High Quality` (12,000,000 bps). These are requested average bitrates.
+All three use the sustained path's synthetic pattern, progressive 1920 × 1080
+at 60/1, low-latency request and four input slots. The trial starts at tick
+zero even if the first input credit is late, then skips obsolete ticks until
+the 15-second deadline. It carries warmup and drain pictures. The 20-second
+event-loop timeout still applies. Successful completion means a nonempty,
+fully matched drain and transform shutdown. Evaluate cadence and delivery
+separately.
+
+Each picture starts with this 32-byte header. All integers are unsigned
+and big endian.
+
+| Offset | Bytes | Value |
+| --- | --- | --- |
+| 0 | 4 | ASCII `SIO1` |
+| 4 | 4 | Source tick 0–899 in strictly increasing order, gaps allowed |
+| 8 | 4 | Requested bitrate in bps for the whole trial |
+| 12 | 8 | Absolute host QPC microseconds just before input creation |
+| 20 | 8 | Absolute host QPC microseconds upon output validation, before pipe I/O |
+| 28 | 4 | Annex B access unit size in bytes, 1–1,048,576 |
+
+The indicated payload follows immediately. The host checks PTS against
+`floor(tick × 10000000 / 60)`, Main profile markers, SPS then PPS before
+each IDR, an initial IDR and I/P slice type codes. These are framing checks.
+The receiver must validate the stream including SPS dimensions before decode.
+Host QPC values alone cannot measure one-way delay across devices.
+
+The encoder retains a single payload for writing. It requires a pipe and
+enables nonblocking writes before any adapter work. It rejects message pipes
+where type attributes can be queried. A write-only pipe can lack attribute
+access, so the supervisor must provide a byte pipe. The child redirects CRT
+diagnostics to `NUL` and uses binary `WriteFile` on a private handle. A
+disconnected reader or a record taking one second to write aborts the trial.
+A stalled reader may cost source ticks. After 1–900 complete records expect
+ASCII `END1`, the actual picture count as a four-byte big-endian integer,
+EOF and exit 0. Reject truncation, extra bytes, failures and timeouts.
+`--output` is unavailable in this mode.
+
 ## Sustained synthetic mode
 
 [Issue #143](https://github.com/lhajoosten/stream-io/issues/143) is a host-only
@@ -251,7 +300,9 @@ measurements.
 From the repository root, exercise preset parsing, payload rates, turnaround
 coverage and percentiles, pacing, credits, saturation, ID matching, phase
 boundaries, drain, timeout, cadence, IDRs and failed input using a simulated
-QPC clock. Run `bash tools/check-portable.sh`
+QPC clock. The same test exercises live record bytes, absolute timestamp
+conversion, slice prefixes, delayed start, short writes, disconnects and
+timeouts with a mock pipe. Run `bash tools/check-portable.sh`
 for the full suite or use the following commands for just the encoder policy.
 Neither loads Windows APIs.
 
