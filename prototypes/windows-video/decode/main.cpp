@@ -6,6 +6,7 @@
 #include "presentation_bridge.hpp"
 #include "continuous_playback.hpp"
 #include "received_pipe.hpp"
+#include "live_playback.hpp"
 
 #include <d3d11_4.h>
 #include <mfapi.h>
@@ -200,6 +201,34 @@ struct DecodeInput {
     }
 };
 
+ComPtr<IMFSample> make_sample(const BYTE* source, DWORD length, LONGLONG pts,
+                              LONGLONG duration, bool clean) {
+    ComPtr<IMFMediaBuffer> buffer;
+    check(MFCreateMemoryBuffer(length, buffer.GetAddressOf()), "create-input-buffer");
+    BYTE* bytes = nullptr;
+    DWORD capacity = 0;
+    check(buffer->Lock(&bytes, &capacity, nullptr), "lock-input-buffer");
+    // All bounds are known after fixture or live AU validation. No throwing calls before Unlock.
+    const bool copy = bytes && capacity >= length;
+    if (copy) {
+        std::memcpy(bytes, source, length);
+    }
+    check(buffer->Unlock(), "unlock-input-buffer");
+    if (!copy) {
+        throw Failure{"input-buffer-capacity", Exit::error};
+    }
+    check(buffer->SetCurrentLength(length), "input-buffer-length");
+    ComPtr<IMFSample> sample;
+    check(MFCreateSample(sample.GetAddressOf()), "create-input-sample");
+    check(sample->AddBuffer(buffer.Get()), "add-input-buffer");
+    check(sample->SetSampleTime(pts), "set-input-pts");
+    check(sample->SetSampleDuration(duration), "set-input-duration");
+    if (clean) {
+        check(sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE), "input-clean-point");
+    }
+    return sample;
+}
+
 ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index,
                                fixture::ContinuousPlayback* playback) {
     const auto& entry = input.entries[index % input.count];
@@ -210,36 +239,15 @@ ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index,
         fixture::receive_unit(read, index, source, entry.length, unit);
         source = unit.data();
     }
-    ComPtr<IMFMediaBuffer> buffer;
-    check(MFCreateMemoryBuffer(entry.length, buffer.GetAddressOf()), "create-input-buffer");
-    BYTE* bytes = nullptr;
-    DWORD capacity = 0;
-    check(buffer->Lock(&bytes, &capacity, nullptr), "lock-input-buffer");
-    // All bounds are known after the exact fixture check. No throwing calls before Unlock.
-    const bool copy = bytes && capacity >= entry.length;
-    if (copy) {
-        std::memcpy(bytes, source, entry.length);
-    }
-    check(buffer->Unlock(), "unlock-input-buffer");
-    if (!copy) {
-        throw Failure{"input-buffer-capacity", Exit::error};
-    }
-    check(buffer->SetCurrentLength(entry.length), "input-buffer-length");
-    ComPtr<IMFSample> sample;
-    check(MFCreateSample(sample.GetAddressOf()), "create-input-sample");
-    check(sample->AddBuffer(buffer.Get()), "add-input-buffer");
-    check(sample->SetSampleTime(input.pts(index)), "set-input-pts");
-    check(sample->SetSampleDuration(input.pts(index + 1) - input.pts(index)), "set-input-duration");
-    if (index % input.count == 0) {
-        check(sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE), "input-clean-point");
-    }
-    return sample;
+    return make_sample(source, entry.length, input.pts(index),
+                       input.pts(index + 1) - input.pts(index), index % input.count == 0);
 }
 
 class MappedRead {
 public:
+    template<class Playback>
     MappedRead(const VideoDevice& graphics, ID3D11Texture2D& staging, Clock::time_point deadline,
-               fixture::ContinuousPlayback* playback)
+               Playback* playback)
         : context_(*graphics.context.Get()), staging_(staging) {
         for (;;) {
             if (Clock::now() >= deadline) {
@@ -273,7 +281,7 @@ int code_error(int actual, int expected) {
 }
 
 void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFrame& pattern,
-                   std::size_t index) {
+                   std::size_t index, bool live) {
     if (!map.pData || map.RowPitch < static_cast<UINT>(pattern_width)) {
         throw Failure{"invalid-nv12-map", Exit::error};
     }
@@ -294,16 +302,20 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
         {1454, 376}, {1520, 426}, {1520, 525}, {1454, 574},
         {1388, 525}, {1388, 426}, {1454, 475}
     }};
-    // The pinned counter starts again at zero after each 60-picture IDR group.
-    pattern.draw(static_cast<std::uint32_t>(index % fixture::pre_eos_frame_count));
+    // Pinned pictures repeat their counter every second. Live pictures
+    // must match all three variable digits of the absolute source tick.
+    pattern.draw(static_cast<std::uint32_t>(live ? index : index % fixture::pre_eos_frame_count));
     unsigned mask = 0;
-    for (std::size_t i = 0; i < digit.size(); ++i) {
-        const auto [x, y] = digit[i];
-        const bool white = pattern.pixels()[y * pattern_width + x] == 0x00ffffff;
-        const auto luma = pixels[pitch * y + x];
-        const int expected = white ? 235 : 16;
-        worst = std::max(worst, code_error(luma, expected));
-        mask |= static_cast<unsigned>(luma >= 126) << i;
+    for (int place = 0; place < (live ? 3 : 1); ++place) {
+        for (std::size_t i = 0; i < digit.size(); ++i) {
+            const auto x = digit[i].x - 198 * place; // counter spacing: 6 units of 33
+            const auto y = digit[i].y;
+            const bool white = pattern.pixels()[y * pattern_width + x] == 0x00ffffff;
+            const auto luma = pixels[pitch * y + x];
+            const int expected = white ? 235 : 16;
+            worst = std::max(worst, code_error(luma, expected));
+            mask |= static_cast<unsigned>(luma >= 126) << (i + 7 * place);
+        }
     }
     std::printf("content frame_id=%zu bars=8 digit_mask=0x%02x max_code_error=%d tolerance=%d\n",
                 index + 1, mask, worst, pixel_tolerance);
@@ -312,9 +324,11 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
     }
 }
 
+template<class Playback>
 void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame& pattern,
                     std::size_t index, LONGLONG pts, Clock::time_point deadline,
-                    fixture::PresentationBridge* bridge, fixture::ContinuousPlayback* playback) {
+                    fixture::PresentationBridge* bridge, Playback* playback,
+                    std::vector<std::uint8_t>* live_pixels = nullptr, bool stale = false) {
     DWORD count = 0;
     check(sample.GetBufferCount(&count), "output-buffer-count");
     if (count != 1) {
@@ -379,13 +393,18 @@ void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame
     graphics.context->Flush();
     const MappedRead mapping(graphics, *staging.Get(), deadline, playback);
     const auto pitch = static_cast<std::size_t>(mapping.data.RowPitch);
-    const auto span = bridge ? present_reference::nv12_span(pitch, desc.Height) : 0;
-    if (bridge && (!span || !mapping.data.pData)) {
+    const auto span = (bridge || live_pixels) ? present_reference::nv12_span(pitch, desc.Height) : 0;
+    if ((bridge || live_pixels) && (!span || !mapping.data.pData)) {
         throw Failure{"reference-map-layout", Exit::unsupported};
     }
-    verify_pixels(mapping.data, desc.Height, pattern, index);
+    verify_pixels(mapping.data, desc.Height, pattern, index, live_pixels != nullptr);
     // D3D11's mapped NV12 layout supplies RowPitch * (Height + Height/2)
     // bytes; DepthPitch isn't used for row addressing on a 2D resource.
+    // Never overwrite the HWND backing pixels with a superseded picture.
+    if (live_pixels && !stale && !present_reference::convert_rows(
+            static_cast<const BYTE*>(mapping.data.pData), span, pitch, desc.Height, *live_pixels)) {
+        throw Failure{"live-conversion", Exit::mismatch};
+    }
     if (bridge && (pts < 0 ||
                    !bridge->accept(index + 1, static_cast<std::uint64_t>(pts),
                                    static_cast<const BYTE*>(mapping.data.pData), span,
@@ -463,28 +482,16 @@ void reject_inband_events(IMFCollection& events, ID3D11Device& device) {
     check(FAILED(event_status) ? event_status : E_NOTIMPL, "unexpected-output-events", &device);
 }
 
-struct Decoder {
-    Decoder(IMFTransform& source, Streams ids, const VideoDevice& device, const DecodeInput& data)
-        : transform(source), streams(ids), graphics(device), input(data),
-          progress(data.total(), data.continuous) {
-        if (input.reference_bridge || input.continuous) {
-            bridge.emplace(data.continuous);
-        }
-    }
-
+// Common synchronous MFT boundary. Accept at most one initial format
+// change, preserve selected-device checks and release every returned object.
+struct Outputs {
     IMFTransform& transform;
     Streams streams;
     const VideoDevice& graphics;
-    const DecodeInput& input;
-    PatternFrame pattern{pattern_width, pattern_height};
-    Clock::time_point deadline = std::min(Clock::now() + decode_timeout, input.deadline);
-    fixture::ReplayProgress progress;
-    std::optional<fixture::PresentationBridge> bridge;
-    // Destroy the window before the bridge pixels or progress it borrows.
-    std::optional<fixture::ContinuousPlayback> playback;
     bool changed = false;
+    bool seen = false;
 
-    void pull() {
+    ComPtr<IMFSample> next(Clock::time_point deadline) {
         for (;;) {
             if (Clock::now() >= deadline) {
                 throw Failure{"decode-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
@@ -508,12 +515,12 @@ struct Decoder {
                 if (sample.Get() || status != 0) {
                     throw Failure{"unexpected-need-more-input", Exit::error, hr};
                 }
-                return;
+                return {};
             }
             if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
                 std::printf("stream_change hr=0x%08x output_flags=0x%lx status=0x%lx\n",
                             static_cast<unsigned>(hr), output.dwStatus, status);
-                if (changed || progress.verified() != 0 || sample.Get() ||
+                if (changed || seen || sample.Get() ||
                     (status & ~static_cast<DWORD>(MFT_PROCESS_OUTPUT_STATUS_NEW_STREAMS)) ||
                     output.dwStatus != MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE) {
                     throw Failure{"unexpected-stream-change", Exit::unsupported, hr};
@@ -532,6 +539,33 @@ struct Decoder {
                 (output.dwStatus & ~static_cast<DWORD>(MFT_OUTPUT_DATA_BUFFER_INCOMPLETE))) {
                 throw Failure{"unexpected-output", Exit::error, hr};
             }
+            seen = true;
+            return sample;
+        }
+    }
+};
+
+struct Decoder {
+    Decoder(IMFTransform& source, Streams ids, const VideoDevice& device, const DecodeInput& data)
+        : outputs{source, ids, device}, graphics(device), input(data),
+          progress(data.total(), data.continuous) {
+        if (input.reference_bridge || input.continuous) {
+            bridge.emplace(data.continuous);
+        }
+    }
+
+    Outputs outputs;
+    const VideoDevice& graphics;
+    const DecodeInput& input;
+    PatternFrame pattern{pattern_width, pattern_height};
+    Clock::time_point deadline = std::min(Clock::now() + decode_timeout, input.deadline);
+    fixture::ReplayProgress progress;
+    std::optional<fixture::PresentationBridge> bridge;
+    // Destroy the window before the bridge pixels or progress it borrows.
+    std::optional<fixture::ContinuousPlayback> playback;
+
+    void pull() {
+        while (auto sample = outputs.next(deadline)) {
             const auto index = frame_index(*sample.Get());
             verify_surface(*sample.Get(), graphics, pattern, index, input.pts(index),
                            deadline, bridge ? &*bridge : nullptr,
@@ -638,8 +672,54 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
     }
 }
 
+void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& graphics,
+                 fixture::live::Playback& playback) {
+    auto& progress = playback.progress;
+    auto& stream = playback.stream;
+    Streaming streaming(transform, *graphics.device.Get());
+    Outputs outputs{transform, streams, graphics};
+    PatternFrame pattern{pattern_width, pattern_height};
+    const auto pull = [&] {
+        while (auto output = outputs.next(playback.deadline)) {
+            const auto decoded = fixture::live::qpc_us();
+            LONGLONG pts = 0;
+            check(output->GetSampleTime(&pts), "live-output-pts");
+            const auto tick = progress.expected(pts);
+            verify_surface(*output.Get(), graphics, pattern, tick, pts, playback.deadline,
+                           nullptr, &playback, &playback.pixels,
+                           fixture::live::obsolete(tick, stream.tick));
+            output.Reset();
+            playback.present(tick, decoded);
+        }
+    };
+    streaming.start();
+    try {
+        // First AU has already passed framing and SPS checks before device selection.
+        do {
+            playback.pump();
+            const auto pts = static_cast<LONGLONG>(fixture::synthetic_pts(stream.tick));
+            const auto end = static_cast<LONGLONG>(fixture::synthetic_pts(stream.tick + 1));
+            const auto sample = make_sample(stream.bytes.data(), static_cast<DWORD>(stream.bytes.size()),
+                                            pts, end - pts, stream.idr);
+            progress.submit(stream.tick);
+            check(transform.ProcessInput(streams.input, sample.Get(), 0), "live-process-input",
+                  graphics.device.Get());
+            pull();
+        } while (playback.next());
+        playback.pump();
+        streaming.start_drain(streams.input); // END1 count and EOF both checked
+        pull();
+        playback.finish();
+    } catch (...) {
+        playback.window.reset(); // clear media and controls before potentially slow MFT cleanup
+        throw;
+    }
+    streaming.finish();
+}
+
 void run(const SelectedAdapter& selected, const DecodeInput* input,
-         std::vector<std::uint8_t>* final_frame = nullptr) {
+         std::vector<std::uint8_t>* final_frame = nullptr,
+         fixture::live::Playback* live = nullptr) {
     const ComApartment apartment;
     const MediaFoundation foundation;
     if (input && input->deadline != Clock::time_point::max() &&
@@ -679,6 +759,9 @@ void run(const SelectedAdapter& selected, const DecodeInput* input,
     if (!d3d11_aware || async) {
         throw Failure{"inbox-sync-d3d11-mft-required", Exit::unsupported};
     }
+    if (live) {
+        check(attrs->SetUINT32(MF_LOW_LATENCY, TRUE), "live-request-low-latency", &device);
+    }
     attrs.Reset();
     check(transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
                                     reinterpret_cast<ULONG_PTR>(static_cast<IUnknown*>(manager.Get()))),
@@ -687,7 +770,9 @@ void run(const SelectedAdapter& selected, const DecodeInput* input,
     const auto streams = decoder_streams(*transform.Get());
     set_input_type(*transform.Get(), streams.input, device);
     set_output_type(*transform.Get(), streams.output, device);
-    if (input) {
+    if (live) {
+        decode_live(*transform.Get(), streams, graphics, *live);
+    } else if (input) {
         decode(*transform.Get(), streams, graphics, *input, final_frame);
     }
 }
@@ -708,6 +793,8 @@ int main(int argc, char** argv) {
                          present_reference::parse_duration(std::string_view(argv[3]), duration);
     const bool reference_bridge = argc == 3 && std::string_view(argv[1]) == "--reference-bgra60" &&
                                   parse_adapter_index(argv[2], index);
+    const bool live_mode = argc == 3 && std::string_view(argv[1]) == "--live-synthetic" &&
+                           parse_adapter_index(argv[2], index);
     // The window choice changes presentation only. Both received modes
     // require the authenticated receiver's pipe through the final EOF.
     const bool received_window = argc == 3 && std::string_view(argv[1]) == "--show-received-window60" &&
@@ -724,13 +811,14 @@ int main(int argc, char** argv) {
     const bool pre_eos = preview || reference_bridge || continuous ||
                          (argc == 3 && std::string_view(argv[1]) == "--pre-eos60" &&
                           parse_adapter_index(argv[2], index));
-    if (!list && !probe && !decode_frames && !pre_eos) {
+    if (!list && !probe && !decode_frames && !pre_eos && !live_mode) {
         std::fputs("usage: video-decode --list-adapters | --probe <index> | "
                    "--adapter <index> < pinned-csv-then-h264 | "
                    "--pre-eos60 <index> < pinned-synthetic60-csv-then-h264 | "
                    "--reference-bgra60 <index> < pinned-synthetic60-csv-then-h264 | "
                    "--show-continuous60 <index> < pinned-synthetic60-regular-file | "
                    "--show-window60 <index> < pinned-synthetic60-regular-file | "
+                   "--live-synthetic <index> (authenticated live-test byte pipe) | "
                    "--show-received60 <index> (setup-test byte pipe) | "
                    "--show-received-window60 <index> (setup-test byte pipe) | "
                    "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
@@ -738,6 +826,18 @@ int main(int argc, char** argv) {
         return static_cast<int>(Exit::usage);
     }
     try {
+        std::optional<fixture::live::Playback> live;
+        if (live_mode) {
+            live.emplace();
+            if (!live->next()) {
+                throw fixture::ReceivedMismatch{"live-empty"};
+            }
+            if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) &&
+                !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),
+                                              DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+                throw Failure{"live-dpi-awareness", Exit::unsupported};
+            }
+        }
         // The separate owner approval wait precedes the preparation budget.
         std::optional<fixture::ReceivedPipe> pipe;
         std::optional<fixture::PreEosInput> early_input;
@@ -778,7 +878,9 @@ int main(int argc, char** argv) {
                 throw Failure{"adapter-topology-changed", Exit::unsupported};
             }
             ensure_preview_budget();
-            if (probe) {
+            if (live) {
+                run(selected, nullptr, nullptr, &*live);
+            } else if (probe) {
                 run(selected, nullptr);
                 std::puts("status=negotiated");
             } else if (early_input) {
@@ -810,6 +912,10 @@ int main(int argc, char** argv) {
                 std::printf("status=decoded frames=%zu\n", fixture::samples.size());
             }
         } // All native decode owners released before the optional final-frame preview.
+        if (live) {
+            live->pump();
+            live->report.send("DONE %zu\n", live->progress.decoded);
+        }
         if (preview) {
             ensure_preview_budget();
             if (!present_reference::show_owned_frame(final_frame, duration, prepare_by)) {
@@ -825,6 +931,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "category=%s stage=%s hr=0x%08x removed_reason=0x%08x\n",
                      category(error.code), error.stage, static_cast<unsigned>(error.result),
                      static_cast<unsigned>(error.removed_reason));
+        if (live_mode && std::string_view(error.stage) == "player-cancelled") {
+            return 5;
+        }
         return static_cast<int>(error.code);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "category=error stage=decode-probe detail=%s\n", error.what());
