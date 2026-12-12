@@ -37,6 +37,10 @@ enum Fault {
     Start,
     Write,
     Lost,
+    LostStop,
+    LostReset,
+    OpenLost,
+    Cancel,
     Starve,
     InvalidPadding,
     Stuck,
@@ -81,7 +85,9 @@ impl Output for Mock<'_> {
     fn pending(&mut self) -> Result<u32> {
         assert!(self.trace.started);
         match self.fault {
-            Fault::Lost if self.trace.packets.len() >= 20 => return Err(Error::OutputLost),
+            Fault::Lost | Fault::LostStop | Fault::LostReset if self.trace.packets.len() >= 20 => {
+                return Err(Error::OutputLost);
+            }
             Fault::Starve => return Ok(0),
             Fault::InvalidPadding => return Ok(QUEUE_FRAMES + 1),
             Fault::Stuck => (),
@@ -92,7 +98,7 @@ impl Output for Mock<'_> {
 
     fn stop(&mut self) -> Result {
         self.trace.shutdown.push("stop");
-        if self.fault == Fault::Stop {
+        if matches!(self.fault, Fault::Stop | Fault::LostStop) {
             Err(Error::Device)
         } else {
             Ok(())
@@ -101,7 +107,7 @@ impl Output for Mock<'_> {
 
     fn reset(&mut self) -> Result {
         self.trace.shutdown.push("reset");
-        if self.fault == Fault::Reset {
+        if matches!(self.fault, Fault::Reset | Fault::LostReset) {
             Err(Error::Device)
         } else {
             Ok(())
@@ -116,6 +122,12 @@ impl Drop for Mock<'_> {
 }
 
 fn simulate(input: &str, fault: Fault, cancel_check: Option<u64>) -> (Result, Trace) {
+    let choice = select(input, &["synthetic".into()]).unwrap();
+    let (finished, trace) = render(choice, fault, cancel_check);
+    (finished.result(), trace)
+}
+
+fn render(choice: Choice, fault: Fault, cancel_check: Option<u64>) -> (Finished, Trace) {
     let mut trace = Trace::default();
     let mut checks = 0;
     let result = play(
@@ -123,7 +135,7 @@ fn simulate(input: &str, fault: Fault, cancel_check: Option<u64>) -> (Result, Tr
             trace: &mut trace,
             fault,
         },
-        select(input, &["synthetic".into()]).unwrap(),
+        choice,
         || {
             checks += 1;
             assert!(checks <= 200);
@@ -187,4 +199,189 @@ fn deadline_and_device_failures_are_terminal_including_shutdown_errors() {
     ] {
         assert_eq!(simulate("1 mute", fault, None).0, Err(error));
     }
+}
+
+#[test]
+fn reselection_needs_separate_owner_opt_in() {
+    let parse = |args: &str| mode(args.split_ascii_whitespace().map(OsString::from));
+    assert_eq!(parse("--owner-approved"), Some(Mode::Single));
+    assert_eq!(
+        parse("--owner-approved --allow-reselection"),
+        Some(Mode::AllowReselection)
+    );
+    for args in [
+        "",
+        "--allow-reselection",
+        "--allow-reselection --owner-approved",
+        "--owner-approved --owner-approved",
+        "--owner-approved --allow-reselection extra",
+    ] {
+        assert_eq!(parse(args), None);
+    }
+}
+
+struct Script<'a> {
+    commands: std::str::Lines<'a>,
+    lists: usize,
+    faults: [Fault; 2],
+    opens: Vec<(char, u8)>,
+    traces: Vec<Trace>,
+    cancel_after_read: Option<usize>,
+    reads: usize,
+}
+
+impl<'a> Script<'a> {
+    fn new(commands: &'a str, first: Fault) -> Self {
+        Self {
+            commands: commands.lines(),
+            lists: 0,
+            faults: [first, Fault::None],
+            opens: Vec::new(),
+            traces: Vec::new(),
+            cancel_after_read: None,
+            reads: 0,
+        }
+    }
+
+    fn recover(&mut self) -> Result {
+        run(self, Mode::AllowReselection)
+    }
+}
+
+impl Console for Script<'_> {
+    type Device = char;
+
+    fn enumerate(&mut self) -> Result<Vec<(String, char)>> {
+        self.lists += 1;
+        let endpoints = match self.lists {
+            1 => ['A', 'B'],
+            2 => {
+                assert_eq!(self.reads, 2);
+                assert_eq!(self.traces[0].shutdown, ["stop", "reset", "drop"]);
+                ['B', 'A']
+            }
+            _ => panic!("unexpected enumeration"),
+        };
+        Ok(endpoints.into_iter().map(|d| (d.to_string(), d)).collect())
+    }
+
+    fn read(&mut self, prompt: Prompt) -> Result<String> {
+        match prompt {
+            Prompt::Select { required_gain } => {
+                assert_eq!(required_gain, self.opens.first().map(|(_, gain)| *gain));
+            }
+            Prompt::Reselect { lost } => {
+                assert_eq!(self.reads, 1);
+                assert_eq!(lost, self.faults[0] == Fault::Lost);
+                assert_eq!(self.traces[0].shutdown, ["stop", "reset", "drop"]);
+            }
+        }
+        self.reads += 1;
+        self.commands
+            .next()
+            .map(String::from)
+            .ok_or(Error::InvalidChoice)
+    }
+
+    fn check_cancelled(&self) -> Result {
+        if self.cancel_after_read == Some(self.reads) {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn render(&mut self, device: char, choice: Choice) -> Result<Finished> {
+        let fault = self.faults[self.opens.len()];
+        self.opens.push((device, choice.gain));
+        if fault == Fault::OpenLost {
+            return Err(Error::OutputLost);
+        }
+        let (finished, trace) = render(choice, fault, (fault == Fault::Cancel).then_some(50));
+        self.traces.push(trace);
+        Ok(finished)
+    }
+}
+
+#[test]
+fn manual_reselection_uses_fresh_order_and_keeps_mute() {
+    let mut script = Script::new("1 mute\nreselect\n1 mute", Fault::None);
+    script.recover().unwrap();
+    assert_eq!(script.opens, [('A', 0), ('B', 0)]);
+    for trace in script.traces {
+        assert_eq!(trace.packets.len(), BLOCKS);
+        assert!(trace.packets.iter().flatten().all(|frame| *frame == [0, 0]));
+    }
+}
+
+#[test]
+fn explicit_replay_after_loss_starts_silent_at_the_same_gain() {
+    let mut script = Script::new("1 level 2\nreselect\n2 level 2", Fault::Lost);
+    script.recover().unwrap();
+    assert_eq!(script.opens, [('A', 2), ('A', 2)]);
+    assert_eq!(script.traces[0].packets.len(), 20);
+    let replay = &script.traces[1].packets;
+    assert_eq!(replay.len(), BLOCKS);
+    assert!(replay[..TONE.start].iter().flatten().all(|f| *f == [0, 0]));
+    assert_eq!(replay.iter().flatten().flatten().copied().max(), Some(200));
+}
+
+#[test]
+fn no_fallback_after_decline_invalid_consent_or_changed_gain() {
+    for (commands, error, lists) in [
+        ("1 level 2\nq", Error::OutputLost, 1),
+        ("1 mute\nyes", Error::InvalidChoice, 1),
+        ("1 mute\nreselect\nq", Error::Cancelled, 2),
+        ("1 level 2\nreselect", Error::InvalidChoice, 2),
+        ("1 level 2\nreselect\n1", Error::InvalidChoice, 2),
+        ("1 level 2\nreselect\n1 level 3", Error::InvalidChoice, 2),
+        ("1 level 2\nreselect\n3 level 2", Error::InvalidChoice, 2),
+        ("1 mute\nreselect\n2 level 1", Error::InvalidChoice, 2),
+    ] {
+        let mut script = Script::new(commands, Fault::Lost);
+        assert_eq!(script.recover(), Err(error), "{commands}");
+        assert_eq!(script.opens.len(), 1);
+        assert_eq!(script.lists, lists);
+    }
+}
+
+#[test]
+fn cancellation_and_uncertain_release_block_new_streams() {
+    for (fault, error) in [
+        (Fault::Cancel, Error::Cancelled),
+        (Fault::OpenLost, Error::OutputLost),
+        (Fault::LostStop, Error::CleanupUnconfirmed),
+        (Fault::LostReset, Error::CleanupUnconfirmed),
+        (Fault::Stop, Error::CleanupUnconfirmed),
+        (Fault::Reset, Error::CleanupUnconfirmed),
+        (Fault::Starve, Error::Starved),
+        (Fault::Stuck, Error::Timeout),
+        (Fault::Write, Error::Device),
+    ] {
+        let mut script = Script::new("1 mute\nreselect\n1 mute", fault);
+        assert_eq!(script.recover(), Err(error));
+        assert_eq!((script.lists, script.reads, script.opens.len()), (1, 1, 1));
+    }
+    for read in 1..=3 {
+        let mut script = Script::new("1 mute\nreselect\n1 mute", Fault::None);
+        script.cancel_after_read = Some(read);
+        assert_eq!(script.recover(), Err(Error::Cancelled));
+        assert_eq!(script.opens.len(), usize::from(read > 1));
+    }
+}
+
+#[test]
+fn single_mode_never_offers_reselection_and_second_loss_is_terminal() {
+    for fault in [Fault::None, Fault::Lost] {
+        let mut script = Script::new("1 mute\nreselect\n1 mute", fault);
+        assert_eq!(
+            run(&mut script, Mode::Single).is_err(),
+            fault == Fault::Lost
+        );
+        assert_eq!((script.lists, script.reads, script.opens.len()), (1, 1, 1));
+    }
+    let mut script = Script::new("1 mute\nreselect\n1 mute\nreselect\n1 mute", Fault::Lost);
+    script.faults[1] = Fault::Lost;
+    assert_eq!(script.recover(), Err(Error::OutputLost));
+    assert_eq!((script.lists, script.reads, script.opens.len()), (2, 3, 2));
 }

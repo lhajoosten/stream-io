@@ -15,8 +15,11 @@ fn main() -> ExitCode {
 fn main() -> ExitCode {
     use std::io::IsTerminal;
 
-    if !std::env::args_os().skip(1).eq(["--owner-approved"])
-        || std::env::var_os("CI").is_some()
+    let Some(mode) = trial::mode(std::env::args_os().skip(1)) else {
+        eprintln!("Use --owner-approved, optionally followed by --allow-reselection.");
+        return ExitCode::FAILURE;
+    };
+    if std::env::var_os("CI").is_some()
         || !std::io::stdin().is_terminal()
         || !std::io::stdout().is_terminal()
     {
@@ -24,13 +27,13 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    match wasapi::run() {
+    match wasapi::run(mode) {
         Ok(()) => {
             println!("Shared render stream drained and closed.");
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("Output trial stopped ({error:?}). No retry or fallback.");
+            eprintln!("Output trial stopped ({error:?}). No automatic retry or fallback.");
             ExitCode::FAILURE
         }
     }
