@@ -1,0 +1,122 @@
+# One-time delivery to the existing owner draft only. Do not merge this branch.
+name: Attach verified hardware preview to draft
+
+on:
+  push:
+    branches: [o001/v0.4.0-rc.3]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: attach-v0.4.0-rc.3
+  cancel-in-progress: false
+
+jobs:
+  attach:
+    if: >-
+      github.repository == 'lhajoosten/stream-io' &&
+      github.ref == 'refs/heads/o001/v0.4.0-rc.3' &&
+      github.actor == 'lhajoosten' && github.triggering_actor == 'lhajoosten' &&
+      !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify the exact successful build and append missing draft assets
+        shell: python3 -I -B {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          from hashlib import sha256
+          from io import BytesIO
+          import json
+          import os
+          import stat
+          import subprocess
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+          from zipfile import ZipFile
+
+          repo = "lhajoosten/stream-io"
+          source = "3538dd1c0eb15c520083fe255c93f5cb7c40f257"
+          tag = "v0.4.0-rc.3"
+          run_id, artifact_id, draft_id = 48999955618, 16627738717, 479656934
+          archive_hash = "5832ededfc71ed91addd0773208a91dd7b602da6ce11c8dd045bb5f03a9809fd"
+          expected = {
+              "Stream-IO-Desktop.exe": "80e5b275f8fa09d0cdd2235a3441c9c6686d482804531a366f17d42089622d02",
+              "Stream-IO-Laptop.exe": "e31497efa5141b84c9bb3c2254df7b4a9a5c92eac71079d24b2a8749588a8af6",
+              "INVENTORY.txt": "9ae80af4213344ca7d4c19ad2af326aa39bc599f859c31b38d8ff66bd3e7de6c",
+              "SHA256SUMS.txt": "c2ca7c0ee96f6d2fc50c31a51857d619a4baf96260d577db5945693f89d1b0dd",
+          }
+
+          def require(condition, reason):
+              if not condition:
+                  raise SystemExit(reason)
+
+          def get(path):
+              return subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"],
+                                             stderr=subprocess.DEVNULL, timeout=90)
+
+          require(os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_EVENT_NAME"] == "push"
+                  and os.environ["GITHUB_REF"] == f"refs/heads/o001/{tag}"
+                  and os.environ["GITHUB_ACTOR"] == os.environ["GITHUB_TRIGGERING_ACTOR"] == "lhajoosten",
+                  "Unexpected delivery context")
+          run = json.loads(get(f"actions/runs/{run_id}"))
+          require(run["id"] == run_id and run["status"] == "completed" and run["conclusion"] == "success"
+                  and run["repository"]["full_name"] == run["head_repository"]["full_name"] == repo
+                  and run["event"] == "pull_request" and run["head_branch"] == "o001/motion-drain"
+                  and run["head_sha"] == source and run["path"] == ".github/workflows/windows-hardware.yml",
+                  "Unexpected build run")
+          artifact = json.loads(get(f"actions/artifacts/{artifact_id}"))
+          require(artifact["id"] == artifact_id and artifact["workflow_run"]["id"] == run_id
+                  and artifact["name"] == f"windows-hardware-{source}" and artifact["expired"] is False
+                  and artifact["digest"] == "sha256:" + archive_hash, "Unexpected artifact")
+          archive = get(f"actions/artifacts/{artifact_id}/zip")
+          require(sha256(archive).hexdigest() == archive_hash, "Artifact digest mismatch")
+          with ZipFile(BytesIO(archive)) as package:
+              files = package.infolist()
+              require(len(files) == len(expected) and {f.orig_filename for f in files} == set(expected)
+                      and all(stat.S_IFMT(f.external_attr >> 16) in (0, stat.S_IFREG)
+                              and 0 < f.file_size <= 128 * 1024 * 1024 for f in files),
+                      "Unexpected ZIP entries")
+              data = {name: package.read(name) for name in expected}
+          require({name: sha256(body).hexdigest() for name, body in data.items()} == expected,
+                  "Asset digest mismatch")
+
+          def verify(asset, name):
+              require(asset["name"] == name and asset["state"] == "uploaded"
+                      and asset["size"] == len(data[name]) and asset["digest"] == "sha256:" + expected[name],
+                      "Unverified draft asset")
+
+          def current_assets():
+              draft = json.loads(get(f"releases/{draft_id}"))
+              require(draft["id"] == draft_id and draft["draft"] is True and draft["prerelease"] is True
+                      and draft["author"]["login"] == "lhajoosten" and draft["target_commitish"] == source
+                      and draft["tag_name"] == tag and draft["name"] == "Stream I/O v0.4.0-rc.3 · Windows playback test",
+                      "Unexpected draft release")
+              present = set()
+              for asset in draft["assets"]:
+                  name = asset["name"]
+                  require(name in expected and name not in present, "Unexpected or duplicate draft asset")
+                  verify(asset, name)
+                  present.add(name)
+              return present
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          for name, body in data.items():
+              if name in current_assets():
+                  print("Already verified", name)
+                  continue
+              url = f"https://uploads.github.com/repos/{repo}/releases/{draft_id}/assets?name={name}"
+              request = Request(url, data=body, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Content-Type": "application/octet-stream" if name.endswith(".exe") else "text/plain",
+              })
+              with build_opener(NoRedirect()).open(request, timeout=90) as response:
+                  verify(json.load(response), name)
+              print("Attached", name, expected[name])
+          require(current_assets() == set(expected), "Incomplete draft")
+          print("Verified four draft assets. Release remains unpublished.")
