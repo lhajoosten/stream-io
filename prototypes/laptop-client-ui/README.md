@@ -27,6 +27,20 @@ on a fresh attempt. There is no automatic fallback. **Stop test** requests
 cancellation. Decline any pending Windows prompt and wait for cleanup on
 both devices. The player runs separately from the controls.
 
+After an interruption, check both results. A timeout or interrupted
+connection or transfer may offer **Review retry** for one more test with
+the same pair and preset. On the laptop, **Review saved choice** can use
+that attempt to try this pair’s saved preset instead. A changed pairing
+or a changed **Saved** value on a same-choice retry blocks the start.
+Confirm cleanup and permission again before **Start retry**. Each attempt
+uses fresh authentication. A retry never saves a preset. **Cancel retry**
+and **Back to presets** discard the retry and return to the picker.
+
+**Access revoked** reports the local device’s policy. A lost connection
+alone cannot tell you whether the other owner stopped or withdrew permission.
+Stop, an unverified pairing or unconfirmed cleanup prevents retry. If cleanup
+is unconfirmed, close the window and verify both devices before any new test.
+
 To verify the setup UI without devices, use the pinned Node and npm versions.
 Run `npm ci --ignore-scripts --no-audit --no-fund`, `npm run test:unit`,
 `npm run build:setup` and `npm run test:setup` with Playwright Chromium

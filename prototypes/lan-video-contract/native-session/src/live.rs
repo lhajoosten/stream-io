@@ -1,6 +1,7 @@
 //! Single-use live synthetic trial. No replay, capture or public media API.
 mod approval;
 mod decoder;
+mod recovery;
 mod supervisor;
 mod timing;
 mod wire;
@@ -11,6 +12,7 @@ use super::{
     open_client_while, open_host_while, receive, record,
 };
 pub use approval::{Preset, Request};
+pub use recovery::{Recovery, Retry};
 use std::{
     io::{self, Read, Write},
     thread,
@@ -53,6 +55,10 @@ impl Request {
     /// Call on a dedicated native worker. Every private-LAN run uses a
     /// fresh local confirmation. Cancellation is polled after the dialog.
     pub fn run(self, cancel: impl Fn() -> bool) -> std::result::Result<Report, Failure> {
+        supervisor::run(self.approved(&cancel)?, cancel)
+    }
+
+    fn approved(self, cancel: &impl Fn() -> bool) -> std::result::Result<Approved, Failure> {
         if cancel() {
             return Err(Failure::Cancelled);
         }
@@ -60,7 +66,7 @@ impl Request {
         if cancel() {
             return Err(Failure::Cancelled);
         }
-        supervisor::run(approved, cancel)
+        Ok(approved)
     }
 }
 

@@ -1,6 +1,6 @@
 import { requestLabel, stages, type Choice, type LiveResult, type Role } from "./live";
 
-export function liveOutcome(result: LiveResult) {
+export function liveOutcome(result: LiveResult): [string, string] {
   switch (result.reason) {
     case "complete":
       return [
@@ -10,7 +10,20 @@ export function liveOutcome(result: LiveResult) {
     case "failed":
     case "timeout": {
       const [title, advice] = stages[result.stage];
-      return [result.reason === "timeout" ? `Time limit reached · ${title}` : title, advice];
+      const interrupted = result.reason === "timeout" ? `Time limit reached · ${title}` : title;
+      if (result.recovery === "revoked") {
+        return [
+          "Access revoked on this device",
+          `${interrupted}. Check pairing with the owner before starting a new test.`,
+        ];
+      }
+      if (result.recovery === "unverified") {
+        return [
+          interrupted,
+          "The original pairing or preset could not be verified. Check both devices and choose a new test only with fresh permission.",
+        ];
+      }
+      return [interrupted, advice];
     }
     case "viewer":
       return ["Player disconnected", "The laptop player ended the test. Check the gaming PC result."];
@@ -21,7 +34,7 @@ export function liveOutcome(result: LiveResult) {
     case "cleanup":
       return [
         "Cleanup unconfirmed",
-        "Stop both tests and verify the encoder, player and listener have closed. This window cannot start another test.",
+        "Close this window. Stop both tests and verify the encoder, player and listener have closed before opening a new test.",
       ];
     case "halted":
       return [
@@ -36,13 +49,22 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
   const report = result.reason === "complete" ? result : undefined;
   const at = "stage" in result ? result.stage : null;
   const skipped = result.reason === "launch" || result.reason === "halted" || at === "approval";
-  const unknown = skipped ? "Not run" : "Unverified";
-  const stage = (key: string, observed: string) =>
-    report ? observed : at === key ? "Interrupted here" : unknown;
+  // The opening exchange precedes both codec launches. Later stages
+  // interleave, so a failed transfer alone cannot confirm any picture.
+  const unknown = skipped || at === "connection" ? "Not run" : "Unverified";
+  const failure = result.reason === "timeout" ? "Timed out" : "Failed";
+  const stage = (key: string, observed: string) => (report ? observed : at === key ? failure : unknown);
+  const extra = {
+    approval: "Local approval",
+    setup: "Program setup",
+    completion: "Final checks",
+    save: "Save preset",
+  } as const;
   const seconds = report?.elapsedUs ? report.elapsedUs / 1_000_000 : 0;
   return [
     ["Requested preset", requestLabel(report?.preset ?? choice.preset)],
     ["Requested video", "1920 × 1080 · 60 pictures/s"],
+    ...(at && Object.hasOwn(extra, at) ? [[extra[at as keyof typeof extra], failure] as const] : []),
     ["Paired connection", stage("connection", "Confirmed")],
     ["Live encoding", stage("encode", laptop ? "Encoded pictures received" : "Completed")],
     ["Transfer", stage("transfer", `${report?.frames} of 900 source ticks`)],

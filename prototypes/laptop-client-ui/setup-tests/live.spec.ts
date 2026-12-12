@@ -117,22 +117,22 @@ test("gaming PC has no local save, restore or invented display measurement", asy
 });
 
 test("incompatible request offers an explicit restore without automatic fallback", async ({ page }) => {
-  const calls = await load(page, "laptop", [["failed", "connection", null], idle, complete]);
+  const calls = await load(page, "laptop", [["failed", ["connection", "retry"], null], complete]);
   await start(page, "High Quality");
   await expect(page.getByRole("heading")).toHaveText("Connection interrupted");
   await button(page, "Review saved choice").click();
   await expect(page.getByRole("checkbox")).toHaveCount(1);
-  await expect(button(page, "Start live test")).toBeDisabled();
-  expect(calls).toEqual([["live_high_quality"], ["live_clear"]]);
+  await expect(button(page, "Start retry")).toBeDisabled();
+  expect(calls).toEqual([["live_high_quality"]]);
   await consent(page).check();
-  await button(page, "Start live test").click();
+  await button(page, "Start retry").click();
   await expect(page.locator("dl")).toContainText("Balanced · 8 Mbps");
   await expect(page.getByRole("main")).toContainText("Saved preset unchanged");
-  expect(calls).toEqual([["live_high_quality"], ["live_clear"], ["live_saved"]]);
+  expect(calls).toEqual([["live_high_quality"], ["live_retry_saved"]]);
 });
 
 test("unavailable saved preference never downgrades or carries consent across restart", async ({ page }) => {
-  const calls = await load(page, "laptop", [["failed", "approval", null]]);
+  const calls = await load(page, "laptop", [["failed", ["approval", "none"], null]]);
   await start(page, "Saved");
   await expect(page.locator("dl")).toContainText("Not run");
   await expect(page.getByRole("main")).toContainText("A saved choice must belong to this pair");
@@ -214,7 +214,7 @@ test("an invalid launch exposes neither live nor replay actions", async ({ page 
 test("forced colors and enlarged text fit small windows", async ({ page }) => {
   await page.emulateMedia({ forcedColors: "active" });
   await page.setViewportSize({ width: 320, height: 480 });
-  await load(page, "laptop", [["timeout", "decode", null]]);
+  await load(page, "laptop", [["timeout", ["decode", "retry"], null]]);
   const chromium = await page.context().newCDPSession(page);
   await chromium.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
   await expect(page.locator("html")).toHaveCSS("font-size", "24px");
@@ -234,4 +234,193 @@ test("Stop stays reachable after a compact window scrolls to the consent button"
   await page.keyboard.press("Space");
   await expect(page.getByRole("heading")).toHaveText("Test cancelled");
   first.resolve(run);
+});
+
+for (const role of ["host", "laptop"]) {
+  test(`${role} · one keyboard retry after a timeout requires fresh consent and never carries save`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: role === "host" ? 860 : 360, height: 720 });
+    const calls = await load(page, role, [
+      ["timeout", ["transfer", "retry"], null],
+      run,
+      ["failed", ["connection", "none"], null],
+      idle,
+    ]);
+    await review(page, "High Quality");
+    if (role === "laptop") await page.getByRole("checkbox", { name: /Replace/ }).check();
+    await button(page, "Start live test").focus();
+    await page.keyboard.press("Enter");
+    await expect(button(page, "Review retry")).toBeFocused();
+    await expect(button(page, "Review retry")).toBeInViewport({ ratio: 1 });
+    await fits(page);
+    await page.screenshot({ path: test.info().outputPath("interruption.png"), fullPage: true });
+    await expect(page.getByRole("status")).toContainText("Time limit reached");
+    await expect(page.locator("dl")).toContainText("Timed out");
+    await expect(page.locator("dl")).toContainText("High Quality · 12 Mbps");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("main")).toBeFocused();
+    await expect(page.locator("dl")).toHaveCount(0);
+    await expect(page.getByRole("main")).toContainText("High Quality · 12 Mbps");
+    await expect(page.getByRole("checkbox")).toHaveCount(1);
+    await expect(consent(page)).not.toBeChecked();
+    await expect(button(page, "Start retry")).toBeDisabled();
+    await fits(page);
+    await page.screenshot({ path: test.info().outputPath("retry.png"), fullPage: true });
+    const initial = role === "laptop" ? "live_save_high_quality" : "live_high_quality";
+    expect(calls).toEqual([[initial]]);
+    await page.keyboard.press("Tab");
+    await expect(consent(page)).toBeFocused();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await expect(button(page, "Stop test")).toBeFocused();
+    await expect(button(page, "Back to presets")).toBeFocused();
+    await expect(page.getByRole("button")).toHaveCount(1);
+    await expect(page.locator("dl")).toContainText("Not run");
+    await page.keyboard.press("Enter");
+    await expect(button(page, "Review test")).toBeDisabled();
+    expect(calls).toEqual([[initial], ["live_retry"], ["live_status"], ["live_clear"]]);
+    expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+  });
+
+  test(`${role} · cancelling review clears the result without sending a start`, async ({ page }) => {
+    const clearing = Promise.withResolvers<unknown>();
+    const calls = await load(page, role, [["failed", ["connection", "retry"], null], clearing.promise]);
+    await start(page);
+    await button(page, "Review retry").click();
+    await consent(page).check();
+    await button(page, "Cancel retry").click();
+    await expect(page.getByRole("heading")).toHaveText("Clearing result");
+    await expect(page.getByRole("button")).toHaveCount(0);
+    await expect(page.locator("dl")).toHaveCount(0);
+    clearing.resolve(idle);
+    await expect(button(page, "Review test")).toBeDisabled();
+    expect(calls).toEqual([["live_balanced"], ["live_clear"]]);
+  });
+
+  test(`${role} · a late retry result cannot replace the next trial`, async ({ page }) => {
+    const late = Promise.withResolvers<unknown>();
+    const next = Promise.withResolvers<unknown>();
+    const calls = await load(page, role, [
+      ["failed", ["transfer", "retry"], null],
+      late.promise,
+      ["cancelled", null, null],
+      idle,
+      next.promise,
+      ["cleanup", null, null],
+    ]);
+    await start(page);
+    await button(page, "Review retry").click();
+    await consent(page).check();
+    await button(page, "Start retry").click();
+    await button(page, "Stop test").click();
+    await expect(page.getByRole("heading")).toHaveText("Test cancelled");
+    await expect(page.getByRole("button")).toHaveCount(1);
+    await button(page, "Back to presets").click();
+    await start(page);
+    late.resolve([
+      "complete",
+      null,
+      ["Balanced", false, 880, 14_000_000, role === "laptop" ? 810 : null, 15_000_000],
+    ]);
+    await expect(button(page, "Stop test")).toBeFocused();
+    next.resolve(run);
+    await expect(page.getByRole("heading")).toHaveText("Cleanup unconfirmed");
+    await expect(page.getByRole("button")).toHaveCount(0);
+    await expect(page.getByRole("main")).toBeFocused();
+    await expect(page.locator("dl")).not.toContainText("paints/s");
+    expect(calls).toEqual([
+      ["live_balanced"],
+      ["live_retry"],
+      ["live_stop"],
+      ["live_clear"],
+      ["live_balanced"],
+      ["live_status"],
+    ]);
+  });
+}
+
+for (const [result, headline] of [
+  [["failed", ["transfer", "revoked"], null], "Access revoked on this device"],
+  [["timeout", ["connection", "unverified"], null], "Time limit reached · Connection interrupted"],
+  [["failed", ["approval", "none"], null], "Approval unavailable or declined"],
+  [["viewer", null, null], "Player disconnected"],
+] as const) {
+  test(`laptop · ${headline} offers no retry or automatic restore`, async ({ page }) => {
+    const calls = await load(page, "laptop", [result]);
+    await start(page);
+    await expect(page.getByRole("heading")).toHaveText(headline);
+    await expect(button(page, "Back to presets")).toBeFocused();
+    await expect(page.getByRole("button")).toHaveCount(1);
+    expect(calls).toEqual([["live_balanced"]]);
+  });
+}
+
+test("laptop · a failed decoder can review Saved without repeating the failed choice", async ({ page }) => {
+  const calls = await load(page, "laptop", [
+    ["failed", ["decode", "saved"], null],
+    ["failed", ["approval", "none"], null],
+  ]);
+  await start(page, "High Quality");
+  await expect(button(page, "Review saved choice")).toBeFocused();
+  await expect(button(page, "Review retry")).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toContainText("Saved · check the local prompt");
+  await consent(page).check();
+  await button(page, "Start retry").click();
+  await expect(button(page, "Back to presets")).toBeFocused();
+  await expect(page.locator("dl")).toContainText("Not run");
+  expect(calls).toEqual([["live_high_quality"], ["live_retry_saved"]]);
+});
+
+test("clearing a finished trial hides measurements before the bridge replies", async ({ page }) => {
+  const clearing = Promise.withResolvers<unknown>();
+  await load(page, "laptop", [complete, clearing.promise]);
+  await start(page);
+  await expect(page.locator("dl")).toContainText("paints/s");
+  await button(page, "Back to presets").click();
+  await expect(page.getByRole("heading")).toHaveText("Clearing result");
+  await expect(page.locator("dl")).toHaveCount(0);
+  await expect(page.getByRole("button")).toHaveCount(0);
+  clearing.resolve(idle);
+  await expect(button(page, "Review test")).toBeDisabled();
+});
+
+test("a poll cannot rearm a stopped attempt with an inconsistent retry hint", async ({ page }) => {
+  const opening = Promise.withResolvers<unknown>();
+  const calls = await load(page, "laptop", [
+    opening.promise,
+    ["stopping", null, null],
+    ["failed", ["transfer", "retry"], null],
+    ["cancelled", null, null],
+  ]);
+  await start(page);
+  await button(page, "Stop test").click();
+  await expect(page.getByRole("alert")).toHaveText("Test status unavailable");
+  await expect(button(page, "Stop test")).toBeFocused();
+  await expect(button(page, "Review retry")).toHaveCount(0);
+  opening.resolve(complete);
+  await button(page, "Check status").click();
+  await expect(button(page, "Back to presets")).toBeFocused();
+  expect(calls).toEqual([["live_balanced"], ["live_stop"], ["live_status"], ["live_status"]]);
+});
+
+test("Stop overtaking the retry blocks any delayed launch", async ({ page }) => {
+  const opening = Promise.withResolvers<unknown>();
+  const calls = await load(page, "host", [
+    ["failed", ["transfer", "retry"], null],
+    opening.promise,
+    ["halted", null, null],
+  ]);
+  await start(page);
+  await button(page, "Review retry").click();
+  await consent(page).check();
+  await button(page, "Start retry").click();
+  await button(page, "Stop test").click();
+  await expect(page.getByRole("heading")).toHaveText("Start cancelled");
+  opening.resolve(run);
+  await expect(page.getByRole("main")).toBeFocused();
+  await expect(page.getByRole("button")).toHaveCount(0);
+  expect(calls).toEqual([["live_balanced"], ["live_retry"], ["live_stop"]]);
 });

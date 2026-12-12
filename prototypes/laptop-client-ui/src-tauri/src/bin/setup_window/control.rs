@@ -11,7 +11,7 @@ use std::{
 };
 use stream_io_native_session::{
     Role, launcher,
-    live::{Failure, Preset, Report, Request, Stage},
+    live::{Failure, Preset, Recovery, Report, Request, Retry, Stage},
 };
 
 pub enum Controller {
@@ -54,8 +54,8 @@ impl Controller {
         match self {
             Self::Replay(window) => window.command(action).map(Reply::Replay),
             Self::Live(live) => live
-                .command(action, |request, stop| {
-                    request.run(|| stop.load(Ordering::Acquire))
+                .command(action, |request, retry, stop| {
+                    request.run_reviewed(retry, || stop.load(Ordering::Acquire))
                 })
                 .map(Reply::Live),
             Self::Invalid => None,
@@ -126,21 +126,27 @@ impl Owner {
             "live_save_high_quality" if laptop => (Some(HighQuality), true),
             _ => return None,
         };
-        Some(Request {
+        Some(self.trial(preset, save_working))
+    }
+
+    fn trial(&self, preset: Option<Preset>, save_working: bool) -> Request {
+        Request {
             role: self.role,
             adapter: self.adapter,
             executable: self.executable.clone(),
             expected_sha256: self.pin,
             preset,
             save_working,
-        })
+        }
     }
 }
 
 // Resolved request, saved, distinct pictures, payload bytes, local paints,
 // elapsed laptop microseconds from the first to last received probe.
 type Counts = (&'static str, bool, usize, u64, Option<usize>, Option<u64>);
-type Snapshot = (&'static str, Option<&'static str>, Option<Counts>);
+// Only the interrupted stage and a fixed action hint leave the native window.
+type Interruption = (&'static str, &'static str);
+type Snapshot = (&'static str, Option<Interruption>, Option<Counts>);
 type Outcome = Result<Report, Failure>;
 
 fn stage(stage: Stage) -> &'static str {
@@ -159,8 +165,8 @@ fn stage(stage: Stage) -> &'static str {
 fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
     let report = match outcome {
         Ok(report) => report,
-        Err(Failure::At(at)) => return ("failed", Some(stage(at)), None),
-        Err(Failure::Timeout(at)) => return ("timeout", Some(stage(at)), None),
+        Err(Failure::At(at)) => return ("failed", Some((stage(at), "none")), None),
+        Err(Failure::Timeout(at)) => return ("timeout", Some((stage(at), "none")), None),
         Err(Failure::ViewerClosed) => return ("viewer", None, None),
         Err(Failure::Cancelled) => return ("cancelled", None, None),
         Err(Failure::Cleanup) => return ("cleanup", None, None),
@@ -202,47 +208,72 @@ pub struct Live {
 
 enum State {
     Ready,
-    Running(Arc<AtomicBool>, JoinHandle<Snapshot>),
-    Ended(Snapshot),
+    Running(Arc<AtomicBool>, JoinHandle<(Snapshot, Recovery)>),
+    Ended(Snapshot, Recovery),
     Closed,
 }
 
 impl Live {
     // All transitions are serialized by the shell lock. The worker never
-    // takes that lock. Request::run owns and reaps the codec and I/O threads.
+    // takes that lock. Request::run_reviewed owns the codec and I/O threads.
     fn command(
         &mut self,
         action: &str,
-        run: impl FnOnce(Request, Arc<AtomicBool>) -> Outcome + Send + 'static,
+        run: impl FnOnce(Request, Option<Retry>, Arc<AtomicBool>) -> (Outcome, Recovery)
+        + Send
+        + 'static,
     ) -> Option<Snapshot> {
         match action {
-            "live_status" => (),
+            "live_status" => return Some(self.status()),
             "live_stop" => match &self.state {
                 State::Running(stop, _) => stop.store(true, Ordering::Release),
-                // Stop can overtake Start. Never admit a delayed launch.
-                State::Ready => self.state = State::Closed,
+                // Stop can overtake Start or Retry. Close the window to
+                // launches so a delayed retry cannot consume a later pin.
+                State::Ready | State::Ended(_, Recovery::Review(_)) => self.state = State::Closed,
                 _ => (),
             },
             "live_clear" => {
-                if let State::Ended((reason, _, _)) = self.state
+                if let State::Ended((reason, _, _), _) = self.state
                     && reason != "cleanup"
                 {
                     self.state = State::Ready;
                 }
             }
             _ => {
-                let request = self.owner.request(action)?;
-                if matches!(self.state, State::Ready) {
-                    let stop = Arc::new(AtomicBool::new(false));
-                    let signal = Arc::clone(&stop);
-                    let role = request.role;
-                    self.state = match thread::Builder::new()
-                        .spawn(move || snapshot(role, run(request, signal)))
-                    {
-                        Ok(worker) => State::Running(stop, worker),
-                        Err(_) => State::Ended(("launch", None, None)),
+                let (request, retry) = if matches!(action, "live_retry" | "live_retry_saved") {
+                    let State::Ended(_, Recovery::Review(pin)) = &self.state else {
+                        return None;
                     };
-                }
+                    let preset = match action {
+                        "live_retry" if pin.can_repeat() => pin.requested(),
+                        "live_retry_saved" if pin.can_restore() => None,
+                        _ => return None,
+                    };
+                    // Consume the original pin before launching. No new Start
+                    // or delayed retry can use it again, even if spawn fails.
+                    let State::Ended(_, Recovery::Review(pin)) =
+                        std::mem::replace(&mut self.state, State::Closed)
+                    else {
+                        unreachable!()
+                    };
+                    (self.owner.trial(preset, false), Some(pin))
+                } else {
+                    let request = self.owner.request(action)?;
+                    if !matches!(self.state, State::Ready) {
+                        return Some(self.status());
+                    }
+                    (request, None)
+                };
+                let stop = Arc::new(AtomicBool::new(false));
+                let signal = Arc::clone(&stop);
+                let role = request.role;
+                self.state = match thread::Builder::new().spawn(move || {
+                    let (result, recovery) = run(request, retry, signal);
+                    (snapshot(role, result), recovery)
+                }) {
+                    Ok(worker) => State::Running(stop, worker),
+                    Err(_) => State::Ended(("launch", None, None), Recovery::None),
+                };
             }
         }
         Some(self.status())
@@ -252,7 +283,19 @@ impl Live {
         match &self.state {
             State::Ready => ("idle", None, None),
             State::Closed => ("halted", None, None),
-            State::Ended(reply) => *reply,
+            State::Ended(reply, recovery) => {
+                let mut reply = *reply;
+                if let Some((_, hint)) = &mut reply.1 {
+                    *hint = match recovery {
+                        Recovery::None => "none",
+                        Recovery::Revoked => "revoked",
+                        Recovery::Unverified => "unverified",
+                        Recovery::Review(pin) if pin.can_repeat() => "retry",
+                        Recovery::Review(_) => "saved",
+                    };
+                }
+                reply
+            }
             State::Running(stop, worker) if !worker.is_finished() => {
                 let label = if stop.load(Ordering::Acquire) {
                     "stopping"
@@ -262,13 +305,19 @@ impl Live {
                 (label, None, None)
             }
             State::Running(_, _) => {
-                let State::Running(_, worker) = std::mem::replace(&mut self.state, State::Closed)
+                let State::Running(stop, worker) =
+                    std::mem::replace(&mut self.state, State::Closed)
                 else {
                     unreachable!()
                 };
-                let result = worker.join().unwrap_or(("cleanup", None, None));
-                self.state = State::Ended(result);
-                result
+                let (result, mut recovery) = worker
+                    .join()
+                    .unwrap_or((("cleanup", None, None), Recovery::None));
+                if stop.load(Ordering::Acquire) && matches!(recovery, Recovery::Review(_)) {
+                    recovery = Recovery::None;
+                }
+                self.state = State::Ended(result, recovery);
+                self.status()
             }
         }
     }
