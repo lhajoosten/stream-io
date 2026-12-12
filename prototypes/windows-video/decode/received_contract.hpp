@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pre_eos_contract.hpp"
+#include "../encode/share_duration.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -76,12 +77,13 @@ class ReceivedDeadlines {
 public:
     using Clock = std::chrono::steady_clock;
 
-    explicit ReceivedDeadlines(Clock::time_point now)
-        : absolute_(now + std::chrono::seconds(60)), idle_(absolute_) {}
+    explicit ReceivedDeadlines(Clock::time_point now, ShareDuration duration = ShareDuration::trial)
+        : absolute_(now + std::chrono::seconds(60)), idle_(absolute_),
+          budget_(duration == ShareDuration::session ? session_budget_seconds : 30u) {}
 
     void progress(Clock::time_point now) {
         if (!started_) {
-            absolute_ = now + std::chrono::seconds(30);
+            absolute_ = now + budget_;
             started_ = true;
         }
         idle_ = now + std::chrono::seconds(5);
@@ -93,6 +95,7 @@ public:
 private:
     Clock::time_point absolute_;
     Clock::time_point idle_;
+    const std::chrono::seconds budget_;
     bool started_ = false;
 };
 

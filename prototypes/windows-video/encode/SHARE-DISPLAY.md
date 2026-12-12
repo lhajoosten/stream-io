@@ -1,0 +1,171 @@
+# Share one display with the paired laptop
+
+This experimental Windows trial sends an entire approved desktop for up to
+15 seconds by default. Both owners can explicitly select a separate session
+of up to 65 minutes. Stay present throughout. Use the [native session supervisor](../../lan-video-contract/native-session/SHARE.md)
+on both machines. It owns fresh authorization, mutual TLS, the session,
+executable pins, process deadlines, Stop and revocation. Neither codec opens
+a network connection. Do not start a child by hand or redirect media.
+
+The [local display experiment](LOCAL-DISPLAY.md) still discards every access
+unit. Its executable cannot send video. The [synthetic trial](README.md)
+still generates test pictures. A successful run of either grants no sharing
+permission.
+
+## Build and software checks
+
+From the repository root in an x64 MSVC 14.44 Developer Command Prompt
+with Windows SDK 10.0.26100.0, use a fresh, private local output directory.
+Keep the reviewed executables and their parent directories under the
+owner's control. Leave `STREAM_IO_SYNTHETIC_KIT` unset for this build.
+The first-run kit's decoder excludes both display commands.
+
+```bat
+set "src=%CD%\prototypes\windows-video"
+set "out=%TEMP%\stream-io-share-%RANDOM%"
+mkdir "%out%" || exit /b 1
+call "%src%\decode\build_target.cmd" "%out%\decode" || exit /b 1
+pushd "%out%" || exit /b 1
+cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-share.exe "%src%\encode\share.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib user32.lib gdi32.lib dwmapi.lib || exit /b 1
+powershell -NoProfile -Command "Get-FileHash -Algorithm SHA256 -LiteralPath 'video-share.exe','decode\video-decode.exe' | Format-List"
+popd
+```
+
+Record the exact revision, build tools and reviewed SHA-256 values.
+Pin the host and laptop binaries independently. A rebuild requires fresh
+review and pins. Keep command lines, peer hints and private paths out of
+the results.
+
+- `bash tools/check-portable.sh` exercises mock approvals, expiration,
+  route rejection, stale updates, cancellation during a partial write,
+  wire bytes, invalid units and viewer policy. A fake clock and generated
+  records cover the full 234,000-tick schedule, skips, high-frequency QPC
+  arithmetic, bounded queues, overrun and drain.
+- [Hosted MSVC](../../../.github/workflows/hosted-msvc-synthetic-video.yml)
+  builds and inspects the sharing executable without running it. A separate
+  Windows test uses generated control messages on private anonymous pipes.
+  CI checks that the kit rejects both display commands. The viewer smoke
+  tests use generated BGRA frames for all three window titles, fullscreen,
+  resizing, clearing and recovery. These checks exercise no
+  desktop acquisition, media transforms or real pairing.
+
+## Owner-only trial
+
+Follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
+and [session procedure](../../lan-video-contract/native-session/SHARE.md).
+Require #141, #142 and #143 evidence on the approved pair, then repeat the
+synthetic trial with verified hardware encoding and decoding. Keep audio
+and input off throughout this view-only milestone. Obtain specific consent
+for whole-display sharing, the receiving laptop and any retained metrics.
+
+1. Prepare an interactive local x64 Windows 10 1803 or newer desktop and
+   the approved moving test scene. Remove private windows, notifications
+   and credentials. Confirm the paired laptop independently. Inventory
+   the intended output in this boot using the
+   [routing check](../../windows-dxgi-capture/README.md#metadata-only-nvidia-host-routing-check).
+   Require a single active physical path on the selected NVIDIA adapter,
+   HDMI, external DisplayPort or DVI, upright 8-bit SDR 1920 × 1080.
+2. Select that exact adapter, output, PCI device ID, boot-local LUID and
+   display in the supervisor. After both sides authorize and authenticate,
+   compare the duration, laptop certificate prefix and all five display
+   fields in the host prompt. Cancel is initially focused. For the trial,
+   choose **Share display once** within 30 seconds to allow the encoder
+   to activate and start duplication. Never approve an unexpected prompt.
+3. Keep the top-left sharing control visible. **Stop sharing**, Esc with
+   control focus, or closing the control ends this trial. On the laptop,
+   use **Disconnect** or Esc. Check the shared display title, overlay,
+   F11 and windowed scaling, minimize, restore and recovery after a stall.
+   The host control may itself appear in the shared desktop.
+4. Under separate approval test refusal, timeout, Stop, loss of the selected
+   path, local and peer revocation, disconnect and repeated fresh starts.
+   Require both children and the session to finish cleanup before another
+   attempt. Verify the game is still running. A broken pipe does not
+   identify the reason for an interruption.
+
+## Explicit longer session
+
+For an independently approved longer run, both owners append
+`--up-to-65-minutes` to their respective supervisor command. Check
+**up to 65 minutes** in both approval flows, the host display prompt and
+the viewer title. The host must explicitly choose **Share up to 65 minutes**.
+A trial cannot be extended in place. Keep the same
+operator safeguards and use Stop or Disconnect to finish early.
+
+The longer host child uses `--share-display-session` with the same five
+selection values. Its local pipe requires `PLAY1` in place of `VIEW1`.
+The laptop child uses `--live-display-session` with its selected adapter.
+The 30-second confirmation deadline and 45-second initial media wait stay
+fixed. Neither packets nor continued activity can renew the grant.
+
+The separate 60 Hz session schedule admits ticks 0 through 233999, with
+no capture submissions after the 3,900-second acquisition window. It
+keeps only the next tick and submitted count alongside the existing fixed
+queues. The trial's cadence bins and turnaround arrays are disabled for
+this mode. Both codecs reject a span of acquisition timestamps over 3,900
+seconds. The event loop allows five additional seconds for drain. The
+host approval budget includes setup and shutdown and ends after 3,915
+seconds. The viewer has 3,915 seconds from first data, with an unchanged
+five-second idle limit. A static desktop may therefore end a session early.
+Hardware endurance and the 60-minute reproduction gate require independent
+evidence on the approved pair.
+
+## Child contract and bounds
+
+The default host command is `video-share.exe --share-display-once <adapter> <output> <0xDEVICE> <HIGH8:LOW8> <DISPLAYn>`.
+The private stdin byte pipe must deliver `VIEW1 `, the first eight bytes of
+the peer certificate SHA-256 as 16 uppercase hex characters, and one LF
+within five seconds. The trusted supervisor keeps its writer open. Extra
+traffic or loss of the writer terminates the child. This is a local display
+hint and liveness channel. The child cannot authenticate a parent or a
+remote peer from these bytes. Use only a trusted local session, reviewed
+supervisor and its private pipes.
+
+One UI thread owns the topmost prompt and Stop control. It publishes the
+one-shot decision to the encoder thread. A remote or inactive console,
+hidden or cloaked controls, display or device change, suspend or failed
+route check invalidates the run. The same retained adapter and output are
+rechecked during acquisition, before submission and before each encoded
+unit leaves the host. Checks cannot be atomic with Windows topology changes
+or an in-progress write. A blocked driver can delay teardown. The supervisor
+must enforce the outer deadline.
+
+The shared capture path retains one duplication lease, copies only a fresh
+image to a private GPU texture and converts it to BT.709 NV12. Pointer-only,
+pre-epoch, duplicate and obsolete updates consume no encoder credit. A
+protected-content marker aborts the run. The hardware MFT requests H.264
+Main, Balanced at 8,000,000 bps and 60/1, with four slots and at most
+64 outstanding input credits. The default trial covers 900 ticks including
+warm-up, starting at zero and skipping obsolete work. No stale picture
+is synthesized for a static desktop. The trial has a 20-second encoder
+deadline and a 25-second budget from approval including setup and drain.
+
+The binary stdout pipe carries the [live SIO1 records](README.md) and
+`END1` count after matched drain and encoder shutdown. One validated unit
+is bounded to 1 MiB. Each record has a one-second write deadline and the
+owner and supervisor are rechecked before each nonblocking write. A partial
+record is terminal. Only explicit local Cancel, Stop, Esc or close requests
+can produce exit 5. Treat other nonzero exits as incomplete.
+
+The [laptop child](../decode/README.md#live-display-player-for-one-approved-share)
+uses `video-decode.exe --live-display <adapter>` by default. It limits pending pictures
+to 16, decodes references in order, discards obsolete presentation work,
+and clears a stalled picture after 500 ms. Its `FRAME` and `DONE` reports use
+the existing supervisor format. A zero paint time earns no paint credit.
+No media files or replay buffers are created.
+
+## Measurement limits
+
+The sharing header's source time is host QPC immediately before the
+successful image `AcquireNextFrame` call, normalized to microseconds. The
+local-only diagnostic still reports DXGI `LastPresentTime`. That desktop
+update timestamp remains the freshness check in both modes. Encode time
+marks validated output. Viewer reports use laptop QPC for decoder output
+and completed GDI painting. These clocks require calibration.
+
+Follow the [measurement protocol](../../../docs/measurement/001-capture-to-presentation.md)
+before attempting a verdict. The pipe describes transmitted pictures only.
+It lacks the complete acquisition ledger, coalesced-update counts,
+independent display events and calibrated uncertainty required for the
+all-capture latency gate. A software paint is distinct from observed output.
+Keep hardware attribution, actual cadence, physical behavior and the
+50 ms p95 gate unverified until independently reproduced. Keep #146 gated.

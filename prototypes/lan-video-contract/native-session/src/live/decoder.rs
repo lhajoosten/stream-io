@@ -1,4 +1,4 @@
-use super::{Frame, Result, wire::TICKS};
+use super::{Frame, Result, ShareLength};
 use std::io::{BufRead, BufReader, Read};
 
 pub(super) struct Receipt(Vec<(u32, u64, u64)>);
@@ -12,7 +12,7 @@ fn number(field: Option<&str>) -> Result<u64> {
 }
 
 impl Receipt {
-    pub fn read(pipe: impl Read) -> Result<Self> {
+    pub fn read(pipe: impl Read, length: ShareLength) -> Result<Self> {
         let mut input = BufReader::new(pipe);
         let mut frames = Vec::new();
         loop {
@@ -21,11 +21,15 @@ impl Receipt {
             let line = line.strip_suffix('\n').ok_or("truncated line")?;
             let mut fields = line.strip_suffix('\r').unwrap_or(line).split(' ');
             match fields.next() {
-                Some("FRAME") if frames.len() < TICKS as usize => {
+                Some("FRAME") if frames.len() < length.ticks() as usize => {
                     let tick = number(fields.next())?.try_into()?;
                     let decoded = number(fields.next())?;
                     let paint = number(fields.next())?;
-                    if decoded == 0 || (paint != 0 && paint < decoded) || fields.next().is_some() {
+                    if tick >= length.ticks()
+                        || decoded == 0
+                        || (paint != 0 && paint < decoded)
+                        || fields.next().is_some()
+                    {
                         return Err("invalid frame receipt".into());
                     }
                     frames.push((tick, decoded, paint));
@@ -78,7 +82,9 @@ mod tests {
             decoded_us: None,
             paint_us: None,
         };
-        let check = |s: &str| Receipt::read(s.as_bytes()).and_then(|r| r.verify(&mut [frame]));
+        let check = |s: &str| {
+            Receipt::read(s.as_bytes(), ShareLength::Trial).and_then(|r| r.verify(&mut [frame]))
+        };
         check("FRAME 0 1 2\r\nDONE 1\r\n").unwrap();
         for bad in [
             "",

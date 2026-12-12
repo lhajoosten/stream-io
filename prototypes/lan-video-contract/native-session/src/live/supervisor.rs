@@ -1,6 +1,6 @@
 //! The caller owns the only child. The I/O worker can block on pipes or
 //! TLS but cannot launch, save or retry independently after cancellation.
-use super::{Approved, Failure, IO_TIMEOUT, LISTEN, Profile, Report, Result, Role, Stage};
+use super::{Approved, Failure, IO_TIMEOUT, LISTEN, Profile, Report, Result, Role, Stage, pending};
 use crate::{DeadlineSocket, host::Control};
 use std::{
     net::{Shutdown, TcpStream},
@@ -14,7 +14,6 @@ use std::{
 };
 
 const POLL: Duration = Duration::from_millis(10);
-const TRANSFER: Duration = Duration::from_secs(30);
 const CLEANUP: Duration = Duration::from_secs(2);
 
 pub(super) struct Pipes {
@@ -24,6 +23,7 @@ pub(super) struct Pipes {
 
 enum Event {
     Connected(TcpStream),
+    Streaming,
     Progress(Stage, Instant),
     Admit,
     Abort,
@@ -48,14 +48,26 @@ impl Watch {
     pub fn admit(&self) -> Result<()> {
         self.send(Event::Admit)
     }
-    pub fn connected(&self, socket: &mut DeadlineSocket) -> Result<()> {
-        // Poll only through the handshake and opening acknowledgment.
-        // Keep the transfer path free of per-packet polling delays.
+    pub fn connected(&self, socket: &mut DeadlineSocket, awaiting_owner: bool) -> Result<()> {
         self.control.io_phase()?;
+        socket.tcp.set_nodelay(true)?;
+        // A blocking Winsock read can outlive shutdown on a clone. Keep
+        // Stop polling through any post-handshake owner decision.
+        if !awaiting_owner {
+            Self::enable_transfer(socket)?;
+        }
+        self.send(Event::Connected(socket.tcp.try_clone()?))
+    }
+    fn enable_transfer(socket: &mut DeadlineSocket) -> Result<()> {
+        // Keep the transfer path free of per-packet polling delays.
         socket.tcp.set_nonblocking(false)?;
         socket.poll_control = None;
-        socket.tcp.set_nodelay(true)?;
-        self.send(Event::Connected(socket.tcp.try_clone()?))
+        Ok(())
+    }
+    pub fn streaming(&self, socket: &mut DeadlineSocket) -> Result<()> {
+        self.control.io_phase()?;
+        Self::enable_transfer(socket)?;
+        self.send(Event::Streaming)
     }
     pub fn progress(&self, stage: Stage) -> Result<()> {
         self.send(Event::Progress(stage, Instant::now() + IO_TIMEOUT))
@@ -78,6 +90,8 @@ pub(super) fn run(
 ) -> std::result::Result<Report, Failure> {
     let save = trial.request.save_working;
     let host = trial.request.role == Role::Host;
+    let display = trial.display();
+    let transfer = trial.length().transfer();
     let limit = Instant::now() + 4 * IO_TIMEOUT + if host { LISTEN } else { Duration::ZERO };
     let (tx, rx) = mpsc::sync_channel(2);
     let watch = Watch {
@@ -125,7 +139,11 @@ pub(super) fn run(
             Ok(Event::Abort) => break Err(Failure::At(stage)),
             Ok(Event::Connected(tcp)) => {
                 socket = Some(tcp);
-                end = Instant::now() + TRANSFER;
+                end = Instant::now() + if display { pending::FIRST } else { transfer };
+                deadline = end.min(Instant::now() + IO_TIMEOUT);
+            }
+            Ok(Event::Streaming) => {
+                end = Instant::now() + transfer;
                 deadline = end.min(Instant::now() + IO_TIMEOUT);
             }
             Ok(Event::Progress(next, until)) => {
@@ -161,13 +179,17 @@ pub(super) fn run(
     }
     let cleanup = Instant::now();
     if let Some(process) = child.as_mut() {
-        // Broken pipe may race the viewer's explicit Disconnect exit. Only
-        // a confirmed local code 5 identifies it. Do not infer peer intent.
-        if !host && matches!(status, Ok(()) | Err(Failure::At(_))) {
+        // Broken pipe may race a local viewer Disconnect or encoder Stop.
+        // Only a confirmed local code 5 identifies it. Never infer peer intent.
+        if (!host || display) && matches!(status, Ok(()) | Err(Failure::At(_))) {
             loop {
                 match process.try_wait() {
                     Ok(Some(exit)) if exit.code() == Some(5) => {
-                        status = Err(Failure::ViewerClosed);
+                        status = Err(if host {
+                            Failure::Cancelled
+                        } else {
+                            Failure::ViewerClosed
+                        });
                         break;
                     }
                     Ok(None) if cleanup.elapsed() < Duration::from_millis(100) => {

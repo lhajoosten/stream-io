@@ -9,13 +9,19 @@
 
 namespace windows_video::display {
 
-inline void require_local_console() {
+inline void require_local_session() {
     DWORD session = 0;
-    DWORD mode = 0;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session ||
         session != WTSGetActiveConsoleSessionId() || GetSystemMetrics(SM_REMOTESESSION) ||
-        GetSystemMetrics(SM_REMOTECONTROL) ||
-        !GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) ||
+        GetSystemMetrics(SM_REMOTECONTROL)) {
+        throw Failure{"local-interactive-console-required", Exit::unsupported};
+    }
+}
+
+inline void require_local_console() {
+    require_local_session();
+    DWORD mode = 0;
+    if (!GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) ||
         !GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) ||
         !GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode)) {
         throw Failure{"local-interactive-console-required", Exit::unsupported};

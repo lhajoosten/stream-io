@@ -167,6 +167,7 @@ fn sparse_seconds_include_the_end_and_compare_exact_periods() {
         },
         &paints,
         &gaps,
+        true,
     )
     .unwrap();
     let text = String::from_utf8(out).unwrap();
@@ -193,4 +194,60 @@ fn nearest_rank_counts_unknowns_and_ranks_endpoints_independently() {
     assert_eq!(p95((1..=20).rev()), Some(19));
     assert_eq!(p95((1..=19).rev()), Some(19));
     assert_eq!(p95(std::iter::empty()), None);
+}
+
+#[cfg(not(feature = "loopback-fixture"))]
+#[test]
+fn full_duration_numeric_report_stays_compact_and_brackets_every_paint() {
+    let length = ShareLength::UpTo65Minutes;
+    let n = length.ticks();
+    let stamp = |i: u32| 1_000_000 + u64::from(i) * 1_000_000 / 60;
+    let report = Report {
+        preset: Preset::Balanced,
+        saved: false,
+        frames: (0..n)
+            .map(|tick| Frame {
+                tick,
+                source_us: stamp(tick) + 5000,
+                encoded_us: stamp(tick) + 8000,
+                decoded_us: Some(stamp(tick + 1) + 2000),
+                paint_us: Some(stamp(tick + 1) + 4000),
+                bytes: 42,
+            })
+            .collect(),
+        timing: Timing {
+            host_hz: 2_000_000,
+            laptop_hz: 3_000_000,
+            probes: (0..n + 3)
+                .map(|i| Probe {
+                    h1: stamp(i) * 2,
+                    c2: (stamp(i) + 1000) * 3,
+                    c3: (stamp(i) + 2000) * 3,
+                    h4: (stamp(i) + 3000) * 2,
+                })
+                .collect(),
+        },
+    };
+    let mut out = Vec::new();
+    let started = std::time::Instant::now();
+    write_for(&mut out, Role::Laptop, &report, length).unwrap();
+    println!(
+        "Generated {n} numeric rows, {} report bytes, {:?}",
+        out.len(),
+        started.elapsed()
+    );
+    assert!(out.len() < 16 * 1024);
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.matches("source_minute=").count(), 65);
+    assert!(
+        text.contains(
+            "source_minute=64 first_tick=230400 last_tick=233999 pictures=3600 skipped=0"
+        )
+    );
+    assert!(text.contains(
+        "source_ticks=234000 skipped_source_ticks=0 decoded_pictures=234000 withheld_paints=0"
+    ));
+    assert!(text.contains("emitted=234000 matched=234000 unbracketed_paints=0 unknown=0"));
+    assert!(text.contains("emitted_p95_lower_us=2998 emitted_p95_upper_us=18669"));
+    assert!(text.contains("hardware=unverified display=unverified latency=unverified"));
 }

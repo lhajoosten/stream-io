@@ -5,7 +5,7 @@
 
 namespace windows_video::display {
 
-// This command has its own executable. No synthetic, file or pipe modes.
+// Both display executables require the same exact selection for this boot.
 struct Selection {
     std::uint32_t adapter{};
     std::uint32_t output{};
@@ -13,12 +13,13 @@ struct Selection {
     std::string_view display;
 };
 
-inline std::optional<Selection> parse(int argc, const char* const* argv) {
+inline std::optional<Selection> parse_selection(int argc, const char* const* argv,
+                                                std::string_view command) {
     Selection s{};
     const auto index = [](std::string_view token, std::uint32_t& result) {
         return parse_adapter_index(token, result) && (token.size() == 1 || token.front() != '0');
     };
-    if (argc != 7 || std::string_view(argv[1]) != "--local-display-once" ||
+    if (argc != 7 || std::string_view(argv[1]) != command ||
         !index(argv[2], s.adapter) || !index(argv[3], s.output) ||
         !host_routing::parse_expected(argv[4], argv[5], s.expected) ||
         !s.expected.device || !(s.expected.luid.high || s.expected.luid.low) ||
@@ -27,6 +28,10 @@ inline std::optional<Selection> parse(int argc, const char* const* argv) {
     }
     s.display = argv[6];
     return s;
+}
+
+inline std::optional<Selection> parse(int argc, const char* const* argv) {
+    return parse_selection(argc, argv, "--local-display-once");
 }
 
 inline const char* reject_output(const Selection& selection, bool attached, bool current,
@@ -84,8 +89,7 @@ std::optional<std::uint64_t> poll_due(const sustained::Progress& progress,
                                       std::uint64_t now, std::uint64_t epoch,
                                       Acquire acquire, Clock clock) {
     if (progress.draining()) return std::nullopt;
-    const auto duration = (sustained::warmup_seconds + sustained::measured_seconds) *
-                          progress.frequency();
+    const auto duration = progress.duration();
     if (now >= duration) return now;
     if (!progress.can_submit(live::due(progress, now))) return std::nullopt;
     const bool fresh = acquire(epoch + duration);

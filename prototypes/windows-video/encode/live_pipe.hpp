@@ -13,7 +13,8 @@ namespace windows_video::live {
 // stdout before any DXGI or shared conversion diagnostics can run.
 class Pipe {
 public:
-    explicit Pipe(EncodePreset preset) : stream_(preset) {
+    explicit Pipe(EncodePreset preset, ShareDuration length = ShareDuration::trial)
+        : stream_(preset, length) {
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
         if (!output || output == INVALID_HANDLE_VALUE || GetFileType(output) != FILE_TYPE_PIPE) {
             throw Failure{"live-requires-byte-pipe", Exit::usage};
@@ -45,10 +46,10 @@ public:
     ~Pipe() { CloseHandle(handle_); }
 
 private:
-    template <typename Wait>
-    auto writer(Wait wait) {
+    template <typename Wait, typename Check>
+    auto writer(Wait wait, Check before_write) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        return [this, deadline, wait](std::string_view bytes) {
+        return [this, deadline, wait, before_write](std::string_view bytes) {
             write_all(bytes, deadline, std::chrono::steady_clock::now,
                       [this](std::string_view remaining) {
                           DWORD written = 0;
@@ -58,7 +59,7 @@ private:
                           }
                           return written;
                       },
-                      wait);
+                      wait, before_write);
         };
     }
 
@@ -66,13 +67,14 @@ private:
     Stream stream_;
 
 public:
-    template <typename Wait>
+    template <typename Wait, typename Check = Noop>
     void frame(std::uint32_t tick, std::uint64_t source, std::uint64_t encoded,
-               std::string_view payload, Wait wait) {
-        stream_.frame(tick, source, encoded, payload, writer(wait));
+               std::string_view payload, Wait wait, Check before_write = {}) {
+        stream_.frame(tick, source, encoded, payload, writer(wait, before_write));
     }
 
-    void finish() { stream_.finish(writer([] { Sleep(1); })); }
+    template <typename Check = Noop>
+    void finish(Check before_write = {}) { stream_.finish(writer([] { Sleep(1); }, before_write)); }
 };
 
 } // namespace windows_video::live
