@@ -47,7 +47,7 @@ void big_endian(char* to, UInt value) {
 }
 
 // Framing invariants shared with local-only sources. Contains no payload
-// or transport capability. Only the synthetic Stream below writes SIO1.
+// or transport capability. Only the Stream below writes SIO1.
 struct Frame {
     std::uint32_t tick;
     std::uint64_t source;
@@ -100,11 +100,17 @@ private:
     std::optional<Frame> previous_;
 };
 
+struct Noop {
+    void operator()() const noexcept {}
+};
+
 // A single deadline covers the entire record, even on trickle progress.
 // write must be nonblocking and throw on disconnect.
-template <typename Deadline, typename Now, typename Write, typename Wait>
-void write_all(std::string_view data, Deadline deadline, Now now, Write write, Wait wait) {
+template <typename Deadline, typename Now, typename Write, typename Wait, typename Check = Noop>
+void write_all(std::string_view data, Deadline deadline, Now now, Write write, Wait wait,
+               Check before_write = {}) {
     while (!data.empty()) {
+        before_write(); // Stop also applies to short and backpressured writes.
         if (now() >= deadline) throw std::runtime_error("live pipe timeout");
         const auto written = write(data);
         if (written > data.size()) throw std::runtime_error("live pipe count");

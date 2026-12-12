@@ -8,7 +8,8 @@ from pathlib import Path
 def check(binary, mode, paints):
     # Only normal completion receives the matching END1 count. Other modes
     # either cancel locally or exercise an unexpected pipe EOF during playback.
-    data = b"END1" + len(paints).to_bytes(4, "big") if mode == "recover" else b""
+    complete = mode in ("recover", "display")
+    data = b"END1" + len(paints).to_bytes(4, "big") if complete else b""
     child = subprocess.run(
         [binary, mode], input=data, stdout=subprocess.PIPE, timeout=15, check=True
     )
@@ -25,6 +26,7 @@ def check(binary, mode, paints):
 
 if __name__ == "__main__":
     executable = Path(sys.argv[1]).resolve(strict=True)
-    check(executable, "recover", [True, False, False, True, True, True])
+    for case in ("recover", "display"):
+        check(executable, case, [True, False, False, True, True, True])
     for case in ("escape", "disconnect", "close", "eof"):
         check(executable, case, [True])

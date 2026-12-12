@@ -8,6 +8,10 @@
 
 namespace windows_video::decode_fixture::live {
 
+// Only the explicit local launch selects a shared display. Wire data cannot
+// relax the synthetic color and counter checks.
+enum class Source { synthetic, display };
+
 constexpr std::size_t tick_limit = 900;
 constexpr std::size_t byte_limit = 1u << 20;
 constexpr std::size_t pending_limit = 16;
@@ -30,6 +34,9 @@ constexpr const wchar_t* preset(std::uint32_t rate) {
 // One reusable compressed AU. Nothing in this layer accepts a file name or
 // network address. The supervisor owns authentication and session lifetime.
 struct Stream {
+    explicit Stream(Source mode = Source::synthetic) : source_kind(mode) {}
+    const Source source_kind;
+
     std::vector<std::uint8_t> bytes;
     std::uint32_t tick = 0;
     std::uint32_t bitrate = 0;
@@ -63,7 +70,8 @@ struct Stream {
         const auto start = received_be(header.data() + 12, 8);
         const auto finish = received_be(header.data() + 20, 8);
         const auto size = received_be(header.data() + 28, 4);
-        if (!preset(rate) || finish < start || !size || size > byte_limit ||
+        if (!preset(rate) || (source_kind == Source::display && rate != 8'000'000) ||
+            finish < start || !size || size > byte_limit ||
             (count && (rate != bitrate || start < source || finish < encoded))) {
             throw ReceivedMismatch{"live-header"};
         }

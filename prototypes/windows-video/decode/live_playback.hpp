@@ -64,7 +64,11 @@ inline std::uint64_t qpc_us() {
 
 struct Playback {
     using Clock = std::chrono::steady_clock;
-    const Clock::time_point deadline = Clock::now() + std::chrono::seconds(30);
+    explicit Playback(Source source = Source::synthetic)
+        : deadline(Clock::now() + std::chrono::seconds(source == Source::display ? 45 : 30)),
+          stream(source) {}
+
+    Clock::time_point deadline;
     Report report;
     ReceivedPipe pipe;
     Stream stream;
@@ -91,7 +95,15 @@ struct Playback {
 
     bool next() {
         auto read = pipe.reader(this);
-        return stream.next(read);
+        if (stream.source_kind != Source::display || stream.count) return stream.next(read);
+        // Allow for the host's fresh local confirmation. ReceivedPipe starts
+        // its normal 30 s absolute and 5 s idle budgets at the first byte.
+        const auto first = [&](BYTE* output, std::size_t size) {
+            const auto result = read(output, size);
+            if (result) deadline = pipe.deadline();
+            return result;
+        };
+        return stream.next(first);
     }
 
     void present(std::uint32_t tick, std::uint64_t decoded, Clock::time_point decoded_at) {

@@ -2,6 +2,7 @@
 #include "display_policy.hpp"
 #include "encode_policy.hpp"
 #include "live_stream.hpp"
+#include "share_policy.hpp"
 
 #include <initializer_list>
 #include <iostream>
@@ -395,6 +396,90 @@ void check_display_scope() {
     check(calls == "vyvrvyvr", "consent reused");
 }
 
+void check_share_policy() {
+    using namespace display::share;
+    const auto select = [](std::initializer_list<const char*> args) {
+        return display::share::parse(static_cast<int>(args.size()), args.begin());
+    };
+    constexpr auto flag = "--share-display-once";
+    constexpr auto device = "0x2704";
+    constexpr auto luid = "00000001:FFFFFFFF";
+    constexpr auto output = "DISPLAY12";
+    const std::initializer_list<const char*> args{"exe", flag, "2", "0", device, luid, output};
+    const auto selection = select(args);
+    check(selection && selection->adapter == 2 && selection->output == 0 &&
+          selection->display == output && selection->expected.device == 0x2704 &&
+          selection->expected.luid.low == 0xffffffff, "share selection");
+    check(!display::parse(static_cast<int>(args.size()), args.begin()) &&
+          parse_encode_options(static_cast<int>(args.size()), args.begin()).mode ==
+              EncodeMode::invalid, "non-sharing executable accepted share command");
+    check(!select({"exe", "--local-display-once", "2", "0", device, luid, output}) &&
+          !select({"exe", flag, "2", "0", device, luid, output, "--output", "file"}) &&
+          !select({"exe", flag, "2", "0", device, luid, output, "--preset", "Balanced"}) &&
+          !select({"exe", flag, "2", "00", device, luid, output}) &&
+          !select({"exe", flag, "2", "0", device, luid, "DISPLAY01"}) &&
+          !select({"exe", flag, "2", "0", device, "0:0", output}), "invalid share command");
+
+    constexpr std::string_view greeting = "VIEW1 0123456789ABCDEF\n";
+    check(peer_hint(greeting) == "0123456789ABCDEF", "peer hint");
+    for (std::size_t n = 0; n < greeting.size(); ++n) {
+        check(peer_hint(greeting.substr(0, n)).empty(), "truncated control pipe");
+    }
+    for (auto bad : {"VIEW1 0123456789ABCDEF\r\n", "VIEW1 0123456789ABCDEF\nX",
+                     "VIEW2 0123456789ABCDEF\n", "VIEW1 0123456789ABCDEf\n",
+                     "VIEW1 0123456789ABCDEG\n", "VIEW1 0123456789ABCDE\n\n"}) {
+        check(peer_hint(bad).empty(), "invalid greeting");
+    }
+
+    Consent expired(10);
+    check(expired.status(30'009) == State::waiting && expired.status(30'010) == State::failed,
+          "prompt lifetime");
+    expired.approve(30'010);
+    check(expired.status(30'010) == State::failed, "late confirmation started sharing");
+    Consent denied(10);
+    denied.cancel();
+    denied.approve(11);
+    check(denied.status(12) == State::cancelled, "cancel ignored");
+    Consent removed(10);
+    removed.fail();
+    removed.approve(11);
+    check(removed.status(12) == State::failed, "lost route resumed");
+    Consent approved(10);
+    approved.approve(30'009);
+    check(approved.status(55'008) == State::sharing && approved.status(55'009) == State::failed,
+          "capture lifecycle exceeded approval");
+
+    // Stop after a short write, while blocked, or before the trailer.
+    for (int first : {0, 1, 2}) {
+        Consent grant(0);
+        grant.approve(1);
+        std::string sent;
+        const auto write = [&](std::string_view bytes) {
+            live::write_all(bytes, 10, [] { return 2; }, [&](std::string_view part) {
+                if (!first) return std::size_t{0};
+                if (first == 1) {
+                    sent.push_back(part.front());
+                    grant.cancel();
+                    return std::size_t{1};
+                }
+                sent += part;
+                return part.size();
+            }, [&] { grant.cancel(); }, [&] {
+                if (grant.status(2) != State::sharing) throw std::runtime_error("stopped");
+            });
+        };
+        live::Stream stream(balanced);
+        rejects([&] {
+            stream.frame(0, 200, 201, "test", write);
+            grant.cancel();
+            stream.finish(write);
+        });
+        check(sent.size() == (first == 2 ? std::size_t{36} : static_cast<std::size_t>(first)) &&
+              sent.find("END1") == sent.npos && grant.status(2) == State::cancelled,
+              "bytes after Stop");
+    }
+}
+
 void check_display_updates() {
     using namespace windows_video::display;
     struct FakeDuplication {
@@ -578,4 +663,6 @@ int main() {
     check_display_scope();
     check_display_updates();
     std::cout << "PASS local display policy (simulated)\n";
+    check_share_policy();
+    std::cout << "PASS supervised display policy and pipe Stop (mocked)\n";
 }

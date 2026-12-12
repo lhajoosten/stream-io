@@ -256,8 +256,8 @@ void exercise_live_stream() {
         return "SIO1" + be(tick) + be(rate) + be(100 + tick, 8) + be(101 + tick, 8)
                + be(data.size()) + data;
     };
-    const auto parse = [](std::string_view wire) {
-        live::Stream stream;
+    const auto parse = [](std::string_view wire, live::Source mode = live::Source::synthetic) {
+        live::Stream stream(mode);
         auto read = [&](std::uint8_t* output, std::size_t size) {
             const auto count = std::min({wire.size(), size, std::size_t{2}});
             std::memcpy(output, wire.data(), count);
@@ -279,6 +279,17 @@ void exercise_live_stream() {
                verified.gaps == 898 && verified.payload_bytes == first.size() + p.size() &&
                std::wstring_view(live::preset(verified.bitrate)) == L"Balanced",
            "live wire identity lost");
+    const auto display = parse(trial, live::Source::display);
+    expect(verified.source_kind == live::Source::synthetic &&
+               display.source_kind == live::Source::display && display.ended &&
+               display.tick == verified.tick && display.source == verified.source &&
+               display.encoded == verified.encoded && display.gaps == verified.gaps,
+           "display and synthetic framing drifted");
+    for (const auto rate : {5'000'000u, 12'000'000u}) {
+        rejects<ReceivedMismatch>([&] {
+            parse(unit(0, first, rate) + "END1" + be(1), live::Source::display);
+        });
+    }
     expect(parse(unit(0, first, 5'000'000) + "END1" + be(1)).idr &&
                parse(unit(0, first, 12'000'000) + "END1" + be(1)).count == 1,
            "valid preset or single unit rejected");
@@ -301,11 +312,13 @@ void exercise_live_stream() {
             unit(0, "") + two + end,
             one + unit(1, std::string(live::byte_limit + 1, 'x')) + end}) {
         rejects<ReceivedMismatch>([&] { parse(bad); });
+        rejects<ReceivedMismatch>([&] { parse(bad, live::Source::display); });
     }
     for (auto offset : {0, 19, 32 + 5, 32 + 10, 32 + 25, 32 + 34, 32 + 42}) {
         auto bad = trial;
         bad[offset] ^= 0x10;
         rejects<ReceivedMismatch>([&] { parse(bad); });
+        rejects<ReceivedMismatch>([&] { parse(bad, live::Source::display); });
     }
     auto backward = unit(1, p);
     backward.replace(12, 8, be(99, 8));
@@ -475,6 +488,13 @@ void exercise_live_stalls() {
                    has(L"Mute and remote input unavailable") && has(L"leaves the game open"),
                "live bar misrepresented format, bitrate or permissions");
     }
+    live::Stream shared(live::Source::display);
+    shared.bitrate = 8'000'000;
+    expect(panel.format(shared, progress, false, true) && has(L"Shared display") &&
+               !has(L"synthetic") && has(L"Balanced") &&
+               panel.format(shared, progress, true, true) && has(L"Decoded") &&
+               !has(L"Verified") && has(L"Display FPS unknown"),
+           "shared display diagnostics claimed pattern verification or scanout");
     stream.count = 5;
     stream.payload_bytes = 12 * 1024;
     stream.gaps = 3;

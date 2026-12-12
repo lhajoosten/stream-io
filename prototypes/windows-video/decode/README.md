@@ -341,6 +341,18 @@ of disk input, malformed and stalled pipes before device selection.
 Successful native playback and interruption still require the approved
 target run.
 
+## Live display player for one approved share
+
+The [supervised display trial](../encode/SHARE-DISPLAY.md) launches
+`video-decode.exe --live-display <adapter>` on the paired laptop. Only this
+explicit launch selects display content. It accepts Balanced (8 Mb/s), allows
+45 seconds for initial data during host confirmation, then applies the same
+30-second playback and five-second pipe inactivity budgets. It checks H.264
+prefixes, frame identities, DXGI surfaces and output order. Desktop content
+has no known synthetic bars or digit values to compare. The window identifies
+a shared display and labels decoder counts separately from GDI paints.
+The other modes keep their fixture and synthetic content checks.
+
 ## Live synthetic player for the authenticated trial
 
 `video-decode.exe --live-synthetic <adapter>` is a separate child mode for
@@ -430,7 +442,8 @@ cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32
 python -B "%src%\test_player_window.py" "%out%\test-player-window.exe"
 ```
 
-The test opens only its own player window. It resizes it, sends synthetic
+The test opens only its own player window. It checks the synthetic and
+shared display titles with generated pixels. It resizes the window, sends synthetic
 DPI and display notifications directly to it, toggles fullscreen, minimizes
 and restores it. It checks that hidden and late frames earn zero paint
 credit. During a stall it dispatches only real window timer messages and

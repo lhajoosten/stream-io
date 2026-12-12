@@ -15,8 +15,9 @@ approval. Neither a successful build nor this procedure qualifies a GPU.
 
 The [local display experiment](LOCAL-DISPLAY.md) has a separate executable,
 entry point and explicit owner decision. This synthetic executable cannot
-request Desktop Duplication. The display executable has no synthetic pipe
-or fixture output.
+request Desktop Duplication. The local display executable has no media
+output. The [supervised display trial](SHARE-DISPLAY.md) uses a third
+executable and a fresh approval for one paired laptop.
 
 ## Build
 

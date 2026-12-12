@@ -181,7 +181,8 @@ void check_interrupt(Playback& playback, HWND hwnd, std::string_view mode) {
 }
 
 void run(std::string_view mode) {
-    Playback playback;
+    const bool display = mode == "display";
+    Playback playback(display ? live::Source::display : live::Source::synthetic);
     Playback::configure_dpi();
     playback.stream.bitrate = 8'000'000;
     playback.pixels.assign(present_reference::bgra_size, 0x80);
@@ -190,7 +191,11 @@ void run(std::string_view mode) {
     const PlayerWindowProbe probe{*playback.window};
     const auto hwnd = probe.handle();
     require(IsWindowVisible(hwnd) && probe.visible() && probe.blitted(), "initial-paint");
-    if (mode == "recover") {
+    wchar_t title[128]{};
+    const auto expected = display ? L"Stream I/O shared display" : L"Stream I/O synthetic player";
+    require(GetWindowTextW(hwnd, title, ARRAYSIZE(title)) > 0 &&
+            std::wstring_view(title) == expected, "window-title");
+    if (mode == "recover" || display) {
         check_layout(playback, probe);
         check_stall(playback, probe);
         require(!playback.next(), "expected-end");
