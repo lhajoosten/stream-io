@@ -3,7 +3,10 @@ import { Landscape } from "../Landscape";
 
 // A local illustration. Each report counts distinct positions written to the
 // DOM, never decoded, presented or physically displayed video frames.
-export function Scene({ paused, onSample }: {
+export function Scene({
+  paused,
+  onSample,
+}: {
   paused: boolean;
   onSample: (updates: number, elapsedMs: number, interval: number) => void;
 }) {
@@ -32,10 +35,10 @@ export function Scene({ paused, onSample }: {
       // Bound the step after tab suspension and resume at the same place.
       progress.current += Math.max(0, Math.min(64, now - previous));
       previous = now;
-      const t = progress.current * .001;
+      const t = progress.current * 0.001;
       const x = ((380 + t * 96) % 1520) - 80;
-      const y = 176 + 43 * Math.sin(t * .81);
-      flock.current?.setAttribute("transform", `translate(${x} ${y}) rotate(${18 * Math.cos(t * .81)})`);
+      const y = 176 + 43 * Math.sin(t * 0.81);
+      flock.current?.setAttribute("transform", `translate(${x} ${y}) rotate(${18 * Math.cos(t * 0.81)})`);
       updates.current++;
       frame = requestAnimationFrame(fly);
     }
@@ -47,7 +50,10 @@ export function Scene({ paused, onSample }: {
     <svg className="sp-picture" aria-hidden="true" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid meet">
       <Landscape active />
       <defs>
-        <path id="sp-swift" d="M-30-13Q-10-12 0-3L7-6L14-4L8-2Q16-9 31-8Q18-6 7 3L-2 5L-14 11L-8 4L-18 5L-6 0Q-16-9-30-13Z" />
+        <path
+          id="sp-swift"
+          d="M-30-13Q-10-12 0-3L7-6L14-4L8-2Q16-9 31-8Q18-6 7 3L-2 5L-14 11L-8 4L-18 5L-6 0Q-16-9-30-13Z"
+        />
       </defs>
       <g ref={flock} transform="translate(300 176)" fill="var(--forest)">
         <use href="#sp-swift" />

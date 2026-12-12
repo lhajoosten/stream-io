@@ -1,17 +1,30 @@
 import type { Reason } from ".";
 
 export function TestStages({ reason }: { reason?: Reason }) {
-  const failed = reason === "Host unavailable" ? 0 : reason === "Software fallback" ? 1 :
-    reason === "Presentation stalled" ? 3 : -1;
+  const failed =
+    reason === "Host unavailable"
+      ? 0
+      : reason === "Software fallback"
+        ? 1
+        : reason === "Presentation stalled"
+          ? 3
+          : -1;
   return (
-    <section className="sp-stages" aria-label="LAN test stages">
+    <section className="sp-stages grid content-center p-(--sp-pad)" aria-label="LAN test stages">
       <h2>LAN test</h2>
       <dl>
         {["Connection", "Encoding", "Decoding", "Presentation"].map((stage, i) => (
-          <div key={stage}>
+          <div key={stage} className="flex flex-wrap justify-between gap-1 py-2">
             <dt>{stage}</dt>
-            <dd>{i === failed ? <strong>Failed (simulated)</strong> :
-              failed >= 0 && i > failed ? "Not run" : "Unverified"}</dd>
+            <dd>
+              {i === failed ? (
+                <strong>Failed (simulated)</strong>
+              ) : failed >= 0 && i > failed ? (
+                "Not run"
+              ) : (
+                "Unverified"
+              )}
+            </dd>
           </div>
         ))}
       </dl>

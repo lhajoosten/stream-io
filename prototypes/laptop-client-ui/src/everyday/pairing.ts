@@ -4,7 +4,7 @@ import { useState } from "react";
 // device, locate a peer, generate credentials, or restore a session.
 export const laptopNames = ["Laptop", "Travel laptop", "Sofa laptop"] as const;
 export const pcNames = ["Gaming PC", "Studio PC", "Den PC"] as const;
-export type Names = { pc: typeof pcNames[number]; laptop: typeof laptopNames[number] };
+export type Names = { pc: (typeof pcNames)[number]; laptop: (typeof laptopNames)[number] };
 export const defaults: Names = { pc: pcNames[0], laptop: laptopNames[0] };
 export type Step = "laptop" | "host" | "checkPC" | "checkLaptop";
 export type Bookmark = Names & {
@@ -32,11 +32,18 @@ function read(): Snapshot {
   if (raw === null) return { issue: null, pair: null };
   try {
     const data: Bookmark = JSON.parse(raw);
-    if (data && Object.keys(data).length === 6 && (data.endpoint === "A" || data.endpoint === "B") &&
-        ["laptop", "host", "checkPC", "checkLaptop", "paired", "changed", "removing"].includes(data.step) &&
-        pcNames.includes(data.pc) && laptopNames.includes(data.laptop) &&
-        Number.isSafeInteger(data.attempt) && data.attempt > 0 &&
-        Number.isSafeInteger(data.started) && data.started > 0) {
+    if (
+      data &&
+      Object.keys(data).length === 6 &&
+      (data.endpoint === "A" || data.endpoint === "B") &&
+      ["laptop", "host", "checkPC", "checkLaptop", "paired", "changed", "removing"].includes(data.step) &&
+      pcNames.includes(data.pc) &&
+      laptopNames.includes(data.laptop) &&
+      Number.isSafeInteger(data.attempt) &&
+      data.attempt > 0 &&
+      Number.isSafeInteger(data.started) &&
+      data.started > 0
+    ) {
       return { issue: null, pair: data };
     }
   } catch {
@@ -70,8 +77,15 @@ export function useBookmark() {
     const latest = read();
     const saved = latest.pair;
     const expected = snapshot.pair;
-    if (latest.issue || saved?.attempt !== expected?.attempt || saved?.step !== expected?.step || saved?.started !== expected?.started ||
-        saved?.endpoint !== expected?.endpoint || saved?.pc !== expected?.pc || saved?.laptop !== expected?.laptop) {
+    if (
+      latest.issue ||
+      saved?.attempt !== expected?.attempt ||
+      saved?.step !== expected?.step ||
+      saved?.started !== expected?.started ||
+      saved?.endpoint !== expected?.endpoint ||
+      saved?.pc !== expected?.pc ||
+      saved?.laptop !== expected?.laptop
+    ) {
       setSnapshot(latest);
       return false;
     }

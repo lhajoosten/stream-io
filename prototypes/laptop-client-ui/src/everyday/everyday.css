@@ -1,6 +1,6 @@
 /* The demo keeps its own workspace, actions and keyboard order. */
-.practice-entry, .practice-entry button, .ep-tabs, .ep-tabs button, .ep-nav, .ep-nav > div,
-.ep-actions, .ep-device, .ep-link, .ep-checks, .ep-checks label, .ep-fixtures label {
+.practice-entry, .practice-entry button, .ep-tabs button,
+.ep-link, .ep-checks label, .ep-fixtures label {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -31,8 +31,6 @@
   max-width: 1030px;
   margin: clamp(20px, 4dvh, 48px) auto 0;
 }
-.ep-nav { justify-content: space-between; flex-wrap: wrap; }
-.ep-nav > div { gap: 4px; flex-wrap: wrap; }
 .ep-tabs {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -49,31 +47,25 @@
   font-size: 15px;
   line-height: 1.55;
 }
-.ep-layout {
-  display: grid;
-  grid-template-columns: var(--panel-pair);
-  gap: 22px;
-}
 .ep-panel, .ep-aside {
   display: grid;
   align-content: center;
   gap: 16px;
-  min-width: 0;
   padding: clamp(20px, 2.5vw, 32px);
+}
+.ep-confirm, aside.ep-aside {
+  min-width: 0;
   border-radius: 18px;
   border: 1px solid var(--line);
   color: var(--text);
   background: var(--panel);
   box-shadow: 0 16px 36px var(--shadow);
 }
-.ep-layout > :only-child { grid-column: 1 / -1; }
 .ep-aside { background: radial-gradient(ellipse at 50% 10%, var(--selected), transparent 55%), var(--panel); }
 .ep-panel > *, .ep-aside > * { min-width: 0; }
 .ep-panel > button, .ep-aside > button { justify-self: start; }
 .ep-panel .ep-link, .ep-aside .ep-link { margin-inline: -8px; }
 .ep-hero {
-  grid-template-columns: var(--panel-pair);
-  align-items: center;
   padding: clamp(24px, 4vw, 56px);
   background:
     radial-gradient(ellipse at 86% 50%, var(--selected), transparent 56%),
@@ -86,25 +78,18 @@
 .ep p + p { margin-top: 10px; }
 .ep-devices { display: block; width: min(100%, 400px); height: auto; margin: auto; }
 .ep-aside .ep-devices { max-width: 255px; }
-.ep-device { gap: 14px; }
-.ep-device .host-icon { color: var(--accent); }
+.ep .host-icon { color: var(--accent); }
 .ep-stats {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
   margin: 0;
-  padding: 16px 0;
   border-block: 1px solid var(--line);
 }
 .ep-stats > div { flex: 1 1 9rem; }
 .ep-stats dt { font-size: 13px; }
 .ep-stats dd { margin: 4px 0 0; font-size: 16px; font-weight: 650; }
-.ep-actions { flex-wrap: wrap; gap: 12px; }
+.ep-actions { gap: 12px; }
 .ep p + .ep-actions { margin-top: 6px; }
 .ep-hero p + .ep-actions, .ep-aside p + .ep-actions { margin-top: 22px; }
 .ep-field {
-  display: grid;
-  gap: 8px;
   font-size: 14px;
   font-weight: 600;
 }
@@ -123,10 +108,8 @@
   outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
-.ep-checks { flex-wrap: wrap; gap: 4px 20px; }
 .ep-checks label, .ep-fixtures label { font-size: 14px; min-height: 44px; cursor: pointer; }
 .ep input[type="checkbox"] { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; flex: none; }
-.ep-samples { display: grid; gap: 12px; padding: 14px; background: var(--canvas); border-radius: 12px; }
 .ep-samples strong { font-size: 13px; color: var(--muted); }
 .ep-samples code { display: block; max-width: 40ch; margin-top: 4px; font-size: 14px; line-height: 1.4; }
 .ep-fixtures { grid-column: 1 / -1; border-top: 1px dashed var(--line); padding-top: 8px; }
@@ -169,8 +152,9 @@
   .ep-tabs button { flex: 1; justify-content: center; padding-inline: 4px; }
   .ep-tabs button, .ep-link { font-size: 13px; gap: 6px; }
   .ep-panel, .ep-aside { border-radius: 14px; padding: 18px; gap: 12px; }
+  .ep-display { gap: 12px; }
   .ep-actions, .ep-checks { gap: 8px; }
-  .ep-actions > *, .ep-panel > .action, .ep-aside > .action, .ep-fixtures button { width: 100%; justify-content: center; }
+  .ep-actions > *, .ep-display > .action, .ep-panel > .action, .ep-aside > .action, .ep-fixtures button { width: 100%; justify-content: center; }
   .ep-stats > div { flex-basis: 7rem; }
   .ep-hero .ep-devices { max-width: 190px; }
 }

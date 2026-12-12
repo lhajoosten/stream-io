@@ -7,7 +7,7 @@ const clamp = (value: number) => Math.min(1, Math.max(0, value));
 export function Practice({ stop, exit }: { stop: () => void; exit: () => void }) {
   const picture = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLSpanElement>(null);
-  const [point, setPoint] = useState({ x: .5, y: .5 });
+  const [point, setPoint] = useState({ x: 0.5, y: 0.5 });
 
   useLayoutEffect(() => {
     const target = picture.current!;
@@ -27,10 +27,15 @@ export function Practice({ stop, exit }: { stop: () => void; exit: () => void })
   }, [stop]);
 
   return (
-    <div className="sp-practice" ref={picture} role="application" tabIndex={-1}
-      aria-label="Local practice picture" aria-describedby="sp-instructions"
+    <div
+      className="sp-practice"
+      ref={picture}
+      role="application"
+      tabIndex={-1}
+      aria-label="Local practice picture"
+      aria-describedby="sp-instructions"
       onBlur={stop}
-      onKeyDown={event => {
+      onKeyDown={(event) => {
         if (document.activeElement !== event.currentTarget || event.nativeEvent.isComposing) return;
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -45,24 +50,34 @@ export function Practice({ stop, exit }: { stop: () => void; exit: () => void })
         event.stopPropagation();
         event.preventDefault();
         if (!event.repeat) {
-          setPoint(current => ({ x: clamp(current.x + x / 32), y: clamp(current.y + y / 18) }));
+          setPoint((current) => ({ x: clamp(current.x + x / 32), y: clamp(current.y + y / 18) }));
         }
       }}
-      onKeyUp={event => {
+      onKeyUp={(event) => {
         if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) event.stopPropagation();
       }}
-      onClick={event => {
+      onClick={(event) => {
         const target = event.currentTarget;
-        if (document.activeElement !== target || event.button !== 0 || !event.detail ||
-          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        if (
+          document.activeElement !== target ||
+          event.button !== 0 ||
+          !event.detail ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.altKey ||
+          event.shiftKey
+        )
+          return;
         event.stopPropagation();
         // The inset track keeps the entire ring visible at all four edges.
         const rect = track.current!.getBoundingClientRect();
-        if (rect.width && rect.height) setPoint({
-          x: clamp((event.clientX - rect.left) / rect.width),
-          y: clamp((event.clientY - rect.top) / rect.height),
-        });
-      }}>
+        if (rect.width && rect.height)
+          setPoint({
+            x: clamp((event.clientX - rect.left) / rect.width),
+            y: clamp((event.clientY - rect.top) / rect.height),
+          });
+      }}
+    >
       <span ref={track} className="sp-track">
         <span className="sp-marker" style={{ left: point.x * 100 + "%", top: point.y * 100 + "%" }} />
       </span>

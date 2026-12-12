@@ -1,3 +1,7 @@
+import { Panel, PanelPair } from "../ui/Panel";
+import { Field } from "../ui/Field";
+import { Actions } from "../ui/Actions";
+import { Button } from "../ui/Button";
 import { useEffect, useState } from "react";
 import { Icon } from "../Icon";
 import { Devices } from "./Devices";
@@ -16,7 +20,45 @@ const samples = {
   laptop: "F35C C408 0A0B 1B9A 954E 2E54 820F 432D 7174 43D6 B24E 43D3 119B C945 50CE 1FD2",
 };
 
-export function Setup({ pair, step, advance, waiting, review, cancel, reject, demo }: {
+function DeviceName<Name extends string>({
+  label,
+  choices,
+  value,
+  onChange,
+}: {
+  label: string;
+  choices: readonly Name[];
+  value: Name;
+  onChange: (value: Name) => void;
+}) {
+  return (
+    <Field className="ep-field" htmlFor="ep-name" label={label}>
+      <select
+        id="ep-name"
+        value={value}
+        onChange={(event) => {
+          const selected = choices.find((name) => name === event.currentTarget.value);
+          if (selected) onChange(selected);
+        }}
+      >
+        {choices.map((name) => (
+          <option key={name}>{name}</option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+export function Setup({
+  pair,
+  step,
+  advance,
+  waiting,
+  review,
+  cancel,
+  reject,
+  demo,
+}: {
   pair: Bookmark;
   step: Step;
   advance: (next: Bookmark) => void;
@@ -51,67 +93,121 @@ export function Setup({ pair, step, advance, waiting, review, cancel, reject, de
     <>
       <div className="ep-title">
         <h1>{waiting ? "Waiting for confirmation on the gaming PC" : title}</h1>
-        <p>{waiting ? "Laptop · One check left" : `Step ${Object.keys(steps).indexOf(step) + 1} of 4 · Use the ${role.toLowerCase()}`}</p>
+        <p>
+          {waiting
+            ? "Laptop · One check left"
+            : `Step ${Object.keys(steps).indexOf(step) + 1} of 4 · Use the ${role.toLowerCase()}`}
+        </p>
       </div>
-      <div className="ep-layout">
-        <section className="ep-panel">
-          {step === "laptop" && <>
-            <h2>Watch and control your game</h2>
-            <p>The laptop asks to connect. For real play, you’ll need Windows, a supported decoder and access to both devices on the same private LAN.</p>
-            <label className="ep-field">Name for this PC on your laptop
-              <select value={pc} onChange={(e) => setPC(e.target.value as typeof pc)}>
-                {pcNames.map(name => <option key={name}>{name}</option>)}
-              </select>
-            </label>
-            <p>Choose a fictional name. Next, open the host center on the gaming PC.</p>
-          </>}
-          {step === "host" && <>
-            <h2>Run your game and choose what to share</h2>
-            <p>The host needs Windows, a connected display and a supported encoder. Keep both devices on your private LAN and within reach for confirmation.</p>
-            <label className="ep-field">Name for this laptop on your gaming PC
-              <select value={laptop} onChange={(e) => setLaptop(e.target.value as typeof laptop)}>
-                {laptopNames.map(name => <option key={name}>{name}</option>)}
-              </select>
-            </label>
-            <p>Next, check the host identity and endpoint on the laptop.</p>
-          </>}
-          {waiting ? <>
-            <h2>{pair.laptop} confirmed {pair.pc}</h2>
-            <p>Switch to the gaming PC in this rehearsal to check the laptop’s fingerprint. Both checks share the same two-minute window.</p>
-          </> : check && <>
-            <h2>{peer} · {step === "checkPC" ? `Host at endpoint ${pair.endpoint}` : "Laptop client"}</h2>
-            <p>Compare the entire sample fingerprint{step === "checkPC" ? " and endpoint" : ""} with the other device. Cancel if anything differs.</p>
-            <div className="ep-samples">
-              {["On " + peer, "On this " + role.toLowerCase()].map(label => (
-                <div key={label}>
-                  <strong>{label}{step === "checkPC" && ` · Endpoint ${pair.endpoint}`}</strong>
-                  <code>{sample}</code>
+      <PanelPair className="ep-layout gap-[22px]">
+        <Panel className="ep-panel">
+          {step === "laptop" && (
+            <>
+              <h2>Watch and control your game</h2>
+              <p>
+                The laptop asks to connect. For real play, you’ll need Windows, a supported decoder and access
+                to both devices on the same private LAN.
+              </p>
+              <DeviceName
+                label="Name for this PC on your laptop"
+                value={pc}
+                choices={pcNames}
+                onChange={setPC}
+              />
+              <p>Choose a fictional name. Next, open the host center on the gaming PC.</p>
+            </>
+          )}
+          {step === "host" && (
+            <>
+              <h2>Run your game and choose what to share</h2>
+              <p>
+                The host needs Windows, a connected display and a supported encoder. Keep both devices on your
+                private LAN and within reach for confirmation.
+              </p>
+              <DeviceName
+                label="Name for this laptop on your gaming PC"
+                value={laptop}
+                choices={laptopNames}
+                onChange={setLaptop}
+              />
+              <p>Next, check the host identity and endpoint on the laptop.</p>
+            </>
+          )}
+          {waiting ? (
+            <>
+              <h2>
+                {pair.laptop} confirmed {pair.pc}
+              </h2>
+              <p>
+                Switch to the gaming PC in this rehearsal to check the laptop’s fingerprint. Both checks share
+                the same two-minute window.
+              </p>
+            </>
+          ) : (
+            check && (
+              <>
+                <h2>
+                  {peer} · {step === "checkPC" ? `Host at endpoint ${pair.endpoint}` : "Laptop client"}
+                </h2>
+                <p>
+                  Compare the entire sample fingerprint{step === "checkPC" ? " and endpoint" : ""} with the
+                  other device. Cancel if anything differs.
+                </p>
+                <div className="ep-samples grid gap-3 rounded-xl bg-canvas p-3.5">
+                  {["On " + peer, "On this " + role.toLowerCase()].map((label) => (
+                    <div key={label}>
+                      <strong>
+                        {label}
+                        {step === "checkPC" && ` · Endpoint ${pair.endpoint}`}
+                      </strong>
+                      <code>{sample}</code>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            <p>Both checks expire together after two minutes. {step === "checkPC" ? "Next, confirm the laptop on the gaming PC." : "Finish here, then return to the laptop."}</p>
-          </>}
-          <div className="ep-actions">
-            <button type="button" className="action" onClick={confirm}>{waiting ? "Switch to gaming PC" : action}</button>
-            <button type="button" className="action secondary" onClick={cancel}>Cancel setup</button>
-          </div>
-        </section>
+                <p>
+                  Both checks expire together after two minutes.{" "}
+                  {step === "checkPC"
+                    ? "Next, confirm the laptop on the gaming PC."
+                    : "Finish here, then return to the laptop."}
+                </p>
+              </>
+            )
+          )}
+          <Actions className="ep-actions">
+            <Button onClick={confirm}>{waiting ? "Switch to gaming PC" : action}</Button>
+            <Button variant="secondary" onClick={cancel}>
+              Cancel setup
+            </Button>
+          </Actions>
+        </Panel>
         <aside className="ep-aside">
           <Devices />
           <h2>Only a pairing</h2>
-          <p>Pairing lets this laptop request a connection. Display sharing, audio and input stay off until the host approves them for one session.</p>
-          {step === "laptop" &&
-            <button type="button" className="ep-link" onClick={demo}><Icon name="offline" /> Offline demo</button>}
+          <p>
+            Pairing lets this laptop request a connection. Display sharing, audio and input stay off until the
+            host approves them for one session.
+          </p>
+          {step === "laptop" && (
+            <Button variant="link" className="ep-link" onClick={demo} leading={<Icon name="offline" />}>
+              Offline demo
+            </Button>
+          )}
         </aside>
-        {check && <details className="ep-fixtures">
-          <summary>Simulation controls</summary>
-          <button type="button" className="action secondary"
-            onClick={() => reject("Fingerprints don’t match. Check both devices and pair again.")}>
-            Simulate mismatch
-          </button>
-          <button type="button" className="action secondary" onClick={() => reject(timeout)}>Expire confirmation</button>
-        </details>}
-      </div>
+        {check && (
+          <details className="ep-fixtures">
+            <summary>Simulation controls</summary>
+            <Button
+              variant="secondary"
+              onClick={() => reject("Fingerprints don’t match. Check both devices and pair again.")}
+            >
+              Simulate mismatch
+            </Button>
+            <Button variant="secondary" onClick={() => reject(timeout)}>
+              Expire confirmation
+            </Button>
+          </details>
+        )}
+      </PanelPair>
     </>
   );
 }

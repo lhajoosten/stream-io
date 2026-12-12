@@ -53,7 +53,8 @@ export function fixtureHealth(samples: Sample[]): Health {
 export function replay(name: Example) {
   const session = new Session("test", 0);
   const samples = Array.from({ length: name === "Recovered playback" ? 17 : 10 }, (_, i) => ({
-    ...((i < 5 || i >= 10) ? clean : examples[name]), elapsedMs: (i + 1) * 1000,
+    ...(i < 5 || i >= 10 ? clean : examples[name]),
+    elapsedMs: (i + 1) * 1000,
   }));
   for (const sample of samples) session.record(sample, sample.elapsedMs);
   const reading = session.inspect(samples.length * 1000 + (name === "Stale measurements" ? 4000 : 0));
@@ -64,21 +65,38 @@ export function replay(name: Example) {
 export function explain(reading: Reading, example: boolean, marked: boolean) {
   const last = reading.intervals.at(-1);
   if (stale(reading)) {
-    return ["Measurements are stale", "Wait for a new sample before checking again. The last reading is over three seconds old."];
+    return [
+      "Measurements are stale",
+      "Wait for a new sample before checking again. The last reading is over three seconds old.",
+    ];
   }
   if (!example || !last) {
     if (marked || last?.presented === undefined) {
-      return ["Insufficient data", "This preview cannot locate a video stutter. Try a setup test when a real connection is available."];
+      return [
+        "Insufficient data",
+        "This preview cannot locate a video stutter. Try a setup test when a real connection is available.",
+      ];
     }
     if (last.presented === 0) {
-      return ["No animation updates", "Check whether motion is paused or reduced. A still preview alone cannot explain a video stall."];
+      return [
+        "No animation updates",
+        "Check whether motion is paused or reduced. A still preview alone cannot explain a video stall.",
+      ];
     }
-    return ["The local preview is updating", "Video health is unknown. Use a setup test on a connected laptop to check playback."];
+    return [
+      "The local preview is updating",
+      "Video health is unknown. Use a setup test on a connected laptop to check playback.",
+    ];
   }
 
   const { source, encode, received, decoded, presented } = last;
-  if (source === undefined || encode === undefined || received === undefined ||
-      decoded === undefined || presented === undefined) {
+  if (
+    source === undefined ||
+    encode === undefined ||
+    received === undefined ||
+    decoded === undefined ||
+    presented === undefined
+  ) {
     return ["Insufficient data", "Some counts are missing. Check again when all stages are reporting."];
   }
   if (source === 0) {
@@ -88,14 +106,33 @@ export function explain(reading: Reading, example: boolean, marked: boolean) {
   // Compare only adjacent stages over the same interval. A lower count
   // describes a symptom; it does not identify a cause or measure packet loss.
   const symptoms = [
-    encode < source && ["Encoding fell behind", "The PC encoded fewer frames than it produced. Try a lighter quality profile."],
-    received < encode && ["Fewer frames arrived", "The laptop received fewer frames than the PC encoded. Check the connection on both devices. Packet loss is unknown."],
-    decoded < received && ["Decoding fell behind", "The laptop decoded fewer frames than it received. Try closing other video apps."],
-    presented < decoded && [presented === 0 ? "Presentation stalled" : "Presentation fell behind",
-      "The laptop showed fewer new frames than it decoded. Check whether playback is paused."],
+    encode < source && [
+      "Encoding fell behind",
+      "The PC encoded fewer frames than it produced. Try a lighter quality profile.",
+    ],
+    received < encode && [
+      "Fewer frames arrived",
+      "The laptop received fewer frames than the PC encoded. Check the connection on both devices. Packet loss is unknown.",
+    ],
+    decoded < received && [
+      "Decoding fell behind",
+      "The laptop decoded fewer frames than it received. Try closing other video apps.",
+    ],
+    presented < decoded && [
+      presented === 0 ? "Presentation stalled" : "Presentation fell behind",
+      "The laptop showed fewer new frames than it decoded. Check whether playback is paused.",
+    ],
   ].filter(Boolean);
   if (symptoms.length > 1) {
-    return ["Several stages slowed down", "The cause is unclear. Run the setup test again to see which stages recover."];
+    return [
+      "Several stages slowed down",
+      "The cause is unclear. Run the setup test again to see which stages recover.",
+    ];
   }
-  return symptoms[0] || ["Playback looks steady", "The frame counts match. If it feels uneven, repeat the test during motion."];
+  return (
+    symptoms[0] || [
+      "Playback looks steady",
+      "The frame counts match. If it feels uneven, repeat the test during motion.",
+    ]
+  );
 }
