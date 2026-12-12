@@ -4,7 +4,7 @@ use super::{BUTTONS, Button, Command, Command::*};
 use std::path::PathBuf;
 use stream_io_native_session::{
     Role,
-    control_trial::{Phase, Status, Trial},
+    control_trial::{PadEvent, Phase, Status, Trial},
 };
 
 pub(super) const HOST: &[Button] = &[
@@ -12,16 +12,7 @@ pub(super) const HOST: &[Button] = &[
     BUTTONS[3], // Approve locally
     BUTTONS[4], // Stop
 ];
-pub(super) const LAPTOP: &[Button] = &[
-    (11, "&Connect", StartSession),
-    BUTTONS[4],
-    BUTTONS[5],
-    BUTTONS[6],
-    BUTTONS[7],
-    BUTTONS[8],
-    BUTTONS[9],
-    BUTTONS[10],
-];
+pub(super) const LAPTOP: &[Button] = &[(11, "&Connect", StartSession), BUTTONS[4]];
 
 pub(super) struct Panel {
     role: Role,
@@ -49,6 +40,24 @@ impl Panel {
         }
     }
 
+    pub(super) fn pad_enabled(&self) -> Option<bool> {
+        (self.role == Role::Laptop).then_some(self.focused && self.displayed == Some(Phase::On))
+    }
+
+    pub(super) fn pad_event(&self, event: PadEvent) {
+        if self.pad_enabled() == Some(true)
+            && let Some(trial) = &self.trial
+        {
+            trial.pad_event(event);
+        }
+    }
+
+    pub(super) fn stop(&self) {
+        if let Some(trial) = &self.trial {
+            trial.stop();
+        }
+    }
+
     pub(super) fn update(&mut self, command: Option<Command>) -> String {
         if let Some(Focus(focused)) = command {
             self.focused = focused;
@@ -60,9 +69,6 @@ impl Panel {
                     if self.focused && self.displayed == Some(Phase::AwaitingApproval) =>
                 {
                     trial.approve();
-                }
-                Some(Simulate(action)) if self.focused && self.displayed == Some(Phase::On) => {
-                    trial.send(action);
                 }
                 _ => {}
             }
@@ -92,7 +98,12 @@ fn describe(role: Role, status: Option<Status>) -> String {
             "Paired host verified. Waiting for local approval."
         }
         (Role::Host, Some(On)) => "Paired laptop active. Stop or leave to release.",
-        (Role::Laptop, Some(On)) => "Use the buttons below. Stop or leave to end.",
+        (Role::Laptop, Some(On)) if status.is_some_and(|s| s.pad_focused) => {
+            "Test pad active. Left / Right to move.\r\nHold Space for A or left mouse for B.\r\nTab away or press Esc to stop and release."
+        }
+        (Role::Laptop, Some(On)) => {
+            "Approved. Tab to or click the test pad to begin.\r\nThe first click only focuses the pad."
+        }
         (_, Some(Ended)) => "Trial ended. Reopen to try a new connection.",
     };
     let flag = if phase == Some(On) { "ON" } else { "OFF" };
@@ -121,18 +132,19 @@ fn layouts_expose_only_local_role_controls_and_indicate_release() {
     assert!(HOST.iter().any(|b| b.2 == Approve));
     assert!(!LAPTOP.iter().any(|b| b.2 == Approve));
     assert!(!HOST.iter().any(|b| matches!(b.2, Simulate(_))));
-    assert_eq!(
-        LAPTOP.iter().filter(|b| matches!(b.2, Simulate(_))).count(),
-        6
-    );
+    assert!(!LAPTOP.iter().any(|b| matches!(b.2, Simulate(_))));
 
     let mut status = Status {
         phase: Phase::On,
+        pad_focused: false,
         a: true,
         b: true,
         position: 1,
         events: 3,
     };
+    assert!(describe(Role::Laptop, Some(status)).contains("first click"));
+    status.pad_focused = true;
+    assert!(describe(Role::Laptop, Some(status)).contains("Tab away"));
     let text = describe(Role::Host, Some(status));
     assert!(text.starts_with("Control ON"));
     assert!(text.contains("Held buttons: A and B"));

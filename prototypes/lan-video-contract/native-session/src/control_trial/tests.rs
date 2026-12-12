@@ -1,5 +1,5 @@
 //! Run only via tests/control_trial.py, with disposable keys and exact loopback.
-use super::{Action::*, Phase::*, *};
+use super::{Action::*, PadEvent::*, Phase::*, *};
 use crate::{Change, ClientStream, connect, open_client, review};
 use std::{
     fs,
@@ -67,18 +67,37 @@ fn hold(server: &Path, client: &Path) -> (Trial, Trial) {
     let laptop = Trial::start(Role::Laptop, client.to_owned()).unwrap();
     until(&laptop, AwaitingApproval, 0);
     assert!(!laptop.approve());
-    assert!(!laptop.send(Right));
-    assert!(!host.send(Right));
+    assert!(!laptop.pad_event(Focus));
+    assert!(!laptop.pad_event(Input(Right)));
+    assert!(!host.pad_event(Focus));
+    assert!(!host.pad_event(Input(Right)));
     assert_eq!(host.poll().phase, AwaitingApproval);
     assert!(host.approve());
     assert!(!host.approve());
     until(&laptop, On, 0);
+    assert!(!laptop.pad_event(Input(Right)));
+    assert!(laptop.pad_event(Focus));
     for action in [Right, A(true), B(true)] {
-        assert!(laptop.send(action));
+        assert!(laptop.pad_event(Input(action)));
     }
     let status = until(&host, On, 3);
     assert!(status.a && status.b && status.position == 1);
     (host, laptop)
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn local_controls_or_pointer_loss_release_the_paired_target() {
+    for (name, event) in [("tab-away", Blur), ("drag-out", PointerLeft)] {
+        let (server, client) = pair(name, "laptop");
+        let (host, laptop) = hold(&server, &client);
+        assert!(laptop.pad_event(event));
+        assert_eq!(laptop.poll().phase, Ended);
+        assert!(!laptop.pad_event(Focus));
+        assert!(!laptop.pad_event(Input(Left)));
+        released(&host, 3);
+        assert_eq!(host.poll().position, 1);
+    }
 }
 
 fn released(host: &Trial, events: u32) {
@@ -94,11 +113,12 @@ fn both_stops_release_and_reconnection_requires_another_grant() {
     {
         let (host, laptop) = hold(&server, &client);
         laptop.stop();
-        assert!(!laptop.send(Right));
+        assert!(!laptop.pad_event(Focus));
+        assert!(!laptop.pad_event(Input(Right)));
         released(&host, 3);
     }
     let (host, laptop) = hold(&server, &client);
-    assert!(laptop.send(A(false)));
+    assert!(laptop.pad_event(Input(A(false))));
     let status = until(&host, On, 4);
     assert!(!status.a && status.b);
     host.stop();

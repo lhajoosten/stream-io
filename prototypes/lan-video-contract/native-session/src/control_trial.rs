@@ -22,6 +22,16 @@ pub enum Action {
     B(bool),
 }
 
+/// Only the laptop's dedicated, foreground test area drives these events.
+/// No scan codes, text, coordinates or arbitrary messages enter the trial.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PadEvent {
+    Focus,
+    Blur,
+    PointerLeft,
+    Input(Action),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Preparing,
@@ -34,16 +44,19 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
     pub phase: Phase,
-    // These describe the host target only. The laptop never learns its state.
-    pub position: i8,
+    // Local to the laptop. Focus is never granted by the network.
+    pub pad_focused: bool,
+    // These are the local holds on each end, never remote acknowledgements.
     pub a: bool,
     pub b: bool,
+    // Only the host tracks its target and received event count.
+    pub position: i8,
     pub events: u32,
 }
 
 struct State {
     status: Status,
-    queue: VecDeque<Action>,
+    queue: VecDeque<(Instant, Action)>,
     last_poll: Instant,
 }
 
@@ -56,6 +69,14 @@ impl State {
             return Err("trial stopped or window unresponsive".into());
         }
         Ok(())
+    }
+
+    fn next_action(&mut self) -> Result<Option<Action>> {
+        match self.queue.pop_front() {
+            None => Ok(None),
+            Some((queued, action)) if queued.elapsed() < protocol::ROUND => Ok(Some(action)),
+            Some(_) => Err("stale control event".into()),
+        }
     }
 
     fn apply(&mut self, action: Action) -> Result<()> {
@@ -89,13 +110,16 @@ impl Shared {
     }
 
     fn end(&self) {
-        {
-            let mut state = self.lock();
-            state.status.phase = Phase::Ended;
-            state.status.a = false;
-            state.status.b = false;
-            state.queue.clear();
-        }
+        self.end_locked(self.lock());
+    }
+
+    fn end_locked(&self, mut state: MutexGuard<'_, State>) {
+        state.status.phase = Phase::Ended;
+        state.status.pad_focused = false;
+        state.status.a = false;
+        state.status.b = false;
+        state.queue.clear();
+        drop(state);
         self.cancel.store(true, Ordering::Release);
         self.listener.stop();
     }
@@ -123,6 +147,7 @@ impl Trial {
             state: Mutex::new(State {
                 status: Status {
                     phase: Phase::Preparing,
+                    pad_focused: false,
                     position: 0,
                     a: false,
                     b: false,
@@ -162,8 +187,7 @@ impl Trial {
         let listening = matches!(self.shared.listener.io_phase(), Ok(host::Phase::Waiting));
         let mut state = self.shared.lock();
         if state.last_poll.elapsed() >= UI_TIMEOUT {
-            drop(state);
-            self.stop();
+            self.shared.end_locked(state);
             return self.shared.lock().status;
         }
         state.last_poll = Instant::now();
@@ -187,18 +211,44 @@ impl Trial {
         true
     }
 
-    /// A full queue ends the trial instead of dropping a release or delaying it.
-    pub fn send(&self, action: Action) -> bool {
+    /// Focus must follow the grant. Losing it or losing a pointer hold is
+    /// terminal, even with queued actions. Never drop an individual release.
+    pub fn pad_event(&self, event: PadEvent) -> bool {
         let mut state = self.shared.lock();
-        if self.role != Role::Laptop || state.check().is_err() || state.status.phase != Phase::On {
+        if self.role != Role::Laptop || state.status.phase != Phase::On {
             return false;
+        }
+        if state.check().is_err() {
+            self.shared.end_locked(state);
+            return false;
+        }
+        let action = match event {
+            PadEvent::Focus => {
+                state.status.pad_focused = true;
+                return true;
+            }
+            _ if !state.status.pad_focused => return false,
+            PadEvent::PointerLeft if !state.status.b => return false,
+            PadEvent::Blur | PadEvent::PointerLeft => {
+                self.shared.end_locked(state);
+                return true;
+            }
+            PadEvent::Input(action) => action,
+        };
+        // Ignore repeats and unmatched ups, including the click that focused
+        // the pad. A release always belongs to a down from this grant.
+        match action {
+            Action::A(down) if state.status.a == down => return false,
+            Action::B(down) if state.status.b == down => return false,
+            Action::A(down) => state.status.a = down,
+            Action::B(down) => state.status.b = down,
+            Action::Left | Action::Right => {}
         }
         if state.queue.len() == QUEUE_LIMIT {
-            drop(state);
-            self.stop();
+            self.shared.end_locked(state);
             return false;
         }
-        state.queue.push_back(action);
+        state.queue.push_back((Instant::now(), action));
         true
     }
 
@@ -221,16 +271,76 @@ mod tests;
 
 #[cfg(test)]
 mod local {
-    use super::*;
+    use super::{Action::*, PadEvent::*, *};
+
+    fn approved_laptop() -> Trial {
+        let trial = Trial::new(Role::Laptop);
+        trial.shared.lock().status.phase = Phase::On;
+        assert!(trial.pad_event(Focus));
+        trial
+    }
+
+    #[test]
+    fn only_a_freshly_focused_approved_laptop_can_queue_actions() {
+        let host = Trial::new(Role::Host);
+        host.shared.lock().status.phase = Phase::On;
+        let laptop = Trial::new(Role::Laptop);
+        laptop.shared.lock().status.phase = Phase::AwaitingApproval;
+        for trial in [&host, &laptop] {
+            assert!(!trial.pad_event(Focus));
+            assert!(!trial.pad_event(Input(A(true))));
+            assert!(trial.shared.lock().queue.is_empty());
+        }
+        laptop.shared.lock().status.phase = Phase::On;
+        assert!(!laptop.pad_event(Input(Right)));
+        assert!(laptop.pad_event(Focus));
+        assert!(!laptop.pad_event(Input(B(false))));
+        assert!(!laptop.pad_event(PointerLeft));
+        for action in [A(true), B(true), A(false), B(false)] {
+            assert!(laptop.pad_event(Input(action)));
+            assert!(!laptop.pad_event(Input(action)));
+        }
+        let mut state = laptop.shared.lock();
+        for action in [A(true), B(true), A(false), B(false)] {
+            assert_eq!(state.next_action().unwrap(), Some(action));
+        }
+        assert_eq!(state.next_action().unwrap(), None);
+    }
+
+    #[test]
+    fn losing_focus_or_a_drag_purges_pending_events_and_disarms_both_holds() {
+        for event in [Blur, PointerLeft] {
+            let trial = approved_laptop();
+            for action in [A(true), B(true), Right] {
+                assert!(trial.pad_event(Input(action)));
+            }
+            assert!(trial.pad_event(event));
+            assert!(!trial.pad_event(Focus));
+            assert!(!trial.pad_event(Input(Right)));
+            let status = trial.poll();
+            assert_eq!(status.phase, Phase::Ended);
+            assert!(!status.pad_focused && !status.a && !status.b);
+            assert!(trial.shared.lock().queue.is_empty());
+        }
+    }
+
+    #[test]
+    fn delayed_actions_cannot_be_sent() {
+        let trial = approved_laptop();
+        assert!(trial.pad_event(Input(Right)));
+        let mut state = trial.shared.lock();
+        state.queue[0].0 -= protocol::ROUND;
+        assert!(state.next_action().is_err());
+    }
 
     #[test]
     fn full_queue_stops_instead_of_losing_a_release() {
-        let trial = Trial::new(Role::Laptop);
-        trial.shared.lock().status.phase = Phase::On;
-        for _ in 0..QUEUE_LIMIT {
-            assert!(trial.send(Action::A(true)));
+        let trial = approved_laptop();
+        assert!(trial.pad_event(Input(A(true))));
+        for _ in 1..QUEUE_LIMIT {
+            assert!(trial.pad_event(Input(Right)));
         }
-        assert!(!trial.send(Action::A(false)));
+        assert!(!trial.pad_event(Input(A(false))));
         assert_eq!(trial.poll().phase, Phase::Ended);
         assert!(trial.shared.lock().queue.is_empty());
     }
