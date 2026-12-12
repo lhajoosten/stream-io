@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 
@@ -48,6 +49,120 @@ constexpr Bounds restore(Bounds saved, Bounds work) {
     const int y = std::clamp(saved.top, work.top, work.bottom - h);
     return {x, y, x + w, y + h};
 }
+
+enum class Button { none, windowed, exit };
+
+// Same client coordinates for drawing and hit testing. No child windows,
+// reserved strip or change to the picture's fit when the controls appear.
+constexpr Bounds button_bounds(Button button, int width) {
+    const int center = width / 2;
+    if (button == Button::windowed) {
+        return {center - 136, 12, center + 12, 56};
+    }
+    if (button == Button::exit) {
+        return {center + 20, 12, center + 136, 56};
+    }
+    return {};
+}
+
+constexpr Button hit_test(int width, int x, int y) {
+    for (auto button : {Button::windowed, Button::exit}) {
+        const auto rect = button_bounds(button, width);
+        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
+            return button;
+        }
+    }
+    return Button::none;
+}
+
+// Only the owning player pump advances this clock. No timers outlive the
+// window. A queued reveal is not permission to activate an unseen control.
+struct Overlay {
+    using Time = std::chrono::steady_clock::time_point;
+    bool visible = false;
+    bool painted = false;
+    Button hover = Button::none;
+    Button pressed = Button::none;
+    Button focus = Button::none;
+    Button painted_focus = Button::none;
+    Time hide_at{};
+
+    void reveal(Time now) noexcept {
+        visible = true;
+        hide_at = now + std::chrono::seconds(2);
+    }
+
+    bool expire(Time now) noexcept {
+        if (visible && now >= hide_at && hover == Button::none &&
+            pressed == Button::none && focus == Button::none) {
+            *this = {};
+            return true;
+        }
+        return false;
+    }
+
+    void on_paint(bool full_picture) noexcept {
+        if (visible && full_picture) {
+            painted = true;
+            painted_focus = focus;
+        }
+    }
+
+    void leave() noexcept {
+        hover = pressed = Button::none;
+    }
+
+    // Keep keyboard navigation across a display change. The old coordinates
+    // and painted selection are invalid until the new layout is drawn.
+    void layout_changed() noexcept {
+        leave();
+        painted = false;
+        painted_focus = Button::none;
+    }
+
+    bool move(Button target, Time now) noexcept {
+        const bool redraw = !visible || hover != target;
+        reveal(now);
+        hover = target;
+        return redraw;
+    }
+
+    void set_focus(Button next) noexcept {
+        // A partial paint may already show a different selection. Even a
+        // return to the same button needs fresh full-paint confirmation.
+        painted_focus = Button::none;
+        focus = next;
+    }
+
+    void down(Button target, Time now) noexcept {
+        move(target, now);
+        set_focus(Button::none);
+        pressed = painted ? target : Button::none;
+    }
+
+    Button up(Button target, Time now) noexcept {
+        move(target, now);
+        const auto action = painted && pressed == target ? target : Button::none;
+        pressed = Button::none;
+        return action;
+    }
+
+    void tab(bool reverse, Time now) noexcept {
+        reveal(now);
+        pressed = Button::none;
+        const auto first = reverse ? Button::exit : Button::windowed;
+        const auto last = reverse ? Button::windowed : Button::exit;
+        set_focus(focus == Button::none ? first : focus == first ? last : Button::none);
+    }
+
+    Button activate(Time now) noexcept {
+        if (focus == Button::none) {
+            tab(false, now);
+            return Button::none;
+        }
+        return painted && painted_focus == focus ? focus : Button::none;
+    }
+};
 
 // Defer native repositioning until outside the callback. A display change
 // in fullscreen must not overwrite the user's windowed restore rectangle.
