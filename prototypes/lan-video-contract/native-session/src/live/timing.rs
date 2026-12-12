@@ -1,6 +1,9 @@
 //! PRE1, each packet (including END1), and POST are numbered four-stamp
 //! exchanges on the authenticated stream. Keep raw counters in both reports.
-use super::{Frame, Profile, Report, Result, SessionId};
+use super::{
+    Frame, Profile, Report, Result, SessionId,
+    gameplay::{Packet, Session},
+};
 use crate::{receive, record};
 use std::io::{Read, Write};
 
@@ -81,6 +84,15 @@ fn message(tag: &[u8; 4], id: &SessionId, fields: [u64; 4]) -> [u8; 52] {
 }
 
 impl Timing {
+    fn roundtrip_us(&self) -> Option<u64> {
+        // PRE1 is startup. Only report completed video exchanges.
+        if self.probes.len() < 2 {
+            return None;
+        }
+        let p = self.probes.last()?;
+        us(p.h4.checked_sub(p.h1)?, self.host_hz)
+    }
+
     pub(super) fn exchange(
         &mut self,
         profile: &Profile,
@@ -88,15 +100,23 @@ impl Timing {
         id: &SessionId,
         tag: &[u8; 4],
         packet: &[u8],
+        channels: Option<(&Session, Frame)>,
     ) -> Result<()> {
         let n = self.probes.len() as u64;
         let previous = self.probes.last().map_or(0, |p| p.h4);
-        let h1 = profile.try_authorized(|| {
+        let (h1, offer) = profile.try_authorized(|| {
             let h1 = stamp(&mut self.host_hz)?;
             tls.write_all(&message(tag, id, [n, self.host_hz, h1, previous]))?;
             tls.write_all(packet)?;
+            let offer = channels
+                .map(|(session, frame)| {
+                    session
+                        .offer(tls, id, frame)
+                        .map(|challenge| (session, challenge))
+                })
+                .transpose()?;
             tls.flush()?;
-            Ok(h1)
+            Ok((h1, offer))
         })?;
         receive(tls, b"RCV1", id)?;
         if word(tls)? != n {
@@ -104,10 +124,16 @@ impl Timing {
         }
         verify_rate(&mut self.laptop_hz, word(tls)?)?;
         let (c2, c3) = (word(tls)?, word(tls)?);
+        let reply = offer
+            .map(|(session, challenge)| challenge.answer(tls).map(|answer| (session, answer)))
+            .transpose()?;
         let h4 = stamp(&mut self.host_hz)?;
         self.push(Probe { h1, c2, c3, h4 })?;
         if h4 < h1 {
             return Err("reversed host clock".into());
+        }
+        if let Some((session, answer)) = reply {
+            profile.try_authorized(|| session.apply(answer, self.roundtrip_us()))?;
         }
         Ok(())
     }
@@ -117,8 +143,20 @@ impl Timing {
         tls: &mut impl Read,
         id: &SessionId,
         tag: &[u8; 4],
+        channels: Option<&Session>,
     ) -> Result<u64> {
-        receive(tls, tag, id)?;
+        let mut start = [0; 20];
+        tls.read_exact(&mut start)?;
+        if let Some(session) = channels
+            && tag == b"FRM1"
+            && start == record(b"STOP", id)
+        {
+            session.note_host_stop();
+            return Err(Box::new(crate::HostStopped));
+        }
+        if start != record(tag, id) {
+            return Err("unexpected session record".into());
+        }
         if word(tls)? != self.probes.len() as u64 {
             return Err("unexpected probe".into());
         }
@@ -149,12 +187,17 @@ impl Timing {
         id: &SessionId,
         h1: u64,
         c2: u64,
+        channels: Option<(&Session, Packet)>,
     ) -> Result<()> {
         let n = self.probes.len() as u64;
+        let roundtrip = self.roundtrip_us();
         profile.try_authorized(|| {
             let c3 = stamp(&mut self.laptop_hz)?;
             self.push(Probe { h1, c2, c3, h4: 0 })?;
             tls.write_all(&message(b"RCV1", id, [n, self.laptop_hz, c2, c3]))?;
+            if let Some((session, packet)) = channels {
+                session.reply(tls, packet, roundtrip)?;
+            }
             tls.flush()?;
             Ok(())
         })

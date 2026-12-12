@@ -353,6 +353,11 @@ impl Session {
         if self.0.role != Role::Host {
             return Err("inactive host".into());
         }
+        // The reply may race Stop. Consume the bounded reply without
+        // applying it so the worker can signal Stop at the next boundary.
+        if s.requested {
+            return Ok(());
+        }
         s.update(
             answer.peer,
             Grants::decode(&answer.challenge.bytes[48..64])?,

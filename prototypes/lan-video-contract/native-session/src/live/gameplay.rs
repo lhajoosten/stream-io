@@ -11,8 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(test)]
 mod protocol;
+pub(super) use protocol::Packet;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +28,15 @@ pub struct TimedBlock {
     pub tick: u32,
     pub source_us: u64,
     pub arrived: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reason {
+    /// A complete, session-bound host stop on the authenticated connection.
+    HostStopped,
+    /// The current local policy explicitly records a revocation.
+    Revoked,
+    Timeout,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,10 +149,10 @@ const HEARTBEAT: Duration = Duration::from_secs(2);
 
 struct State {
     status: Status,
+    requested: bool,
+    reason: Option<Reason>,
     local: Grants,
-    #[cfg(test)]
     peer: Grants,
-    #[cfg(test)]
     sent: Grants,
     last_poll: Instant,
     last_round: Instant,
@@ -234,16 +243,53 @@ impl State {
 pub struct Session(Handle);
 
 impl Session {
+    pub(super) fn handle(&self) -> Handle {
+        self.0.clone()
+    }
+
+    pub(super) fn finish(&self) {
+        self.0.finish();
+    }
+
+    pub(super) fn note_host_stop(&self) {
+        let mut s = self.0.lock();
+        s.reason = Some(Reason::HostStopped);
+        s.end();
+    }
+
+    /// The host calls this only between complete frames. The peer may
+    /// already have disconnected. One best-effort nonblocking TLS write,
+    /// no wait, no further data and never without an enrollment permit.
+    pub(super) fn check_stop(
+        &self,
+        profile: &crate::Profile,
+        tls: &mut crate::HostStream,
+        id: &crate::SessionId,
+    ) -> crate::Result<()> {
+        if !self.0.requested() {
+            return Ok(());
+        }
+        let _ = profile.try_authorized(|| {
+            use std::io::Write;
+            tls.sock.tcp.set_nonblocking(true)?;
+            tls.sock.poll_control = None;
+            tls.conn.writer().write_all(&crate::record(b"STOP", id))?;
+            tls.conn.write_tls(&mut tls.sock)?;
+            Ok(())
+        });
+        Err("local stop".into())
+    }
+
     pub fn new(role: Role) -> (Self, Handle) {
         let now = Instant::now();
         let handle = Handle {
             role,
             state: Arc::new(Mutex::new(State {
                 status: Status::new(),
+                requested: false,
+                reason: None,
                 local: Grants::default(),
-                #[cfg(test)]
                 peer: Grants::default(),
-                #[cfg(test)]
                 sent: Grants::default(),
                 last_poll: now,
                 last_round: now,
@@ -260,7 +306,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.0.stop();
+        self.finish();
     }
 }
 
@@ -393,8 +439,34 @@ impl Handle {
         true
     }
 
-    pub fn stop(&self) {
+    /// Read after run_gameplay returns. None leaves the original failure
+    /// unchanged. An unexpected EOF is never evidence of a host stop.
+    pub fn reason(&self) -> Option<Reason> {
+        self.lock().reason
+    }
+
+    pub(super) fn set_reason(&self, reason: Option<Reason>) {
+        self.lock().reason = reason;
+    }
+
+    pub(super) fn role(&self) -> Role {
+        self.role
+    }
+
+    pub(super) fn requested(&self) -> bool {
+        self.lock().requested
+    }
+
+    pub(super) fn finish(&self) {
         self.lock().end();
+    }
+
+    pub fn stop(&self) {
+        let mut s = self.lock();
+        if s.status.phase != Phase::Ended {
+            s.requested = true;
+            s.end();
+        }
     }
 }
 

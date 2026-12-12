@@ -91,6 +91,8 @@ pub(super) fn run(
     let save = trial.request.save_working;
     let host = trial.request.role == Role::Host;
     let display = trial.display();
+    let channels = trial.channels().map(|session| session.handle());
+    let started = Instant::now();
     let transfer = trial.length().transfer();
     let limit = Instant::now() + 4 * IO_TIMEOUT + if host { LISTEN } else { Duration::ZERO };
     let (tx, rx) = mpsc::sync_channel(2);
@@ -125,6 +127,9 @@ pub(super) fn run(
                     }
                 }
                 Ok(None) => (),
+                Ok(Some(exit)) if host && channels.is_some() && exit.code() == Some(5) => {
+                    break Err(Failure::Cancelled);
+                }
                 _ => {
                     break Err(Failure::At(if host {
                         Stage::Encode
@@ -171,9 +176,31 @@ pub(super) fn run(
             Err(RecvTimeoutError::Disconnected) => break Ok(()),
         }
     };
+    // Stop input and audio before waiting on any child or I/O cleanup.
+    // Normal Session drop ends the channels without requesting cancellation.
+    if let Some(owner) = &channels {
+        if cancel() || matches!(status, Err(Failure::Cancelled)) {
+            owner.stop();
+            status = Err(Failure::Cancelled);
+        } else {
+            owner.finish();
+        }
+    }
     control.stop();
     drop(rx);
     drop(waiting);
+    if host && channels.is_some() && status == Err(Failure::Cancelled) && socket.is_some() {
+        // Closing the source pipe unblocks the worker at a frame boundary.
+        // Leave TLS to its single owner briefly for a best-effort STOP.
+        // Never delay killing the source, or wait for a peer to acknowledge.
+        if let Some(process) = child.as_mut() {
+            let _ = process.kill();
+        }
+        let until = Instant::now() + Duration::from_millis(150);
+        while !worker.is_finished() && Instant::now() < until {
+            thread::sleep(POLL);
+        }
+    }
     if let Some(tcp) = socket {
         let _ = tcp.shutdown(Shutdown::Both);
     }
@@ -214,6 +241,19 @@ pub(super) fn run(
         thread::sleep(POLL);
     }
     let result = worker.join().map_err(|_| Failure::Cleanup)?;
+    if channels.is_some()
+        && matches!(status, Ok(()) | Err(Failure::At(_)))
+        && let Err(error) = &result
+        && ((error.is::<crate::ListenerExpired>() && started.elapsed() >= LISTEN)
+            || error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                )
+            }))
+    {
+        return Err(Failure::Timeout(stage));
+    }
     status?;
     let (profile, mut report): (Profile, Report) = result.map_err(|_| Failure::At(stage))?;
     if cancel() {

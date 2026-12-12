@@ -1,9 +1,15 @@
 //! A display request is single-use, cannot restore or save synthetic preferences
 //! and cannot be passed to the live test's retry API.
 use super::{
-    Failure, Preset, Profile, Report, Request, Result, Role, Stage, approval::Mode, supervisor,
+    Failure, Preset, Profile, Report, Request, Result, Role, Stage,
+    approval::Mode,
+    gameplay::{Handle, Reason, Session},
+    supervisor,
 };
-use crate::policy;
+use crate::{LaptopPairing, SavedPc, policy};
+#[cfg(all(windows, not(feature = "loopback-fixture")))]
+#[path = "gameplay/prompt.rs"]
+mod prompt;
 use std::{
     fs::{self, File},
     path::PathBuf,
@@ -153,6 +159,8 @@ impl Endpoint {
         profile: &Profile,
         pin: &[u8; 32],
         length: ShareLength,
+        gameplay: bool,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<()> {
         use std::time::Instant;
         let duration = match length {
@@ -174,11 +182,21 @@ impl Endpoint {
             .map(|b| format!("{b:02X}"))
             .collect();
         let executable: String = pin.iter().map(|b| format!("{b:02X}")).collect();
+        let mode = if gameplay {
+            "Starts view only. Both owners must separately approve sharing ALL playback on one selected host output or controlling the built-in test pad. No microphone or system input. Stop in the controls window."
+        } else {
+            "View only. No audio or remote input. Stop with Ctrl+C in this console."
+        };
         let prompt = format!(
-            "{action}\n\nView only · 1080p60 · 8 Mbps · {duration}. No audio or remote input. Stop with Ctrl+C in this console.\n\nCheck the enrolled peer certificate SHA-256\n{peer}\n\nCheck the reviewed local codec SHA-256\n{executable}\n\nApprove only this attempt within 60 seconds."
+            "{action}\n\n1080p60 · 8 Mbps · {duration}. {mode}\n\nCheck the enrolled peer certificate SHA-256\n{peer}\n\nCheck the reviewed local codec SHA-256\n{executable}\n\nApprove only this attempt within 60 seconds."
         );
         let started = Instant::now();
-        if !crate::desktop::confirm(&prompt) || started.elapsed() >= Duration::from_secs(60) {
+        let approved = if gameplay {
+            prompt::confirm(&prompt, stopped, started)
+        } else {
+            crate::desktop::confirm(&prompt)
+        };
+        if !approved || started.elapsed() >= Duration::from_secs(60) {
             return Err("display approval declined or expired".into());
         }
         Ok(())
@@ -186,7 +204,12 @@ impl Endpoint {
 }
 
 impl Share {
-    fn approve(self, length: ShareLength) -> Result<super::Approved> {
+    fn approve(
+        self,
+        length: ShareLength,
+        channels: Option<Session>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<super::Approved> {
         let request = Request {
             role: self.endpoint.role(),
             adapter: match &self.endpoint {
@@ -200,7 +223,7 @@ impl Share {
             #[cfg(feature = "loopback-fixture")]
             fixture: self.fixture,
         };
-        request.approve_mode(Mode::Display(self.endpoint, length))
+        request.approve_mode(Mode::Display(self.endpoint, length, channels), stopped)
     }
 
     /// Run once on a dedicated native worker. No connection or child exists
@@ -216,23 +239,69 @@ impl Share {
         length: ShareLength,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
-        if cancel() {
+        self.execute(length, None, cancel)
+    }
+
+    /// The caller owns a local, attended control surface throughout this
+    /// single display share. No optional channel is approved by this call.
+    pub fn run_gameplay(
+        self,
+        length: ShareLength,
+        session: Session,
+        cancel: impl Fn() -> bool,
+    ) -> std::result::Result<Report, Failure> {
+        if self.endpoint.role() != session.handle().role() {
+            return Err(Failure::At(Stage::Approval));
+        }
+        self.execute(length, Some(session), cancel)
+    }
+
+    fn execute(
+        self,
+        length: ShareLength,
+        channels: Option<Session>,
+        cancel: impl Fn() -> bool,
+    ) -> std::result::Result<Report, Failure> {
+        let handle = channels.as_ref().map(Session::handle);
+        let stopped = || cancel() || handle.as_ref().is_some_and(Handle::requested);
+        if stopped() {
             return Err(Failure::Cancelled);
         }
-        let approved = self
-            .approve(length)
-            .map_err(|_| Failure::At(Stage::Approval))?;
-        if cancel() {
+        let approval = self.approve(length, channels, &stopped);
+        if stopped() {
             return Err(Failure::Cancelled);
         }
+        let approved = approval.map_err(|_| Failure::At(Stage::Approval))?;
         // Exclude overlapping attempts without holding the enrollment lock.
         // Leave an empty fence after a crash or unconfirmed cleanup. A later
         // process cannot prove that the previous encoder/viewer has stopped.
-        let fence = approved.dir.join("share.active");
+        let dir = approved.dir.clone();
+        let fence = dir.join("share.active");
         File::create_new(&fence).map_err(|_| Failure::Cleanup)?;
-        let result = supervisor::run(approved, cancel);
-        if !matches!(result, Err(Failure::Cleanup)) {
-            fs::remove_file(fence).map_err(|_| Failure::Cleanup)?;
+        let result = supervisor::run(approved, stopped);
+        let result = if !matches!(result, Err(Failure::Cleanup)) && fs::remove_file(&fence).is_err()
+        {
+            Err(Failure::Cleanup)
+        } else {
+            result
+        };
+        if let Some(owner) = handle {
+            owner.finish();
+            let reason = match &result {
+                Err(Failure::At(_) | Failure::Timeout(_))
+                    if owner.reason() == Some(Reason::HostStopped) =>
+                {
+                    Some(Reason::HostStopped)
+                }
+                Err(Failure::At(_) | Failure::Timeout(_))
+                    if SavedPc::for_role(&dir, owner.role()).status() == LaptopPairing::Revoked =>
+                {
+                    Some(Reason::Revoked)
+                }
+                Err(Failure::Timeout(_)) => Some(Reason::Timeout),
+                _ => None,
+            };
+            owner.set_reason(reason);
         }
         result
     }
