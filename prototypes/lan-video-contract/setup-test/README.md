@@ -99,6 +99,26 @@ Stop on any cleanup failure.
 
 ## Read the result
 
+After the three machine-readable lines, the launcher prints a local
+[player report](https://github.com/lhajoosten/stream-io/issues/200).
+The 1080p60 label describes the planned synthetic workload. Authentication
+and transfer require separate receiver markers. An unconfirmed transfer
+has no reliable picture count. A child failure can include a declined
+prompt or interrupted playback. The suggested check does not identify a
+cause or authorize another run.
+
+The report counts verified native outputs and distinct successful GDI
+paints separately. Drops count submitted pictures without a paint.
+Stalls include the unfinished final gap on interrupted playback.
+The rate divides distinct paints by local playback seconds from decoder
+playback start to summary, including waits for incoming pictures and time
+after the last paint. A partial rate describes only that interval.
+Missing or contradictory playback counters leave the rate unknown, as
+does a zero duration. Zero paints over a measured interval gives zero.
+This rate cannot establish physical refresh, network cause or end-to-end
+latency. The launcher saves no report or logs. If cleanup is unconfirmed,
+it withholds all observations and prints only the player report.
+
 - Require host exit 0 with `setup test sent 600 pictures`, laptop exit 0,
   `synthetic_setup=complete`, `connection=authenticated`, `received=600`,
   `native_decoded=600`, `distinct_gdi_blits=600` and `drops=0`. Verify
@@ -132,5 +152,5 @@ certificates, identifiers, logs and images private.
 From the repository root run `python3 -B prototypes/lan-video-contract/setup-test/test_run_setup.py`.
 Only isolated Python child processes stand in for the two executables.
 These checks cover binary pipe behavior, backpressure, privacy, invalid
-evidence, timing classification and cleanup. They exercise no network,
-certificates, display or native codecs.
+evidence, timing classification, partial rates, cancellation and cleanup.
+They exercise no network, certificates, display or native codecs.

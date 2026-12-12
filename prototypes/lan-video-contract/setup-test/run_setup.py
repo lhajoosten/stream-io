@@ -97,6 +97,15 @@ def parse_summary(line):
     return stats
 
 
+def playback_rate(stats):
+    elapsed = stats.get("elapsed_100ns")
+    if not elapsed:
+        return "Distinct GDI blits/s unknown"
+    seconds = elapsed / 10_000_000
+    rate = stats["distinct_gdi_blits"] / seconds
+    return f"{rate:.6g} distinct GDI blits/s over {seconds:.6g} s"
+
+
 @dataclass
 class Evidence:
     # Each reader owns its fields until that reader finishes.
@@ -138,16 +147,52 @@ class Evidence:
                 raise ValueError
             self.complete = True
 
-    def valid(self):
-        if not (self.received and self.complete and self.timing != "unknown"):
-            return False
+    def consistent_summary(self):
+        # A controlled abort can report partial work. A timing verdict or
+        # completion marker, however, requires all 600 distinct paints.
         s = self.stats
+        if s is None:
+            return False
+        if not self.complete and self.timing == "unknown":
+            return True
         if s["distinct_gdi_blits"] != 600 or not s["pre_eos_blits"]:
             return False
         # Mirror ContinuousStats::within_limits to reject conflicting receipts.
         within = (s["late_inputs"] == s["missed_blit_deadlines"] == s["stalls"] == 0
                   and s["cadence_outliers"] * 20 <= 599)
-        return within == (self.timing == "within_limits")
+        return self.timing == "unknown" or within == (self.timing == "within_limits")
+
+    def valid(self):
+        return (self.received and self.complete and self.timing != "unknown"
+                and self.consistent_summary())
+
+    def result_and_action(self, reason):
+        if reason == "cleanup_unconfirmed":
+            return "Cleanup unconfirmed", "Stop both setup processes and verify listener closure."
+        if reason == "complete":
+            if self.timing == "outside_limits":
+                return "Playback complete", "Record this as a timing failure."
+            return "Playback complete", "Check the host result and visible playback separately."
+        if reason == "cancelled":
+            return "Cancelled", "Confirm the host and listener have stopped."
+        if reason == "timeout":
+            return "Timed out", "Confirm the host and listener have stopped."
+        if reason == "launch_failed":
+            return "Launch failed", "Verify the approved executable paths locally."
+        if reason == "invalid_diagnostics" or (self.stats and not self.consistent_summary()):
+            return "Invalid diagnostics", "Verify the reviewed binaries on both PCs."
+        decoder_check = "Confirm the selected adapter passed the approved decoder check."
+        if reason == "decoder_failed":
+            return "Decoder stopped", decoder_check
+        if not self.connected:
+            return "Setup incomplete", "Check approvals, pairing pins and the host listener locally."
+        if reason == "laptop_failed":
+            return "Receiver stopped", "Check the host result and both fixture copies."
+        if not self.received:
+            return "Setup incomplete", "Check the host result and both fixture copies."
+        if self.stats and self.stats["distinct_gdi_blits"] < 600:
+            return "Playback incomplete", decoder_check
+        return "Missing evidence", "Verify the reviewed binaries on both PCs."
 
     def report(self, reason):
         print(f"synthetic_setup={reason}",
@@ -161,8 +206,24 @@ class Evidence:
             print("native_decoded=unknown distinct_gdi_blits=unknown")
         print("received_timing=" + (self.timing if reason == "complete" else "unknown"),
               "hardware_decode=unverified host_encoding=unverified physical_display=unverified")
-        if reason == "complete" and self.timing == "outside_limits":
-            print("Playback completed but missed timing limits. Record this as a timing failure.")
+        print()
+        self.player_report(reason)
+
+    def player_report(self, reason):
+        stats = self.stats if self.consistent_summary() else {}
+        result, action = self.result_and_action(reason)
+        timing = self.timing.replace("_", " ") if reason == "complete" else "unknown"
+        print(f"Synthetic 1080p60 (600 pictures) - {result}")
+        print("Authentication", "confirmed" if self.connected else "unconfirmed",
+              "| Transfer", "600/600" if self.received else "unconfirmed")
+        print("Native decode", stats.get("verified", "unknown"),
+              "| Distinct GDI blits", stats.get("distinct_gdi_blits", "unknown"),
+              "| Drops", stats.get("drops", "unknown"))
+        print("Timing", timing, "| Stalls", stats.get("stalls", "unknown"))
+        print("Local playback (start to summary) -", playback_rate(stats))
+        print("Unverified - host encoding, hardware use, physical refresh, network cause,"
+              " end-to-end latency.")
+        print(action)
 
 
 def drain(stream, consume, invalid):
@@ -252,7 +313,8 @@ def run(laptop, decoder, cancelled):
                 (child.stdout or child.stderr).close()
 
     if not cleaned:
-        print("Cleanup unconfirmed. Stop both setup processes and verify listener closure.")
+        # A reader might still own its fields. Use no observations from it.
+        Evidence().player_report("cleanup_unconfirmed")
         return 1
     if cancelled():
         reason, code = "cancelled", 130
