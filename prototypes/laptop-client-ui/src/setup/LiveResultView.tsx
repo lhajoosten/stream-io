@@ -75,9 +75,11 @@ export function LiveResultView({ role, choice, result, advice, primary, review, 
         <Note>
           Rates use the laptop interval from the opening probe through player shutdown to the final probe,
           including waits. Payload counts compressed pictures only.{" "}
-          {laptop
-            ? "Each picture earns at most one software paint. Physical display timing is unknown."
-            : "See the laptop for decoded size and software paints."}
+          {!laptop
+            ? "See the laptop for decoded size and presentation counts."
+            : result.presentation?.presenter === "d3d11"
+              ? "Each picture counts once at most when DXGI accepts a submission. Acceptance does not confirm that the screen showed it."
+              : "Each picture earns at most one software paint. Physical display timing is unknown."}
         </Note>
       )}
     </>

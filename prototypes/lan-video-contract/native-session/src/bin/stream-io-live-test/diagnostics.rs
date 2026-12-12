@@ -4,11 +4,28 @@ use super::TRIAL;
 use std::io::{self, Write};
 use stream_io_native_session::{
     Role,
-    live::{Report, ShareLength},
+    live::{Presenter, Report, ShareLength},
 };
 
 const STALL_US: u64 = 100_000;
 const TOLERANCE_US: u64 = 8_000;
+
+// Preserve the reference report keys while keeping DXGI accepts separate
+// at every aggregation level, including sparse bins and unbracketed frames.
+#[derive(Clone, Copy)]
+struct Marker {
+    short: &'static str,
+    full: &'static str,
+}
+
+const GDI: Marker = Marker {
+    short: "paint",
+    full: "software_paint",
+};
+const DXGI: Marker = Marker {
+    short: "dxgi_accept",
+    full: "dxgi_accept",
+};
 
 fn metric(value: Option<impl ToString>) -> String {
     value.map_or_else(|| "-".into(), |n| n.to_string())
@@ -46,7 +63,10 @@ fn window(role: Role, report: &Report, paints: &[u64]) -> Result<Window, &'stati
         return Err("missing_receipts");
     }
     if paints.is_empty() {
-        return Err("no_paints");
+        return Err(match report.presenter {
+            Presenter::Reference => "no_paints",
+            Presenter::D3d11 => "no_dxgi_accepts",
+        });
     }
 
     // Only the completed laptop path joins the codec markers to the
@@ -102,7 +122,10 @@ fn stages(out: &mut impl Write, report: &Report) -> io::Result<()> {
             .collect(),
     )?;
     stage(
-        "decoded_to_paint",
+        match report.presenter {
+            Presenter::Reference => "decoded_to_paint",
+            Presenter::D3d11 => "decoded_to_dxgi_accept",
+        },
         pictures()
             .filter_map(|(f, _)| f.paint_us?.checked_sub(f.decoded_us?))
             .collect(),
@@ -111,6 +134,7 @@ fn stages(out: &mut impl Write, report: &Report) -> io::Result<()> {
 
 fn cadence(
     out: &mut impl Write,
+    Marker { short, full }: Marker,
     window: Window,
     paints: &[u64],
     gaps: &[u64],
@@ -134,7 +158,7 @@ fn cadence(
     let rate = paints.len() as u128 * 1_000_000_000 / u128::from(duration);
     writeln!(
         out,
-        "paint_window_us={duration} software_paints_per_s={}.{:03} paint_intervals={} paint_gap_p95_us={} cadence_outliers={outliers} cadence_tolerance_us={TOLERANCE_US}",
+        "{short}_window_us={duration} {full}s_per_s={}.{:03} {short}_intervals={} {short}_gap_p95_us={} cadence_outliers={outliers} cadence_tolerance_us={TOLERANCE_US}",
         rate / 1000,
         rate % 1000,
         gaps.len(),
@@ -154,7 +178,7 @@ fn cadence(
     for bin in paints.chunk_by(|&a, &b| second(a) == second(b)) {
         writeln!(
             out,
-            "paint_second={} software_paints={}",
+            "{short}_second={} {full}s={}",
             second(bin[0]),
             bin.len()
         )?;
@@ -164,12 +188,17 @@ fn cadence(
 
 type Bounds = (u64, u64);
 
-fn latency(out: &mut impl Write, bounds: &[Option<Bounds>], paints: usize) -> io::Result<()> {
+fn latency(
+    out: &mut impl Write,
+    Marker { short, full }: Marker,
+    bounds: &[Option<Bounds>],
+    paints: usize,
+) -> io::Result<()> {
     let matched = bounds.iter().flatten().copied();
     let samples = matched.clone().count();
     writeln!(
         out,
-        "source_to_software_paint=diagnostic emitted={} matched={samples} unbracketed_paints={} unknown={} widest_bracket_us={}",
+        "source_to_{full}=diagnostic emitted={} matched={samples} unbracketed_{short}s={} unknown={} widest_bracket_us={}",
         bounds.len(),
         paints - samples,
         bounds.len() - samples,
@@ -288,6 +317,22 @@ pub(super) fn write_for(
     } else {
         compact(out, role, report)?;
     }
+    let laptop = role == Role::Laptop;
+    let marker = match report.presenter {
+        Presenter::Reference => GDI,
+        Presenter::D3d11 => DXGI,
+    };
+    let Marker { short, full } = marker;
+    if laptop && TRIAL == "live_synthetic" {
+        let presenter = match report.presenter {
+            Presenter::Reference => "gdi",
+            Presenter::D3d11 => "d3d11",
+        };
+        writeln!(
+            out,
+            "presenter={presenter} marker={full} scanout=unverified"
+        )?;
+    }
     let paints: Vec<_> = report.frames.iter().filter_map(|f| f.paint_us).collect();
     let window = window(role, report, &paints);
     let mut bounds = Vec::with_capacity(report.frames.len());
@@ -326,12 +371,11 @@ pub(super) fn write_for(
         .iter()
         .filter(|f| f.decoded_us.is_some() && f.paint_us.is_none())
         .count();
-    let laptop = role == Role::Laptop;
     let endpoint = if laptop { "laptop" } else { "host" };
     let missing = source_ticks - report.frames.len();
     writeln!(
         out,
-        "endpoint={endpoint} source_ticks={source_ticks} skipped_source_ticks={missing} decoded_pictures={} withheld_paints={}",
+        "endpoint={endpoint} source_ticks={source_ticks} skipped_source_ticks={missing} decoded_pictures={} withheld_{short}s={}",
         metric(laptop.then_some(decoded)),
         metric(laptop.then_some(withheld))
     )?;
@@ -347,19 +391,19 @@ pub(super) fn write_for(
         Ok(window) => {
             writeln!(out, "software_timing=diagnostic clock=uncalibrated")?;
             stages(out, report)?;
-            cadence(out, window, &paints, &gaps, detailed)?;
-            latency(out, &bounds, paints.len())?;
+            cadence(out, marker, window, &paints, &gaps, detailed)?;
+            latency(out, marker, &bounds, paints.len())?;
         }
         Err(reason) => writeln!(out, "software_timing=unavailable reason={reason}")?,
     }
     writeln!(
         out,
-        "payload_bytes={payload} missing_source_ticks={missing} longest_paint_gap_us={}",
+        "payload_bytes={payload} missing_source_ticks={missing} longest_{short}_gap_us={}",
         metric(gaps.iter().max())
     )?;
     writeln!(
         out,
-        "{label}=complete connection=confirmed encoder=completed transfer=confirmed decoder=confirmed pictures={} local_software_paints={} requested_bps={} saved={} hardware=unverified display=unverified latency=unverified",
+        "{label}=complete connection=confirmed encoder=completed transfer=confirmed decoder=confirmed pictures={} local_{full}s={} requested_bps={} saved={} hardware=unverified display=unverified latency=unverified",
         report.frames.len(),
         metric((!paints.is_empty()).then_some(paints.len())),
         report.preset.bps(),

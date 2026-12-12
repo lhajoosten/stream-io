@@ -52,6 +52,7 @@ fn separate_modes_and_exact_launch_parameters() {
         Some(Reply::Replay(("idle", None)))
     ));
     assert!(replay.command("live_balanced").is_none());
+    assert!(replay.command("live_balanced_d3d11").is_none());
     for (index, bad) in [
         (1, "guest"),
         (2, "+3"),
@@ -99,6 +100,10 @@ fn only_fixed_role_specific_requests_reach_the_worker() {
             "live_save_saved",
             "live_balanced other",
             "live_status()",
+            "live_retry_d3d11",
+            "live_retry_saved_d3d11",
+            "live_balanced_d3d11_d3d11",
+            "live_status_d3d11",
         ] {
             assert!(controller.command(name).is_none());
         }
@@ -113,6 +118,7 @@ fn only_fixed_role_specific_requests_reach_the_worker() {
         ] {
             if role == Role::Host && (save || preset.is_none()) {
                 assert!(controller.command(action).is_none());
+                assert!(controller.command(&format!("{action}_d3d11")).is_none());
                 continue;
             }
             let Controller::Live(live) = &mut controller else {
@@ -121,6 +127,7 @@ fn only_fixed_role_specific_requests_reach_the_worker() {
             live.command(action, move |request, retry, _| {
                 assert!(retry.is_none());
                 assert!(request.role == role);
+                assert_eq!(request.presenter, Presenter::Reference);
                 assert_eq!(request.preset, preset);
                 assert_eq!(request.save_working, save);
                 assert_eq!(request.expected_sha256, [0xab; 32]);
@@ -132,6 +139,27 @@ fn only_fixed_role_specific_requests_reach_the_worker() {
                 finish(&mut controller),
                 ("failed", Some(("connection", "none", None)), None)
             );
+            assert_eq!(send(&mut controller, "live_clear").0, "idle");
+            let gpu = format!("{action}_d3d11");
+            if role == Role::Host {
+                assert!(controller.command(&gpu).is_none());
+                continue;
+            }
+            let Controller::Live(live) = &mut controller else {
+                panic!()
+            };
+            live.command(&gpu, move |request, retry, _| {
+                assert!(retry.is_none());
+                assert_eq!(request.presenter, Presenter::D3d11);
+                assert_eq!(request.preset, preset);
+                assert_eq!(request.save_working, save);
+                (Err(Failure::D3d11Unavailable), Recovery::None)
+            });
+            let unavailable = ("d3d11_unavailable", None, None);
+            assert_eq!(finish(&mut controller), unavailable);
+            assert!(controller.command("live_retry").is_none());
+            assert!(controller.command("live_retry_saved").is_none());
+            assert_eq!(send(&mut controller, action), unavailable);
             assert_eq!(send(&mut controller, "live_clear").0, "idle");
         }
     }
@@ -199,8 +227,9 @@ fn early_stop_panic_and_uncertain_teardown_never_rearm() {
 }
 
 #[test]
-fn aggregates_only_local_paints_over_the_whole_laptop_interval() {
-    let report = |hz| Report {
+fn distinguishes_local_paints_and_dxgi_submissions_over_the_whole_laptop_interval() {
+    let report = |hz, presenter| Report {
+        presenter,
         preset: Preset::LowLatency,
         saved: false,
         frames: (0..3)
@@ -226,17 +255,26 @@ fn aggregates_only_local_paints_over_the_whole_laptop_interval() {
                 .collect(),
         },
     };
-    for (role, hz, paints, elapsed) in [
-        (Role::Laptop, 10, Some(2), Some(2_000_000)),
-        (Role::Host, 10, None, Some(2_000_000)),
-        (Role::Laptop, 0, Some(2), None),
+    use Presenter::*;
+    for (role, hz, presenter, presentation, elapsed) in [
+        (
+            Role::Laptop,
+            10,
+            Reference,
+            Some(("gdi", 2)),
+            Some(2_000_000),
+        ),
+        (Role::Host, 10, Reference, None, Some(2_000_000)),
+        (Role::Laptop, 0, Reference, Some(("gdi", 2)), None),
+        (Role::Laptop, 10, D3d11, Some(("d3d11", 2)), Some(2_000_000)),
+        (Role::Laptop, 0, D3d11, Some(("d3d11", 2)), None),
     ] {
         assert_eq!(
-            snapshot(role, Ok(report(hz))),
+            snapshot(role, Ok(report(hz, presenter))),
             (
                 "complete",
                 None,
-                Some(("Low Latency", false, 3, 33, paints, elapsed))
+                Some(("Low Latency", false, 3, 33, presentation, elapsed))
             )
         );
     }
@@ -251,6 +289,10 @@ fn aggregates_only_local_paints_over_the_whole_laptop_interval() {
     assert_eq!(
         snapshot(Role::Laptop, Err(Failure::ViewerClosed)),
         ("viewer", None, None)
+    );
+    assert_eq!(
+        snapshot(Role::Laptop, Err(Failure::D3d11DeviceLost)),
+        ("d3d11_device_lost", None, None)
     );
 }
 
@@ -283,7 +325,11 @@ fn unavailable_access_is_advisory_and_never_arms_a_retry() {
 fn native_dispatch_requires_windows_approval_on_every_attempt() {
     for role in [Role::Host, Role::Laptop] {
         let mut controller = window(role);
-        for action in ["live_balanced", "live_high_quality"] {
+        for action in ["live_balanced", "live_high_quality", "live_saved_d3d11"] {
+            if role == Role::Host && action == "live_saved_d3d11" {
+                assert!(controller.command(action).is_none());
+                continue;
+            }
             send(&mut controller, action);
             assert_eq!(
                 finish(&mut controller),

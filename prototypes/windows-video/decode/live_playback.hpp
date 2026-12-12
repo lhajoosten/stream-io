@@ -62,11 +62,14 @@ inline std::uint64_t qpc_us() {
     return seconds * 1'000'000 + (now % hz) * 1'000'000 / hz;
 }
 
-struct Playback {
+template<class Presenter>
+struct PlaybackFor {
     using Clock = std::chrono::steady_clock;
-    explicit Playback(Source source = Source::synthetic)
+    explicit PlaybackFor(Source source = Source::synthetic)
         : deadline(Clock::now() + std::chrono::seconds(is_display(source) ? 45 : 30)),
-          pipe(duration(source)), stream(source) {}
+          pipe(duration(source)), stream(source) {
+        if (source == Source::synthetic_d3d11) gpu.emplace();
+    }
 
     Clock::time_point deadline;
     Report report;
@@ -74,7 +77,14 @@ struct Playback {
     Stream stream;
     Progress progress;
     std::vector<std::uint8_t> pixels;
-    std::optional<PlayerWindow> window; // destroyed before its borrowed pixels and counters
+    std::optional<Presenter> gpu;
+    // Destroy the HWND before its borrowed pixels, presenter and counters.
+    std::optional<PlayerWindowFor<Presenter>> window;
+
+    void stage(ID3D11Texture2D& texture, UINT subresource) {
+        if (window) window->replacing();
+        gpu->stage(texture, subresource);
+    }
 
     static void configure_dpi() {
         if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) &&
@@ -110,30 +120,31 @@ struct Playback {
         pump();
         // Catch up without replaying obsolete drain/backlog frames. Keep
         // verifying reference pictures and reporting all identities.
-        bool stale = obsolete(tick, stream.tick);
-        std::uint64_t paint = 0;
-        if (!stale) {
+        auto result = Presentation::superseded;
+        std::uint64_t presented = 0;
+        if (!obsolete(tick, stream.tick)) {
             if (!window) {
-                window.emplace(pixels, deadline, &stream, &progress);
+                window.emplace(pixels, deadline, &stream, &progress, gpu ? &*gpu : nullptr);
             }
-            const auto result = window->present(tick, decoded_at);
-            stale = result == Presentation::superseded;
-            if (result == Presentation::painted) {
-                paint = qpc_us();
-                if (paint < decoded) {
+            result = window->present(tick, decoded_at);
+            if (result == Presentation::accepted) {
+                presented = qpc_us();
+                if (presented < decoded) {
                     throw Failure{"live-clock-regression", Exit::error};
                 }
             }
         }
-        progress.verified(paint != 0, stale, stream.ended);
+        progress.verified(result, stream.ended);
         report.send("FRAME %u %" PRIu64 " %" PRIu64 "\n", static_cast<unsigned>(tick),
-                    decoded, paint);
+                    decoded, presented);
     }
 
     void interrupt() {
         if (window) {
             window->interrupt(); // clear and check closure before slow MFT cleanup
             window.reset();
+        } else if (gpu) {
+            gpu->close();
         }
     }
 
@@ -144,13 +155,22 @@ struct Playback {
         }
         pump();
         std::fprintf(stderr, "live_summary units=%zu gaps=%zu bytes=%zu verified=%zu peak_pending=%zu "
-                     "gdi_blits=%zu pre_eos_blits=%zu hidden=%zu superseded=%zu\n",
+                     "%s=%zu %s=%zu hidden=%zu superseded=%zu skipped=%zu\n",
                      stream.count, stream.gaps, stream.payload_bytes, progress.decoded, progress.peak,
-                     progress.paints, progress.early_paints, progress.hidden, progress.superseded);
+                     gpu ? "distinct_dxgi_accepts" : "gdi_blits", progress.accepted,
+                     gpu ? "pre_eos_dxgi_accepts" : "pre_eos_blits", progress.early_accepted,
+                     progress.hidden, progress.superseded, progress.skipped);
+        if (gpu && progress.decoded == stream.count && !progress.early_accepted) {
+            // A fully verified run with no pre-drain accept may have been
+            // hidden or busy throughout. It does not imply malformed media.
+            throw Failure{"live-no-dxgi-submit", Exit::error};
+        }
         if (!progress.complete(stream)) {
             throw ReceivedMismatch{"live-incomplete"};
         }
     }
 };
+
+using Playback = PlaybackFor<GpuPresenter>;
 
 } // namespace windows_video::decode_fixture::live

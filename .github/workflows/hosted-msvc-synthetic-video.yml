@@ -85,6 +85,7 @@ jobs:
           set "STREAM_IO_SYNTHETIC_KIT="
           call :bridge_vectors || set "failed=1"
           call :player_window || set "failed=1"
+          call :gpu_presenter || set "failed=1"
           call :share_supervisor || set "failed=1"
           exit /b %failed%
 
@@ -98,11 +99,19 @@ jobs:
 
           :player_window
           pushd "%out%" || exit /b 1
-          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fetest-player-window.exe "%src%\decode\test_player_window.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 user32.lib gdi32.lib
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fetest-player-window.exe "%src%\decode\test_player_window.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 user32.lib gdi32.lib d3d11.lib dxgi.lib dxguid.lib
           set "player_exit=%ERRORLEVEL%"
           echo target=player-window compile_exit=%player_exit%
           popd
           exit /b %player_exit%
+
+          :gpu_presenter
+          pushd "%out%" || exit /b 1
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fetest-gpu-presenter.exe "%src%\decode\test_gpu_presenter.cpp" /link /MACHINE:X64 user32.lib gdi32.lib d3d11.lib dxgi.lib dxguid.lib
+          set "gpu_exit=%ERRORLEVEL%"
+          echo target=gpu-presenter compile_exit=%gpu_exit%
+          popd
+          exit /b %gpu_exit%
 
           :bridge_vectors
           pushd "%out%" || exit /b 1
@@ -175,11 +184,11 @@ jobs:
 
           for target in ("kit", "decode"):
               binary = Path(sys.argv[1]) / target / "video-decode.exe"
-              for mode in ("--live-synthetic", "--live-display", "--live-display-session"):
+              for mode in ("--live-synthetic", "--live-synthetic-d3d11", "--live-display", "--live-display-session"):
                   # Invalid record and impossible adapter. No successful media or device path.
                   child = subprocess.run([binary, mode, "4294967295"], input=b"invalid!",
                                          capture_output=True, timeout=5)
-                  disabled = target == "kit" and mode != "--live-synthetic"
+                  disabled = target == "kit" and mode.startswith("--live-display")
                   code, marker = (2, b"usage:") if disabled else (4, b"stage=live-sequence")
                   if child.returncode != code or child.stdout or marker not in child.stderr:
                       raise SystemExit(f"unexpected {target} {mode} exit {child.returncode}")
@@ -216,6 +225,18 @@ jobs:
           }
           Write-Output "player_window_sha256=$((Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash)"
           python -B prototypes/windows-video/decode/test_player_window.py $bin
+      - name: Check flip presentation with WARP on a private synthetic HWND
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/test-gpu-presenter.exe'
+          Write-Output "gpu_presenter_sha256=$((Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash)"
+          & $bin
+          if ($LASTEXITCODE -eq 77) {
+            Write-Output '::warning::WARP lacks a required capability. Unexecuted presentation checks remain unverified.'
+            exit 0
+          }
+          if ($LASTEXITCODE -ne 0) { throw "GPU presenter failed: $LASTEXITCODE" }
       - name: Reject malformed pre-EOS fixture inputs before device selection
         shell: pwsh
         run: |

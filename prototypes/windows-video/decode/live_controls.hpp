@@ -8,8 +8,6 @@
 
 namespace windows_video::decode_fixture::live {
 
-enum class Presentation { painted, hidden, superseded };
-
 // Keep a repaintable frame only while it is current. Incoming source ticks
 // can advance during decoder buffering. The independent laptop clock also
 // covers a silent pipe with no newer ticks. Neither condition ends the trial.
@@ -82,12 +80,13 @@ struct Panel {
         } else if (diagnostics) {
             used = std::swprintf(text, size,
                 L"Received %zu   %ls %zu\n"
-                L"GDI paints %zu   Hidden %zu\n"
+                L"%ls %zu   Hidden %zu   Skipped %zu\n"
                 L"Source skips %zu   Superseded %zu\n"
                 L"Pending %zu   Peak %zu\n"
                 L"%zu KiB received   Display FPS unknown",
                 stream.count, display ? L"Decoded" : L"Verified", progress.decoded,
-                progress.paints, progress.hidden,
+                stream.source_kind == Source::synthetic_d3d11 ? L"DXGI accepts" : L"GDI paints",
+                progress.accepted, progress.hidden, progress.skipped,
                 stream.gaps, progress.superseded, progress.submitted - progress.decoded,
                 progress.peak, stream.payload_bytes / 1024);
         } else {

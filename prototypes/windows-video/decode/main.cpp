@@ -1,6 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "synthetic_bars.hpp"
+#include "sparse_validation.hpp"
 #include "fixture.hpp"
 #include "pre_eos_fixture.hpp"
 #include "presentation_bridge.hpp"
@@ -284,26 +284,16 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
     const auto pitch = static_cast<std::size_t>(map.RowPitch);
     int worst = fixture::bar_error(pixels, pitch, height, live);
 
-    // Interior points of segments A–G of the final digit. All six fixture ticks differ here.
-    constexpr std::array<POINT, 7> digit = {{
-        {1454, 376}, {1520, 426}, {1520, 525}, {1454, 574},
-        {1388, 525}, {1388, 426}, {1454, 475}
-    }};
     // Pinned pictures repeat their counter every second. Live synthetic pictures
     // must match all three variable digits of the absolute source tick.
     pattern.draw(static_cast<std::uint32_t>(live ? index : index % fixture::pre_eos_frame_count));
     unsigned mask = 0;
-    for (int place = 0; place < (live ? 3 : 1); ++place) {
-        for (std::size_t i = 0; i < digit.size(); ++i) {
-            const auto x = digit[i].x - 198 * place; // counter spacing: 6 units of 33
-            const auto y = digit[i].y;
-            const bool white = pattern.pixels()[y * pattern_width + x] == 0x00ffffff;
-            const auto luma = pixels[pitch * y + x];
-            const int expected = white ? 235 : 16;
-            worst = std::max(worst, fixture::code_error(luma, expected));
-            mask |= static_cast<unsigned>(luma >= 126) << (i + 7 * place);
-        }
-    }
+    fixture::visit_digits(live, [&](int x, int y, std::size_t bit) {
+        const bool white = pattern.pixels()[y * pattern_width + x] == 0x00ffffff;
+        const auto luma = pixels[pitch * y + x];
+        worst = std::max(worst, fixture::code_error(luma, white ? 235 : 16));
+        mask |= static_cast<unsigned>(luma >= 126) << bit;
+    });
     std::printf("content frame_id=%zu bars=8 digit_mask=0x%02x max_code_error=%d tolerance=%d\n",
                 index + 1, mask, worst, fixture::pixel_tolerance);
     if (worst > fixture::pixel_tolerance) {
@@ -311,11 +301,13 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
     }
 }
 
-template<class Playback>
-void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame* pattern,
-                    std::size_t index, LONGLONG pts, Clock::time_point deadline,
-                    fixture::PresentationBridge* bridge, Playback* playback,
-                    std::vector<std::uint8_t>* live_pixels = nullptr, bool stale = false) {
+struct Surface {
+    ComPtr<ID3D11Texture2D> texture;
+    UINT subresource;
+    D3D11_TEXTURE2D_DESC desc;
+};
+
+Surface validated_surface(IMFSample& sample, const VideoDevice& graphics, std::size_t index) {
     DWORD count = 0;
     check(sample.GetBufferCount(&count), "output-buffer-count");
     if (count != 1) {
@@ -362,6 +354,16 @@ void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame
     }
     std::puts("output_device=matched");
 
+    return {std::move(texture), subresource, desc};
+}
+
+template<class Playback>
+void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame* pattern,
+                    std::size_t index, LONGLONG pts, Clock::time_point deadline,
+                    fixture::PresentationBridge* bridge, Playback* playback,
+                    std::vector<std::uint8_t>* live_pixels = nullptr, bool stale = false) {
+    const auto [texture, subresource, desc] = validated_surface(sample, graphics, index);
+
     // Only copy the validated decoder array slice. Hold its sample through readback.
     D3D11_TEXTURE2D_DESC staging_desc{};
     staging_desc.Width = desc.Width;
@@ -401,6 +403,57 @@ void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame
                                    static_cast<const BYTE*>(mapping.data.pData), span,
                                    pitch, desc.Height))) {
         throw Failure{"reference-frame-rejected", Exit::mismatch};
+    }
+}
+
+// Hardware decoding supplies the same validated array slice in both modes.
+// Keep the sample through the sparse read and ordered GPU copy, then release
+// it before entering window creation, controls or DXGI presentation.
+void verify_gpu_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame& pattern,
+                        std::uint32_t tick, fixture::live::Playback& playback,
+                        ComPtr<ID3D11Texture2D>& atlas) {
+    namespace sparse = fixture::sparse;
+    const auto surface = validated_surface(sample, graphics, tick);
+    if (!atlas.Get()) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = sparse::width;
+        desc.Height = sparse::height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_NV12;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        const auto hr = graphics.device->CreateTexture2D(&desc, nullptr, atlas.GetAddressOf());
+        if (FAILED(hr)) {
+            throw fixture::GpuError{"create-sparse-nv12", hr, graphics.device->GetDeviceRemovedReason()};
+        }
+    }
+    pattern.draw(tick);
+    const auto probes = sparse::make_probes(pattern.pixels());
+    for (UINT i = 0; i < sparse::points; ++i) {
+        const UINT x = probes[i].x & ~1u;
+        const UINT y = probes[i].y & ~1u;
+        const D3D11_BOX block{x, y, 0, x + 2, y + 2, 1};
+        graphics.context->CopySubresourceRegion(atlas.Get(), 0, i * 2, 0, 0,
+            surface.texture.Get(), surface.subresource, &block);
+    }
+    graphics.context->Flush();
+    {
+        const MappedRead mapping(graphics, *atlas.Get(), playback.deadline, &playback);
+        const auto worst = sparse::max_error(probes, static_cast<const BYTE*>(mapping.data.pData),
+                                              mapping.data.RowPitch);
+        if (worst == 256) {
+            throw fixture::GpuError{"sparse-nv12-layout"};
+        }
+        std::printf("content frame_id=%u sparse_nv12_points=%u max_code_error=%d tolerance=%d\n",
+                    tick + 1, sparse::points, worst, fixture::pixel_tolerance);
+        if (worst > fixture::pixel_tolerance) {
+            throw Failure{"decoded-content-mismatch", Exit::mismatch};
+        }
+    }
+    if (!fixture::live::obsolete(tick, playback.stream.tick)) {
+        playback.stage(*surface.texture.Get(), surface.subresource);
     }
 }
 
@@ -669,6 +722,7 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
     auto& stream = playback.stream;
     Streaming streaming(transform, *graphics.device.Get());
     Outputs outputs{transform, streams, graphics};
+    ComPtr<ID3D11Texture2D> atlas;
     std::optional<PatternFrame> pattern;
     if (!fixture::live::is_display(stream.source_kind)) {
         pattern.emplace(pattern_width, pattern_height);
@@ -680,9 +734,13 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
             LONGLONG pts = 0;
             check(output->GetSampleTime(&pts), "live-output-pts");
             const auto tick = progress.expected(pts);
-            verify_surface(*output.Get(), graphics, pattern ? &*pattern : nullptr, tick, pts,
-                           playback.deadline, nullptr, &playback, &playback.pixels,
-                           fixture::live::obsolete(tick, stream.tick));
+            if (playback.gpu) {
+                verify_gpu_surface(*output.Get(), graphics, *pattern, tick, playback, atlas);
+            } else {
+                verify_surface(*output.Get(), graphics, pattern ? &*pattern : nullptr, tick, pts,
+                               playback.deadline, nullptr, &playback, &playback.pixels,
+                               fixture::live::obsolete(tick, stream.tick));
+            }
             output.Reset();
             playback.present(tick, decoded, decoded_at);
         }
@@ -790,6 +848,7 @@ int main(int argc, char** argv) {
                                   parse_adapter_index(argv[2], index);
     const auto source = argc == 3 ? fixture::live::parse_source(argv[1]) : std::nullopt;
     const bool live_mode = source && parse_adapter_index(argv[2], index);
+    const bool gpu_mode = live_mode && *source == fixture::live::Source::synthetic_d3d11;
     // The window choice changes presentation only. Both received modes
     // require the authenticated receiver's pipe through the final EOF.
     const bool received_window = argc == 3 && std::string_view(argv[1]) == "--show-received-window60" &&
@@ -814,6 +873,7 @@ int main(int argc, char** argv) {
                    "--show-continuous60 <index> < pinned-synthetic60-regular-file | "
                    "--show-window60 <index> < pinned-synthetic60-regular-file | "
                    "--live-synthetic <index> (authenticated live-test byte pipe) | "
+                   "--live-synthetic-d3d11 <index> (opt-in GPU live-test byte pipe) | "
 #ifndef STREAM_IO_SYNTHETIC_KIT
                    "--live-display <index> (approved shared display byte pipe) | "
                    "--live-display-session <index> (approved session up to 65 minutes) | "
@@ -922,12 +982,28 @@ int main(int argc, char** argv) {
     } catch (const fixture::ReceivedMismatch& error) {
         std::fprintf(stderr, "category=%s stage=%s\n", category(Exit::mismatch), error.stage);
         return static_cast<int>(Exit::mismatch);
+    } catch (const fixture::GpuError& error) {
+        std::fprintf(stderr, "category=%s stage=%s hr=0x%08x removed_reason=0x%08x\n",
+                     error.device_lost() ? "d3d11-device-lost" : "d3d11-unavailable",
+                     error.what(), static_cast<unsigned>(error.result),
+                     static_cast<unsigned>(error.removed_reason));
+        return error.device_lost() ? 7 : 6;
     } catch (const Failure& error) {
         std::fprintf(stderr, "category=%s stage=%s hr=0x%08x removed_reason=0x%08x\n",
                      category(error.code), error.stage, static_cast<unsigned>(error.result),
                      static_cast<unsigned>(error.removed_reason));
         if (live_mode && std::string_view(error.stage) == "player-cancelled") {
             return 5;
+        }
+        if (gpu_mode) {
+            if (FAILED(error.removed_reason) || fixture::gpu_device_lost(error.result)) {
+                return 7;
+            }
+            if (error.code == Exit::unsupported ||
+                std::string_view(error.stage) == "map-staging-nv12" ||
+                std::string_view(error.stage) == "create-device") {
+                return 6;
+            }
         }
         return static_cast<int>(error.code);
     } catch (const std::exception& error) {

@@ -2,6 +2,7 @@ import { SetupWindow, Screen, Heading, Note, Actions, Button } from "./Controls"
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge, useSetup } from "./bridge";
 import {
+  presenters,
   readLive,
   requestLabel,
   startAction,
@@ -100,7 +101,9 @@ function Trial({ role }: { role: Role }) {
       )}
       {session.kind === "active" && choice && (
         <>
-          <p>Requested {requestLabel(choice.preset)} · 1080p60</p>
+          <p>
+            Requested {requestLabel(choice.preset)} · 1080p60{laptop && ` · ${presenters[choice.presenter]}`}
+          </p>
           <Button ref={primary} disabled={session.stopping} onClick={cancel}>
             {session.stopping ? "Stopping…" : "Stop test"}
           </Button>
@@ -154,7 +157,12 @@ function Trial({ role }: { role: Role }) {
           advice={summary[1]}
           clear={clear}
           primary={primary}
-          review={(mode) => choose({ preset: mode === "same" ? choice.preset : "Saved", save: false }, mode)}
+          review={(mode) =>
+            choose(
+              { preset: mode === "same" ? choice.preset : "Saved", save: false, presenter: choice.presenter },
+              mode,
+            )
+          }
         />
       )}
     </Screen>

@@ -98,6 +98,8 @@ fn complete(host: &Path, laptop: &Path, preset: &str, saved: bool, rate: u32) {
     assert!(received.contains("frame 1 0 16 1000 1050 2000 2100 "));
     assert!(received.contains("frame 2 4 16 1004 1054 3000 - "));
     assert!(received.contains("pictures=2 local_software_paints=1"));
+    assert!(received.contains("presenter=gdi marker=software_paint scanout=unverified"));
+    assert!(!received.contains("dxgi"));
     assert!(received.contains(&format!("saved={} ", !saved)));
     released();
 }
@@ -149,6 +151,98 @@ fn exact_trial_preset_restore_and_no_save_on_failure() {
                 .unwrap()
                 .success()
         );
+    }
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn d3d11_is_explicit_local_only_and_never_saved_or_inferred_from_the_peer() {
+    clear();
+    let (host, laptop) = pair("live-d3d11");
+    let mut forbidden = local_trial(Role::Host, &host, Some(Preset::Balanced));
+    forbidden.presenter = Presenter::D3d11;
+    assert_eq!(
+        forbidden.run(|| false).unwrap_err(),
+        Failure::At(Stage::Approval)
+    );
+    for (role, dir, flags) in [
+        ("host", &host, &["--d3d11"][..]),
+        ("laptop", &laptop, &["--d3d11", "--d3d11"]),
+        ("laptop", &laptop, &["--d3d11", "--other"]),
+    ] {
+        let out = command(role, dir, "Balanced", 27)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+    }
+    let mut wrong_pin = trial(&laptop, Some(Preset::Balanced));
+    wrong_pin.presenter = Presenter::D3d11;
+    wrong_pin.expected_sha256 = [0; 32];
+    assert_eq!(
+        wrong_pin.run(|| false).unwrap_err(),
+        Failure::At(Stage::Setup)
+    );
+    let server = start(&host, "Low Latency", 0);
+    let rejected = command("laptop", &laptop, "Balanced", 27)
+        .arg("--d3d11")
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    server.finish(false);
+    assert!(!codecs().join("encoded").exists());
+    assert!(!codecs().join("decoded").exists());
+
+    let mut server = start(&host, "Balanced", 0);
+    let output = command("laptop", &laptop, "Balanced", 27)
+        .args(["--d3d11", "--save-working"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let mut sent = String::new();
+    server
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut sent)
+        .unwrap();
+    server.finish(true);
+    assert!(!sent.contains("presenter=") && !sent.contains("dxgi"));
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.contains("presenter=d3d11 marker=dxgi_accept scanout=unverified"));
+    assert!(report.contains("decoded_pictures=2 withheld_dxgi_accepts=1"));
+    assert!(report.contains("pictures=2 local_dxgi_accepts=1"));
+    assert!(
+        report.contains("saved=true hardware=unverified display=unverified latency=unverified")
+    );
+    assert!(!report.contains("paint"));
+    released();
+    // Saving a successful GPU request restores the quality only.
+    complete(&host, &laptop, "Balanced", true, 8_000_000);
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn only_confirmed_gpu_errors_get_gpu_diagnostics_and_neither_saves_nor_falls_back() {
+    let (host, laptop) = pair("live-d3d11-failures");
+    for (case, expected) in [(28, 6), (29, 7), (30, 1), (31, 1), (32, 5), (33, 1)] {
+        let server = start(&host, "Balanced", 0);
+        let mut client = command("laptop", &laptop, "Balanced", case);
+        client.arg("--save-working");
+        if case != 30 {
+            client.arg("--d3d11");
+        }
+        let output = client.output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(expected), "case {case}: {error}");
+        assert_eq!(error.contains("D3d11Unavailable"), expected == 6);
+        assert_eq!(error.contains("D3d11DeviceLost"), expected == 7);
+        assert_eq!(error.contains("GDI reference"), matches!(expected, 6 | 7));
+        assert!(output.stdout.is_empty());
+        server.finish(false);
+        assert!(!laptop.join("live.quality").exists());
+        released();
     }
 }
 
@@ -593,7 +687,7 @@ fn stalled_decoder_write_never_acknowledges_or_saves() {
     released();
 }
 
-use stream_io_native_session::live::{Failure, Preset, Recovery, Request, Retry, Stage};
+use stream_io_native_session::live::{Failure, Presenter, Preset, Recovery, Request, Retry, Stage};
 
 fn trial(dir: &Path, preset: Option<Preset>) -> Request {
     local_trial(Role::Laptop, dir, preset)
@@ -607,6 +701,7 @@ fn local_trial(role: Role, dir: &Path, preset: Option<Preset>) -> Request {
     let digest = ring::digest::digest(&ring::digest::SHA256, &fs::read(&executable).unwrap());
     Request {
         role,
+        presenter: Presenter::Reference,
         adapter: 0,
         preset,
         executable,
@@ -628,6 +723,40 @@ fn interrupted(dir: &Path, preset: Option<Preset>) -> Retry {
     assert!(retry.can_repeat());
     assert_eq!(retry.can_restore(), preset.is_some());
     retry
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn gpu_retries_pin_the_presenter_and_device_failures_end_review() {
+    let (host, laptop) = pair("retry-d3d11");
+    let request = |adapter| {
+        let mut next = trial(&laptop, Some(Preset::Balanced));
+        next.presenter = Presenter::D3d11;
+        next.adapter = adapter;
+        next
+    };
+    let (result, recovery) = request(27).run_reviewed(None, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    let Recovery::Review(retry) = recovery else {
+        panic!("no review available");
+    };
+    assert_eq!(retry.presenter(), Presenter::D3d11);
+    let server = start(&host, "Balanced", 0);
+    let (result, recovery) = request(27).run_reviewed(Some(retry), || false);
+    server.finish(true);
+    assert_eq!(result.unwrap().presenter, Presenter::D3d11);
+    assert!(matches!(recovery, Recovery::None));
+    for (case, expected) in [
+        (28, Failure::D3d11Unavailable),
+        (29, Failure::D3d11DeviceLost),
+    ] {
+        let server = start(&host, "Balanced", 0);
+        let (result, recovery) = request(case).run_reviewed(None, || false);
+        server.finish(false);
+        assert_eq!(result.unwrap_err(), expected);
+        assert!(matches!(recovery, Recovery::None));
+        released();
+    }
 }
 
 #[test]
@@ -660,7 +789,14 @@ fn one_reviewed_retry_authenticates_again_without_carrying_save_permission() {
 #[ignore = "uses disposable approved loopback pair and codec stand-ins"]
 fn fresh_review_refuses_replaced_revoked_or_unreadable_pair_before_connecting() {
     let balanced = Some(Preset::Balanced);
-    for case in ["replaced", "revoked", "unreadable", "save", "preset"] {
+    for case in [
+        "replaced",
+        "revoked",
+        "unreadable",
+        "save",
+        "preset",
+        "presenter",
+    ] {
         let (_, laptop) = pair(&format!("retry-{case}"));
         let retry = interrupted(&laptop, balanced);
         let mut next = trial(&laptop, balanced);
@@ -682,6 +818,7 @@ fn fresh_review_refuses_replaced_revoked_or_unreadable_pair_before_connecting() 
             "unreadable" => fs::write(laptop.join("peer.der"), b"broken").unwrap(),
             "save" => next.save_working = true,
             "preset" => next.preset = Some(Preset::LowLatency),
+            "presenter" => next.presenter = Presenter::D3d11,
             _ => unreachable!(),
         }
         let listener =

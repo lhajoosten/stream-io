@@ -343,8 +343,9 @@ fn us(ticks: u64, hz: u64) -> Option<u64> {
 }
 
 impl Report {
-    /// Diagnostic monotonic brackets, conditional on continuous counters
-    /// and microsecond quantization only. No rate or display qualification.
+    /// Diagnostic monotonic brackets to the GDI paint or DXGI acceptance
+    /// specified by the presenter. Assumes continuous counters and microsecond
+    /// quantization only. No rate or display qualification.
     pub fn source_to_paint_us(&self, frame: &Frame) -> Option<(u64, u64)> {
         let paint = frame.paint_us?;
         let t = &self.timing;
@@ -567,6 +568,7 @@ mod tests {
             assert!(t.check_markers(&[bad], 165).is_err());
         }
         let mut report = Report {
+            presenter: crate::live::Presenter::Reference,
             preset: crate::live::Preset::Balanced,
             saved: false,
             frames: vec![frame],

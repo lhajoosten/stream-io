@@ -302,6 +302,7 @@ fn epoch_change_after_pull_discards_candidate_before_write() {
 fn report() -> stream_io_native_session::live::Report {
     use stream_io_native_session::live::{Preset, Report, Timing};
     Report {
+        presenter: stream_io_native_session::live::Presenter::Reference,
         preset: Preset::Balanced,
         saved: false,
         frames: vec![],

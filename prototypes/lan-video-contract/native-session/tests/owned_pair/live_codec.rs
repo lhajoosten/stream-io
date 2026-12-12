@@ -200,6 +200,8 @@ fn main() {
                 "--live-display"
             }
         );
+    } else if !encoder && matches!(case, "27" | "28" | "29" | "31" | "32" | "33") {
+        assert_eq!(args[0], "--live-synthetic-d3d11");
     } else {
         assert_eq!(args[0], "--live-synthetic");
     }
@@ -285,8 +287,11 @@ fn main() {
         }
     } else {
         assert_eq!(args.len(), 2);
-        if case == "11" {
+        if matches!(case, "11" | "32") {
             process::exit(5);
+        }
+        if matches!(case, "28" | "30") {
+            process::exit(6);
         }
         let mut bytes = Vec::new();
         if case == "16" {
@@ -305,9 +310,15 @@ fn main() {
         if case == "6" {
             thread::sleep(Duration::from_secs(30));
         }
-        println!("FRAME 0 2000 2100");
+        if case == "31" {
+            process::exit(4);
+        }
+        println!("FRAME 0 2000 {}", if case == "33" { 0 } else { 2100 });
         println!("FRAME {} 3000 0", if case == "4" { 3 } else { last });
         println!("DONE 2");
+        if case == "29" {
+            process::exit(7); // even a full receipt must not override device loss
+        }
         if case == "5" {
             process::exit(5);
         }

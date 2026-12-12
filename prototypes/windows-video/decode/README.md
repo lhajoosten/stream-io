@@ -376,6 +376,46 @@ from EOF. Do not expose it directly to the network. The pinned fixture and
 received-pipe checks above retain their existing formats and stop on minimize
 where applicable. This mode has no file argument, capture, audio or remote input.
 
+### Optional D3D11 presentation
+
+The default `--live-synthetic` child keeps the reference GDI presenter.
+The laptop supervisor's explicit `--d3d11` option selects
+`--live-synthetic-d3d11 <adapter>` for this same authenticated generated
+workload. Display sharing, pinned replays and network data cannot select it.
+The title identifies D3D11 and the controls label DXGI accepts separately.
+No automatic fallback or reconnect occurs.
+
+Both paths check the output timestamp, texture shape, decoder binding,
+selected COM device and array slice. The D3D11 option copies **101 even
+2 × 2 NV12 blocks** from the actual output slice into one reused 202 × 2
+staging texture. The 80 bar points check Y, U and V. Another 21 points
+check segment luma across all three changing digits. Each read maps three
+rows including driver pitch padding, 606 active bytes total. The CPU
+pattern provides expected values only. Validation still incurs 101 region
+copies and synchronization per verified picture. No decoded full frame is
+mapped or converted on the CPU in this mode.
+
+For each eligible tick the presenter copies the visible 1920 × 1080 area
+once into an owned GPU texture. The decoder releases the MFT sample before
+the player submits the picture. The selected device's video processor
+converts limited-range BT.709 NV12 for the fitted picture. On a 1440 × 900
+client this centers a 1440 × 810 image between 45-pixel black borders.
+The local controls use GDI on the swap-chain surface. A two-buffer flip
+chain with maximum frame latency one uses a nonblocking gate and Present.
+On backpressure the previous submission keeps its original expiry.
+Incidental repaints cannot display a dropped frame. The next accepted
+picture or stale clear refreshes the controls. A busy blank repaint can
+retry on the window timer. No application presentation queue is retained.
+
+Stderr separates `distinct_dxgi_accepts` and `pre_eos_dxgi_accepts` from
+`dxgi_accepted_all`, which also includes redraws and notices. It reports
+verified, hidden, superseded and skipped pictures, pending decode peak,
+copies, blits, busy and occlusion status, resizes and errors. A positive
+marker requires an explicit new-tick Present returning S_OK. A minimized
+or hidden HWND, expired picture, busy return or reported occlusion earns
+zero. Flip presentation cannot detect all physical occlusion or establish
+whether a monitor displayed a given picture.
+
 ### Pipe contract
 
 Give the child the sole synchronous byte-pipe read end on stdin. All integers
@@ -414,8 +454,8 @@ These samples check the synthetic pattern without authenticating the media.
 The reader holds one compressed unit at a time. At most 16 inputs may await
 output. Reaching that limit blocks further submission by failing the trial.
 Verify reference pictures even when a newer submission is more than six
-source ticks ahead. In that case skip the obsolete picture's BGRA copy
-and paint. A single owned BGRA frame backs the HWND. A picture also becomes
+source ticks ahead. In that case skip the obsolete picture's presentation
+copy and submission. A single owned BGRA frame backs the reference HWND. A picture also becomes
 ineligible for presentation 500 ms after decoder output on the laptop clock.
 This limit prevents a delayed staging read or a native move loop from
 reviving old video. It neither measures source latency nor declares a
@@ -424,20 +464,24 @@ connection timeout.
 Stdout contains only ASCII records with LF terminators in source order.
 
 ```text
-FRAME <tick> <decoded_qpc_us> <paint_qpc_us_or_zero>
+FRAME <tick> <decoded_qpc_us> <present_qpc_us_or_zero>
 DONE <actual_au_count>
 ```
 
 The first time samples laptop QPC after MFT output. Emit a record only
 after verification. A positive second time samples QPC after the first
-explicit full-client GDI blit and flush. Hidden and superseded pictures
-get zero. Incidental repaints earn no additional records. Never subtract
+explicit full-client GDI blit and flush or, when selected, DXGI acceptance.
+Hidden, skipped and superseded pictures get zero. Incidental repaints earn no additional records. Never subtract
 a host timestamp from a laptop timestamp without calibration. These markers
 do not establish scanout, observed display FPS, hardware performance or
 end-to-end latency. Require matching records, `DONE` and exit 0. Success
-also requires exact EOF, every output verified, at least one full paint before
-drain and successful player closure. Local disconnect exits 5. Treat all
-nonzero exits and missing or incomplete reports as interrupted or failed.
+also requires exact EOF, every output verified, at least one distinct
+submission before drain and successful player closure. Invalid media or a
+pixel mismatch exits 4 and local disconnect exits 5. The D3D11 option
+uses exit 6 for an unavailable path and 7 for confirmed device loss.
+Treat all nonzero exits and missing or incomplete reports as interrupted
+or failed. Select the GDI reference explicitly on a fresh authorized trial
+to compare results.
 
 ### Hosted Windows player smoke test
 
@@ -454,7 +498,7 @@ repository root in an x64 MSVC 14.44 command prompt with SDK 10.0.26100.0.
 set "src=prototypes\windows-video\decode"
 set "out=%TEMP%\stream-io-player-%RANDOM%"
 mkdir "%out%" || exit /b 1
-cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"%out%\\" /Fe"%out%\test-player-window.exe" "%src%\test_player_window.cpp" "%src%\..\pattern\pattern.cpp" /link /MACHINE:X64 user32.lib gdi32.lib || exit /b 1
+cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"%out%\\" /Fe"%out%\test-player-window.exe" "%src%\test_player_window.cpp" "%src%\..\pattern\pattern.cpp" /link /MACHINE:X64 user32.lib gdi32.lib d3d11.lib dxgi.lib dxguid.lib || exit /b 1
 python -B "%src%\test_player_window.py" "%out%\test-player-window.exe"
 ```
 
@@ -466,6 +510,16 @@ credit. During a stall it dispatches only real window timer messages and
 checks the blank repaint, diagnostics reset, keyboard controls and recovery.
 Separate children exercise Escape, Disconnect, WM_CLOSE and unexpected
 pipe EOF. Each case checks HWND destruction and class removal.
+
+The `gpu-*` cases substitute a deterministic presenter in this same
+player and keep the CPU picture vector empty. They check zero credit on
+busy, late and hidden frames, retaining the previous expiry across a
+drop, uncredited redraws, controls, timer clearing, fresh recovery, loss,
+teardown before HWND destruction and a fresh child after loss. This
+tests window behavior without invoking a graphics driver. Portable
+`test_presentation_bridge.cpp` simulates both NV12 surface heights,
+padded rows, odd counter coordinates, threshold errors and corruption
+at every probe in the readback atlas.
 
 The `bars` case sends generated frames through the player and runs the same
 GDI drawing routines on a private bitmap. It samples eight stationary bar
@@ -490,15 +544,15 @@ Escape, Disconnect or closing the window ends this trial. The bar shows
 the checked H.264 Main picture format and dimensions separately from the
 requested preset and bitrate. This synthetic trial has no audio or remote
 input channel. There is no local grant action or game pointer mapping.
-Diagnostics shows received units, verified pictures, GDI paints, hidden and
-superseded outputs, source skips, current and peak pending pictures and
+Diagnostics shows received units, verified pictures, GDI paints or DXGI
+accepts, hidden, skipped and superseded outputs, source skips, current and peak pending pictures and
 compressed payload size. These are snapshots of counters before the
 in-progress paint is credited. Choose Back to return to the profile.
 Idle controls hide after two seconds unless hovered, pressed, focused or
 showing Diagnostics. A first click on hidden controls only reveals them.
 
 The picture uses the entire native client area with centered black borders.
-During ordinary updates only those borders are cleared. A single
+In the GDI reference, ordinary updates clear only those borders. A single
 `StretchDIBits` replaces the picture. Each paint selects `COLORONCOLOR`
 so shrinking discards source pixels without bitwise color mixing. If
 selection fails, the paint fails. The waiting and interruption paths
@@ -547,6 +601,15 @@ local Escape and Disconnect in separate runs, and a new trial only after
 confirmed child exit. Confirm paths and timings separately on target
 hardware. Neither cross-compilation nor the
 portable tests verify Windows behavior or meet physical acceptance gates.
+
+For a physical comparison on the approved laptop, use the same paired
+1080p60 generated motion, preset, adapter, monitor, power settings, client
+size and trial duration with the RC.3 reference and D3D11. Record build,
+driver, hardware, process CPU, distinct markers and inter-marker times,
+queue bounds and observed depth, missed frames, stalls, hardware attribution
+and uncertainty. Repeat resize, fullscreen, minimize, loss, local and host
+stop, revocation and fresh-session restart. Separate these software markers
+from physical latency qualification.
 
 For the flicker retest, start with Low Latency and the generated pattern
 only. Let the controls hide. Watch the lower interior of each stripe

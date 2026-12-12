@@ -186,11 +186,18 @@ In First Run, choose **Motion test** on both sides. Enter the local
 checks the setup window and your local codec against hashes built into
 the kit. There are no hashes to type. Stop if verification fails.
 
-Confirm opening the controls. Both choose **Balanced**
-then **Review test** and confirm. Choose **Start live test** and approve
+Confirm opening the controls. Both choose **Balanced** then **Review test**.
+If the laptop shows **Player for this test only**, leave **GDI (reference)**
+selected for the first run. **D3D11 (experimental)** is optional for
+generated motion. RC.3 uses GDI and has no player selector.
+
+Confirm on both sides. Choose **Start live test** and approve
 on the gaming PC first, then on the laptop within 60 seconds. Look for
 moving bars and a changing counter. Compare both results. **Stop test**
 cancels. Close the setup windows before another test.
+
+For a separate [player comparison](../measurement/d3d11-player.md),
+use the console tests below to get timing details.
 
 ### Console settings for the optional tests
 

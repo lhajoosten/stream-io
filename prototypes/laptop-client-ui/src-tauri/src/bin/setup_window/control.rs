@@ -11,7 +11,7 @@ use std::{
 };
 use stream_io_native_session::{
     Role, launcher,
-    live::{Failure, Limit, Preset, Recovery, Report, Request, Retry, Stage, Step},
+    live::{Failure, Limit, Presenter, Preset, Recovery, Report, Request, Retry, Stage, Step},
 };
 
 pub enum Controller {
@@ -116,6 +116,11 @@ impl Owner {
     fn request(&self, action: &str) -> Option<Request> {
         use Preset::*;
         let laptop = self.role == Role::Laptop;
+        let (action, presenter) = match action.strip_suffix("_d3d11") {
+            Some(start) if laptop => (start, Presenter::D3d11),
+            Some(_) => return None,
+            None => (action, Presenter::Reference),
+        };
         let (preset, save_working) = match action {
             "live_balanced" => (Some(Balanced), false),
             "live_low_latency" => (Some(LowLatency), false),
@@ -126,12 +131,13 @@ impl Owner {
             "live_save_high_quality" if laptop => (Some(HighQuality), true),
             _ => return None,
         };
-        Some(self.trial(preset, save_working))
+        Some(self.trial(preset, save_working, presenter))
     }
 
-    fn trial(&self, preset: Option<Preset>, save_working: bool) -> Request {
+    fn trial(&self, preset: Option<Preset>, save_working: bool, presenter: Presenter) -> Request {
         Request {
             role: self.role,
+            presenter,
             adapter: self.adapter,
             executable: self.executable.clone(),
             expected_sha256: self.pin,
@@ -141,9 +147,17 @@ impl Owner {
     }
 }
 
-// Resolved request, saved, distinct pictures, payload bytes, local paints,
+// Resolved request, saved, distinct pictures, payload bytes, local presentation,
 // elapsed laptop microseconds from the first to last received probe.
-type Counts = (&'static str, bool, usize, u64, Option<usize>, Option<u64>);
+type Presentation = (&'static str, usize);
+type Counts = (
+    &'static str,
+    bool,
+    usize,
+    u64,
+    Option<Presentation>,
+    Option<u64>,
+);
 // Optional fixed codes for the observed limit, current step and last
 // confirmed step. Never forward a native error or peer-supplied string.
 type Observation = (Option<&'static str>, &'static str, Option<&'static str>);
@@ -183,14 +197,24 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
             };
             return (reason, Some((at, "none", Some(detail))), None);
         }
+        Err(Failure::D3d11Unavailable) => return ("d3d11_unavailable", None, None),
+        Err(Failure::D3d11DeviceLost) => return ("d3d11_device_lost", None, None),
         Err(Failure::ViewerClosed) => return ("viewer", None, None),
         Err(Failure::Cancelled) => return ("cancelled", None, None),
         Err(Failure::Cleanup) => return ("cleanup", None, None),
     };
     let frames = &report.frames;
     let payload = frames.iter().map(|f| u64::from(f.bytes)).sum();
-    let paints =
-        (role == Role::Laptop).then(|| frames.iter().filter(|f| f.paint_us.is_some()).count());
+    let presentation = (role == Role::Laptop).then(|| {
+        let presenter = match report.presenter {
+            Presenter::Reference => "gdi",
+            Presenter::D3d11 => "d3d11",
+        };
+        (
+            presenter,
+            frames.iter().filter(|f| f.paint_us.is_some()).count(),
+        )
+    });
     // PRE precedes codec work and POST follows decoder drain. Keep the
     // denominator in one clock domain. No estimates from requested cadence.
     let timing = &report.timing;
@@ -211,7 +235,7 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
             report.saved,
             frames.len(),
             payload,
-            paints,
+            presentation,
             elapsed,
         )),
     )
@@ -225,7 +249,7 @@ pub struct Live {
 enum State {
     Ready,
     Running(Arc<AtomicBool>, JoinHandle<(Snapshot, Recovery)>),
-    Ended(Snapshot, Recovery),
+    Ended(Box<Snapshot>, Recovery),
     Closed,
 }
 
@@ -249,8 +273,8 @@ impl Live {
                 _ => (),
             },
             "live_clear" => {
-                if let State::Ended((reason, _, _), _) = self.state
-                    && reason != "cleanup"
+                if let State::Ended(reply, _) = &self.state
+                    && reply.0 != "cleanup"
                 {
                     self.state = State::Ready;
                 }
@@ -272,7 +296,7 @@ impl Live {
                     else {
                         unreachable!()
                     };
-                    (self.owner.trial(preset, false), Some(pin))
+                    (self.owner.trial(preset, false, pin.presenter()), Some(pin))
                 } else {
                     let request = self.owner.request(action)?;
                     if !matches!(self.state, State::Ready) {
@@ -288,7 +312,7 @@ impl Live {
                     (snapshot(role, result), recovery)
                 }) {
                     Ok(worker) => State::Running(stop, worker),
-                    Err(_) => State::Ended(("launch", None, None), Recovery::None),
+                    Err(_) => State::Ended(Box::new(("launch", None, None)), Recovery::None),
                 };
             }
         }
@@ -300,7 +324,7 @@ impl Live {
             State::Ready => ("idle", None, None),
             State::Closed => ("halted", None, None),
             State::Ended(reply, recovery) => {
-                let mut reply = *reply;
+                let mut reply = **reply;
                 if let Some((_, hint, _)) = &mut reply.1 {
                     *hint = match recovery {
                         Recovery::None => "none",
@@ -332,7 +356,7 @@ impl Live {
                 if stop.load(Ordering::Acquire) && matches!(recovery, Recovery::Review(_)) {
                     recovery = Recovery::None;
                 }
-                self.state = State::Ended(result, recovery);
+                self.state = State::Ended(Box::new(result), recovery);
                 self.status()
             }
         }

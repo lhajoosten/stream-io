@@ -13,7 +13,8 @@ pub struct Frame {
     pub bytes: u32,
     /// Available on the laptop only.
     pub decoded_us: Option<u64>,
-    /// Successful software paint only. No display feedback.
+    /// First credited GDI paint or DXGI submission accepted for this picture,
+    /// according to Report::presenter. Neither confirms scanout.
     pub paint_us: Option<u64>,
 }
 

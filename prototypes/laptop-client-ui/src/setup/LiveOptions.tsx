@@ -1,6 +1,6 @@
 import { Heading, Note, Steps, Actions, Button, Check, inputClasses } from "./Controls";
 import { useState } from "react";
-import { profiles, requestLabel, type Choice, type Profile, type Role } from "./live";
+import { presenters, profiles, requestLabel, type Choice, type Profile, type Role } from "./live";
 
 type PresetName = Choice["preset"];
 
@@ -70,7 +70,10 @@ export function Presets({
         your setup.
       </Note>
       <Actions>
-        <Button disabled={!picked} onClick={() => picked && choose({ preset: picked, save: false })}>
+        <Button
+          disabled={!picked}
+          onClick={() => picked && choose({ preset: picked, save: false, presenter: "gdi" })}
+        >
           Review test
         </Button>
         <span>{laptop ? "Start on the gaming PC first." : "Choose the same preset on the laptop."}</span>
@@ -108,7 +111,35 @@ export function Review({
           {choice.preset === "Saved" && " · check the local prompt"}
         </strong>{" "}
         · 1920 × 1080 at 60 pictures/s requested
+        {laptop && retry && ` · ${presenters[choice.presenter]}`}
       </p>
+      {laptop && !retry && (
+        <fieldset className="min-w-0">
+          <legend className="font-semibold text-teal-700 dark:text-teal-300">
+            Player for this test only
+          </legend>
+          <div className="flex flex-wrap gap-x-6 gap-y-1">
+            {(["gdi", "d3d11"] as const).map((presenter) => (
+              <label
+                key={presenter}
+                className="flex cursor-pointer items-start gap-3 py-1 text-slate-950 dark:text-slate-100"
+              >
+                <input
+                  type="radio"
+                  name="presenter"
+                  className={inputClasses}
+                  checked={choice.presenter === presenter}
+                  onChange={() => {
+                    setReady(false);
+                    change({ ...choice, presenter });
+                  }}
+                />
+                {presenters[presenter]}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
       <Steps>
         <span>
           {retry

@@ -3,6 +3,7 @@
 #include "../conversion/synthetic_nv12.hpp"
 #include "../present/owned_window.hpp"
 #include "live_controls.hpp"
+#include "gpu_presenter.hpp"
 
 #include <cwchar>
 
@@ -15,18 +16,23 @@ namespace windows_video::decode_fixture {
 
 // The windowed menu is detached in fullscreen. One thread owns the HWND
 // and the bridge outlives every paint, including local control repaints.
-class PlayerWindow {
+template<class Presenter>
+class PlayerWindowFor {
 public:
     using Clock = std::chrono::steady_clock;
 
-    PlayerWindow(const std::vector<std::uint8_t>& pixels, Clock::time_point deadline,
-                 const live::Stream* stream = nullptr, const live::Progress* progress = nullptr)
-        : frame_{pixels}, stream_(stream), progress_(progress), deadline_(deadline),
+    PlayerWindowFor(const std::vector<std::uint8_t>& pixels, Clock::time_point deadline,
+                    const live::Stream* stream = nullptr, const live::Progress* progress = nullptr,
+                    Presenter* gpu = nullptr)
+        : frame_{pixels}, stream_(stream), progress_(progress), gpu_(gpu), deadline_(deadline),
           window_{nullptr, frame_} {
         if ((stream_ == nullptr) != (progress_ == nullptr)) {
             throw Failure{"player-diagnostics", Exit::error};
         }
-        if (pixels.size() != present_reference::bgra_size) {
+        if ((gpu_ != nullptr) != (stream_ && stream_->source_kind == live::Source::synthetic_d3d11)) {
+            throw Failure{"player-presenter", Exit::error};
+        }
+        if (!gpu_ && pixels.size() != present_reference::bgra_size) {
             throw Failure{"player-frame-size", Exit::mismatch};
         }
         WNDCLASSW cls{};
@@ -58,8 +64,17 @@ public:
         }
     }
 
-    PlayerWindow(const PlayerWindow&) = delete;
-    PlayerWindow& operator=(const PlayerWindow&) = delete;
+    ~PlayerWindowFor() {
+        // The owning HWND guard is destroyed immediately after this body.
+        if (gpu_) gpu_->close();
+    }
+
+    PlayerWindowFor(const PlayerWindowFor&) = delete;
+    PlayerWindowFor& operator=(const PlayerWindowFor&) = delete;
+
+    // The single redraw texture is about to be overwritten. Until a fresh
+    // submit succeeds, an incidental WM_PAINT cannot replay it as the old tick.
+    void replacing() noexcept { gpu_current_ = false; }
 
     void pump() {
         check();
@@ -93,15 +108,21 @@ public:
         if (overlay_.expire(Clock::now())) {
             InvalidateRect(window_.handle, nullptr, FALSE);
         }
-        if (!IsWindowVisible(window_.handle) || IsIconic(window_.handle)) {
+        if (!gpu_ && (!IsWindowVisible(window_.handle) || IsIconic(window_.handle))) {
             throw Failure{"player-window-interrupted", Exit::error};
         }
     }
 
     live::Presentation present(std::uint32_t tick = 0, Clock::time_point decoded = {}) {
         pump();
+        const auto previous = picture_;
+        if (gpu_ && !gpu_started_) {
+            gpu_started_ = true;
+            gpu_retry_ = true;
+        }
         if (stream_) {
-            if (minimized() || decoded < picture_.resumed) {
+            if (minimized() || decoded < picture_.resumed ||
+                (gpu_ && !IsWindowVisible(window_.handle))) {
                 return live::Presentation::hidden;
             }
             const bool waiting = !picture_.visible;
@@ -111,6 +132,35 @@ public:
             if (waiting) {
                 overlay_.layout_changed();
             }
+        }
+        if (gpu_) {
+            // Call DXGI explicitly once for this tick. WM_PAINT never changes
+            // this result, including reentrant messages during a DXGI call.
+            RECT client{};
+            if (!GetClientRect(window_.handle, &client)) {
+                throw Failure{"player-client", Exit::error};
+            }
+            const bool accepted = draw_gpu(window_.handle, client);
+            check();
+            if (minimized() || !IsWindowVisible(window_.handle) || decoded < picture_.resumed) {
+                return live::Presentation::hidden;
+            }
+            expire_picture(window_.handle);
+            if (!picture_.visible) {
+                return live::Presentation::superseded;
+            }
+            if (!accepted) {
+                // The compositor retains the previous submission. Preserve
+                // its original expiry without redrawing the dropped texture
+                // or flashing a blank between consecutive video frames.
+                picture_ = previous;
+                gpu_current_ = false;
+                gpu_retry_ = !picture_.visible;
+                expire_picture(window_.handle);
+                return live::Presentation::skipped;
+            }
+            gpu_current_ = true;
+            return live::Presentation::accepted;
         }
         // Ignore incidental/partial repaints, even if they drew the same
         // bridge pixels during the pump. Require our own full synchronous paint.
@@ -127,7 +177,7 @@ public:
         if (!drawn || !IsWindowVisible(window_.handle)) {
             throw Failure{"player-incomplete-paint", Exit::error};
         }
-        return live::Presentation::painted;
+        return live::Presentation::accepted;
     }
 
     void finish() {
@@ -153,6 +203,7 @@ private:
     friend struct PlayerWindowProbe;
 
     void close() {
+        if (gpu_) gpu_->close();
         if (!window_.close() || !klass_.unregister()) {
             throw Failure{"player-window-cleanup", Exit::error};
         }
@@ -225,6 +276,9 @@ private:
         }
         if (state_.interruption) {
             throw Failure{state_.interruption, Exit::error};
+        }
+        if (gpu_ && gpu_->failed()) {
+            throw gpu_->failure();
         }
         if (Clock::now() >= deadline_) {
             throw Failure{"player-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
@@ -453,6 +507,40 @@ private:
         frame_.blitted = full && !frame_.failed;
     }
 
+    bool draw_waiting(HDC dc, RECT client) const noexcept {
+        if (state_.interruption) return draw_notice(dc, client, L"Disconnecting…");
+        if (closing_) return draw_notice(dc, client, L"Playback interrupted");
+        return overlay_.visible ? draw_controls(dc, client)
+                                : draw_notice(dc, client, L"Waiting for video");
+    }
+
+    bool draw_gpu(HWND hwnd, RECT client) noexcept {
+        frame_.blitted = false;
+        if (minimized() || !IsWindowVisible(hwnd) || IsRectEmpty(&client)) return false;
+        const bool video = picture_.visible && !closing_ && !state_.interruption;
+        const bool controls = overlay_.visible;
+        const auto focus = overlay_.focus;
+        const auto overlay = [&](HDC target) noexcept {
+            return video ? draw_controls(target, client) : draw_waiting(target, client);
+        };
+        const auto current = [&]() noexcept {
+            RECT latest{};
+            return !frame_.closed && !minimized() && GetClientRect(hwnd, &latest) &&
+                EqualRect(&latest, &client) &&
+                (!video || (picture_.visible && !state_.interruption && !closing_ &&
+                            Clock::now() < picture_.expires && Clock::now() < deadline_ &&
+                            !live::obsolete(picture_.tick, stream_->tick)));
+        };
+        const auto fit = player::fit_picture(client.right, client.bottom);
+        const bool accepted = gpu_->draw(hwnd, client, fit, video, overlay,
+                                         !video || controls, current);
+        gpu_retry_ = !accepted;
+        frame_.blitted = accepted && video;
+        // A reentrant key or resize must not arm a selection that was never drawn.
+        overlay_.on_paint(accepted && controls && focus == overlay_.focus && current());
+        return accepted;
+    }
+
     void paint(HWND hwnd) noexcept {
         // A modal resize can deliver WM_PAINT between pump calls. Expand
         // this repaint to the entire client if the old picture aged out.
@@ -462,6 +550,14 @@ private:
         RECT client{};
         if (!dc || !GetClientRect(hwnd, &client)) {
             frame_.failed = true;
+        } else if (gpu_) {
+            // Validate Win32's update region without painting this HWND via
+            // GDI. Both video and status/controls go through the swap chain.
+            EndPaint(hwnd, &ps);
+            if (gpu_started_ && (!picture_.visible || gpu_current_) && !IsRectEmpty(&ps.rcPaint)) {
+                draw_gpu(hwnd, client);
+            }
+            return;
         } else if (stream_ && (!picture_.visible || state_.minimized || state_.interruption)) {
             frame_.blitted = false;
             if (!IsRectEmpty(&ps.rcPaint) && !state_.minimized) {
@@ -469,10 +565,7 @@ private:
                 const bool simple = GetClipBox(dc, &clip) == SIMPLEREGION;
                 const bool cleared = FillRect(dc, &client,
                     static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))) != 0;
-                const bool drawn = state_.interruption ? draw_notice(dc, client, L"Disconnecting…")
-                    : closing_ ? draw_notice(dc, client, L"Playback interrupted")
-                    : overlay_.visible ? draw_controls(dc, client)
-                    : draw_notice(dc, client, L"Waiting for video");
+                const bool drawn = draw_waiting(dc, client);
                 frame_.failed = frame_.failed || !cleared || !drawn;
                 // The local controls remain operable during a stall. A blank
                 // repaint can arm them but can never count as a video blit.
@@ -523,7 +616,7 @@ private:
 
     // CreateWindowEx supplies a live, non-moving owner. OwnedWindow destroys
     // the HWND (or clears the pointer on failure) before any borrowed state
-    // dies. No exceptions or allocation in the callback.
+    // dies. DXGI may allocate on resize. No exceptions escape this callback.
     static LRESULT CALLBACK dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
         if (msg == WM_NCCREATE) {
             const auto* params = reinterpret_cast<const CREATESTRUCTW*>(lp);
@@ -533,10 +626,11 @@ private:
                 return FALSE;
             }
         }
-        auto* self = reinterpret_cast<PlayerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        auto* self = reinterpret_cast<PlayerWindowFor*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (self) {
             switch (msg) {
             case WM_NCDESTROY:
+                if (self->gpu_) self->gpu_->close();
                 if (self->stream_) {
                     KillTimer(hwnd, stall_timer);
                 }
@@ -547,7 +641,12 @@ private:
                 if (self->stream_ && wp == stall_timer) {
                     // A native move/size or system menu loop can dispatch
                     // timer and paint messages while the decoder is paused.
+                    const bool retry = self->gpu_retry_;
                     self->expire_picture(hwnd);
+                    if (retry && self->gpu_retry_ && !self->minimized()) {
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        UpdateWindow(hwnd);
+                    }
                     return 0;
                 }
                 break;
@@ -606,6 +705,13 @@ private:
                 self->overlay_ = {};
                 InvalidateRect(hwnd, nullptr, FALSE);
                 break;
+            case WM_SHOWWINDOW:
+                if (self->gpu_started_) {
+                    self->picture_.restore(Clock::now());
+                    self->overlay_.layout_changed();
+                    if (wp) InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                break;
             case WM_SIZE: {
                 const bool hidden = wp == SIZE_MINIMIZED ||
                     (self->stream_ && (!LOWORD(lp) || !HIWORD(lp)));
@@ -659,6 +765,10 @@ private:
     present_reference::WindowFrame frame_;
     const live::Stream* stream_;
     const live::Progress* progress_;
+    Presenter* gpu_;
+    bool gpu_started_ = false;
+    bool gpu_current_ = false;
+    bool gpu_retry_ = false;
     live::Picture picture_{};
     ControlFont font_{};
     bool closing_ = false;
@@ -667,5 +777,7 @@ private:
     const Clock::time_point deadline_;
     present_reference::OwnedWindow window_;
 };
+
+using PlayerWindow = PlayerWindowFor<GpuPresenter>;
 
 } // namespace windows_video::decode_fixture
