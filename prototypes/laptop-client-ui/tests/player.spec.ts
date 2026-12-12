@@ -11,10 +11,10 @@ async function setup(page: Page, kind: "test" | "play" = "play", audio = false) 
   await page.clock.install({ time: new Date("2026-01-02T00:00:00Z") });
   await page.goto("./");
   if (kind === "test") await page.clock.pauseAt(new Date("2026-01-02T00:00:10Z"));
-  await select(page, "Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop");
+  await select(page, "Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop");
   if (kind === "test") await select(page, "Test your setup");
   else {
-    await select(page, "Return home", "Connect");
+    await select(page, "Return home", "Connect", "Review on gaming PC");
     if (audio) await page.getByRole("checkbox", { name: "Allow audio" }).check();
     await select(page, "Approve sharing", "View on laptop");
   }
@@ -26,7 +26,7 @@ async function interrupt(page: Page, cause: string) {
   await expect(scene(page)).toHaveCount(0);
   await expect(button(page, "Diagnostics")).toHaveCount(0);
   await expect(button(page, "Disconnect")).toHaveCount(0);
-  await expect(button(page, "Retry Gaming PC")).toHaveCount(0);
+  await expect(button(page, "Check PC")).toHaveCount(0);
   await page.clock.fastForward(800);
 }
 
@@ -119,41 +119,59 @@ test("unknown cleanup blocks connection and a cancelled retry cannot reopen play
   await setup(page);
   await interrupt(page, "Unconfirmed cleanup");
   await expect(button(page, "Retry cleanup")).toBeFocused();
+  await expect(button(page, "Last session")).toHaveCount(0);
   await expect(button(page, "Connect")).toHaveCount(0);
   await expect(button(page, "Exit simulation")).toBeVisible();
   await select(page, "Retry cleanup");
   await page.clock.fastForward(800);
-  await expect(button(page, "Retry Gaming PC")).toBeFocused();
-  await select(page, "Retry Gaming PC", "Cancel retry");
+  await expect(button(page, "Last session")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Check PC")).toBeFocused();
+  await select(page, "Check PC", "Cancel retry");
   await page.clock.fastForward(3000);
-  await expect(button(page, "Back to PC picker")).toBeFocused();
-  await expect(button(page, "Retry Gaming PC")).toHaveCount(0);
+  await expect(button(page, "Back to home")).toBeFocused();
+  await expect(button(page, "Check PC")).toHaveCount(0);
   await expect(scene(page)).toHaveCount(0);
-  await select(page, "Back to PC picker");
+  await select(page, "Back to home");
   await expect(button(page, "Connect")).toBeVisible();
 });
 
 test("timeout requires manual reconnect and renewed host approval", async ({ page }) => {
+  await page.setViewportSize({ width: 683, height: 384 });
   await setup(page, "play", true);
   await interrupt(page, "Timeout");
   await expect(page.getByRole("heading", { name: "Connection timed out" })).toBeVisible();
-  await select(page, "Retry Gaming PC");
+  await expect(button(page, "Last session")).toBeFocused();
+  await expect(button(page, "Last session")).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Last session" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Connection timed out" })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Check PC")).toBeFocused();
+  await expect(button(page, "Check PC")).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Enter");
+  await expect(button(page, "Cancel retry")).toBeFocused();
   await page.clock.fastForward(2000);
-  await select(page, "Connect");
+  await expect(button(page, "Last session")).toBeVisible();
+  await select(page, "Connect", "Review on gaming PC");
   await expect(page.getByRole("checkbox", { name: "Allow audio" })).not.toBeChecked();
   await expect(scene(page)).toHaveCount(0);
   await select(page, "Approve sharing", "View on laptop", "Stop sharing");
   await page.clock.fastForward(800);
   await expect(page.getByRole("heading", { name: "Host stopped sharing" })).toBeVisible();
-  await expect(button(page, "Retry Gaming PC")).toHaveCount(0);
+  await expect(button(page, "Check PC")).toHaveCount(0);
 });
 
 test("revoked access cannot retry and disappears from practice storage", async ({ page }) => {
   await setup(page);
   await interrupt(page, "Revoke access");
   await expect(page.getByRole("heading", { name: "Access revoked" })).toBeVisible();
-  await expect(button(page, "Retry Gaming PC")).toHaveCount(0);
+  await expect(button(page, "Check PC")).toHaveCount(0);
   await expect(button(page, "Return to pairing")).toBeFocused();
+  await select(page, "Last session");
+  await expect(button(page, "Check PC")).toHaveCount(0);
+  await select(page, "Back to home");
+  await expect(button(page, "Pair a PC")).toBeVisible();
   await page.reload();
   await select(page, "Everyday play");
   await expect(button(page, "Pair a PC")).toBeVisible();
@@ -171,7 +189,10 @@ test("small forced-color playback supports reduced motion and keyboard-only exit
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await interrupt(page, "Display loss");
   await expect(button(page, "Return to gaming PC")).toBeFocused();
-  await expect(button(page, "Retry Gaming PC")).toHaveCount(0);
+  await expect(button(page, "Check PC")).toHaveCount(0);
+  await select(page, "Last session", "Back to home", "Connect", "Review on gaming PC");
+  await expect(button(page, "Approve sharing")).toBeDisabled();
+  await expect(button(page, "Decline")).toBeEnabled();
 });
 
 test("leaving uncertain cleanup exits the simulation without starting a retry", async ({ page }) => {
@@ -190,7 +211,7 @@ test("losing the connection in fullscreen clears the picture and restores recove
   await interrupt(page, "Lost connection");
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
   await expect(page.getByRole("heading", { name: "Connection lost" })).toBeVisible();
-  await expect(button(page, "Retry Gaming PC")).toBeFocused();
-  await select(page, "Back to PC picker");
+  await expect(button(page, "Last session")).toBeFocused();
+  await select(page, "Back to home");
   await expect(button(page, "Connect")).toBeVisible();
 });

@@ -21,20 +21,25 @@ The default launch always shows the original demo picker.
 
 1. Choose **Everyday play** → **Pair a PC**. Pick fictional labels on the
    laptop and gaming PC. Compare each complete example fingerprint and the
-   sample endpoint. Confirm the PC on the laptop, then the laptop on the PC.
-   **Cancel setup** keeps the last confirmed step. After a reload, choose
+   sample endpoint. **Confirm PC** leaves the laptop waiting. Choose
+   **Switch to gaming PC** to compare and confirm the laptop.
+   **Cancel setup** on either side keeps confirmed names and progress. After a reload, choose
    **Everyday play** → **Resume setup**. The two comparisons share a two-minute
    window. Try **Simulate mismatch** or **Expire confirmation** under
    **Simulation controls**. Either clears the attempt.
 2. **Test your setup** opens a time-limited generated scene. The LAN stages
    remain unverified. **Return home** goes to the saved PC with availability
    **Not checked**. Only **Connect** begins a simulated 750 ms attempt.
-   Cancel before completion to stay on the laptop.
-3. At the gaming PC, select one fictional display. Audio and input start
+   The laptop waits for approval. **Cancel** works during the check and while waiting.
+3. Choose **Review on gaming PC**. Check the requesting laptop, then
+   **Decline** or select one fictional display. Audio and input start
    off for each request. **Approve sharing** applies only to this session.
    **View on laptop** opens the local scene. Try fullscreen, playback settings,
-   diagnostics and a simulated interruption. A retry needs a new Connect
-   and host approval. **Last session** is an in-memory summary.
+   diagnostics and a simulated interruption. After cleanup, open **Last session**
+   directly. For a loss or timeout, **Check PC** offers one cancellable check
+   of the pairing. Use **Connect** and get fresh PC approval to play again.
+   The in-memory summary clears on **Clear**, a new test or play session,
+   reload or exit from the rehearsal.
 4. Use **Stop sharing** to end the session while keeping the pair.
    In the host center, try **Delay cleanup confirmation** and
    **Remove selected display**. The normal simulated close takes 750 ms.

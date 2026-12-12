@@ -203,7 +203,7 @@ export function Diagnostics({ insights, onClose }: { insights: Insights; onClose
   );
 }
 
-export function LastSession({ insights, onBack }: { insights: Insights; onBack: () => void }) {
+export function LastSession({ insights, onBack, onCheck }: { insights: Insights; onBack: () => void; onCheck?: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const { summary } = insights;
@@ -229,9 +229,11 @@ export function LastSession({ insights, onBack }: { insights: Insights; onBack: 
           <p>There were no matched video frames or calibrated clocks to measure latency or its uncertainty.</p>
         </div>
       </div> : <p>No recent session</p>}
-      <p className="ins-note"><Icon name="info" />Only this summary stays in memory. It clears when you start another session or quit. Nothing is saved or sent.</p>
+      <p className="ins-note"><Icon name="info" />Only this summary stays in memory. A new test or play session, reload or exit clears it. Nothing is saved or sent.</p>
+      {onCheck && <p>Check your saved PC, then connect again and approve sharing on the gaming PC.</p>}
       <div className="ins-actions">
-        <button type="button" className="action" onClick={onBack}>Back to home</button>
+        {onCheck && <button type="button" className="action" onClick={onCheck}>Check PC</button>}
+        <button type="button" className={onCheck ? "action secondary" : "action"} onClick={onBack}>Back to home</button>
         {summary && <button type="button" className="action secondary" onClick={() => {
           insights.clear();
           onBack();

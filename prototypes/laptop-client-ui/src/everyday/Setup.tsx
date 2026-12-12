@@ -16,10 +16,12 @@ const samples = {
   laptop: "F35C C408 0A0B 1B9A 954E 2E54 820F 432D 7174 43D6 B24E 43D3 119B C945 50CE 1FD2",
 };
 
-export function Setup({ pair, step, advance, cancel, reject, demo }: {
+export function Setup({ pair, step, advance, waiting, review, cancel, reject, demo }: {
   pair: Bookmark;
   step: Step;
   advance: (next: Bookmark) => void;
+  waiting: boolean;
+  review: () => void;
   cancel: () => void;
   reject: (reason: string) => void;
   demo: () => void;
@@ -41,14 +43,15 @@ export function Setup({ pair, step, advance, cancel, reject, demo }: {
 
   function confirm() {
     if (expired(pair)) return reject(timeout);
+    if (waiting) return review();
     advance({ ...pair, step: next[step], pc, laptop, started: step === "host" ? Date.now() : pair.started });
   }
 
   return (
     <>
       <div className="ep-title">
-        <h1>{title}</h1>
-        <p>Step {Object.keys(steps).indexOf(step) + 1} of 4 · Use the {role.toLowerCase()}</p>
+        <h1>{waiting ? "Waiting for confirmation on the gaming PC" : title}</h1>
+        <p>{waiting ? "Laptop · One check left" : `Step ${Object.keys(steps).indexOf(step) + 1} of 4 · Use the ${role.toLowerCase()}`}</p>
       </div>
       <div className="ep-layout">
         <section className="ep-panel">
@@ -72,7 +75,10 @@ export function Setup({ pair, step, advance, cancel, reject, demo }: {
             </label>
             <p>Next, check the host identity and endpoint on the laptop.</p>
           </>}
-          {check && <>
+          {waiting ? <>
+            <h2>{pair.laptop} confirmed {pair.pc}</h2>
+            <p>Switch to the gaming PC in this rehearsal to check the laptop’s fingerprint. Both checks share the same two-minute window.</p>
+          </> : check && <>
             <h2>{peer} · {step === "checkPC" ? `Host at endpoint ${pair.endpoint}` : "Laptop client"}</h2>
             <p>Compare the entire sample fingerprint{step === "checkPC" ? " and endpoint" : ""} with the other device. Cancel if anything differs.</p>
             <div className="ep-samples">
@@ -86,7 +92,7 @@ export function Setup({ pair, step, advance, cancel, reject, demo }: {
             <p>Both checks expire together after two minutes. {step === "checkPC" ? "Next, confirm the laptop on the gaming PC." : "Finish here, then return to the laptop."}</p>
           </>}
           <div className="ep-actions">
-            <button type="button" className="action" onClick={confirm}>{action}</button>
+            <button type="button" className="action" onClick={confirm}>{waiting ? "Switch to gaming PC" : action}</button>
             <button type="button" className="action secondary" onClick={cancel}>Cancel setup</button>
           </div>
         </section>

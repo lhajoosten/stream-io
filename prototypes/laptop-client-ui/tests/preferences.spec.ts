@@ -17,11 +17,11 @@ function volume(page: Page) {
 }
 
 async function pair(page: Page) {
-  await go(page, "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop", "Return home");
+  await go(page, "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop", "Return home");
 }
 
 async function play(page: Page, audio = false) {
-  await go(page, "Connect");
+  await go(page, "Connect", "Review on gaming PC");
   const allow = page.getByRole("checkbox", { name: "Allow audio" });
   await expect(allow).not.toBeChecked();
   await expect(page.getByRole("checkbox", { name: "Allow input" })).not.toBeChecked();

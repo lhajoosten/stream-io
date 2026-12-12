@@ -81,7 +81,7 @@ test("Continue locally, both roles and all preferences work offline, including e
   expect(Math.abs(widths[0]! - widths[1]!)).toBeLessThanOrEqual(1);
   await page.context().setOffline(true);
   await button(page, "Continue locally").press("Enter");
-  await go(page, "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop", "Return home", "Preferences");
+  await go(page, "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop", "Return home", "Preferences");
   await expect(page.getByText("Local profile")).toBeVisible();
   await expect(page.getByRole("tab")).toHaveCount(9);
   await page.evaluate(() => { document.documentElement.style.zoom = "200%"; });
@@ -186,7 +186,7 @@ test("expired authenticator and used recovery codes stay retryable, loss of both
 
 test("host profile failures and cancellation keep the previous name, sign-out leaves local pairing and preferences intact", async ({ page, mock }) => {
   await page.goto("/");
-  await go(page, "Continue locally", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop", "Return home",
+  await go(page, "Continue locally", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop", "Return home",
     "Host center", "Preferences", "Sign in");
   await credentials(page);
   mock({ path: "sign-in/email", fields: login, response: signedIn });
