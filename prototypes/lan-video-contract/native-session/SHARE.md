@@ -9,6 +9,8 @@ The fixed request is progressive 1920 × 1080 H.264 at 8,000,000 bps.
 No audio, input, saving, replay, automatic retries or fallback displays.
 The [generated trial](LIVE-TEST.md) and [local display check](../../windows-video/encode/LOCAL-DISPLAY.md)
 remain independent. Their approvals never authorize sharing.
+The separate [gameplay API](GAMEPLAY.md) requires its own opening and
+fresh local decisions for optional playback audio and the owned test pad.
 
 ## Owner-operated Windows procedure
 
