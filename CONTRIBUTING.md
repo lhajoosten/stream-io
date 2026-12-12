@@ -51,9 +51,11 @@ bash tools/check-portable.sh
 
 Run the portable Rust preview diagnostics and lifecycle policy tests from
 the worktree root with Rust 1.100.1, the version pinned in Windows CI.
+The workspace lives under `tests/` because Rolling Release treats a root Cargo
+manifest as a release input.
 
 ```bash
-cargo test --workspace --frozen
+cargo test --manifest-path tests/Cargo.toml --workspace --frozen
 ```
 
 Then run the smallest check that exercises the changed entry point. The
