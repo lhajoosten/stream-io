@@ -4,13 +4,15 @@
 #include "../present/owned_window.hpp"
 #include "player_contract.hpp"
 
+#include <windowsx.h>
+
 #include <chrono>
 #include <cstdio>
 
 namespace windows_video::decode_fixture {
 
-// Native menu commands occupy non-client space, leaving the full client for
-// the picture. One thread owns the HWND and the bridge outlives every paint.
+// The windowed menu is detached in fullscreen. One thread owns the HWND
+// and the bridge outlives every paint, including local control repaints.
 class PlayerWindow {
 public:
     using Clock = std::chrono::steady_clock;
@@ -35,16 +37,7 @@ public:
         if (!window_.handle) {
             throw Failure{"player-create-window", Exit::error};
         }
-        const auto menu = CreateMenu();
-        if (!menu || !AppendMenuW(menu, MF_STRING, toggle_id, fullscreen_label) ||
-            !AppendMenuW(menu, MF_STRING, exit_id, L"E&xit (Esc)") ||
-            !SetMenu(window_.handle, menu)) {
-            if (menu) {
-                DestroyMenu(menu);
-            }
-            throw Failure{"player-menu", Exit::error};
-        }
-        // SetMenu transferred the attached menu's lifetime to the HWND.
+        attach_menu(window_.handle);
         reposition();
         check();
         ShowWindow(window_.handle, SW_SHOWNORMAL);
@@ -71,8 +64,13 @@ public:
         check();
         if (state_.toggle || state_.display_changed) {
             reposition();
-            check_menu();
+            if (!state_.fullscreen) {
+                check_menu();
+            }
             check();
+        }
+        if (overlay_.expire(Clock::now())) {
+            InvalidateRect(window_.handle, nullptr, FALSE);
         }
         if (!IsWindowVisible(window_.handle) || IsIconic(window_.handle)) {
             throw Failure{"player-window-interrupted", Exit::error};
@@ -102,7 +100,7 @@ private:
     static constexpr DWORD window_style = WS_OVERLAPPEDWINDOW & ~static_cast<DWORD>(WS_MAXIMIZEBOX);
     static constexpr UINT toggle_id = 1;
     static constexpr UINT exit_id = 2;
-    static constexpr auto fullscreen_label = L"&Fullscreen (F11)";
+    using Button = player::Button;
 
     void check() const {
         if (state_.interruption) {
@@ -118,6 +116,18 @@ private:
 
     static player::Bounds bounds(RECT rect) noexcept {
         return {rect.left, rect.top, rect.right, rect.bottom};
+    }
+
+    static void attach_menu(HWND hwnd) {
+        const auto menu = CreateMenu();
+        if (!menu || !AppendMenuW(menu, MF_STRING, toggle_id, L"&Fullscreen (F11)") ||
+            !AppendMenuW(menu, MF_STRING, exit_id, L"E&xit (Esc)") || !SetMenu(hwnd, menu)) {
+            if (menu) {
+                DestroyMenu(menu);
+            }
+            throw Failure{"player-menu", Exit::error};
+        }
+        // The HWND owns the attached menu until destruction or detachment.
     }
 
     void check_menu() const {
@@ -142,18 +152,24 @@ private:
         }
         const bool toggle = state_.toggle;
         const auto target = state_.update(bounds(current), bounds(info.rcMonitor), bounds(info.rcWork));
-        if (!target.valid()) {
+        if (target.width() < player::minimum_width || target.height() < player::minimum_height) {
             throw Failure{"player-display-too-small", Exit::unsupported};
         }
         if (toggle) {
             const DWORD style = state_.fullscreen ? WS_POPUP : window_style;
-            const auto label = state_.fullscreen ? L"&Windowed (F11)" : fullscreen_label;
+            if (state_.fullscreen) {
+                const auto menu = GetMenu(hwnd);
+                if (!menu || !SetMenu(hwnd, nullptr) || !DestroyMenu(menu)) {
+                    throw Failure{"player-menu-detach", Exit::error};
+                }
+            }
             SetLastError(ERROR_SUCCESS);
-            if ((!SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(style | WS_VISIBLE)) &&
-                 GetLastError() != ERROR_SUCCESS) ||
-                !ModifyMenuW(GetMenu(hwnd), toggle_id, MF_BYCOMMAND | MF_STRING, toggle_id, label) ||
-                !DrawMenuBar(hwnd)) {
+            if (!SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(style | WS_VISIBLE)) &&
+                GetLastError() != ERROR_SUCCESS) {
                 throw Failure{"player-toggle", Exit::error};
+            }
+            if (!state_.fullscreen) {
+                attach_menu(hwnd);
             }
         }
         if (!SetWindowPos(hwnd, nullptr, target.left, target.top, target.width(), target.height(),
@@ -163,9 +179,45 @@ private:
             current.bottom != target.bottom || !InvalidateRect(hwnd, nullptr, FALSE)) {
             throw Failure{"player-placement", Exit::error};
         }
+        if (toggle) {
+            overlay_ = {};
+        }
+        if (state_.fullscreen) {
+            RECT client{};
+            if (!GetClientRect(hwnd, &client) || client.right != target.width() ||
+                client.bottom != target.height()) {
+                throw Failure{"player-fullscreen-client", Exit::error};
+            }
+            overlay_.layout_changed();
+            overlay_.reveal(Clock::now());
+        }
         std::printf("player_mode=%s x=%d y=%d width=%d height=%d\n",
                     state_.fullscreen ? "fullscreen" : "windowed",
                     target.left, target.top, target.width(), target.height());
+    }
+
+    bool draw_controls(HDC dc, int width) const noexcept {
+        if (!SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT)) || !SetBkMode(dc, TRANSPARENT)) {
+            return false;
+        }
+        for (auto button : {Button::windowed, Button::exit}) {
+            const auto box = player::button_bounds(button, width);
+            RECT rect{box.left, box.top, box.right, box.bottom};
+            if (!RectVisible(dc, &rect)) {
+                continue;
+            }
+            const bool hot = overlay_.hover == button || overlay_.focus == button;
+            const bool pressed = overlay_.pressed == button && overlay_.hover == button;
+            const auto background = GetSysColorBrush(hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE);
+            const auto text = GetSysColor(hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT);
+            const auto label = button == Button::windowed ? L"Windowed (F11)" : L"Exit (Esc)";
+            if (!FillRect(dc, &rect, background) || SetTextColor(dc, text) == CLR_INVALID ||
+                !DrawTextW(dc, label, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE) ||
+                ((pressed || overlay_.focus == button) && !DrawFocusRect(dc, &rect))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     void paint(HWND hwnd) noexcept {
@@ -187,6 +239,7 @@ private:
             const bool simple = GetClipBox(dc, &clip) == SIMPLEREGION;
             const RECT picture{fit.left, fit.top, fit.right, fit.bottom};
             const auto black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+            bool full = false;
             if (!fit.valid() || !FillRect(dc, &client, black)) {
                 frame_.failed = true;
             } else if (RectVisible(dc, &picture)) {
@@ -194,11 +247,44 @@ private:
                                                 0, 0, present_reference::width,
                                                 present_reference::visible_height, frame_.pixels.data(),
                                                 &dib, DIB_RGB_COLORS, SRCCOPY);
-                frame_.blitted = player::complete_blit(bounds(client), bounds(clip), simple, rows);
+                full = player::complete_blit(bounds(client), bounds(clip), simple, rows);
                 frame_.failed = frame_.failed || rows <= 0;
             }
+            // Draw even on a partial exposure wholly inside a black border.
+            if (overlay_.visible && !draw_controls(dc, client.right)) {
+                frame_.failed = true;
+            }
+            frame_.blitted = full && !frame_.failed;
+            overlay_.on_paint(frame_.blitted);
         }
         EndPaint(hwnd, &ps);
+    }
+
+    void invoke(Button button) noexcept {
+        if (button == Button::exit) {
+            state_.stop();
+        } else if (button == Button::windowed) {
+            state_.request_toggle();
+        }
+    }
+
+    void pointer(HWND hwnd, UINT msg, LPARAM lp) noexcept {
+        RECT client{};
+        TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0};
+        if (!GetClientRect(hwnd, &client) || !TrackMouseEvent(&track)) {
+            frame_.failed = true;
+            return;
+        }
+        const auto target = player::hit_test(client.right, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        const auto now = Clock::now();
+        if (msg == WM_LBUTTONDOWN) {
+            overlay_.down(target, now);
+        } else if (msg == WM_LBUTTONUP) {
+            invoke(overlay_.up(target, now));
+        } else if (!overlay_.move(target, now)) {
+            return;
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     // CreateWindowEx supplies a live, non-moving owner. OwnedWindow destroys
@@ -229,28 +315,61 @@ private:
                 self->state_.stop();
                 return 0;
             case WM_COMMAND:
+                if (self->state_.fullscreen || lp || HIWORD(wp)) {
+                    return 0;
+                }
                 if (LOWORD(wp) == exit_id) {
                     self->state_.stop();
                 } else if (LOWORD(wp) == toggle_id) {
                     self->state_.request_toggle();
                 }
                 return 0;
-            case WM_KEYDOWN:
+            case WM_KEYDOWN: {
+                const bool repeat = (lp & (1L << 30)) != 0;
                 if (wp == VK_ESCAPE) {
                     self->state_.stop();
                 } else if (wp == VK_F11) {
-                    self->state_.request_toggle((lp & (1L << 30)) != 0);
+                    self->state_.request_toggle(repeat);
+                } else if (self->state_.fullscreen && !repeat) {
+                    if (wp == VK_TAB) {
+                        self->overlay_.tab(GetKeyState(VK_SHIFT) < 0, Clock::now());
+                    } else if (wp == VK_SPACE || wp == VK_RETURN) {
+                        self->invoke(self->overlay_.activate(Clock::now()));
+                    } else {
+                        return 0;
+                    }
+                    InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 return 0;
+            }
+            case WM_MOUSEMOVE:
+            case WM_LBUTTONDOWN:
+            case WM_LBUTTONUP:
+                if (self->state_.fullscreen) {
+                    self->pointer(hwnd, msg, lp);
+                    return 0;
+                }
+                break;
+            case WM_MOUSELEAVE:
+                self->overlay_.leave();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            case WM_KILLFOCUS:
+            case WM_CANCELMODE:
+                self->overlay_ = {};
+                InvalidateRect(hwnd, nullptr, FALSE);
+                break;
             case WM_SIZE:
                 if (wp == SIZE_MINIMIZED) {
                     self->state_.stop(true);
                 } else {
+                    self->overlay_.layout_changed();
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 return 0;
             case WM_DISPLAYCHANGE:
             case WM_SETTINGCHANGE:
+                self->overlay_.layout_changed();
                 self->state_.display_changed = true;
                 return 0;
             case WM_ERASEBKGND:
@@ -266,6 +385,7 @@ private:
     present_reference::WindowClass klass_{GetModuleHandleW(nullptr), false};
     present_reference::WindowFrame frame_;
     player::WindowState state_{};
+    player::Overlay overlay_{};
     const Clock::time_point deadline_;
     present_reference::OwnedWindow window_;
 };

@@ -198,6 +198,24 @@ as the continuous reference. It opens a resizable local window on the first
 verified frame. There is no host, network, global shortcut or input forwarding.
 The fixed measurement and received setup commands remain separate.
 
+In the resizable player, the windowed menu offers **Fullscreen (F11)**
+and **Exit (Esc)**. In borderless fullscreen the entire monitor becomes
+the picture area. Two local buttons appear over the top of the picture
+on entry and hide after two idle seconds. They never reserve space.
+
+- Move the pointer or press **Tab** to reveal the controls. Hovering,
+  pressing a button or keeping keyboard focus on it holds them open.
+  A click that first reveals a hidden button does nothing else. To activate
+  it, press and release on the same visible button.
+- **Tab** cycles through **Windowed (F11)**, **Exit (Esc)** and the
+  picture. **Shift+Tab** reverses direction. **Enter** or **Space**
+  activates the visibly focused button. With no selection these keys
+  bring focus to **Windowed**. Click the picture to clear button focus.
+- With the player focused, **F11** toggles modes and **Esc** cancels
+  playback even when the buttons are hidden. The controls send no input
+  to the host. The fullscreen buttons are drawn with GDI and have no
+  separate Windows accessibility objects.
+
 ### Approved Windows procedure
 
 Obtain approval for the laptop, decoder and display first. Complete the
@@ -216,24 +234,31 @@ python -B $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fix
    and tall shapes. The full 1920 × 1080 source fits the client below the
    menu, rounded to the nearest pixel. Expect black side or top and bottom
    borders differing by at most one pixel. Record any clipping or stretching.
-2. With the window focused, click **Fullscreen (F11)**, then use **F11**
-   to restore the prior bounds. Repeat with the keyboard first and the
-   **Windowed (F11)** command to restore. The menu remains available in
-   borderless fullscreen. Compare the observed window to the `player_mode`
-   records. If separately approved, repeat across a display change. Expect
-   fullscreen on the nearest monitor and restored window bounds clamped
-   to its current work area. A work area smaller than 400 × 240 cannot
+2. With the pointer clear of the buttons, enter **Fullscreen (F11)** and
+   wait two seconds. Check that the buttons disappear and the picture
+   fills a 16:9 monitor edge to edge. On other shapes expect centered
+   borders. Move the pointer, then hover over **Windowed (F11)** for
+   longer than two seconds. Check that the controls stay up and the
+   counter and scene keep their size and position. Click to restore.
+   Repeat across fresh runs with **F11** in both directions and with
+   **Tab**, **Shift+Tab** and **Enter**. Try releasing a press outside
+   its button. Compare the observed bounds to `player_mode` records.
+   If separately approved, repeat across a display change. Expect the
+   nearest monitor in fullscreen and restored window bounds clamped to
+   its current work area. Work areas smaller than 400 × 240 cannot
    support the windowed check.
 3. Allow a complete run. Require exit 0, early output, clean drain,
    `distinct_gdi_blits=600`, zero drops and `status=window_check_complete frames=600`.
    Inspect `window_timing` separately. An `outside_limits` run can complete
    this geometry check. Only a fresh verified ID with a synchronous paint
    across the full client and a successful GDI flush earns a marker.
-   Resize and exposure repaints add no samples. A GDI marker establishes
-   neither physical visibility nor scanout.
-4. In separate runs during playback, click **Exit (Esc)**, press **Esc**,
-   close the window and minimize it. Each interrupts replay with nonzero
-   exit and no completion marker. Expect `player-cancelled` or
+   Resize, exposure and control repaints add no samples. A GDI marker
+   establishes neither physical visibility nor scanout.
+4. In separate runs during playback, click **Exit (Esc)**, activate it
+   via **Shift+Tab** and **Space** from the fullscreen picture, press
+   **Esc** with controls hidden, close the window and minimize it.
+   Each interrupts replay with nonzero exit and no completion marker.
+   Expect `player-cancelled` or
    `player-minimized`, partial `continuous_summary` and stream cleanup
    for an active stream. Check the process and window disappear. Restart
    and check frame IDs start at 1. Save failures and stop on unexpected
@@ -245,8 +270,9 @@ checked between calls. A Windows modal resize, move or menu loop can
 suspend playback until it returns. A watchdog kill may leave no summary.
 Minimizing ends this check without a resume path.
 
-The portable suite exercises geometry, display changes, control state,
-paint eligibility and duplicate IDs. The hosted Windows workflow builds
+The portable suite exercises geometry, display changes, reveal and idle
+timing, hover, keyboard focus, hidden press rejection, paint eligibility
+and duplicate IDs. The hosted Windows workflow builds
 the decoder and runs CPU-only checks. [#152](https://github.com/lhajoosten/stream-io/issues/152)
 remains open for integrated live playback, approved multi-monitor and DPI
 tests, minimization and resume, pointer alignment and game continuity.
@@ -286,8 +312,10 @@ can leave bounded pipe and decoder work in flight. Once a failure is
 detected, the decoder aborts without draining remaining pictures.
 
 The received player shares the [window check](#opt-in-window-check-for-202)
-fit, local menu, F11, Esc and cleanup behavior. It never uses the disk
-input path. The first verified picture opens the window. Only full,
+fit, local menu, fullscreen overlay, F11, Esc and cleanup behavior.
+Repeat the same control and interruption trials with the approved setup
+supervisor and check the received markers below. The received decoder
+never uses the disk input path. The first verified picture opens the window. Only full,
 synchronous paints for new frame IDs count. Repaints on resize or
 fullscreen changes add no markers. A modal move, resize or menu loop
 can delay reads and trigger a timeout. No deadline is extended.

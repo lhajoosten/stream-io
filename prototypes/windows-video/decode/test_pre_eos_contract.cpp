@@ -308,6 +308,89 @@ void exercise_player_controls() {
     expect(std::string_view(restart.interruption) == "player-cancelled", "lost local exit");
 }
 
+void exercise_fullscreen_overlay() {
+    using namespace player;
+    using namespace std::chrono_literals;
+    const Overlay::Time start{};
+    const auto none = Button::none;
+    for (int width : {minimum_width, 1365, 1920, 3440}) {
+        const auto first = button_bounds(Button::windowed, width);
+        const auto last = button_bounds(Button::exit, width);
+        expect(first.valid() && last.valid() && first.left >= 0 && first.right < last.left &&
+                   last.right <= width && first.top > 0 && last.bottom <= minimum_height &&
+                   hit_test(width, first.left, first.top) == Button::windowed &&
+                   hit_test(width, first.right, first.top) == none &&
+                   hit_test(width, last.right - 1, last.bottom - 1) == Button::exit &&
+                   hit_test(width, last.left, last.bottom) == none &&
+                   hit_test(width, -1, 16) == none, "overlay placement or edge hit");
+    }
+
+    const Bounds client{0, 0, 1920, 1080};
+    const auto full = complete_blit(client, client, true, 1080);
+    const auto partial = complete_blit(client, {0, 0, 1920, 56}, true, 1080);
+    Overlay controls;
+    controls.reveal(start);
+    controls.on_paint(full);
+    expect(controls.painted && !controls.expire(start + 1999ms) &&
+               controls.expire(start + 2s) && !controls.visible && !controls.painted,
+           "wrong initial hide deadline");
+    controls.on_paint(full);
+    expect(!controls.painted && controls.move(none, start + 3s) &&
+               !controls.move(none, start + 4s) && !controls.expire(start + 5s) &&
+               controls.expire(start + 6s), "hidden paint or movement deadline");
+
+    for (auto target : {Button::windowed, Button::exit}) {
+        Overlay pointer;
+        pointer.down(target, start);
+        pointer.on_paint(full); // reveal between press and release
+        expect(pointer.up(target, start) == none && !pointer.expire(start + 3s),
+               "hidden click activated or hover expired");
+        pointer.down(target, start + 3s);
+        pointer.move(none, start + 4s);
+        expect(!pointer.expire(start + 7s) && pointer.up(none, start + 7s) == none,
+               "press expired or released outside");
+        pointer.down(target, start + 7s);
+        pointer.leave();
+        expect(pointer.up(target, start + 7s) == none, "stale press after leaving window");
+        pointer.down(target, start + 7s);
+        expect(pointer.up(target, start + 7s) == target, "deliberate click lost");
+        pointer.down(target, start + 7s);
+        pointer.layout_changed();
+        pointer.on_paint(full);
+        expect(pointer.up(target, start + 7s) == none, "press survived layout change");
+        pointer.leave();
+        expect(pointer.expire(start + 9s), "stuck hover");
+        pointer.move(target, start + 10s);
+        pointer.on_paint(partial);
+        pointer.down(target, start + 10s);
+        expect(pointer.up(target, start + 10s) == none, "partial reveal activated");
+    }
+
+    Overlay keyboard;
+    expect(keyboard.activate(start) == none && keyboard.visible &&
+               keyboard.focus == Button::windowed && keyboard.activate(start) == none,
+           "unseen keyboard activation");
+    keyboard.on_paint(full);
+    expect(!keyboard.expire(start + 3s) && keyboard.activate(start + 3s) == Button::windowed,
+           "focused windowed action expired");
+    keyboard.tab(false, start + 4s);
+    expect(keyboard.activate(start + 4s) == none, "new selection activated before paint");
+    keyboard.on_paint(full);
+    expect(keyboard.activate(start + 4s) == Button::exit, "keyboard exit inaccessible");
+    keyboard.layout_changed();
+    expect(keyboard.activate(start + 4s) == none, "unpainted selection after layout change");
+    keyboard.on_paint(full);
+    expect(keyboard.activate(start + 4s) == Button::exit, "display change lost focus");
+    keyboard.tab(false, start + 5s);
+    expect(keyboard.focus == none && keyboard.expire(start + 7s), "tab trapped focus");
+    keyboard.tab(true, start + 8s);
+    expect(keyboard.visible && keyboard.focus == Button::exit, "reverse tab lost exit");
+    keyboard.tab(true, start + 8s);
+    expect(keyboard.focus == Button::windowed, "reverse tab lost windowed action");
+    keyboard.down(none, start + 8s);
+    expect(keyboard.focus == none, "clicking picture kept stale keyboard focus");
+}
+
 void exercise_interruptions() {
     // Fresh instances model independent starts after stopping with pending work.
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -352,6 +435,7 @@ int main() {
         exercise_interruptions();
         exercise_player_geometry();
         exercise_player_controls();
+        exercise_fullscreen_overlay();
         std::cout << "pre-EOS fixture, received unit, phase and player checks passed\n";
         return 0;
     } catch (const std::exception& error) {
