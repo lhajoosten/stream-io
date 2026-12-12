@@ -13,17 +13,23 @@ permissions:
   contents: read
 
 jobs:
-  titles:
-    name: ${{ (github.event.action == 'edited' || github.event.action == 'ready_for_review') && 'Conventional PR title' || 'Conventional PR and new commit titles' }}
+  title:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: lhajoosten/rolling-release/.github/workflows/pr-title.yml@69a047b289a6f0ae42be24cfb97b1af6bd266b67
+
+  commits:
+    name: Conventional new commit titles
+    if: github.event.action != 'edited' && github.event.action != 'ready_for_review'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        if: ${{ github.event.action != 'edited' && github.event.action != 'ready_for_review' }}
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Validate PR title and new commit subjects
+      - name: Validate new commit subjects
         shell: bash
         run: |
           python3 -I - <<'PY'
@@ -65,12 +71,6 @@ jobs:
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
           pull = event["pull_request"]
           action = event["action"]
-          if not valid_title(pull["title"]):
-              raise SystemExit("PR title must use type(scope): subject or type: subject.")
-
-          if action in ("edited", "ready_for_review"):
-              print("PR title valid. Commit subjects are checked on open, reopen, or synchronization.")
-              raise SystemExit(0)
 
           base, head = pull["base"]["sha"], pull["head"]["sha"]
           if action not in ("opened", "reopened", "synchronize") or not all(
@@ -124,5 +124,5 @@ jobs:
                   invalid.append(sha[:12])
           if invalid:
               raise SystemExit("Nonconventional commit subject(s): " + ", ".join(invalid))
-          print(f"PR title and {len(commits)} newly submitted commit subject(s) are valid.")
+          print(f"{len(commits)} newly submitted commit subject(s) are valid.")
           PY

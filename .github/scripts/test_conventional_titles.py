@@ -11,7 +11,8 @@ import unittest
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/conventional-titles.yml"
 # Exercise the validation step itself, including its Python invocation.
-SCRIPT = textwrap.dedent(WORKFLOW.read_text().split("        run: |\n", 1)[1])
+SOURCE = WORKFLOW.read_text()
+SCRIPT = textwrap.dedent(SOURCE.split("        run: |\n", 1)[1])
 
 
 class Titles(unittest.TestCase):
@@ -41,14 +42,13 @@ class Titles(unittest.TestCase):
         return self.git("commit-tree", self.tree, *args, data=title + "\n")
 
     def check(self, action, head, *, target=None, before=None, checkout=None, merge=None,
-              title="fix: example", count=None, error=None):
-        pull = {"number": 42, "title": title, "base": {"sha": self.base}, "head": {"sha": head}}
+              count=None, error=None):
+        pull = {"number": 42, "base": {"sha": self.base}, "head": {"sha": head}}
         self.event.write_text(json.dumps({"action": action, "before": before, "pull_request": pull}))
         env = self.env.copy()
-        if head:
-            merge = merge or self.commit("test merge", target or self.base, head)
-            self.git("update-ref", "--no-deref", "HEAD", checkout or merge)
-            env["GITHUB_SHA"] = merge
+        merge = merge or self.commit("test merge", target or self.base, head)
+        self.git("update-ref", "--no-deref", "HEAD", checkout or merge)
+        env["GITHUB_SHA"] = merge
         result = subprocess.run(
             ["bash", "-eo", "pipefail", "-c", SCRIPT], cwd=self.repo, env=env,
             capture_output=True, text=True, timeout=30
@@ -58,7 +58,7 @@ class Titles(unittest.TestCase):
             self.assertIn(error, result.stderr)
         else:
             self.assertEqual(result.returncode, 0, result.stderr)
-            expected = "PR title valid." if count is None else f"PR title and {count} newly submitted"
+            expected = f"{count} newly submitted"
             self.assertTrue(result.stdout.startswith(expected), result.stdout)
 
     def test_synchronize_excludes_integrated_history_and_prior_head(self):
@@ -95,10 +95,20 @@ class Titles(unittest.TestCase):
         self.env["GITHUB_REF"] = "refs/pull/43/merge"
         self.check("opened", head, error="Cannot identify the pull request test merge")
 
-    def test_title_only_events_do_not_need_checkout(self):
-        for action in ("edited", "ready_for_review"):
-            self.check(action, None)
-            self.check(action, None, title="invalid", error="PR title must")
+    def test_shared_title_check_and_commit_event_filter(self):
+        self.assertIn("types: [opened, synchronize, reopened, edited, ready_for_review]", SOURCE)
+        self.assertRegex(
+            SOURCE,
+            r"  title:\n    permissions:\n      contents: read\n      pull-requests: read\n"
+            r"    uses: lhajoosten/rolling-release/\.github/workflows/pr-title\.yml@[0-9a-f]{40}\n",
+        )
+        self.assertIn("    if: github.event.action != 'edited' && github.event.action != 'ready_for_review'", SOURCE)
+
+    def test_commit_scope_stays_optional(self):
+        head = self.commit("fix(core)!: example", self.commit("fix: example", self.base))
+        self.check("opened", head, count=2)
+        bad = self.commit("fix(): example", head)
+        self.check("opened", bad, error=bad[:12])
 
     def test_submission_limits(self):
         head = self.base
