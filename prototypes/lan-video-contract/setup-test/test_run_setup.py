@@ -37,6 +37,13 @@ DECODER = READ + f"print({RECEIPT!r})\n"
 STALL = "time.sleep(30)\n"
 
 
+def summary(**changes):
+    counters = dict(field.split("=") for field in SUMMARY.split()[1:])
+    assert changes.keys() <= counters.keys()
+    counters.update(changes)
+    return "continuous_summary " + " ".join(f"{k}={v}" for k, v in counters.items())
+
+
 def double(script):
     return [sys.executable, "-I", "-B", "-c", "import sys, time\n" + script]
 
@@ -92,6 +99,45 @@ for stream in (sys.stderr, sys.stdout):
         self.assertIn("received_timing=outside_limits", text)
         self.assertIn("timing failure", text)
 
+    def test_impossible_counters_never_pass_setup(self):
+        for counters, timing in (
+            (dict(peak_pending=700), "within"),
+            (dict(peak_pending=61, missed_blit_deadlines=60), "outside"),
+            (dict(peak_pending=1), "within"),  # two outputs verified during drain
+            (dict(peak_pending=8), "within"),  # oldest picture necessarily late
+            (dict(max_gap_100ns=2_000_000), "within"),
+            (dict(max_gap_100ns=1_000_000, stalls=1), "outside"),
+            (dict(max_gap_100ns=1_000_001, stalls=601), "outside"),
+            (dict(cadence_outliers=600), "outside"),
+            (dict(missed_blit_deadlines=601), "outside"),
+            (dict(late_inputs=601), "outside"),
+            (dict(max_gap_100ns=0), "within"),
+            (dict(elapsed_100ns=1 << 64), "within"),
+            (dict(since_last_blit_100ns=100_000_001), "within"),
+        ):
+            with self.subTest(counters=counters):
+                script = DECODER.replace(SUMMARY, summary(**counters)).replace("within", timing)
+                code, text = self.execute(decoder=script)
+                self.assertEqual(code, 1, text)
+                self.assertIn("received_timing=unknown", text)
+
+    def test_queue_and_stall_boundaries(self):
+        for counters, timing in (
+            (dict(peak_pending=2), "within"),
+            (dict(peak_pending=7, max_gap_100ns=1_000_000), "within"),
+            (dict(peak_pending=7, max_gap_100ns=1_000_001, stalls=1,
+                  missed_blit_deadlines=1), "outside"),
+            (dict(peak_pending=60, max_gap_100ns=9_833_334, stalls=1,
+                  missed_blit_deadlines=54, cadence_outliers=59), "outside"),
+            # Time after the final marker is excluded from playback stalls.
+            (dict(elapsed_100ns=102_000_000, since_last_blit_100ns=2_000_500), "within"),
+        ):
+            with self.subTest(counters=counters):
+                script = DECODER.replace(SUMMARY, summary(**counters)).replace("within", timing)
+                code, text = self.execute(decoder=script)
+                self.assertEqual(code, 0, text)
+                self.assertIn(f"received_timing={timing}_limits", text)
+
     def test_early_failure_stops_other_child(self):
         for role, laptop, decoder in (
             ("laptop", CONNECT + "sys.exit(1)", STALL),
@@ -126,8 +172,10 @@ for stream in (sys.stderr, sys.stdout):
             self.assertIn("cancelled", text)
 
     def test_connection_and_partial_playback_are_distinct(self):
-        partial = (SUMMARY.replace("distinct_gdi_blits=600", "distinct_gdi_blits=599")
-                   .replace("drain_blits=2", "drain_blits=1").replace("drops=0", "drops=1"))
+        # On abort the unfinished tail participates in max_gap and stalls.
+        partial = summary(distinct_gdi_blits=599, drain_blits=1, drops=1,
+                          elapsed_100ns=102_000_000, since_last_blit_100ns=2_000_500,
+                          max_gap_100ns=2_000_500, stalls=1)
         code, text = self.execute(LAPTOP, READ + f"print({partial!r})")
         self.assertEqual(code, 1)
         for marker in ("connection=authenticated", "received=600",

@@ -12,11 +12,55 @@ import time
 
 WATCHDOG_SECONDS = 120
 MAX_DIAGNOSTICS = 4 * 1024 * 1024  # per stream, including discarded lines
+# ContinuousStats in windows-video/decode/continuous_contract.hpp
+PENDING_LIMIT = 60
+STALL_GAP = 1_000_000  # 100 ms in 100 ns units
+DEADLINE_SLACK = 1_000_000
 SUMMARY_FIELDS = (
     "elapsed_100ns submitted unsubmitted verified pre_eos_verified drain_verified "
     "distinct_gdi_blits pre_eos_blits drain_blits pending peak_pending drops late_inputs "
     "missed_blit_deadlines cadence_outliers stalls max_gap_100ns since_last_blit_100ns"
 ).split()
+
+
+def synthetic_pts(index):
+    return index * 10_000_000 // 60
+
+
+def check_timing(stats):
+    # The final gap counts only on incomplete playback. After blit 600,
+    # teardown time is reported separately and cannot introduce a stall.
+    blits = stats["distinct_gdi_blits"]
+    since = stats["since_last_blit_100ns"]
+    last = stats["elapsed_100ns"] - since
+    tail = since if blits < 600 else 0
+    longest = stats["max_gap_100ns"]
+    stalls = stats["stalls"]
+    paint_stalls = stalls - int(tail > STALL_GAP)
+    if not (tail <= longest <= max(last, tail)
+            and 0 <= last <= blits * longest
+            and (longest > STALL_GAP) == (stalls > 0)
+            and 0 <= paint_stalls <= blits
+            and paint_stalls * (STALL_GAP + 1) <= last):
+        raise ValueError
+
+    # Inputs are paced at their PTS. At peak depth, pending pictures
+    # more than six ticks older than the newest input are already late.
+    missed = stats["missed_blit_deadlines"]
+    last_due = synthetic_pts(blits - 1) if blits else 0
+    submitted = stats["submitted"]
+    if ((submitted and stats["elapsed_100ns"] < synthetic_pts(submitted - 1))
+            or last < last_due or (not missed and last > last_due + DEADLINE_SLACK)
+            or stats["peak_pending"] > 7 + missed + stats["drops"]):
+        raise ValueError
+
+    # Only the first blit lacks a cadence interval. Every subsequent
+    # stalled interval necessarily exceeds the cadence tolerance.
+    if not (stats["late_inputs"] <= stats["submitted"]
+            and missed <= blits
+            and stats["cadence_outliers"] <= max(0, blits - 1)
+            and paint_stalls <= stats["cadence_outliers"] + 1):
+        raise ValueError
 
 
 def parse_summary(line):
@@ -29,6 +73,8 @@ def parse_summary(line):
         if name != key or not number.isdecimal() or len(number) > 20:
             raise ValueError
         stats[key] = int(number)
+        if stats[key] >= 1 << 64:
+            raise ValueError
     submitted = stats["submitted"]
     verified = stats["verified"]
     blits = stats["distinct_gdi_blits"]
@@ -39,8 +85,15 @@ def parse_summary(line):
             and stats["pre_eos_verified"] + stats["drain_verified"] == verified
             and stats["pre_eos_blits"] + stats["drain_blits"] == blits
             and stats["pre_eos_blits"] <= stats["pre_eos_verified"]
-            and stats["drain_blits"] <= stats["drain_verified"]):
+            and stats["drain_blits"] <= stats["drain_verified"]
+            and (not stats["drain_verified"] or submitted == 600)):
         raise ValueError
+    # A submission enters the queue before any output is pulled. All
+    # drain outputs were still pending when the final input was accepted.
+    minimum_peak = max(int(submitted > 0), stats["pending"] + stats["drain_verified"])
+    if not minimum_peak <= stats["peak_pending"] <= min(submitted, PENDING_LIMIT):
+        raise ValueError
+    check_timing(stats)
     return stats
 
 
