@@ -36,10 +36,10 @@ struct GpuPresenterProbe {
 
         GpuPresenter gpu;
         gpu.permit_ = true;
-        require(!gpu.submit(DXGI_ERROR_WAS_STILL_DRAWING) &&
-                !gpu.submit(DXGI_STATUS_OCCLUDED) && gpu.permit_ && !gpu.failed() &&
+        require(gpu.submit(DXGI_ERROR_WAS_STILL_DRAWING) == PresentOutcome::busy &&
+                gpu.submit(DXGI_STATUS_OCCLUDED) == PresentOutcome::occluded && gpu.permit_ && !gpu.failed() &&
                 gpu.busy_ == 1 && gpu.occluded_ == 1 && !gpu.accepted_, "backpressure");
-        require(gpu.submit(S_OK) && gpu.accepted_ == 1 && !gpu.permit_, "accepted");
+        require(gpu.submit(S_OK) == PresentOutcome::accepted && gpu.accepted_ == 1 && !gpu.permit_, "accepted");
         try {
             gpu.submit(DXGI_ERROR_DEVICE_REMOVED);
         } catch (const GpuError& error) {
@@ -51,6 +51,49 @@ struct GpuPresenterProbe {
                 GpuError{"removed", E_FAIL, DXGI_ERROR_DEVICE_RESET}.device_lost() &&
                 !GpuError{"unsupported", DXGI_ERROR_UNSUPPORTED}.device_lost(), "loss");
         std::puts("simulated source, busy, occlusion, acceptance and loss vectors passed");
+    }
+
+    // Substitute an owned auto-reset event for the DXGI latency object.
+    // These Win32 wait checks do not depend on WARP support or timer precision.
+    static void wait_vectors() {
+        using namespace std::chrono_literals;
+        GpuPresenter gpu;
+        gpu.ready_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        require(gpu.ready_ != nullptr, "create-latency-event");
+        require(gpu.wait_for_slot(0ms) == GpuSlot::timeout, "initial-poll");
+
+        // Test the two MsgWait wake sources independently. The message
+        // queue may win when both are ready with MWMO_INPUTAVAILABLE.
+        require(SetEvent(gpu.ready_) != 0, "signal-ready-wait");
+        require(gpu.wait_for_slot(4ms) == GpuSlot::ready, "ready-wake");
+        require(gpu.permit_, "ready-wake-permit");
+        require(gpu.submit(S_OK) == PresentOutcome::accepted, "ready-wake-submit");
+        require(gpu.wait_for_slot(0ms) == GpuSlot::timeout, "ready-wake-consumed");
+
+        MSG msg{};
+        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE); // create the thread queue
+        require(PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0) != 0, "post-input");
+        require(gpu.wait_for_slot(4ms) == GpuSlot::messages, "queued-input");
+        require(!gpu.permit_, "input-no-permit");
+
+        // Leave the message queued. With both sources ready, production's
+        // initial zero-time poll checks the event alone before any MsgWait.
+        require(SetEvent(gpu.ready_) != 0, "signal-priority-poll");
+        using Clock = std::chrono::steady_clock;
+        const bool ready = wait_for_gpu(Clock::now() + 500ms, [&](auto timeout) {
+            require(timeout == 0ms, "priority-poll-only");
+            return gpu.wait_for_slot(timeout);
+        }, [] { return false; }, [] { return Clock::now(); });
+        require(ready, "priority-poll-ready");
+        require(gpu.permit_, "priority-poll-permit");
+        require(gpu.wait_for_slot(0ms) == GpuSlot::ready, "permit-retained");
+        require(PeekMessageW(&msg, nullptr, WM_APP, WM_APP, PM_REMOVE) != 0, "input-preserved");
+        require(msg.message == WM_APP, "input-identity");
+        require(gpu.submit(S_OK) == PresentOutcome::accepted, "priority-submit");
+        require(!gpu.permit_, "permit-consumed");
+        require(gpu.wait_for_slot(0ms) == GpuSlot::timeout, "single-permit");
+        gpu.close();
+        check_closed(gpu);
     }
 
     // Exercise the real chain and GDI interop even on WARP implementations
@@ -88,7 +131,7 @@ struct Window {
     ~Window() { if (hwnd) DestroyWindow(hwnd); }
 };
 
-// Only the test can wait. Production always returns to the player immediately.
+// WARP fixture retries are external to the single-attempt production draw.
 template<class Attempt>
 void until_ready(HWND hwnd, GpuPresenter& gpu, Attempt attempt) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -111,32 +154,34 @@ void check_chain(ID3D11Device* device) {
         return GetPixel(dc, 10, 10) == 0 && PatBlt(dc, 0, 0, 40, 40, WHITENESS) &&
                GetPixel(dc, 10, 10) == RGB(255, 255, 255);
     };
-    require(!gpu.draw(hwnd, client, fit, false, overlay) && !gpu.failed(), "hidden");
+    require(gpu.draw(hwnd, client, fit, false, overlay) == PresentOutcome::hidden && !gpu.failed(), "hidden");
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     bool expired = false;
     until_ready(hwnd, gpu, [&] {
-        require(!gpu.draw(hwnd, client, fit, false, overlay, true, [&]() noexcept {
+        require(gpu.draw(hwnd, client, fit, false, overlay, true, [&]() noexcept {
             expired = true;
             return false;
-        }), "stale-submission");
+        }) != PresentOutcome::accepted, "stale-submission");
         return expired;
     });
     GpuPresenterProbe::inspect(gpu, 0);
-    until_ready(hwnd, gpu, [&] { return gpu.draw(hwnd, client, fit, false, overlay); });
+    until_ready(hwnd, gpu, [&] {
+        return gpu.draw(hwnd, client, fit, false, overlay) == PresentOutcome::accepted;
+    });
     GpuPresenterProbe::inspect(gpu, 1);
     ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
-    require(IsIconic(hwnd) && !gpu.draw(hwnd, client, fit, false, overlay), "minimize");
+    require(IsIconic(hwnd) && gpu.draw(hwnd, client, fit, false, overlay) == PresentOutcome::hidden, "minimize");
     ShowWindow(hwnd, SW_RESTORE);
     require(SetWindowPos(hwnd, nullptr, 0, 0, 801, 451,
                          SWP_NOZORDER | SWP_NOACTIVATE) != 0, "resize");
     until_ready(hwnd, gpu, [&] {
         return gpu.draw(hwnd, {0, 0, 801, 451}, player::fit_picture(801, 451), false,
-                        [](HDC) { return false; }, false);
+                        [](HDC) { return false; }, false) == PresentOutcome::accepted;
     });
     GpuPresenterProbe::inspect(gpu, 2);
     until_ready(hwnd, gpu, [&] {
-        require(!gpu.draw(hwnd, {0, 0, 801, 451}, player::fit_picture(801, 451), false,
-                          [](HDC) { return false; }), "bad-overlay-submitted");
+        require(gpu.draw(hwnd, {0, 0, 801, 451}, player::fit_picture(801, 451), false,
+                          [](HDC) { return false; }) != PresentOutcome::accepted, "bad-overlay-submitted");
         return gpu.failed();
     });
     require(gpu.failed() && !gpu.failure().device_lost() &&
@@ -201,7 +246,7 @@ void check_video(ID3D11Device* device) {
                 }
             }
             return true;
-        });
+        }) == PresentOutcome::accepted;
     });
     GpuPresenterProbe::inspect(gpu, 1);
     gpu.close();
@@ -215,6 +260,7 @@ void check_video(ID3D11Device* device) {
 int main() try {
     using namespace windows_video::decode_fixture;
     GpuPresenterProbe::vectors();
+    GpuPresenterProbe::wait_vectors();
     ComPtr<ID3D11Device> device;
     const auto hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,

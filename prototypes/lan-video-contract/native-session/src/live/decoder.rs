@@ -1,4 +1,4 @@
-use super::{Frame, Result, ShareLength};
+use super::{Frame, GpuMisses, Presenter, Result, ShareLength};
 use std::io::{BufRead, BufReader, Read};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
@@ -60,7 +60,26 @@ impl Progress {
     }
 }
 
-pub(super) struct Receipt(Vec<(u32, u64, u64)>);
+pub(super) struct Receipt {
+    frames: Vec<(u32, u64, u64)>,
+    gpu_misses: Option<GpuMisses>,
+}
+
+impl GpuMisses {
+    fn record(&mut self, present: u64, reason: Option<&str>) -> Result<()> {
+        match (present, reason) {
+            (1.., Some("accepted")) => (),
+            (0, Some("readiness")) => self.readiness += 1,
+            (0, Some("busy")) => self.busy += 1,
+            (0, Some("occluded")) => self.occluded += 1,
+            (0, Some("hidden")) => self.hidden += 1,
+            (0, Some("superseded")) => self.superseded += 1,
+            (0, Some("other")) => self.other += 1,
+            _ => return Err("invalid GPU receipt reason".into()),
+        }
+        Ok(())
+    }
+}
 
 fn number(field: Option<&str>) -> Result<u64> {
     let s = field.ok_or("missing field")?;
@@ -71,9 +90,18 @@ fn number(field: Option<&str>) -> Result<u64> {
 }
 
 impl Receipt {
-    pub fn read(pipe: impl Read, length: ShareLength, progress: Option<Progress>) -> Result<Self> {
+    pub fn read(
+        pipe: impl Read,
+        length: ShareLength,
+        presenter: Presenter,
+        progress: Option<Progress>,
+    ) -> Result<Self> {
         let mut input = BufReader::new(pipe);
         let mut frames = Vec::new();
+        let (tag, mut gpu_misses) = match presenter {
+            Presenter::Reference => ("FRAME", None),
+            Presenter::D3d11 => ("GPU", Some(GpuMisses::default())),
+        };
         let (mut last, mut painted) = (0, 0);
         loop {
             let mut line = String::new();
@@ -81,10 +109,13 @@ impl Receipt {
             let line = line.strip_suffix('\n').ok_or("truncated line")?;
             let mut fields = line.strip_suffix('\r').unwrap_or(line).split(' ');
             match fields.next() {
-                Some("FRAME") if frames.len() < length.ticks() as usize => {
+                Some(kind) if kind == tag && frames.len() < length.ticks() as usize => {
                     let tick = number(fields.next())?.try_into()?;
                     let decoded = number(fields.next())?;
                     let paint = number(fields.next())?;
+                    if let Some(misses) = &mut gpu_misses {
+                        misses.record(paint, fields.next())?;
+                    }
                     if tick >= length.ticks()
                         || decoded == 0
                         || decoded < last
@@ -106,18 +137,18 @@ impl Receipt {
                         && fields.next().is_none()
                         && input.fill_buf()?.is_empty() =>
                 {
-                    return Ok(Self(frames));
+                    return Ok(Self { frames, gpu_misses });
                 }
                 _ => return Err("unexpected decoder receipt".into()),
             }
         }
     }
 
-    pub fn verify(self, frames: &mut [Frame]) -> Result<()> {
-        if self.0.len() != frames.len() {
+    pub fn verify(self, frames: &mut [Frame]) -> Result<Option<GpuMisses>> {
+        if self.frames.len() != frames.len() {
             return Err("receipt count mismatch".into());
         }
-        for ((tick, decoded, paint), frame) in self.0.into_iter().zip(frames) {
+        for ((tick, decoded, paint), frame) in self.frames.into_iter().zip(frames) {
             if tick != frame.tick {
                 return Err("frame mismatch".into());
             }
@@ -126,13 +157,122 @@ impl Receipt {
                 frame.paint_us = Some(paint);
             }
         }
-        Ok(())
+        Ok(self.gpu_misses)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write;
+
+    fn frame(tick: u32) -> Frame {
+        Frame {
+            tick,
+            source_us: 1,
+            encoded_us: 2,
+            bytes: 15,
+            decoded_us: None,
+            paint_us: None,
+        }
+    }
+
+    #[test]
+    fn each_withheld_gpu_marker_has_exactly_one_local_reason() {
+        let mut lines = String::from("GPU 0 10 12 accepted\n");
+        let mut frames = vec![frame(0)];
+        for (i, reason) in [
+            "readiness",
+            "busy",
+            "occluded",
+            "hidden",
+            "superseded",
+            "other",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for _ in 0..=i {
+                let tick = 2 * frames.len() as u32;
+                writeln!(lines, "GPU {tick} 13 0 {reason}").unwrap();
+                frames.push(frame(tick));
+            }
+        }
+        writeln!(lines, "DONE {}", frames.len()).unwrap();
+        let receipt =
+            Receipt::read(lines.as_bytes(), ShareLength::Trial, Presenter::D3d11, None).unwrap();
+        assert_eq!(
+            receipt.verify(&mut frames).unwrap(),
+            Some(GpuMisses {
+                readiness: 1,
+                busy: 2,
+                occluded: 3,
+                hidden: 4,
+                superseded: 5,
+                other: 6,
+            })
+        );
+        assert_eq!(frames[0].paint_us, Some(12));
+        assert!(
+            frames[1..]
+                .iter()
+                .all(|f| f.decoded_us == Some(13) && f.paint_us.is_none())
+        );
+    }
+
+    #[test]
+    fn invalid_gpu_receipts_never_release_a_slot() {
+        for bad in [
+            "FRAME 5 11 13",
+            "GPU 5 11 13",
+            "GPU 5 11 0 accepted",
+            "GPU 5 11 13 busy",
+            "GPU 5 11 0 unknown",
+            "GPU 5 11 0 Busy",
+            "GPU 5 11 0  hidden",
+            "GPU 5 11 0 other extra",
+            "GPU 5 11 13 accepted ",
+            "GPU 5 11 11 accepted", // regression across a withheld picture
+            "GPU 5 9 0 hidden",
+            "GPU 3 11 0 superseded", // duplicate
+            "GPU 4 11 0 busy",       // skipped tick
+        ] {
+            let (mut window, progress) = window();
+            for tick in [0, 3, 5] {
+                window.reserve(tick).unwrap();
+            }
+            let lines = format!("GPU 0 10 12 accepted\nGPU 3 10 0 busy\n{bad}\nDONE 3\n");
+            let result = Receipt::read(
+                lines.as_bytes(),
+                ShareLength::Trial,
+                Presenter::D3d11,
+                Some(progress),
+            );
+            assert!(result.is_err(), "{bad}");
+            assert_eq!(window.released.try_iter().count(), 2, "{bad}");
+        }
+    }
+
+    #[test]
+    fn gpu_trial_requires_an_acceptance_and_exact_completion() {
+        let check = |s: &str| {
+            Receipt::read(s.as_bytes(), ShareLength::Trial, Presenter::D3d11, None)
+                .and_then(|r| r.verify(&mut [frame(0)]))
+        };
+        assert_eq!(
+            check("GPU 0 1 2 accepted\nDONE 1\n").unwrap(),
+            Some(GpuMisses::default())
+        );
+        for bad in [
+            "FRAME 0 1 2\nDONE 1\n",
+            "GPU 0 1 0 hidden\nDONE 1\n",
+            "GPU 1 1 2 accepted\nDONE 1\n",
+            "GPU 0 1 2 accepted\nDONE 2\n",
+            "GPU 0 1 2 accepted\nDONE 1\nx",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn only_valid_ordered_receipts_release_capacity() {
@@ -153,28 +293,29 @@ mod tests {
                 window.reserve(tick).unwrap();
             }
             let lines = format!("FRAME 0 10 12\nFRAME 3 10 0\n{bad}");
-            assert!(Receipt::read(lines.as_bytes(), ShareLength::Trial, Some(progress)).is_err());
+            assert!(
+                Receipt::read(
+                    lines.as_bytes(),
+                    ShareLength::Trial,
+                    Presenter::Reference,
+                    Some(progress)
+                )
+                .is_err()
+            );
             assert_eq!(window.released.try_iter().count(), 2);
         }
     }
 
     #[test]
     fn require_exact_ticks_paint_and_receipt_eof() {
-        let frame = Frame {
-            tick: 0,
-            source_us: 1,
-            encoded_us: 2,
-            bytes: 15,
-            decoded_us: None,
-            paint_us: None,
-        };
         let check = |s: &str| {
-            Receipt::read(s.as_bytes(), ShareLength::Trial, None)
-                .and_then(|r| r.verify(&mut [frame]))
+            Receipt::read(s.as_bytes(), ShareLength::Trial, Presenter::Reference, None)
+                .and_then(|r| r.verify(&mut [frame(0)]))
         };
-        check("FRAME 0 1 2\r\nDONE 1\r\n").unwrap();
+        assert_eq!(check("FRAME 0 1 2\r\nDONE 1\r\n").unwrap(), None);
         for bad in [
             "",
+            "GPU 0 1 2 accepted\nDONE 1\n",
             "DONE 0\n",
             "FRAME 1 2 3\nDONE 1\n",
             "FRAME 0 2 1\nDONE 1\n",

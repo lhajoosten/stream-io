@@ -303,6 +303,8 @@ fn report() -> stream_io_native_session::live::Report {
     use stream_io_native_session::live::{Preset, Report, Timing};
     Report {
         presenter: stream_io_native_session::live::Presenter::Reference,
+        gpu_misses: None,
+        retransmitted_bytes: None,
         preset: Preset::Balanced,
         saved: false,
         frames: vec![],

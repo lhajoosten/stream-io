@@ -22,7 +22,7 @@ pub enum Controller {
 
 pub enum Reply {
     Replay(launcher::Snapshot),
-    Live(Snapshot),
+    Live(Box<Snapshot>),
 }
 
 impl Controller {
@@ -57,7 +57,7 @@ impl Controller {
                 .command(action, |request, retry, stop| {
                     request.run_reviewed(retry, || stop.load(Ordering::Acquire))
                 })
-                .map(Reply::Live),
+                .map(|reply| Reply::Live(Box::new(reply))),
             Self::Invalid => None,
         }
     }
@@ -147,9 +147,13 @@ impl Owner {
     }
 }
 
+// Presenter, distinct successes, first-to-last success span in microseconds
+// and optional D3D11 miss counts. Per-picture timestamps stay in the worker.
+type Presentation = (&'static str, usize, Option<u64>, Option<[usize; 6]>);
+// Picture exchange and arrival jitter p95 in microseconds, picture count.
+type Network = (u64, Option<u64>, usize);
 // Resolved request, saved, distinct pictures, payload bytes, local presentation,
-// elapsed laptop microseconds from the first to last received probe.
-type Presentation = (&'static str, usize);
+// laptop interval, exchange metrics and local outgoing TCP retransmitted bytes.
 type Counts = (
     &'static str,
     bool,
@@ -157,6 +161,8 @@ type Counts = (
     u64,
     Option<Presentation>,
     Option<u64>,
+    Option<Network>,
+    Option<u32>,
 );
 // Optional fixed codes for the observed limit, current step and last
 // confirmed step. Never forward a native error or peer-supplied string.
@@ -206,14 +212,32 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
     let frames = &report.frames;
     let payload = frames.iter().map(|f| u64::from(f.bytes)).sum();
     let presentation = (role == Role::Laptop).then(|| {
-        let presenter = match report.presenter {
-            Presenter::Reference => "gdi",
-            Presenter::D3d11 => "d3d11",
+        let (presenter, misses) = match report.presenter {
+            Presenter::Reference => ("gdi", None),
+            Presenter::D3d11 => (
+                "d3d11",
+                report.gpu_misses.map(|m| {
+                    [
+                        m.readiness,
+                        m.busy,
+                        m.occluded,
+                        m.hidden,
+                        m.superseded,
+                        m.other,
+                    ]
+                }),
+            ),
         };
-        (
-            presenter,
-            frames.iter().filter(|f| f.paint_us.is_some()).count(),
-        )
+        // The decoder validates timestamp order. Ignore missed pictures at
+        // either end and require two successes with a positive time span.
+        let mut stamps = frames.iter().filter_map(|f| f.paint_us);
+        let count = stamps.clone().count();
+        let span = stamps
+            .next()
+            .zip(stamps.next_back())
+            .and_then(|(first, last)| last.checked_sub(first))
+            .filter(|us| (1..=120_000_000).contains(us));
+        (presenter, count, span, misses)
     });
     // PRE precedes codec work and POST follows decoder drain. Keep the
     // denominator in one clock domain. No estimates from requested cadence.
@@ -227,6 +251,10 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
         let us = (u128::from(ticks) * 1_000_000).checked_div(timing.laptop_hz.into())?;
         (1..=120_000_000).contains(&us).then_some(us as u64)
     })();
+    let network = report
+        .network_metrics()
+        .filter(|m| m.exchange_p95_us <= 120_000_000 && m.jitter_p95_us.unwrap_or(0) <= 120_000_000)
+        .map(|m| (m.exchange_p95_us, m.jitter_p95_us, m.samples));
     (
         "complete",
         None,
@@ -237,6 +265,8 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
             payload,
             presentation,
             elapsed,
+            network,
+            report.retransmitted_bytes,
         )),
     )
 }

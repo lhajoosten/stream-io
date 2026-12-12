@@ -16,7 +16,11 @@ struct MockPresenter {
     HWND owner = nullptr;
     unsigned video_draws = 0;
     unsigned blanks = 0;
-    bool skip = false;
+    enum class Pace { ready, jitter, timeout, restore, cancel };
+    Pace pace = Pace::ready;
+    unsigned polls = 0;
+    unsigned waits = 0;
+    PresentOutcome outcome = PresentOutcome::accepted;
     bool skip_blank_once = false;
     bool lose_device = false;
     bool lost = false;
@@ -32,31 +36,51 @@ struct MockPresenter {
         closed = true;
     }
 
+    GpuSlot wait_for_slot(std::chrono::milliseconds timeout) {
+        using namespace std::chrono_literals;
+        if (timeout == 0ms) {
+            ++polls;
+            return pace == Pace::ready ? GpuSlot::ready : GpuSlot::timeout;
+        }
+        if (timeout < 0ms || timeout > 4ms) throw Failure{"unbounded-wait", Exit::error};
+        ++waits;
+        if (pace == Pace::restore) {
+            ShowWindow(owner, SW_HIDE);
+            ShowWindow(owner, SW_SHOWNOACTIVATE);
+            return GpuSlot::ready;
+        }
+        if (pace == Pace::cancel) {
+            if (!PostMessageW(owner, WM_CLOSE, 0, 0)) throw Failure{"post-wait-close", Exit::error};
+            return GpuSlot::messages;
+        }
+        return pace == Pace::jitter ? GpuSlot::ready : GpuSlot::timeout;
+    }
+
     template<class Overlay, class Current>
-    bool draw(HWND hwnd, RECT client, player::Bounds fit, bool video,
-              Overlay overlay, bool needs_overlay, Current current) noexcept {
+    PresentOutcome draw(HWND hwnd, RECT client, player::Bounds fit, bool video,
+                        Overlay overlay, bool needs_overlay, Current current) noexcept {
         if (closed || lost || !current() || !fit.valid() ||
-            fit.width() > client.right || fit.height() > client.bottom) return false;
+            fit.width() > client.right || fit.height() > client.bottom) return PresentOutcome::other;
         owner = hwnd;
         if (video) {
             ++video_draws;
             if (lose_device) {
                 lost = true;
-                return false;
+                return PresentOutcome::other;
             }
-            if (skip) return false;
+            if (outcome != PresentOutcome::accepted) return outcome;
         } else {
             ++blanks;
             if (skip_blank_once) {
                 skip_blank_once = false;
-                return false;
+                return PresentOutcome::readiness;
             }
         }
-        if (!needs_overlay) return true;
+        if (!needs_overlay) return PresentOutcome::accepted;
         const auto dc = GetDC(hwnd);
-        if (!dc) return false;
+        if (!dc) return PresentOutcome::other;
         const bool ok = overlay(dc);
-        return ReleaseDC(hwnd, dc) && ok;
+        return ReleaseDC(hwnd, dc) && ok ? PresentOutcome::accepted : PresentOutcome::other;
     }
 };
 
@@ -334,6 +358,9 @@ void check_interrupt(Playback& playback, HWND hwnd, std::string_view mode) {
     try {
         if (mode == "eof") {
             playback.next();
+        } else if (mode == "pace-close" && playback.gpu) {
+            playback.gpu->pace = MockPresenter::Pace::cancel;
+            sample(playback);
         } else if (mode == "close") {
             require(PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0, "post-close");
             playback.pump();
@@ -348,6 +375,10 @@ void check_interrupt(Playback& playback, HWND hwnd, std::string_view mode) {
         }
     } catch (const Failure& error) {
         require(mode != "eof" && std::string_view(error.stage) == "player-cancelled", error.stage);
+        if (mode == "pace-close") {
+            require(playback.gpu->waits == 1 && playback.gpu->video_draws == 1 &&
+                    playback.progress.decoded == 1, "cancel-during-wait");
+        }
         playback.interrupt();
         return;
     } catch (const ReceivedMismatch& error) {
@@ -361,7 +392,7 @@ void check_interrupt(Playback& playback, HWND hwnd, std::string_view mode) {
 void check_gpu_drop(Playback& playback, PlayerWindowProbe probe) {
     auto& gpu = *playback.gpu;
     const auto previous = probe.picture();
-    gpu.skip = true;
+    gpu.outcome = PresentOutcome::busy;
     sample(playback);
     const auto dropped = gpu.video_draws;
     require(RedrawWindow(probe.handle(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW) &&
@@ -369,7 +400,7 @@ void check_gpu_drop(Playback& playback, PlayerWindowProbe probe) {
             probe.picture().expires == previous.expires && gpu.video_draws == dropped &&
             !gpu.blanks && playback.progress.skipped == 1 && playback.progress.accepted == 1,
             "busy-redraw");
-    gpu.skip = false;
+    gpu.outcome = PresentOutcome::accepted;
     sample(playback);
     require(probe.visible() && probe.picture().tick == 2 && playback.progress.accepted == 2,
             "busy-recovery");
@@ -377,7 +408,38 @@ void check_gpu_drop(Playback& playback, PlayerWindowProbe probe) {
             gpu.video_draws > dropped + 1 && playback.progress.accepted == 2,
             "incidental-credit");
     sample(playback, Clock::now() - live::Picture::lifetime);
-    require(playback.progress.superseded == 1 && playback.progress.accepted == 2, "stale-credit");
+    require(playback.progress.superseded == 1 && playback.progress.accepted == 2 &&
+            gpu.polls == 3 && !gpu.waits, "stale-credit");
+
+    // A briefly busy slot recovers once. A persistent delay never submits
+    // this tick and cannot leak its staged texture into an incidental paint.
+    gpu.pace = MockPresenter::Pace::jitter;
+    sample(playback);
+    const auto fresh = probe.picture();
+    const auto draws = gpu.video_draws;
+    require(fresh.tick == 4 && gpu.waits == 1 && playback.progress.accepted == 3, "pace-jitter");
+    gpu.pace = MockPresenter::Pace::timeout;
+    sample(playback);
+    require(RedrawWindow(probe.handle(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW) &&
+            probe.picture().expires == fresh.expires && probe.picture().tick == fresh.tick &&
+            gpu.video_draws == draws && gpu.waits == 2 && playback.progress.skipped == 2,
+            "pace-timeout");
+    gpu.pace = MockPresenter::Pace::ready;
+    gpu.outcome = PresentOutcome::occluded;
+    sample(playback);
+    gpu.outcome = PresentOutcome::other;
+    sample(playback);
+    gpu.outcome = PresentOutcome::accepted;
+    sample(playback);
+    require(probe.picture().tick == 8 && gpu.polls == 8 && gpu.waits == 2 &&
+            playback.progress.skipped == 4 && playback.progress.accepted == 4, "pace-recovery");
+
+    // A signal cannot revive a tick decoded before a hide/restore in the wait.
+    const auto submitted = gpu.video_draws;
+    gpu.pace = MockPresenter::Pace::restore;
+    sample(playback, Clock::now() - std::chrono::milliseconds(10));
+    require(!probe.visible() && gpu.video_draws == submitted && gpu.waits == 3 &&
+            playback.progress.hidden == 1, "pace-restore");
 }
 
 void check_gpu_loss(Playback& playback) {

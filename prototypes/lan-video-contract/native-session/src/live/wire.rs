@@ -160,10 +160,15 @@ mod tests {
         let end = [b"END1".as_slice(), &length.ticks().to_be_bytes()].concat();
         assert!(stream.next(&mut end.as_slice()).unwrap());
         writeln!(receipts, "DONE {}", length.ticks()).unwrap();
-        super::super::Receipt::read(receipts.as_bytes(), length, None)
-            .unwrap()
-            .verify(&mut stream.frames)
-            .unwrap();
+        super::super::Receipt::read(
+            receipts.as_bytes(),
+            length,
+            crate::live::Presenter::Reference,
+            None,
+        )
+        .unwrap()
+        .verify(&mut stream.frames)
+        .unwrap();
         assert_eq!(stream.frames.last().unwrap().tick, 233_999);
     }
 

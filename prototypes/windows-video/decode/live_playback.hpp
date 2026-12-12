@@ -120,23 +120,32 @@ struct PlaybackFor {
         pump();
         // Catch up without replaying obsolete drain/backlog frames. Keep
         // verifying reference pictures and reporting all identities.
-        auto result = Presentation::superseded;
+        auto result = PresentOutcome::superseded;
         std::uint64_t presented = 0;
         if (!obsolete(tick, stream.tick)) {
             if (!window) {
                 window.emplace(pixels, deadline, &stream, &progress, gpu ? &*gpu : nullptr);
             }
             result = window->present(tick, decoded_at);
-            if (result == Presentation::accepted) {
+            if (result == PresentOutcome::accepted) {
                 presented = qpc_us();
-                if (presented < decoded) {
+                if (!presented || presented < decoded) {
                     throw Failure{"live-clock-regression", Exit::error};
                 }
             }
         }
-        progress.verified(result, stream.ended);
-        report.send("FRAME %u %" PRIu64 " %" PRIu64 "\n", static_cast<unsigned>(tick),
-                    decoded, presented);
+        const auto status = result == PresentOutcome::accepted ? Presentation::accepted :
+                            result == PresentOutcome::hidden ? Presentation::hidden :
+                            result == PresentOutcome::superseded ? Presentation::superseded :
+                            Presentation::skipped;
+        progress.verified(status, stream.ended);
+        if (gpu) {
+            report.send("GPU %u %" PRIu64 " %" PRIu64 " %s\n", static_cast<unsigned>(tick),
+                        decoded, presented, gpu_reason(result));
+        } else {
+            report.send("FRAME %u %" PRIu64 " %" PRIu64 "\n", static_cast<unsigned>(tick),
+                        decoded, presented);
+        }
     }
 
     void interrupt() {

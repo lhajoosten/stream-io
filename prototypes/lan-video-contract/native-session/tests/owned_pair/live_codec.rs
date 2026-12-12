@@ -200,7 +200,7 @@ fn main() {
                 "--live-display"
             }
         );
-    } else if !encoder && matches!(case, "27" | "28" | "29" | "31" | "32" | "33") {
+    } else if !encoder && matches!(case, "27" | "28" | "29" | "31" | "32" | "33" | "34" | "35") {
         assert_eq!(args[0], "--live-synthetic-d3d11");
     } else {
         assert_eq!(args[0], "--live-synthetic");
@@ -313,8 +313,18 @@ fn main() {
         if case == "31" {
             process::exit(4);
         }
-        println!("FRAME 0 2000 {}", if case == "33" { 0 } else { 2100 });
-        println!("FRAME {} 3000 0", if case == "4" { 3 } else { last });
+        if args[0] == "--live-synthetic-d3d11" && case != "34" {
+            match case {
+                "33" => println!("GPU 0 2000 0 hidden"), // no accepted picture
+                "35" => println!("GPU 0 2000 2100 busy"), // contradictory receipt
+                _ => println!("GPU 0 2000 2100 accepted"),
+            }
+            println!("GPU {last} 3000 0 readiness");
+        } else {
+            // Case 34 simulates an outdated D3D11 decoder.
+            println!("FRAME 0 2000 2100");
+            println!("FRAME {} 3000 0", if case == "4" { 3 } else { last });
+        }
         println!("DONE 2");
         if case == "29" {
             process::exit(7); // even a full receipt must not override device loss

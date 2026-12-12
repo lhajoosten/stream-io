@@ -1,7 +1,7 @@
 import type { Ref } from "react";
 import { Note, Measurements, Actions, Button } from "./Controls";
-import { type Choice, type LiveResult, type Role } from "./live";
-import { interruptedSteps, liveMeasurements } from "./liveEvidence";
+import { gpuMissLabels, type Choice, type LiveResult, type Role } from "./live";
+import { connectionMeasurements, interruptedSteps, liveMeasurements } from "./liveEvidence";
 
 type Props = {
   role: Role;
@@ -13,10 +13,32 @@ type Props = {
   clear: () => void;
 };
 
+function MetricList({
+  rows,
+  compact = false,
+}: {
+  rows: readonly (readonly [string, string])[];
+  compact?: boolean;
+}) {
+  const columns = compact ? "sm:grid-cols-2 md:grid-cols-3" : "md:grid-cols-2";
+  return (
+    <ul className={`mt-2 grid gap-x-8 gap-y-1 ${columns}`} role="list">
+      {rows.map(([label, value]) => (
+        <li key={label} className="flex flex-wrap justify-between gap-x-2">
+          <span>{label}</span>
+          <strong className="tabular-nums">{value}</strong>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function LiveResultView({ role, choice, result, advice, primary, review, clear }: Props) {
   const blocked = result.reason === "cleanup" || result.reason === "halted";
   const complete = result.reason === "complete";
   const laptop = role === "laptop";
+  const presentation = complete && laptop ? result.presentation : null;
+  const misses = presentation?.misses;
   const recovery = "recovery" in result ? result.recovery : "none";
   const repeat = recovery === "retry";
   const restore = (repeat || recovery === "saved") && laptop && choice.preset !== "Saved";
@@ -71,16 +93,42 @@ export function LiveResultView({ role, choice, result, advice, primary, review, 
         </>
       )}
       <Measurements rows={liveMeasurements(role, choice, result)} />
+      {presentation?.presenter === "d3d11" && (
+        <section aria-label="D3D11 misses">
+          <strong>D3D11 misses · {misses ? misses.reduce((sum, n) => sum + n, 0) : "Unavailable"}</strong>
+          {misses && (
+            <MetricList compact rows={gpuMissLabels.map((label, index) => [label, String(misses[index])])} />
+          )}
+        </section>
+      )}
       {complete && (
         <Note>
-          Rates use the laptop interval from the opening probe through player shutdown to the final probe,
-          including waits. Payload counts compressed pictures only.{" "}
+          The full test runs from the opening probe through player shutdown to the final probe. Payload rate
+          covers compressed pictures over that interval.{" "}
           {!laptop
             ? "See the laptop for decoded size and presentation counts."
-            : result.presentation?.presenter === "d3d11"
-              ? "Each picture counts once at most when DXGI accepts a submission. Acceptance does not confirm that the screen showed it."
-              : "Each picture earns at most one software paint. Physical display timing is unknown."}
+            : presentation?.presenter === "d3d11"
+              ? "Active rate measures the intervals between the first and last accepted submissions, counting each picture once. Acceptance does not confirm that the screen showed it."
+              : "Active rate measures the intervals between the first and last software paints, counting each picture once. Physical display timing is unknown."}
         </Note>
+      )}
+      {complete && (
+        <section
+          aria-label="Connection measurements"
+          className="space-y-2 border-t border-slate-300 pt-4 dark:border-slate-700"
+        >
+          <strong>
+            Connection
+            {result.network &&
+              ` · ${result.network.samples} picture${result.network.samples === 1 ? "" : "s"}`}
+          </strong>
+          <MetricList rows={connectionMeasurements(result)} />
+          <Note>
+            Exchange latency includes decoder handoff and acknowledgement waits. Jitter compares the spacing
+            of consecutive pictures at send and arrival. TCP bytes resent by this device cannot establish a
+            packet loss percentage.
+          </Note>
+        </section>
       )}
     </>
   );

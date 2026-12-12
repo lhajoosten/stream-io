@@ -117,7 +117,7 @@ fn main() {
             };
             match reply {
                 Some(Reply::Replay(reply)) => invoke.resolver.resolve(reply),
-                Some(Reply::Live(reply)) => invoke.resolver.resolve(reply),
+                Some(Reply::Live(reply)) => invoke.resolver.resolve(*reply),
                 None => invoke.resolver.reject("Setup action unavailable"),
             }
             true

@@ -2,10 +2,29 @@ import { expect, test, type Page } from "@playwright/test";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const consent = (page: Page) => page.getByRole("checkbox", { name: /permission/ });
+const connection = (page: Page) => page.getByRole("region", { name: "Connection measurements" });
 const run = ["running", null, null];
 const idle = ["idle", null, null];
-const complete = ["complete", null, ["Balanced", false, 880, 14_000_000, ["gdi", 810], 15_000_000]];
-const gpuComplete = ["complete", null, ["Balanced", false, 880, 14_000_000, ["d3d11", 810], 15_000_000]];
+const network = [17_325, 891, 880];
+const complete = [
+  "complete",
+  null,
+  ["Balanced", false, 880, 14_000_000, ["gdi", 810, 14_000_000, null], 15_000_000, network, 0],
+];
+const gpuComplete = [
+  "complete",
+  null,
+  [
+    "Balanced",
+    false,
+    880,
+    14_000_000,
+    ["d3d11", 810, 14_000_000, [35, 18, 12, 4, 1, 0]],
+    15_000_000,
+    network,
+    0,
+  ],
+];
 
 async function load(page: Page, role: string, replies: unknown[]) {
   const calls: unknown[][] = [];
@@ -52,7 +71,11 @@ for (const [size, width, scheme] of [
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width, height: 720 });
     const calls = await load(page, "laptop", [
-      ["complete", null, ["Low Latency", true, 880, 10_000_000, ["gdi", 810], 15_000_000]],
+      [
+        "complete",
+        null,
+        ["Low Latency", true, 880, 10_000_000, ["gdi", 810, 14_000_000, null], 15_000_000, network, 0],
+      ],
       idle,
     ]);
     await expect(page.locator("body")).toHaveCSS("color-scheme", scheme);
@@ -94,6 +117,9 @@ for (const [size, width, scheme] of [
     await expect(page.getByRole("heading")).toHaveText("Live test complete");
     await expect(page.getByRole("main")).toContainText("Preset saved for this pair");
     await expect(page.locator("dl")).toContainText("54.00 paints/s");
+    await expect(page.locator("dl")).toContainText("Active paint rate57.79 paints/s");
+    await expect(page.getByRole("main")).not.toContainText("D3D11 misses");
+    await expect(connection(page)).toContainText("Arrival jitter p950.891 ms");
     await expect(page.locator("dl")).toContainText("5.333 Mbps");
     await expect(page.locator("dl")).toContainText("1920 × 1080");
     await fits(page);
@@ -107,7 +133,7 @@ for (const [size, width, scheme] of [
 
 test("gaming PC has no local save, restore or invented display measurement", async ({ page }) => {
   const calls = await load(page, "host", [
-    ["complete", null, ["High Quality", false, 897, 16_000_000, null, 16_000_000]],
+    ["complete", null, ["High Quality", false, 897, 16_000_000, null, 16_000_000, [23_000, 0, 897], 1460]],
   ]);
   await expect(page.getByRole("radio")).toHaveCount(3);
   await page.getByRole("radio", { name: /High Quality/ }).check();
@@ -118,7 +144,14 @@ test("gaming PC has no local save, restore or invented display measurement", asy
   await consent(page).check();
   await button(page, "Start live test").click();
   await expect(page.locator("dl")).toContainText("Laptop acknowledged completion");
-  await expect(page.locator("dl")).not.toContainText(/paint|GDI|D3D11|DXGI/);
+  await expect(page.getByRole("main")).not.toContainText(/paint|GDI|D3D11|DXGI|Active/);
+  await expect(connection(page)).toContainText("Connection · 897 pictures");
+  await expect(connection(page).getByRole("listitem")).toHaveText([
+    "Picture exchange latency p9523.000 ms",
+    "Arrival jitter p950.000 ms",
+    "Local TCP bytes retransmitted1460",
+    "Packet loss (%)Unavailable",
+  ]);
   expect(calls).toEqual([["live_high_quality"]]);
 });
 
@@ -140,14 +173,60 @@ test("laptop · D3D11 requires consent after selection, then counts only accepte
   await consent(page).check();
   await button(page, "Start live test").click();
   await expect(page.locator("dl")).toContainText("DXGI submissions810 of 880 accepted");
-  await expect(page.locator("dl")).toContainText("54.00 submissions/s");
+  await expect(page.locator("dl")).toContainText("Submission rate · full test54.00 submissions/s");
+  await expect(page.locator("dl")).toContainText("Active submission rate57.79 submissions/s");
+  await expect(connection(page)).toContainText("Picture exchange latency p9517.325 ms");
+  await expect(connection(page)).toContainText("Local TCP bytes retransmitted0");
+  await expect(connection(page)).toContainText("Packet loss (%)Unavailable");
+  const misses = page.getByRole("region", { name: "D3D11 misses" });
+  await expect(misses).toContainText("D3D11 misses · 70");
+  await expect(misses.getByRole("listitem")).toHaveText([
+    "Readiness timeout35",
+    "DXGI busy18",
+    "Occluded12",
+    "Hidden4",
+    "Superseded1",
+    "Other0",
+  ]);
   await expect(page.getByRole("main")).not.toContainText(/paint/i);
   await expect(page.getByRole("main")).toContainText("Acceptance does not confirm");
   await page.screenshot({ path: test.info().outputPath("d3d11-result.png"), fullPage: true });
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.emulateMedia({ forcedColors: "active" });
+  const chromium = await page.context().newCDPSession(page);
+  await chromium.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
+  await fits(page);
+  await page.screenshot({ path: test.info().outputPath("d3d11-compact.png"), fullPage: true });
   await button(page, "Back to presets").click();
   await review(page, "Saved");
   await expect(page.getByRole("radio", { name: /GDI/ })).toBeChecked();
   expect(calls).toEqual([["live_balanced_d3d11"], ["live_clear"]]);
+});
+
+test("laptop · zero D3D11 misses are distinct from unavailable counters or timing", async ({ page }) => {
+  const completed = (counts: number[] | null) => [
+    "complete",
+    null,
+    ["Balanced", false, 1, 1500, ["d3d11", 1, null, counts], 100_000, counts ? [0, null, 1] : null, null],
+  ];
+  await load(page, "laptop", [completed([0, 0, 0, 0, 0, 0]), idle, completed(null)]);
+  for (const total of ["0", "Unavailable"]) {
+    await review(page, "Balanced");
+    await page.getByRole("radio", { name: /D3D11/ }).check();
+    await consent(page).check();
+    await button(page, "Start live test").click();
+    await expect(page.locator("dl")).toContainText("Active submission rateUnavailable");
+    await expect(page.locator("dl")).toContainText("10.00 submissions/s");
+    await expect(connection(page)).toContainText(
+      total === "0" ? "Picture exchange latency p950.000 ms" : "Picture exchange latency p95Unavailable",
+    );
+    await expect(connection(page)).toContainText("Arrival jitter p95Unavailable");
+    await expect(connection(page)).toContainText("Local TCP bytes retransmittedUnavailable");
+    const misses = page.getByRole("region", { name: "D3D11 misses" });
+    await expect(misses).toContainText(`D3D11 misses · ${total}`);
+    await expect(misses.getByRole("listitem")).toHaveCount(total === "0" ? 6 : 0);
+    if (total === "0") await button(page, "Back to presets").click();
+  }
 });
 
 for (const [reason, title] of [
@@ -170,6 +249,8 @@ for (const [reason, title] of [
     await expect(page.getByRole("button")).toHaveCount(1);
     await expect(page.getByRole("main")).toContainText("fresh approval on both devices");
     await expect(page.locator("dl")).not.toContainText(/accepted|paint|submissions\/s/);
+    await expect(page.getByRole("main")).not.toContainText(/D3D11 misses|Active submission rate/);
+    await expect(connection(page)).toHaveCount(0);
     await fits(page);
     expect(calls).toEqual([["live_saved_d3d11"]]);
     await button(page, "Back to presets").click();
@@ -476,7 +557,16 @@ for (const role of ["host", "laptop"]) {
     late.resolve([
       "complete",
       null,
-      ["Balanced", false, 880, 14_000_000, role === "laptop" ? ["gdi", 810] : null, 15_000_000],
+      [
+        "Balanced",
+        false,
+        880,
+        14_000_000,
+        role === "laptop" ? ["gdi", 810, 14_000_000, null] : null,
+        15_000_000,
+        network,
+        0,
+      ],
     ]);
     await expect(button(page, "Stop test")).toBeFocused();
     next.resolve(run);

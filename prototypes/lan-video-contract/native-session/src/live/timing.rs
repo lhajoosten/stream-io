@@ -335,7 +335,7 @@ impl Timing {
     }
 }
 
-fn us(ticks: u64, hz: u64) -> Option<u64> {
+pub(super) fn us(ticks: u64, hz: u64) -> Option<u64> {
     (u128::from(ticks) * 1_000_000)
         .checked_div(hz.into())?
         .try_into()
@@ -569,6 +569,8 @@ mod tests {
         }
         let mut report = Report {
             presenter: crate::live::Presenter::Reference,
+            gpu_misses: None,
+            retransmitted_bytes: None,
             preset: crate::live::Preset::Balanced,
             saved: false,
             frames: vec![frame],

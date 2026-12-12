@@ -2,6 +2,7 @@
 
 #include "../conversion/synthetic_nv12.hpp"
 #include "../present/nv12_reference.hpp"
+#include "gpu_pacing.hpp"
 #include "player_contract.hpp"
 
 #include <dxgi1_3.h>
@@ -78,31 +79,60 @@ public:
         throw;
     }
 
-    // True means DXGI accepted this submission, including incidental redraws.
+    // A chain is opened by the first draw. Until then there is no prior
+    // submission to pace against. prepare() always checks the permit again
+    // because a message dispatched by the caller may consume it on a redraw.
+    GpuSlot wait_for_slot(std::chrono::milliseconds timeout) try {
+        if (!ready_ || permit_) return GpuSlot::ready;
+        const auto state = timeout.count() == 0 ? WaitForSingleObject(ready_, 0)
+            : MsgWaitForMultipleObjectsEx(1, &ready_, static_cast<DWORD>(timeout.count()),
+                                          QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (state == WAIT_TIMEOUT) {
+            // A lost device may stop signalling entirely. The paced path
+            // can skip prepare(), which normally checks for removal.
+            if (timeout.count() > 0) {
+                if (device_) check_hr(device_->GetDeviceRemovedReason(), "gpu-device");
+                ++busy_;
+            }
+            return GpuSlot::timeout;
+        }
+        if (state == WAIT_OBJECT_0 + 1) return GpuSlot::messages;
+        if (state != WAIT_OBJECT_0) throw GpuError{"gpu-wait", HRESULT_FROM_WIN32(GetLastError())};
+        permit_ = true;
+        return GpuSlot::ready;
+    } catch (const GpuError& error) {
+        record(error);
+        throw;
+    }
+
+    // Accepted means DXGI accepted this submission, including incidental redraws.
     // The player alone accounts for distinct source ticks. Flip presentation
     // cannot establish monitor visibility, full occlusion or scanout.
     template<class Overlay, class Current = bool(*)() noexcept>
-    bool draw(HWND hwnd, RECT client, player::Bounds fit, bool video,
-              Overlay&& overlay, bool needs_overlay = true,
-              Current current = []() noexcept { return true; }) noexcept {
-        if (closed_ || failed() || drawing_ || !visible(hwnd)) return false;
+    PresentOutcome draw(HWND hwnd, RECT client, player::Bounds fit, bool video,
+                        Overlay&& overlay, bool needs_overlay = true,
+                        Current current = []() noexcept { return true; }) noexcept {
+        if (closed_ || failed() || drawing_) return PresentOutcome::other;
+        if (!visible(hwnd)) return PresentOutcome::hidden;
         drawing_ = true;
-        bool accepted = false;
+        auto result = PresentOutcome::other;
         try {
             if (prepare(hwnd, client, fit, video)) {
                 if (needs_overlay) draw_overlay(overlay);
                 // Preparing a new target or obtaining the DC can take time
                 // and dispatch messages. Recheck the player's lease last.
                 if (!closed_ && !failed() && visible(hwnd) && current()) {
-                    accepted = submit(chain_->Present(0, DXGI_PRESENT_DO_NOT_WAIT));
+                    result = submit(chain_->Present(0, DXGI_PRESENT_DO_NOT_WAIT));
                 }
+            } else {
+                result = PresentOutcome::readiness;
             }
         } catch (const GpuError& error) {
             record(error);
         }
         drawing_ = false;
         if (closed_) release();
-        return accepted;
+        return result;
     }
 
     void close() noexcept {
@@ -185,16 +215,11 @@ private:
         const auto width = static_cast<UINT>(client.right);
         const auto height = static_cast<UINT>(client.bottom);
         if (!chain_) open(hwnd, width, height);
-        // Poll, never block the message pump. Keep the permit until a
-        // successful submission, including across WAS_STILL_DRAWING.
-        if (!permit_) {
-            const auto state = WaitForSingleObject(ready_, 0);
-            if (state == WAIT_TIMEOUT) {
-                ++busy_;
-                return false;
-            }
-            if (state != WAIT_OBJECT_0) throw GpuError{"gpu-wait"};
-            permit_ = true;
+        // Never block a redraw. Keep the permit until a successful
+        // submission, including across WAS_STILL_DRAWING.
+        if (wait_for_slot(std::chrono::milliseconds::zero()) != GpuSlot::ready) {
+            ++busy_;
+            return false;
         }
         if (width != width_ || height != height_) {
             release_views();
@@ -292,20 +317,20 @@ private:
         ++overlays_;
     }
 
-    bool submit(HRESULT status) {
+    PresentOutcome submit(HRESULT status) {
         if (status == DXGI_ERROR_WAS_STILL_DRAWING) {
             ++busy_;
-            return false;
+            return PresentOutcome::busy;
         }
         if (status == DXGI_STATUS_OCCLUDED) {
             ++occluded_;
-            return false;
+            return PresentOutcome::occluded;
         }
         check_hr(status, "gpu-present");
         if (status != S_OK) throw GpuError{"gpu-present-status", status};
         permit_ = false;
         ++accepted_;
-        return true;
+        return PresentOutcome::accepted;
     }
 
     void release_views() noexcept {
