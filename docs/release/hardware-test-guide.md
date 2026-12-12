@@ -260,6 +260,20 @@ Complete the separate [audio](../../prototypes/windows-audio/README.md#paired-au
 and [input](../../prototypes/windows-input/README.md#paired-trial) checks in the
 [gameplay procedure](../../prototypes/windows-audio/PLAY.md) first.
 The standalone input fixture is outside this installer.
+
+**Keep the approved scene moving throughout the test.** The encoder
+skips unchanged frames and pointer-only updates. Audio and test input
+travel with each video frame and its reply. A still menu can interrupt
+both even on a healthy LAN. The audio queue holds eight 10 ms blocks.
+Overflow turns audio off. After 250 ms without a completed frame exchange,
+both channel permissions can expire. A one-second network read timeout
+during streaming can end gameplay.
+
+If video continues, check both controls and have both owners approve
+any withdrawn channel again once motion resumes. If the session ends,
+verify cleanup on both PCs before a fresh launch, approval and
+authentication. A timeout alone cannot tell you what caused the stall.
+
 With new approval, repeat step 5's precautions, selections and prompt
 checks using **only** the following commands. Use an interactive console
 without redirection. This starts view only. Neither optional channel is
