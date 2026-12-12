@@ -18,6 +18,8 @@ windows-sys = { version = "=0.52.0", features = ["Win32_Foundation", "Win32_UI_W
 loopback-fixture = []
 # Separate owner-approved synthetic setup trial. No capture or arbitrary media.
 setup-test = ["windows-sys/Win32_Storage_FileSystem"]
+# One explicitly confirmed live synthetic trial. No capture, media files or replay.
+live-test = ["windows-sys/Win32_Storage_FileSystem", "windows-sys/Win32_System_Performance"]
 
 [[bin]]
 name = "stream-io-setup-test"
@@ -28,3 +30,8 @@ required-features = ["setup-test"]
 name = "stream-io-setup-launcher"
 path = "src/bin/stream-io-setup-launcher.rs"
 required-features = ["setup-test"]
+
+[[bin]]
+name = "stream-io-live-test"
+path = "src/bin/stream-io-live-test.rs"
+required-features = ["live-test"]

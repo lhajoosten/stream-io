@@ -84,7 +84,7 @@ impl Policy {
     }
 }
 
-fn replace(dir: &Path, stage: &str, record: &str, bytes: &[u8]) -> Result<()> {
+pub(super) fn replace(dir: &Path, stage: &str, record: &str, bytes: &[u8]) -> Result<()> {
     let path = dir.join(stage);
     let mut file = File::create_new(&path)?;
     let result = (|| {

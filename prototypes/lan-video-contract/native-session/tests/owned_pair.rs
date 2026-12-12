@@ -17,6 +17,10 @@ use stream_io_native_session::{Change, Role, connect, review};
 #[path = "owned_pair/setup.rs"]
 mod setup;
 
+#[cfg(feature = "live-test")]
+#[path = "owned_pair/live.rs"]
+mod live;
+
 #[path = "owned_pair/host.rs"]
 mod host;
 

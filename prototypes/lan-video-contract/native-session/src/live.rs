@@ -1,0 +1,200 @@
+//! Single-use live synthetic trial. No replay, capture or public media API.
+mod approval;
+mod decoder;
+mod supervisor;
+mod timing;
+mod wire;
+
+use self::{approval::Approved, decoder::Receipt, supervisor::Watch, wire::Stream};
+use super::{
+    Events, IO_TIMEOUT, Profile, Result, Role, SessionId, close_client, close_host_inner,
+    open_client, open_host_while, receive, record,
+};
+pub use approval::{Preset, Request};
+use std::{
+    io::{self, Read, Write},
+    sync::atomic::Ordering,
+    thread,
+    time::Duration,
+};
+pub use timing::{Probe, Timing};
+pub use wire::Frame;
+
+const LISTEN: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Approval,
+    Setup,
+    Connection,
+    Encode,
+    Transfer,
+    Decode,
+    Completion,
+    Save,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    At(Stage),
+    Timeout(Stage),
+    Cancelled,
+    ViewerClosed,
+    Cleanup,
+}
+
+#[derive(Debug)]
+pub struct Report {
+    pub preset: Preset,
+    pub saved: bool,
+    pub frames: Vec<Frame>,
+    pub timing: Timing,
+}
+
+impl Request {
+    /// Call on a dedicated native worker. Every private-LAN run uses a
+    /// fresh local confirmation. Cancellation is polled after the dialog.
+    pub fn run(self, cancel: impl Fn() -> bool) -> std::result::Result<Report, Failure> {
+        if cancel() {
+            return Err(Failure::Cancelled);
+        }
+        let approved = self.approve().map_err(|_| Failure::At(Stage::Approval))?;
+        if cancel() {
+            return Err(Failure::Cancelled);
+        }
+        supervisor::run(approved, cancel)
+    }
+}
+
+fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
+    let (command, _pin) = trial.command()?;
+    let opening = trial.preset.opening();
+    let mut stream = Stream::new(trial.preset);
+    let mut timing = Timing::default();
+    let active = || !watch.stop.load(Ordering::Acquire);
+    let check = |profile: &Profile| -> Result<()> {
+        if !active() || profile.binding() != trial.binding {
+            return Err("approval changed".into());
+        }
+        profile.try_authorized(|| Ok(()))
+    };
+    watch.admit()?;
+    let profile = match trial.request.role {
+        Role::Host => {
+            let mut status = io::stderr();
+            let (profile, mut tls, id) = open_host_while(
+                &trial.dir,
+                LISTEN,
+                opening,
+                &mut Events::Console(&mut status),
+                |profile| check(profile).is_ok(),
+            )?;
+            check(&profile)?;
+            watch.connected(&tls.sock.tcp)?;
+            tls.sock.phase(Duration::from_secs(30), IO_TIMEOUT);
+            watch.progress(Stage::Connection)?;
+            timing.exchange(&profile, &mut tls, &id, b"PRE1", &[])?;
+            watch.progress(Stage::Encode)?;
+            let mut pipe = profile.try_authorized(|| watch.start(command))?.output;
+            loop {
+                watch.progress(Stage::Encode)?;
+                let end = stream.next(&mut pipe)?;
+                if end {
+                    if pipe.read(&mut [0])? != 0 {
+                        return Err("encoder trailing data".into());
+                    }
+                    watch.wait()?;
+                }
+                watch.progress(Stage::Transfer)?;
+                timing.exchange(&profile, &mut tls, &id, b"FRM1", &stream.packet)?;
+                if end {
+                    break;
+                }
+            }
+            watch.progress(Stage::Completion)?;
+            timing.exchange(&profile, &mut tls, &id, b"POST", &[])?;
+            profile.try_authorized(|| {
+                tls.write_all(&record(b"LAST", &id))?;
+                tls.write_all(
+                    &timing
+                        .probes
+                        .last()
+                        .ok_or("missing probe")?
+                        .h4
+                        .to_be_bytes(),
+                )?;
+                tls.flush()?;
+                Ok(())
+            })?;
+            receive(&mut tls, b"CLOS", &id)?;
+            close_host_inner(&profile, tls, id, &Events::Console(&mut io::sink()))?;
+            profile
+        }
+        Role::Laptop => {
+            check(&Profile::load(&trial.dir, Role::Laptop)?)?;
+            let (profile, mut tls, id) = open_client(&trial.dir, &watch.stop, opening)?;
+            check(&profile)?;
+            watch.connected(&tls.sock.tcp)?;
+            tls.sock.phase(Duration::from_secs(30), IO_TIMEOUT);
+            watch.progress(Stage::Connection)?;
+            let h1 = timing.begin(&mut tls, &id, b"PRE1")?;
+            let c2 = timing.received()?;
+            watch.progress(Stage::Decode)?;
+            let pipes = profile.try_authorized(|| watch.start(command))?;
+            let mut pipe = pipes.input.ok_or("missing decoder pipe")?;
+            let reader = thread::Builder::new().spawn(move || Receipt::read(pipes.output))?;
+            // On failure signal the supervisor before joining the reader.
+            // Terminating the decoder also releases its stdout writer.
+            let delivery = (|| -> Result<(u64, u64)> {
+                timing.ack(&profile, &mut tls, &id, h1, c2)?;
+                loop {
+                    watch.progress(Stage::Transfer)?;
+                    let h1 = timing.begin(&mut tls, &id, b"FRM1")?;
+                    let end = stream.next(&mut tls)?;
+                    let c2 = timing.received()?;
+                    watch.progress(Stage::Decode)?;
+                    profile.try_authorized(|| {
+                        pipe.write_all(&stream.packet)?;
+                        Ok(())
+                    })?;
+                    if end {
+                        drop(pipe);
+                        watch.wait()?;
+                        return Ok((h1, c2));
+                    }
+                    timing.ack(&profile, &mut tls, &id, h1, c2)?;
+                }
+            })();
+            if delivery.is_err() {
+                watch.abort();
+            }
+            let receipt = reader.join().map_err(|_| "decoder reader stopped")??;
+            let (h1, c2) = delivery?;
+            receipt.verify(&mut stream.frames)?;
+            // Disposable codecs model deterministic timestamps and have
+            // no shared clock with the process running the transport.
+            if !cfg!(feature = "loopback-fixture") {
+                let drained = timing.received()?;
+                timing.check_markers(&stream.frames, drained)?;
+            }
+            timing.ack(&profile, &mut tls, &id, h1, c2)?;
+            watch.progress(Stage::Completion)?;
+            let h1 = timing.begin(&mut tls, &id, b"POST")?;
+            let c2 = timing.received()?;
+            timing.ack(&profile, &mut tls, &id, h1, c2)?;
+            receive(&mut tls, b"LAST", &id)?;
+            timing.previous(&mut tls)?;
+            close_client(&profile, tls, id)?;
+            profile
+        }
+    };
+    check(&profile)?;
+    Ok((
+        profile,
+        Report {
+            preset: trial.preset,
+            saved: false,
+            frames: stream.frames,
+            timing,
+        },
+    ))
+}

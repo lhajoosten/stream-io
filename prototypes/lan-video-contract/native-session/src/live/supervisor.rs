@@ -1,0 +1,200 @@
+//! The caller owns the only child. The I/O worker can block on pipes or
+//! TLS but cannot launch, save or retry independently after cancellation.
+use super::{Approved, Failure, IO_TIMEOUT, LISTEN, Profile, Report, Result, Role, Stage};
+use std::{
+    net::{Shutdown, TcpStream},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError, Sender, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_millis(10);
+const TRANSFER: Duration = Duration::from_secs(30);
+const CLEANUP: Duration = Duration::from_secs(2);
+
+pub(super) struct Pipes {
+    pub input: Option<ChildStdin>,
+    pub output: ChildStdout,
+}
+
+enum Event {
+    Connected(TcpStream),
+    Progress(Stage, Instant),
+    Admit,
+    Abort,
+    Launch(Box<Command>, Sender<Pipes>),
+    Wait(Sender<()>),
+}
+
+pub(super) struct Watch {
+    events: SyncSender<Event>,
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Watch {
+    fn send(&self, event: Event) -> Result<()> {
+        self.events
+            .send(event)
+            .map_err(|_| "supervisor stopped".into())
+    }
+    pub fn abort(&self) {
+        let _ = self.send(Event::Abort);
+    }
+    pub fn admit(&self) -> Result<()> {
+        self.send(Event::Admit)
+    }
+    pub fn connected(&self, tcp: &TcpStream) -> Result<()> {
+        tcp.set_nodelay(true)?;
+        self.send(Event::Connected(tcp.try_clone()?))
+    }
+    pub fn progress(&self, stage: Stage) -> Result<()> {
+        self.send(Event::Progress(stage, Instant::now() + IO_TIMEOUT))
+    }
+    pub fn start(&self, command: Command) -> Result<Pipes> {
+        let (reply, rx) = mpsc::channel();
+        self.send(Event::Launch(Box::new(command), reply))?;
+        Ok(rx.recv()?)
+    }
+    pub fn wait(&self) -> Result<()> {
+        let (reply, rx) = mpsc::channel();
+        self.send(Event::Wait(reply))?;
+        Ok(rx.recv()?)
+    }
+}
+
+pub(super) fn run(
+    trial: Approved,
+    cancel: impl Fn() -> bool,
+) -> std::result::Result<Report, Failure> {
+    let save = trial.request.save_working;
+    let host = trial.request.role == Role::Host;
+    let limit = Instant::now() + 4 * IO_TIMEOUT + if host { LISTEN } else { Duration::ZERO };
+    let (tx, rx) = mpsc::sync_channel(2);
+    let watch = Watch {
+        events: tx,
+        stop: Arc::new(AtomicBool::new(false)),
+    };
+    let stop = watch.stop.clone();
+    let worker = thread::Builder::new()
+        .spawn(move || super::transfer(trial, watch))
+        .map_err(|_| Failure::At(Stage::Setup))?;
+
+    let mut child: Option<Child> = None;
+    let mut socket = None;
+    let mut waiting: Option<Sender<()>> = None;
+    let mut stage = Stage::Setup;
+    let mut end = limit;
+    let mut deadline = limit;
+    let mut status = loop {
+        if cancel() {
+            break Err(Failure::Cancelled);
+        }
+        if Instant::now() >= deadline {
+            break Err(Failure::Timeout(stage));
+        }
+        if let Some(process) = child.as_mut() {
+            match process.try_wait() {
+                Ok(Some(status)) if status.success() => {
+                    if let Some(reply) = waiting.take() {
+                        let _ = reply.send(());
+                        child = None;
+                    }
+                }
+                Ok(None) => (),
+                _ => {
+                    break Err(Failure::At(if host {
+                        Stage::Encode
+                    } else {
+                        Stage::Decode
+                    }));
+                }
+            }
+        }
+        match rx.recv_timeout(POLL) {
+            Ok(Event::Admit) => stage = Stage::Connection,
+            Ok(Event::Abort) => break Err(Failure::At(stage)),
+            Ok(Event::Connected(tcp)) => {
+                socket = Some(tcp);
+                end = Instant::now() + TRANSFER;
+                deadline = end.min(Instant::now() + IO_TIMEOUT);
+            }
+            Ok(Event::Progress(next, until)) => {
+                stage = next;
+                deadline = end.min(until);
+            }
+            Ok(Event::Launch(mut command, reply)) => {
+                if cancel() {
+                    break Err(Failure::Cancelled);
+                }
+                let Ok(process) = command.spawn() else {
+                    break Err(Failure::At(Stage::Setup));
+                };
+                let process = child.insert(process);
+                let Some(output) = process.stdout.take() else {
+                    break Err(Failure::At(Stage::Setup));
+                };
+                let _ = reply.send(Pipes {
+                    input: process.stdin.take(),
+                    output,
+                });
+            }
+            Ok(Event::Wait(reply)) => waiting = Some(reply),
+            Err(RecvTimeoutError::Timeout) => (),
+            Err(RecvTimeoutError::Disconnected) => break Ok(()),
+        }
+    };
+    stop.store(true, Ordering::Release);
+    drop(rx);
+    drop(waiting);
+    if let Some(tcp) = socket {
+        let _ = tcp.shutdown(Shutdown::Both);
+    }
+    let cleanup = Instant::now();
+    if let Some(process) = child.as_mut() {
+        // Broken pipe may race the viewer's explicit Disconnect exit. Only
+        // a confirmed local code 5 identifies it. Do not infer peer intent.
+        if !host && matches!(status, Ok(()) | Err(Failure::At(_))) {
+            loop {
+                match process.try_wait() {
+                    Ok(Some(exit)) if exit.code() == Some(5) => {
+                        status = Err(Failure::ViewerClosed);
+                        break;
+                    }
+                    Ok(None) if cleanup.elapsed() < Duration::from_millis(100) => {
+                        thread::sleep(POLL)
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let _ = process.kill();
+    }
+    loop {
+        let reaped = child
+            .as_mut()
+            .is_none_or(|p| matches!(p.try_wait(), Ok(Some(_))));
+        if reaped && worker.is_finished() {
+            break;
+        }
+        if cleanup.elapsed() >= CLEANUP {
+            return Err(Failure::Cleanup);
+        }
+        thread::sleep(POLL);
+    }
+    let result = worker.join().map_err(|_| Failure::Cleanup)?;
+    status?;
+    let (profile, mut report): (Profile, Report) = result.map_err(|_| Failure::At(stage))?;
+    if cancel() {
+        return Err(Failure::Cancelled);
+    }
+    if save {
+        super::approval::save(&profile, report.preset).map_err(|_| Failure::At(Stage::Save))?;
+        report.saved = true;
+    }
+    Ok(report)
+}

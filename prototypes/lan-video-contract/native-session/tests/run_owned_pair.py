@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -107,6 +108,8 @@ def prepare_video(bundle, folder, *, check_decode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--live-test", action="store_true",
+                       help="verify the live trial with disposable codec processes")
     modes.add_argument("--setup-test", type=Path, metavar="BUNDLE",
                        help="verify the separate 600-picture setup process and pipe")
     modes.add_argument("--synthetic-video", type=Path, metavar="BUNDLE",
@@ -125,6 +128,18 @@ def main():
             prepare_video(args.setup_test, folder, check_decode=False)
             features += ",setup-test"
             filters = ["setup::", "--show-output"]
+        elif args.live_test:
+            features += ",live-test"
+            filters = ["live::", "--show-output"]
+            codecs = folder / "codecs"
+            codecs.mkdir()
+            encoder = codecs / "video-encode.exe"
+            subprocess.run(
+                ["rustc", "--edition=2024", "-Dwarnings",
+                 CRATE / "tests" / "owned_pair" / "live_codec.rs", "-o", encoder],
+                check=True, cwd=codecs,
+            )
+            shutil.copy(encoder, codecs / "video-decode.exe")
         prepare(folder)
         env = os.environ.copy()
         env["STREAM_IO_FIXTURE_ROOT"] = temp
