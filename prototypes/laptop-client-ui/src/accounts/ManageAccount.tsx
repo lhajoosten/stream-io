@@ -1,0 +1,246 @@
+import { useState, type ReactNode } from "react";
+import { QRCodeSVG } from "qrcode.react";
+import { AccountField, Form, SymbolIcon } from "./Controls";
+import { enable, replaceCodes, submit, verifyCode, type Session, type Setup } from "./api";
+import { Button } from "../ui/Button";
+import { Frame } from "./Frame";
+import type { FlowActions } from "./Flow";
+
+export type ManageStep =
+  | { kind: "name" | "signout" | "enable" | "replace" | "disable" | "enabled" }
+  | { kind: "scan" | "manual" | "confirm"; setup: Setup }
+  | { kind: "codes"; codes: string[]; replaced: boolean };
+
+type ManageProps = FlowActions & {
+  page: ManageStep;
+  session: Session;
+  cancel: ReactNode;
+  close: () => void;
+};
+
+function Codes({ codes, finish }: { codes: string[]; finish: () => void }) {
+  const [saved, setSaved] = useState(false);
+  const [status, setStatus] = useState("");
+  return (
+    <>
+      <ul className="account-codes" aria-label="Recovery codes">
+        {codes.map((code) => (
+          <li key={code}>
+            <code>{code}</code>
+          </li>
+        ))}
+      </ul>
+      <Button
+        variant="link"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(codes.join("\n"));
+            setStatus("Copied. Clear your clipboard after saving.");
+          } catch {
+            setStatus("Copy unavailable. Select the codes and copy them manually.");
+          }
+        }}
+      >
+        Copy codes
+      </Button>
+      {status && <p role="status">{status}</p>}
+      <label className="account-check flex cursor-pointer items-center gap-2.5">
+        <input type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} />
+        I’ve saved my recovery codes
+      </label>
+      <Button disabled={!saved} onClick={finish}>
+        Finish
+      </Button>
+    </>
+  );
+}
+
+export function ManageAccount({ page, session, cancel, close, go, fail, done, changed }: ManageProps) {
+  const { kind } = page;
+  const { user } = session;
+  const userId = user.id;
+  switch (page.kind) {
+    case "name":
+      return (
+        <Frame
+          icon="person"
+          title="Edit display name"
+          text="Change how your name appears on this account. Your device name stays the same."
+        >
+          <Form
+            action="Save changes"
+            fail={fail}
+            send={async (get, signal) => {
+              const name = get("name");
+              await submit("update-user", signal, { userId, name });
+              done({ ...session, user: { ...user, name } }, "Display name saved.");
+            }}
+          >
+            <AccountField field="name" initial={user.name} />
+          </Form>
+          {cancel}
+        </Frame>
+      );
+    case "signout":
+      return (
+        <Frame
+          icon="exit"
+          title="Sign out?"
+          text="Remove this account from the current browser session. Your paired devices, theme and local preferences stay here."
+        >
+          <Form
+            action="Sign out"
+            fail={fail}
+            send={async (_, signal) => {
+              await submit("sign-out", signal, { userId });
+              done(null, "Signed out. Your local settings are unchanged.");
+            }}
+          />
+          {cancel}
+        </Frame>
+      );
+    case "enable":
+    case "replace":
+    case "disable": {
+      const setup = kind === "enable";
+      const replace = kind === "replace";
+      return (
+        <Frame
+          icon="shield"
+          title={
+            setup
+              ? "Set up two-factor authentication"
+              : replace
+                ? "Replace recovery codes?"
+                : "Turn off two-factor authentication?"
+          }
+          text={
+            setup
+              ? "Confirm your password to link an authenticator app. Setup expires in 10 minutes."
+              : replace
+                ? "All existing recovery codes will stop working immediately. Confirm your password to generate a new set."
+                : "You’ll only need your password to sign in. Existing authenticator and recovery codes will stop working. Confirm your password to continue."
+          }
+        >
+          <Form
+            action={setup ? "Continue" : replace ? "Replace codes" : "Turn off 2FA"}
+            fail={fail}
+            send={async (get, signal) => {
+              const password = get("password");
+              if (setup) {
+                go({ kind: "scan", setup: await enable(signal, userId, password) });
+              } else if (replace) {
+                go({ kind: "codes", codes: await replaceCodes(signal, userId, password), replaced: true });
+              } else {
+                await submit("two-factor/disable", signal, { userId, password });
+                done(
+                  { ...session, user: { ...user, twoFactorEnabled: false } },
+                  "Two-factor authentication turned off.",
+                );
+              }
+            }}
+          >
+            <AccountField field="password" />
+          </Form>
+          {cancel}
+        </Frame>
+      );
+    }
+    case "scan":
+    case "manual": {
+      const { setup } = page;
+      const manual = kind === "manual";
+      return (
+        <Frame
+          icon="scan"
+          title={manual ? "Manual setup" : "Link your authenticator"}
+          text={
+            manual
+              ? "Add Stream I/O to your authenticator. Choose a time-based key with six digits and a 30-second interval. Keep this key private."
+              : "In your authenticator app, add an account and scan this QR code. Keep the image private."
+          }
+        >
+          {manual ? (
+            <code className="account-key">{new URL(setup.totpURI).searchParams.get("secret")}</code>
+          ) : (
+            <QRCodeSVG
+              className="account-qr"
+              role="img"
+              aria-label="Authenticator setup QR code"
+              value={setup.totpURI}
+              level="M"
+              size={220}
+              marginSize={4}
+            />
+          )}
+          <Button variant="link" onClick={() => go({ kind: manual ? "scan" : "manual", setup })}>
+            {manual ? "Show QR code" : "Enter a setup key"}
+          </Button>
+          <Button onClick={() => go({ kind: "confirm", setup })} trailing={<SymbolIcon name="arrow" />}>
+            Continue
+          </Button>
+          <Button variant="link" onClick={close}>
+            Cancel setup
+          </Button>
+        </Frame>
+      );
+    }
+    case "confirm": {
+      const { setup } = page;
+      return (
+        <Frame
+          icon="phone"
+          title="Confirm your app"
+          text={
+            <>
+              Enter the six-digit code from your authenticator app for <bdi>{user.email}</bdi>.
+            </>
+          }
+        >
+          <Form
+            action="Enable 2FA"
+            fail={fail}
+            send={async (get, signal) => {
+              const active = await verifyCode(signal, get("otp"), false, userId);
+              changed(active);
+              go({ kind: "codes", codes: setup.backupCodes, replaced: false });
+            }}
+          >
+            <AccountField field="otp" />
+          </Form>
+          <Button variant="link" onClick={() => go({ kind: "scan", setup })}>
+            Back to setup
+          </Button>
+          <Button variant="link" onClick={close}>
+            Cancel setup
+          </Button>
+        </Frame>
+      );
+    }
+    case "codes": {
+      const { codes, replaced } = page;
+      return (
+        <Frame
+          icon="key"
+          title="Save recovery codes"
+          text="Store these codes somewhere safe. They’re shown only once. Each can replace your authenticator for one sign-in."
+        >
+          <Codes
+            codes={codes}
+            finish={() => (replaced ? done(session, "Recovery codes replaced.") : go({ kind: "enabled" }))}
+          />
+        </Frame>
+      );
+    }
+    case "enabled":
+      return (
+        <Frame
+          icon="shield"
+          title="Two-factor is on"
+          text="Next time you sign in, you’ll also need a fresh code from your authenticator app or one of your recovery codes."
+        >
+          <Button onClick={close}>Return to Security</Button>
+        </Frame>
+      );
+  }
+}

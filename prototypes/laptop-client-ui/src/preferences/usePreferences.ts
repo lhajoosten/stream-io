@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 export type Role = "host" | "laptop";
 
@@ -7,7 +7,10 @@ export type Role = "host" | "laptop";
 export const profiles = {
   Balanced: { mbps: 8, description: "A middle ground for detail and response." },
   "Low Latency": { mbps: 5, description: "Favor response over fine detail by requesting less data." },
-  "High Quality": { mbps: 12, description: "Aim for sharper detail with more data and potentially more delay." },
+  "High Quality": {
+    mbps: 12,
+    description: "Aim for sharper detail with more data and potentially more delay.",
+  },
 };
 export type Quality = keyof typeof profiles;
 export const choices = Object.keys(profiles) as Quality[];
@@ -46,17 +49,31 @@ function write<T>(key: string, data: T) {
 }
 
 function parseAudio(data: unknown): Audio {
-  const { volume, muted } = data as Audio;
-  if (!Number.isInteger(volume) || volume < 0 || volume > 100 || typeof muted !== "boolean") {
+  if (!data || typeof data !== "object" || !("volume" in data) || !("muted" in data)) return defaultAudio;
+  const { volume, muted } = data;
+  if (
+    typeof volume !== "number" ||
+    !Number.isInteger(volume) ||
+    volume < 0 ||
+    volume > 100 ||
+    typeof muted !== "boolean"
+  ) {
     return defaultAudio;
   }
   return { volume, muted };
 }
 
+function isQuality(value: unknown): value is Quality {
+  return typeof value === "string" && Object.hasOwn(profiles, value);
+}
+
 function parseRequest(data: unknown): Request {
-  const { pairId, quality, working } = data as Request;
-  if (!pairId || !Number.isFinite(pairId) || pairId <= 0 || !choices.includes(quality)) return defaultRequest;
-  return { pairId, quality, working: working && choices.includes(working) ? working : undefined };
+  if (!data || typeof data !== "object" || !("pairId" in data) || !("quality" in data)) return defaultRequest;
+  const { pairId, quality } = data;
+  if (typeof pairId !== "number" || !Number.isFinite(pairId) || pairId <= 0 || !isQuality(quality))
+    return defaultRequest;
+  const working = "working" in data && isQuality(data.working) ? data.working : undefined;
+  return { pairId, quality, working };
 }
 
 export function forgetPlaybackPreferences() {
@@ -68,33 +85,40 @@ export function forgetPlaybackPreferences() {
 }
 
 export function usePreferences(role: Role, pairId?: number) {
-  const [audio, setAudio] = useState(() => read(audioKey, defaultAudio, parseAudio));
-  const [request, setRequest] = useState(() => read(pairKey, defaultRequest, parseRequest));
-  const [limitedPair, setLimitedPair] = useState<number>();
-  // The host never inherits or changes the laptop's playback preferences.
-  // pairId scopes one offline rehearsal only. It conveys no permission.
+  // Every new rehearsal gets a new attempt ID. Scope both the request and its
+  // storage warning to that ID, so a replacement pair starts at the defaults.
   const laptop = role === "laptop";
   const paired = laptop && pairId !== undefined;
+  const [audio, setAudio] = useState(() =>
+    laptop ? read(audioKey, defaultAudio, parseAudio) : { data: defaultAudio, error: false },
+  );
+  const [request, setRequest] = useState(() => ({
+    attempt: pairId,
+    ...(paired ? read(pairKey, defaultRequest, parseRequest) : { data: defaultRequest, error: false }),
+  }));
+  const [limitedPair, setLimitedPair] = useState<number>();
   const { volume, muted } = laptop ? audio.data : defaultAudio;
-  const active = paired && request.data.pairId === pairId ? request.data : defaultRequest;
+  const current = paired && request.attempt === pairId;
+  const active = current && request.data.pairId === pairId ? request.data : defaultRequest;
   const limited = paired && limitedPair === pairId;
 
-  useEffect(() => {
-    if (!paired) {
-      setLimitedPair(undefined);
-      setRequest({ data: defaultRequest, error: false });
-    }
-  }, [paired]);
+  function save(next: Request) {
+    if (paired) setRequest({ attempt: pairId, ...write(pairKey, { ...next, pairId }) });
+  }
 
   function choose(quality: Quality) {
     if (paired && supported(quality, limited)) {
-      setRequest(write(pairKey, { ...active, pairId, quality }));
+      save({ ...active, quality });
     }
   }
 
   return {
-    volume, muted, quality: active.quality, working: active.working, limited,
-    storageError: laptop && (audio.error || (paired && request.error)),
+    volume,
+    muted,
+    quality: active.quality,
+    working: active.working,
+    limited,
+    storageError: laptop && (audio.error || (current && request.error)),
     setVolume(value: number) {
       if (laptop && Number.isInteger(value) && value >= 0 && value <= 100) {
         setAudio(write(audioKey, { volume: value, muted }));
@@ -104,17 +128,17 @@ export function usePreferences(role: Role, pairId?: number) {
       if (laptop) setAudio(write(audioKey, { volume, muted: value }));
     },
     setLimited(value: boolean) {
-      setLimitedPair(value ? pairId : undefined);
+      if (paired) setLimitedPair(value ? pairId : undefined);
     },
     choose,
     saveWorking() {
       if (paired && supported(active.quality, limited)) {
-        setRequest(write(pairKey, { pairId, quality: active.quality, working: active.quality }));
+        save({ quality: active.quality, working: active.quality });
       }
     },
     reset() {
       if (laptop) setAudio(write(audioKey, defaultAudio));
-      if (paired) setRequest(write(pairKey, { pairId, ...defaultRequest }));
+      save(defaultRequest);
     },
   };
 }

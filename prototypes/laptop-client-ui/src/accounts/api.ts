@@ -31,9 +31,11 @@ const messages: Record<string, string> = {
 
 export class AccountError extends Error {
   constructor(public code: string) {
-    super(Object.hasOwn(messages, code)
-      ? messages[code]
-      : "Account service unavailable. Try again later. You can still play locally.");
+    super(
+      Object.hasOwn(messages, code)
+        ? messages[code]
+        : "Account service unavailable. Try again later. You can still play locally.",
+    );
   }
 }
 
@@ -62,22 +64,44 @@ async function request(path: string, signal: AbortSignal, body?: Record<string, 
 }
 
 function readSession(result: unknown): Session {
-  if (!result || typeof result !== "object" || !("user" in result) || !("expiresAt" in result)) return unavailable();
+  if (!result || typeof result !== "object" || !("user" in result) || !("expiresAt" in result))
+    return unavailable();
   const { user, expiresAt } = result;
-  if (typeof expiresAt !== "string" || !(Date.parse(expiresAt) > Date.now()) ||
-      !user || typeof user !== "object" || !("id" in user) || !("name" in user) ||
-      !("email" in user) || !("emailVerified" in user) || !("twoFactorEnabled" in user)) return unavailable();
+  if (
+    typeof expiresAt !== "string" ||
+    !(Date.parse(expiresAt) > Date.now()) ||
+    !user ||
+    typeof user !== "object" ||
+    !("id" in user) ||
+    !("name" in user) ||
+    !("email" in user) ||
+    !("emailVerified" in user) ||
+    !("twoFactorEnabled" in user)
+  )
+    return unavailable();
   const { id, name, email, emailVerified, twoFactorEnabled } = user;
-  if (typeof id !== "string" || !id || typeof name !== "string" || typeof email !== "string" ||
-      typeof emailVerified !== "boolean" || typeof twoFactorEnabled !== "boolean") return unavailable();
+  if (
+    typeof id !== "string" ||
+    !id ||
+    typeof name !== "string" ||
+    typeof email !== "string" ||
+    typeof emailVerified !== "boolean" ||
+    typeof twoFactorEnabled !== "boolean"
+  )
+    return unavailable();
   return { expiresAt, user: { id, name, email, emailVerified, twoFactorEnabled } };
 }
 
 function readCodes(result: unknown): string[] {
   if (!result || typeof result !== "object" || !("backupCodes" in result)) return unavailable();
   const codes = result.backupCodes;
-  if (!Array.isArray(codes) || !codes.length || codes.length > 32 ||
-      !codes.every((code) => typeof code === "string" && code.length > 0 && code.length <= 64)) return unavailable();
+  if (
+    !Array.isArray(codes) ||
+    !codes.length ||
+    codes.length > 32 ||
+    !codes.every((code) => typeof code === "string" && code.length > 0 && code.length <= 64)
+  )
+    return unavailable();
   return codes;
 }
 
@@ -102,8 +126,13 @@ export async function verifyCode(signal: AbortSignal, code: string, recovery: bo
 export async function enable(signal: AbortSignal, userId: string, password: string): Promise<Setup> {
   const result = await request("two-factor/enable", signal, { userId, password });
   const totpURI = result?.totpURI;
-  if (typeof totpURI !== "string" || totpURI.length > 1400 || !totpURI.startsWith("otpauth://totp/") ||
-      !new URL(totpURI).searchParams.get("secret")) return unavailable();
+  if (
+    typeof totpURI !== "string" ||
+    totpURI.length > 1400 ||
+    !totpURI.startsWith("otpauth://totp/") ||
+    !new URL(totpURI).searchParams.get("secret")
+  )
+    return unavailable();
   return { totpURI, backupCodes: readCodes(result) };
 }
 
@@ -112,8 +141,15 @@ export async function replaceCodes(signal: AbortSignal, userId: string, password
 }
 
 export async function submit(
-  path: "sign-up/email" | "sign-out" | "verify-email" | "send-verification-email" |
-    "request-password-reset" | "reset-password" | "two-factor/disable" | "update-user",
+  path:
+    | "sign-up/email"
+    | "sign-out"
+    | "verify-email"
+    | "send-verification-email"
+    | "request-password-reset"
+    | "reset-password"
+    | "two-factor/disable"
+    | "update-user",
   signal: AbortSignal,
   fields: Record<string, string>,
 ) {
