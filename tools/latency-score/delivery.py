@@ -74,6 +74,10 @@ def read_delivery(path):
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
                       parse_int=parse_integer, parse_float=reject_noninteger,
                       parse_constant=reject_noninteger)
+    return validate_delivery(data)
+
+
+def validate_delivery(data):
     require_fields(data, {"duration_s", "client_start_ns", "evidence", "stage_bins",
                           "other_first_displays", *OUTCOMES}, "delivery")
     seconds = require_uint64(data["duration_s"], "duration_s")

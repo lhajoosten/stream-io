@@ -64,6 +64,10 @@ def read_cohort(path):
         parse_float=reject_noninteger,
         parse_constant=reject_noninteger,
     )
+    return validate_cohort(cohort)
+
+
+def validate_cohort(cohort):
     require_fields(cohort, {"cohort_size", "evidence", "frames"}, "cohort")
     size = cohort["cohort_size"]
     if size is not None:
