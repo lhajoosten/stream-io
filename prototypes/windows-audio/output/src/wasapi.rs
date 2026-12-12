@@ -332,3 +332,20 @@ fn stereo_pcm() -> WAVEFORMATEX {
         cbSize: 0,
     }
 }
+
+pub fn play(
+    request: crate::launch::Request,
+) -> std::result::Result<crate::game::session::Outcome, crate::game::session::End> {
+    use stream_io_native_session::live::{Failure, Stage};
+    let (share, length) = request.into_share();
+    let role = share.endpoint.role();
+    let handler = Handler::install().map_err(|_| Failure::At(Stage::Setup))?;
+    let result = crate::game::session::run(role, move |session| {
+        share.run_gameplay(length, session, || CANCEL.load(Ordering::Acquire))
+    });
+    match handler.remove() {
+        Ok(()) => result,
+        Err(Error::Cancelled) => result.and(Err(Failure::Cancelled.into())),
+        Err(_) => Err(Failure::Cleanup.into()),
+    }
+}

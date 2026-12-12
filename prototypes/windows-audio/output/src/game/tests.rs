@@ -372,7 +372,9 @@ fn control_failure_ends_all_handles_and_transport_failure_stays_distinct() {
         } else {
             Failure::Timeout(Stage::Transfer)
         };
-        assert_eq!(result.err(), Some(expected));
+        let end = result.err().unwrap();
+        assert_eq!(end.failure, expected);
+        assert!(end.reason.is_none());
     }
 }
 
@@ -490,4 +492,30 @@ fn simulated_full_length_clock_detects_drift_with_skipped_or_missing_paints() {
     assert_eq!(failed.peak_offset_us, 15_899);
     assert_eq!(failed.peak_drift_us, 5_899);
     assert_eq!(failed.within_reference(count), Some(false));
+}
+
+#[test]
+fn closing_during_a_five_second_connect_preserves_local_cancellation() {
+    use stream_io_native_session::live::Failure;
+    let (closed, stop) = std::sync::mpsc::channel();
+    let result = session::supervise(
+        Role::Laptop,
+        move |session| {
+            stop.recv_timeout(Duration::from_secs(3)).unwrap();
+            // The OS connect can occupy its full deadline before the
+            // supervisor sees that the deck already requested cancellation.
+            std::thread::sleep(Duration::from_secs(5));
+            drop(session);
+            Err(Failure::Cancelled)
+        },
+        |_, handle, _| {
+            handle.stop();
+            closed.send(()).unwrap();
+            Ok(())
+        },
+        |audio| Ok(audio.run(Arc::new(Fixture::default()))),
+    );
+    let end = result.err().unwrap();
+    assert_eq!(end.failure, Failure::Cancelled);
+    assert_eq!(end.reason, None);
 }

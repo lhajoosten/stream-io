@@ -2,10 +2,32 @@
 use super::{Audio, AudioState, Duration, Error, Handle, Mark, Role, Totals};
 use std::thread::{Builder, JoinHandle};
 use std::time::Instant;
-use stream_io_native_session::live::{Failure, Frame, Report, Stage, gameplay::Session};
+use stream_io_native_session::live::{
+    Failure, Frame, Report, Stage,
+    gameplay::{Reason, Session},
+};
 
 type Video = Result<Report, Failure>;
 type Controls = Result<(), &'static str>;
+
+// A TCP connect can occupy five seconds before cancellation is observed,
+// followed by the supervisor's two-second child and socket cleanup budget.
+const JOIN_LIMIT: Duration = Duration::from_secs(8);
+
+#[derive(Debug)]
+pub struct End {
+    pub failure: Failure,
+    pub reason: Option<Reason>,
+}
+
+impl From<Failure> for End {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            reason: None,
+        }
+    }
+}
 
 pub struct Outcome {
     pub video: Report,
@@ -19,7 +41,7 @@ pub struct Outcome {
 pub fn run(
     role: Role,
     transfer: impl FnOnce(Session) -> Video + Send + 'static,
-) -> Result<Outcome, Failure> {
+) -> Result<Outcome, End> {
     supervise(role, transfer, crate::deck::run, crate::wasapi::run_audio)
 }
 
@@ -28,7 +50,7 @@ pub(super) fn supervise(
     transfer: impl FnOnce(Session) -> Video + Send + 'static,
     controls: impl FnOnce(Role, Handle, &Audio) -> Controls,
     endpoint: impl FnOnce(&Audio) -> Result<Vec<Mark>, Error> + Send + 'static,
-) -> Result<Outcome, Failure> {
+) -> Result<Outcome, End> {
     let (session, handle) = Session::new(role);
     let audio = Audio::new(role, handle.clone());
     let video = Builder::new()
@@ -55,7 +77,7 @@ pub(super) fn supervise(
 
     // Do not block the window on a join or wait indefinitely for a driver.
     // The launcher exits after this one attempt, including cleanup failure.
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + JOIN_LIMIT;
     let video = join(video, deadline);
     let sound = match sound {
         Ok(thread) => join(thread, deadline)?,
@@ -68,13 +90,17 @@ pub(super) fn supervise(
     let marks = match sound {
         Err(Error::Device) => Vec::new(),
         Ok(marks) if audio.status().state != AudioState::Unconfirmed => marks,
-        _ => return Err(Failure::Cleanup),
+        _ => return Err(Failure::Cleanup.into()),
     };
     if matches!(video, Err(Failure::Cleanup)) {
-        return Err(Failure::Cleanup);
+        return Err(Failure::Cleanup.into());
     }
     ui.map_err(|_| Failure::At(Stage::Setup))?;
-    let video = video?;
+    // Only the completed transport can attest a stop or revocation.
+    let video = video.map_err(|failure| End {
+        failure,
+        reason: handle.reason(),
+    })?;
     let totals = audio.panel.lock().unwrap().totals;
     let sync = SyncEstimate::measure(&marks, &video.frames);
     Ok(Outcome {
