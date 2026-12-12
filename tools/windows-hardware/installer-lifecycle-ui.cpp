@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
@@ -53,9 +54,13 @@ BOOL CALLBACK describe(HWND window, LPARAM data) {
     GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &info);
     const auto style = GetWindowLongW(window, GWL_STYLE);
     const bool child = (style & WS_CHILD) != 0;
-    std::fprintf(stderr, "%s%ls id=%d enabled=%d tabstop=%d active=%d focused=%d\n",
+    RECT rect{};
+    GetWindowRect(window, &rect);
+    std::fprintf(stderr, "%s%ls id=%d enabled=%d tabstop=%d active=%d focused=%d "
+                         "rect=(%ld,%ld)-(%ld,%ld)\n",
                  child ? "  " : "", kind, GetDlgCtrlID(window), IsWindowEnabled(window),
-                 (style & WS_TABSTOP) != 0, info.hwndActive == window, info.hwndFocus == window);
+                 (style & WS_TABSTOP) != 0, info.hwndActive == window, info.hwndFocus == window,
+                 rect.left, rect.top, rect.right, rect.bottom);
     if (!child) EnumChildWindows(window, describe, data);
     return TRUE;
 }
@@ -94,18 +99,61 @@ bool running(HANDLE job) {
     return info.ActiveProcesses != 0;
 }
 
-void check_navigation(HWND window, HWND next, HWND cancel) {
+// TNewButton can be owner-drawn. Inspect only the two visible direct
+// buttons on the welcome page, never a matching word in unrelated text.
+// Inno's English template places Next on the left and Cancel on the right.
+void welcome_buttons(HANDLE job, HWND window, HWND& next, HWND& cancel) {
+    HWND found = nullptr;
+    while ((found = FindWindowExW(window, found, L"TNewButton", nullptr)) != nullptr) {
+        if (!IsWindowVisible(found) || !member(found, job)) continue;
+        require(!cancel, "extra welcome button");
+        if (next) cancel = found;
+        else next = found;
+    }
+    require(next && cancel, "missing welcome button");
+    RECT first{}, second{};
+    require(GetWindowRect(next, &first) && GetWindowRect(cancel, &second),
+            "missing button bounds");
+    require(first.right <= second.left || second.right <= first.left, "overlapping welcome buttons");
+    if (first.left > second.left) std::swap(next, cancel);
+    for (HWND button : {next, cancel}) {
+        wchar_t text[128]{};
+        DWORD_PTR count = 0;
+        require(SendMessageTimeoutW(button, WM_GETTEXT, 128, reinterpret_cast<LPARAM>(text),
+                                    SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &count) != 0,
+                "welcome button did not respond");
+        std::wstring label;
+        for (const wchar_t* c = text; *c; ++c)
+            if (*c != L'&') label += *c;  // Ignore accelerator markers.
+        if (label.empty()) {
+            std::puts("Owner-drawn button exposed no caption, using wizard layout");
+        } else if (button == next) {
+            require(label.find(L"Next") != std::wstring::npos, "unexpected Next label");
+        } else {
+            require(label.find(L"Cancel") != std::wstring::npos, "unexpected Cancel label");
+        }
+    }
+}
+
+void check_navigation(HWND window, HWND next, HWND cancel, bool wizard) {
     const UINT dpi = GetDpiForWindow(window);
     RECT bounds{};
     require(dpi && GetWindowRect(window, &bounds), "missing wizard dimensions");
+    require(next && cancel && next != cancel, "missing keyboard control");
     for (HWND button : {next, cancel}) {
         RECT rect{};
-        require(button && IsWindowEnabled(button) && IsWindowVisible(button) &&
-                (GetWindowLongW(button, GWL_STYLE) & WS_TABSTOP) &&
-                GetWindowRect(button, &rect) && rect.right > rect.left && rect.bottom > rect.top &&
+        require(IsWindowEnabled(button) && IsWindowVisible(button), "inactive keyboard control");
+        require(GetWindowRect(button, &rect) && rect.right > rect.left && rect.bottom > rect.top &&
                 rect.left >= bounds.left && rect.top >= bounds.top &&
-                rect.right <= bounds.right && rect.bottom <= bounds.bottom,
-                "missing or clipped keyboard control");
+                rect.right <= bounds.right && rect.bottom <= bounds.bottom, "clipped keyboard control");
+        // Native Yes/No buttons may share a tab stop. In that case also
+        // require keyboard group navigation to the other choice.
+        if (!(GetWindowLongW(button, GWL_STYLE) & WS_TABSTOP)) {
+            HWND other = button == next ? cancel : next;
+            require(!wizard && (GetWindowLongW(other, GWL_STYLE) & WS_TABSTOP) &&
+                    GetNextDlgGroupItem(window, other, FALSE) == button,
+                    "button unreachable from the keyboard");
+        }
     }
     GUITHREADINFO info{};
     info.cbSize = sizeof(info);
@@ -132,7 +180,10 @@ void exercise(HANDLE job, bool setup, const std::wstring& role) {
         if (!window) continue;
         if (welcome) {
             if (!control(job, window, (L"Install Stream I/O " + role).c_str())) continue;
-            check_navigation(window, control(job, window, L"Next"), control(job, window, L"Cancel"));
+            HWND next = nullptr;
+            HWND cancel = nullptr;
+            welcome_buttons(job, window, next, cancel);
+            check_navigation(window, next, cancel, true);
             require(member(window, job) && PostMessageW(window, WM_CLOSE, 0, 0),
                     "cannot request setup cancellation");
             welcome = false;
@@ -146,7 +197,7 @@ void exercise(HANDLE job, bool setup, const std::wstring& role) {
                         control(job, window, L"revoke pairing on both PCs"), "missing retention warning");
             HWND yes = GetDlgItem(window, IDYES);
             HWND no = GetDlgItem(window, IDNO);
-            check_navigation(window, no, yes);  // Both confirmations default to No.
+            check_navigation(window, no, yes, false);  // Both confirmations default to No.
             const int answer = setup ? IDYES : IDNO;
             require(member(window, job) && PostMessageW(window, WM_COMMAND,
                     MAKEWPARAM(answer, BN_CLICKED), reinterpret_cast<LPARAM>(setup ? yes : no)),
@@ -192,8 +243,9 @@ void run(const wchar_t* file, bool setup, const std::wstring& role) {
         throw;
     }
     DWORD code = 0;
-    require(GetExitCodeProcess(child.get(), &code) && code == (setup ? 2u : 0u),
-            "unexpected setup or launcher exit code");
+    require(GetExitCodeProcess(child.get(), &code) != 0, "missing installer exit status");
+    std::printf("Exit code %lu\n", code);
+    require(code == (setup ? 2u : 0u), "unexpected setup or launcher exit code");
 }
 }
 
