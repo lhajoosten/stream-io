@@ -86,6 +86,9 @@ fn result_notice(completion: Completion, action: Action, pc: &SavedPc) -> Option
         Completion::Disconnected => {
             notice!("Disconnected. Start a new wait on the PC to test again.")
         }
+        Completion::HostStopped => notice!(
+            "The gaming PC ended the test. Ask the owner to start a new wait before connecting again."
+        ),
         Completion::CloseFailed => {
             notice!("Stopped here. Close was not confirmed by both devices. Check the PC.")
         }
@@ -257,6 +260,9 @@ impl PairingMenu {
             });
             let outcome = match result {
                 Ok(()) => Outcome::Clean,
+                Err(error) if error.is::<stream_io_native_session::HostStopped>() => {
+                    Outcome::HostStopped
+                }
                 Err(error) => Outcome::failure(error.as_ref()),
             };
             let target = window.clone();

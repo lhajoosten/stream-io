@@ -342,6 +342,18 @@ fn open_client(
     Ok((profile, s, id))
 }
 
+/// The authenticated host ended this no-media session. An ordinary socket
+/// close, TLS alert or failed authorization cannot establish this reason.
+#[derive(Debug)]
+pub struct HostStopped;
+
+impl std::fmt::Display for HostStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("host stopped the session")
+    }
+}
+impl Error for HostStopped {}
+
 /// A fresh profile and a full handshake are mandatory for every attempt.
 pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Result<()> {
     let (profile, mut s, id) = open_client(dir, cancel, b"OPEN")?;
@@ -349,21 +361,39 @@ pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Res
         profile.authorized(|| Ok(()))?;
         connected();
     }
-    let deadline = Instant::now() + MAX_SESSION;
+    let mut deadline = Instant::now() + MAX_SESSION;
+    let stop = record(b"STOP", &id);
+    // Allow TLS fragmentation but reject any extra byte in the same read.
+    let mut ending = [0; 21];
+    let mut received = 0;
     // A timed-out blocking Winsock receive must not be reused. Poll only
     // while idle, then restore blocking mode for the bounded close exchange.
     s.sock.phase(MAX_SESSION + IO_TIMEOUT, IO_TIMEOUT);
     s.sock.tcp.set_nonblocking(true)?;
     while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
         profile.authorized(|| Ok(()))?;
-        let mut unexpected = [0; 1];
-        match s.read(&mut unexpected) {
-            Ok(_) => return Err("peer closed or sent unexpected data".into()),
+        match s.read(&mut ending[received..]) {
+            Ok(0) => return Err("unexpected EOF".into()),
+            Ok(n) => {
+                if received == 0 {
+                    deadline = deadline.min(Instant::now() + IO_TIMEOUT);
+                }
+                received += n;
+                if !stop.starts_with(&ending[..received]) {
+                    return Err("unexpected session record".into());
+                }
+                if received == stop.len() {
+                    return Err(Box::new(HostStopped));
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => return Err(e.into()),
         }
+    }
+    if received != 0 {
+        return Err("incomplete session record".into());
     }
     s.sock.tcp.set_nonblocking(false)?;
     close_client(&profile, s, id)
@@ -461,6 +491,30 @@ pub fn serve(dir: &Path, window: Duration) -> Result<()> {
 
 fn run_host(dir: &Path, window: Duration, status: &mut Events<'_>) -> Result<()> {
     let (profile, mut s, id) = open_host_inner(dir, window, b"OPEN", status)?;
+    if let Err(error) = await_client_close(&profile, &mut s, id, status) {
+        if status.stop_requested() {
+            // The desktop socket is nonblocking from admission. Permit just
+            // one final TLS write under the original deadline and a current
+            // grant. Never wait for the lock, socket readiness or a reply.
+            let _ = profile.try_authorized(|| {
+                s.sock.poll_control = None;
+                s.conn.writer().write_all(&record(b"STOP", &id))?;
+                s.conn.write_tls(&mut s.sock)?;
+                Ok(())
+            });
+        }
+        return Err(error);
+    }
+    status.prepare_io(&mut s.sock)?;
+    close_host_inner(&profile, s, id, status)
+}
+
+fn await_client_close(
+    profile: &Profile,
+    s: &mut HostStream,
+    id: SessionId,
+    status: &mut Events<'_>,
+) -> Result<()> {
     status.connected()?;
     // Check policy while idle, including between fragments of a close record.
     s.sock.phase(MAX_SESSION + IO_TIMEOUT, IO_TIMEOUT);
@@ -468,7 +522,7 @@ fn run_host(dir: &Path, window: Duration, status: &mut Events<'_>) -> Result<()>
     let mut close = [0; 20];
     let mut received = 0;
     while received < close.len() {
-        status.authorized(&profile, || Ok(()))?;
+        status.authorized(profile, || Ok(()))?;
         match s.read(&mut close[received..]) {
             Ok(0) => return Err("unexpected EOF".into()),
             Ok(n) => received += n,
@@ -481,9 +535,7 @@ fn run_host(dir: &Path, window: Duration, status: &mut Events<'_>) -> Result<()>
     if close != record(b"CLOS", &id) {
         return Err("unexpected session record".into());
     }
-    status.stopping()?;
-    status.prepare_io(&mut s.sock)?;
-    close_host_inner(&profile, s, id, status)
+    status.stopping()
 }
 
 #[cfg(any(feature = "loopback-fixture", feature = "setup-test"))]
