@@ -22,11 +22,13 @@ finally:
 
 
 AUDIO = "prototypes/windows-audio"
+INPUT = "prototypes/windows-input"
 LOCAL = {
     "stream-io-native-session": CRATES["host"],
     "stream-io-laptop-shell": CRATES["client"],
     "stream-io-audio-clock": AUDIO,
     "stream-io-audio-output": AUDIO + "/output",
+    "stream-io-input-fixture": INPUT,
 }
 NESTED = {
     ("ring", "0.17.14"): ("src/polyfill/once_cell/LICENSE-APACHE",
@@ -73,7 +75,7 @@ def cargo(work, env):
     local = set()
     for path, features in ((CRATES["host"], ["--features", "live-test"]),
                            (CRATES["client"], ["--features", "native-session,setup-window"]),
-                           (AUDIO + "/output", [])):
+                           (AUDIO + "/output", []), (INPUT, [])):
         raw = subprocess.check_output(
             ["cargo", "metadata", "--frozen", "--format-version", "1",
              "--filter-platform", TARGET, "--no-default-features", *features],

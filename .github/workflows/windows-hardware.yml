@@ -108,6 +108,7 @@ jobs:
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\lan-video-contract\native-session\Cargo.toml || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\laptop-client-ui\src-tauri\Cargo.toml || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\windows-audio\output\Cargo.toml || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\windows-input\Cargo.toml || exit /b 1
       - name: Build both installers offline
         shell: cmd
         run: |

@@ -246,6 +246,9 @@ class Rehearsal(unittest.TestCase):
         host = next(iter(self.assets))
         inventory = self.assets[release.INVENTORY]
         for old, new in ((self.sha, self.main), (TAG, "v2.0.0"), ("stream-io-first-run.exe", "extra.exe"),
+                         ("host/dxgi-routing.exe", "host/dxgi-capture-probe.exe"),
+                         ("host/stream-io-input-fixture.exe", "host/unexpected.exe"),
+                         ("laptop/stream-io-input-fixture.exe", "laptop/unexpected.exe"),
                          ("Unsigned", "Signed"), ("host/", "other/")):
             (self.downloads / release.INVENTORY).write_bytes(inventory.replace(old.encode(), new.encode()))
             with self.assertRaises(ValueError):

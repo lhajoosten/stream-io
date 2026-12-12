@@ -19,11 +19,13 @@ REVIEW = ".rolling-release/review.json"
 INVENTORY = "INVENTORY.txt"
 COMMON = {
     "stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-live-test.exe",
-    "stream-io-share.exe", "stream-io-audio-output.exe", "windows_preflight.exe",
+    "stream-io-share.exe", "stream-io-audio-output.exe", "stream-io-input-fixture.exe",
+    "windows_preflight.exe",
     "LICENSE.md", "THIRD-PARTY-NOTICES.txt", "Start-Here.txt", "Hardware-Test-Guide.txt",
 }
 PAYLOAD = {
-    "host": COMMON | {"stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe", "video-share.exe"},
+    "host": COMMON | {"stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe",
+                      "video-share.exe", "dxgi-routing.exe"},
     "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe"},
 }
 

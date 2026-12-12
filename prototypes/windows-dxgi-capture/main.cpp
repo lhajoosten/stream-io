@@ -1,8 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#ifdef STREAM_IO_ROUTING_ONLY
+#include <dxgi.h>
+#else
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#endif
 #include <wrl/client.h>
 
 #include "host_routing.hpp"
@@ -14,8 +18,6 @@
 namespace {
 
 using Microsoft::WRL::ComPtr;
-
-constexpr ULONGLONG budget_ms = 1500;
 
 enum Exit : int { ok = 0, usage = 2, unavailable = 3, timed_out = 4, failure = 5 };
 
@@ -35,6 +37,9 @@ bool parse_index(std::string_view text, UINT& index) {
     return parsed.ec == std::errc{} && parsed.ptr == end &&
            (text.size() == 1 || text.front() != '0');
 }
+
+#ifndef STREAM_IO_ROUTING_ONLY
+constexpr ULONGLONG budget_ms = 1500;
 
 // A successful AcquireNextFrame takes one lease even for pointer-only frames.
 // The guard outlives the resource references and releases on every failure path.
@@ -187,6 +192,8 @@ int observe(IDXGIOutputDuplication& duplication, const StrictOutput* strict) {
     }
 }
 
+#endif
+
 int probe(UINT adapter_index, UINT output_index, const host_routing::Expected* expected,
           std::string_view expected_display) {
     ComPtr<IDXGIFactory1> factory;
@@ -249,6 +256,10 @@ int probe(UINT adapter_index, UINT output_index, const host_routing::Expected* e
                     bounds.left, bounds.top, bounds.right, bounds.bottom);
         return ok;
     }
+#ifdef STREAM_IO_ROUTING_ONLY
+    // The installer build has no D3D11 device or duplication path.
+    return usage;
+#else
     if (!output_info.AttachedToDesktop) {
         return error(unavailable, "output-detached");
     }
@@ -287,6 +298,7 @@ int probe(UINT adapter_index, UINT output_index, const host_routing::Expected* e
         return api_error("duplicate-output", result);
     }
     return observe(*duplication.Get(), strict);
+#endif
 }
 
 }  // namespace
@@ -295,6 +307,16 @@ int main(int argc, char** argv) {
     UINT adapter = 0;
     UINT output = 0;
     host_routing::Expected expected{};
+#ifdef STREAM_IO_ROUTING_ONLY
+    if (argc != 6 || std::string_view(argv[1]) != "--check-host-routing" ||
+        !parse_index(argv[2], adapter) || !parse_index(argv[3], output) ||
+        !host_routing::parse_expected(argv[4], argv[5], expected)) {
+        std::fputs("usage: dxgi-routing --check-host-routing <adapter-index> <output-index> "
+                   "<0xDEVICE> <LLLLLLLL:LLLLLLLL>\n", stderr);
+        return usage;
+    }
+    return probe(adapter, output, &expected, "");
+#else
     const bool capture = argc == 4 && std::string_view(argv[1]) == "--confirm-clean-output";
     const bool routing = argc == 6 && std::string_view(argv[1]) == "--check-host-routing";
     const bool strict = argc == 7 && std::string_view(argv[1]) == "--confirm-clean-nvidia-output";
@@ -311,4 +333,5 @@ int main(int argc, char** argv) {
     }
     return probe(adapter, output, routing || strict ? &expected : nullptr,
                  strict ? argv[6] : "");
+#endif
 }
