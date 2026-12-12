@@ -179,6 +179,16 @@ impl SavedPc {
         })
     }
 
+    // Called under the worker's existing host authorization lock. The
+    // approved peer must still be the one reviewed before dispatch.
+    pub(crate) fn matches_host(&self, profile: &crate::Profile) -> bool {
+        profile.role == Role::Host
+            && self.approval.as_ref().is_some_and(|policy| {
+                policy.role == Role::Host && policy.active && policy.binding == profile.binding()
+            })
+            && matches!(profile.dir.join(NEXT).try_exists(), Ok(false))
+    }
+
     fn current(&self, dir: &Path) -> Result<(File, &Policy)> {
         let approval = self.approval.as_ref().ok_or("not approved")?;
         crate::check_storage(dir)?;

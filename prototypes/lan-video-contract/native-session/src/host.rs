@@ -1,15 +1,46 @@
-//! Single-use owner control for the no-media listener. No UI handles cross
+//! Owner control for the no-media listener. No UI handles cross
 //! threads. The worker owns the listener, accepted socket, TLS and profile.
 //! Stop only signals cancellation. Even during authentication and teardown
 //! the window never needs to interrupt a blocking Winsock call.
-use super::{DeadlineSocket, ListenerExpired, Profile, Result, run_host};
+use super::{
+    DeadlineSocket, LaptopPairing, ListenerExpired, Profile, Result, Role, SavedPc, run_host,
+};
 use std::{
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+/// Opaque snapshot for a host-side review. Never a connection target.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HostPairing(SavedPc);
+
+impl HostPairing {
+    #[cfg(all(windows, not(feature = "loopback-fixture")))]
+    pub fn read() -> Self {
+        crate::desktop::directory()
+            .map_or_else(|_| Self(SavedPc::unreadable()), |dir| Self::load(&dir))
+    }
+
+    pub fn load(dir: &Path) -> Self {
+        Self(SavedPc::for_role(dir, Role::Host))
+    }
+
+    pub fn status(&self) -> LaptopPairing {
+        self.0.status()
+    }
+
+    pub fn checked_here(&self, dir: &Path) -> bool {
+        self.0.checked_here(dir)
+    }
+}
+
+#[cfg(all(windows, not(feature = "loopback-fixture")))]
+pub fn valid_nickname(name: &str) -> bool {
+    crate::policy::valid_name(name)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -28,6 +59,7 @@ pub enum Outcome {
     Interrupted,
     Stopped,
     Disconnected,
+    CleanupFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +67,16 @@ pub enum Status {
     Idle,
     Running(Phase),
     Finished(Outcome),
+}
+
+impl Status {
+    pub fn can_wait(self) -> bool {
+        match self {
+            Self::Idle => true,
+            Self::Running(_) => false,
+            Self::Finished(outcome) => outcome != Outcome::CleanupFailed,
+        }
+    }
 }
 
 struct Progress {
@@ -54,16 +96,22 @@ impl Progress {
 pub(super) struct Control {
     progress: Mutex<Progress>,
     started: Instant,
+    reviewed: Option<HostPairing>,
 }
 
 impl Control {
     pub(super) fn new() -> Arc<Self> {
+        Self::for_wait(None)
+    }
+
+    fn for_wait(reviewed: Option<HostPairing>) -> Arc<Self> {
         Arc::new(Self {
             progress: Mutex::new(Progress {
                 phase: Phase::Preparing,
                 cancelled: false,
             }),
             started: Instant::now(),
+            reviewed,
         })
     }
 
@@ -109,7 +157,7 @@ impl Control {
     }
 }
 
-/// One instance per window. Finished attempts cannot be restarted.
+/// One instance per window. Each Wait creates a new, single-use worker.
 pub struct HostSession {
     status: Status,
     worker: Option<(Arc<Control>, JoinHandle<Outcome>)>,
@@ -125,11 +173,22 @@ impl Default for HostSession {
 }
 
 impl HostSession {
+    /// Original one-shot entry point, without a desktop review.
     pub fn start(&mut self, dir: PathBuf, window: Duration) {
-        if self.status != Status::Idle {
-            return;
+        if self.status == Status::Idle {
+            self.spawn(dir, window, Control::new());
         }
-        let control = Control::new();
+    }
+
+    /// Explicit Wait or Wait again. An in-flight attempt remains ineligible
+    /// until poll joins its worker, even if Stop has already been requested.
+    pub fn wait(&mut self, dir: PathBuf, window: Duration, reviewed: &HostPairing) {
+        if self.status.can_wait() {
+            self.spawn(dir, window, Control::for_wait(Some(reviewed.clone())));
+        }
+    }
+
+    fn spawn(&mut self, dir: PathBuf, window: Duration, control: Arc<Control>) {
         let owner = control.clone();
         match thread::Builder::new().spawn(move || owner.run(dir, window)) {
             Ok(worker) => {
@@ -151,7 +210,7 @@ impl HostSession {
         if let Some((control, worker)) = &self.worker {
             if worker.is_finished() {
                 let (_, worker) = self.worker.take().unwrap();
-                self.status = Status::Finished(worker.join().unwrap_or(Outcome::Interrupted));
+                self.status = Status::Finished(worker.join().unwrap_or(Outcome::CleanupFailed));
             } else {
                 self.status = Status::Running(control.lock().phase);
             }
@@ -169,6 +228,24 @@ impl Drop for HostSession {
     }
 }
 
+#[test]
+fn cleanup_failure_is_terminal_even_after_another_stop() {
+    let mut session = HostSession {
+        status: Status::Running(Phase::Stopping),
+        worker: Some((Control::new(), thread::spawn(|| panic!("fixture worker")))),
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while matches!(session.poll(), Status::Running(_)) {
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    session.stop();
+    let reviewed = HostPairing(SavedPc::unreadable());
+    session.wait(PathBuf::new(), Duration::ZERO, &reviewed);
+    assert_eq!(session.poll(), Status::Finished(Outcome::CleanupFailed));
+    assert!(!session.poll().can_wait());
+}
+
 pub(super) enum Events<'a> {
     Console(&'a mut dyn Write),
     Window(Arc<Control>),
@@ -183,10 +260,15 @@ impl Events<'_> {
         self.authorized(profile, || {
             // Profile loading and thread startup consume the desktop grant.
             // Never open a listener for a grant that has already expired.
-            if let Self::Window(control) = self
-                && control.started.elapsed() >= window
-            {
-                return Err(Box::new(ListenerExpired));
+            if let Self::Window(control) = self {
+                if let Some(reviewed) = &control.reviewed
+                    && !reviewed.0.matches_host(profile)
+                {
+                    return Err("reviewed laptop changed".into());
+                }
+                if control.started.elapsed() >= window {
+                    return Err(Box::new(ListenerExpired));
+                }
             }
             let listener = std::net::TcpListener::bind(profile.host)?;
             let start = match self {

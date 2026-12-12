@@ -1,4 +1,4 @@
-//! Exercise the same single-use controller as the Windows dialog, with no GUI
+//! Exercise the same controller as the Windows dialog, with no GUI
 //! automation, real profiles or LAN sockets.
 use super::*;
 use rustls::{
@@ -10,7 +10,7 @@ use std::{
     net::{SocketAddr, TcpStream},
 };
 use stream_io_native_session::HostStopped;
-use stream_io_native_session::host::{HostSession, Outcome, Phase, Status};
+use stream_io_native_session::host::{HostPairing, HostSession, Outcome, Phase, Status};
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -78,6 +78,85 @@ fn wait_stop_drop_and_fresh_window_require_new_action() {
     assert_eq!(reopened.poll(), Status::Idle);
     assert!(TcpListener::bind(endpoint(&dir)).is_ok());
     assert!(policy == fs::read(dir.join("pair.policy")).unwrap());
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn wait_again_needs_a_join_and_a_new_action_after_each_attempt() {
+    let (dir, client) = pair("host-again");
+    let policy = fs::read(dir.join("pair.policy")).unwrap();
+    let mut host = HostSession::default();
+    let reviewed = HostPairing::load(&dir);
+    assert!(reviewed.checked_here(&dir));
+    host.wait(dir.clone(), WAIT, &reviewed);
+    expect(&mut host, Status::Running(Phase::Waiting));
+    host.stop();
+    // A worker might already have exited, but the window has not joined it.
+    host.wait(dir.clone(), WAIT, &reviewed);
+    expect(&mut host, Status::Finished(Outcome::Stopped));
+
+    for _ in 0..2 {
+        assert!(host.poll().can_wait());
+        assert!(TcpListener::bind(endpoint(&dir)).is_ok());
+        let current = HostPairing::load(&dir);
+        assert!(current == reviewed && current.checked_here(&dir));
+        host.wait(dir.clone(), WAIT, &current);
+        expect(&mut host, Status::Running(Phase::Waiting));
+        let disconnect = AtomicBool::new(false);
+        connect(&client, &disconnect, || {
+            expect(&mut host, Status::Running(Phase::Connected));
+            host.wait(dir.clone(), WAIT, &current);
+            assert_eq!(host.poll(), Status::Running(Phase::Connected));
+            disconnect.store(true, Ordering::Release);
+        })
+        .unwrap();
+        expect(&mut host, Status::Finished(Outcome::Disconnected));
+    }
+    assert!(TcpListener::bind(endpoint(&dir)).is_ok());
+    assert!(policy == fs::read(dir.join("pair.policy")).unwrap());
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn replacement_between_review_and_wait_cannot_inherit_the_previous_laptops_grant() {
+    let (dir, client) = pair("host-replace");
+    let mut host = HostSession::default();
+    let original = HostPairing::load(&dir);
+    assert!(original.checked_here(&dir));
+    assert!(!HostPairing::load(&client).checked_here(&client));
+    host.wait(dir.clone(), WAIT, &original);
+    expect(&mut host, Status::Running(Phase::Waiting));
+    stop(&mut host);
+
+    assert!(matches!(
+        review(&dir, Role::Host, |_| true),
+        Ok(Change::Revoked)
+    ));
+    assert!(!original.checked_here(&dir));
+    host.wait(dir.clone(), WAIT, &original);
+    expect(&mut host, Status::Finished(Outcome::Unavailable));
+    fs::copy(
+        fixtures().join("alternate-laptop.der"),
+        dir.join("peer.der"),
+    )
+    .unwrap();
+    approve(&dir, Role::Host);
+    let replacement = HostPairing::load(&dir);
+    assert!(replacement != original && replacement.checked_here(&dir));
+    assert!(!original.checked_here(&dir));
+    // Both endpoints are valid again. Even a stale dispatch must fail
+    // before bind, under the worker's own current approval check.
+    host.wait(dir.clone(), WAIT, &original);
+    expect(&mut host, Status::Finished(Outcome::Unavailable));
+    assert!(TcpListener::bind(endpoint(&dir)).is_ok());
+    host.wait(dir.clone(), WAIT, &replacement);
+    expect(&mut host, Status::Running(Phase::Waiting));
+    stop(&mut host);
+    fs::write(dir.join("pair.next"), b"incomplete").unwrap();
+    assert!(!replacement.checked_here(&dir));
+    host.wait(dir.clone(), WAIT, &replacement);
+    expect(&mut host, Status::Finished(Outcome::Unavailable));
+    assert!(TcpListener::bind(endpoint(&dir)).is_ok());
 }
 
 #[test]

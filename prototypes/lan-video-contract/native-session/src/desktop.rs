@@ -105,25 +105,7 @@ pub fn pair_pc() -> Option<SavedPc> {
     review_here(Role::Laptop).map(|(_, pc)| pc)
 }
 
-#[derive(PartialEq, Eq)]
-pub struct HostPairing(SavedPc);
-
-impl HostPairing {
-    pub fn read() -> Self {
-        Self(directory().map_or_else(
-            |_| SavedPc::unreadable(),
-            |dir| SavedPc::for_role(&dir, Role::Host),
-        ))
-    }
-
-    pub fn status(&self) -> LaptopPairing {
-        self.0.status()
-    }
-
-    pub fn checked_here(&self, dir: &std::path::Path) -> bool {
-        self.0.checked_here(dir)
-    }
-}
+pub use crate::host::HostPairing;
 
 /// Choosing setup opens local instructions only. Neither choice dispatches
 /// Wait or Connect. A modal dialog can outlive a policy or profile change.
