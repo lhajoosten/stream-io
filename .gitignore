@@ -1,3 +1,4 @@
+/.agents/
 /.swarm/
 /.worktrees/
 /tests/target/

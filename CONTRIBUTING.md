@@ -13,8 +13,9 @@ criteria are in the [playable LAN spec](docs/spec/001-playable-lan.md).
 
 ## Before editing
 
-1. Read [AGENTS.md](AGENTS.md), the [engineering gates](.agents/engineering.md)
-   and the [operating procedure](.agents/operations.md). Coordinate the
+1. Read the [repository constitution](AGENTS.md), including its
+   [coordination rules](AGENTS.md#coordination) and
+   [engineering gates](AGENTS.md#engineering-and-evidence). Coordinate the
    objective, base revision, allowed write paths, and required evidence
    before starting. The [ownership guide](OWNERS.md) explains who makes
    scope and acceptance decisions.
@@ -81,7 +82,7 @@ observations and target-hardware evidence. A native device claim needs an
 approved run on the intended hardware with the OS build, adapter and driver,
 relevant display or topology settings, and enough detail to repeat it.
 Record which checks could not run. Use the
-[evidence labels](.agents/engineering.md#evidence-labels) consistently.
+[evidence labels](AGENTS.md#evidence-labels) consistently.
 
 Use synthetic media and approved clean interactive outputs. Do not commit
 credentials, raw desktop captures, personal data or full transcripts. Keep
@@ -98,7 +99,7 @@ and what evidence is missing. Do not link a follow-up issue as closed by a
 change that leaves its outcome unverified.
 
 Have a different reviewer verify the exact PR head. Resolve blocking findings
-and recheck meaningful changes. Follow the [integration procedure](.agents/operations.md#5-integrate-through-pull-requests)
+and recheck meaningful changes. Follow the [integration rules](AGENTS.md#pull-request-integration)
 and branch protection, including applicable checks and approvals. Do not
 force-push shared branches or treat a green build as permission to publish
 a release. Releases and deployments have separate owner approval.
