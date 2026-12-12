@@ -1,5 +1,54 @@
 # Changelog
 
+## v0.2.0
+
+### ✨ Features
+
+- add native preview lifecycle policy ([#102](https://github.com/lhajoosten/stream-io/pull/102)) by [@lhajoosten](https://github.com/lhajoosten)
+- recover from demo timeouts and interrupted previews ([#133](https://github.com/lhajoosten/stream-io/pull/133)) by [@lhajoosten](https://github.com/lhajoosten)
+- add four themes and a responsive illustrated preview ([#139](https://github.com/lhajoosten/stream-io/pull/139)) by [@lhajoosten](https://github.com/lhajoosten)
+- connect approved Windows peers without media ([#165](https://github.com/lhajoosten/stream-io/pull/165)) by [@lhajoosten](https://github.com/lhajoosten)
+- show native fixed-clip playback measurements ([#166](https://github.com/lhajoosten/stream-io/pull/166)) by [@lhajoosten](https://github.com/lhajoosten)
+- rehearse everyday play with equal responsive panels ([#168](https://github.com/lhajoosten/stream-io/pull/168)) by [@lhajoosten](https://github.com/lhajoosten)
+- measure sustained synthetic H.264 encoding ([#169](https://github.com/lhajoosten/stream-io/pull/169)) by [@lhajoosten](https://github.com/lhajoosten)
+- pace and measure continuous native decoder replay ([#170](https://github.com/lhajoosten/stream-io/pull/170)) by [@lhajoosten](https://github.com/lhajoosten)
+- score frame delivery across uncertain clock boundaries ([#173](https://github.com/lhajoosten/stream-io/pull/173)) by [@lhajoosten](https://github.com/lhajoosten)
+- exercise a bounded synthetic playback clock ([#178](https://github.com/lhajoosten/stream-io/pull/178)) by [@lhajoosten](https://github.com/lhajoosten)
+- deliver a pinned H.264 fixture over native mutual TLS ([#185](https://github.com/lhajoosten/stream-io/pull/185)) by [@lhajoosten](https://github.com/lhajoosten)
+- practice controls inside an approved simulated session ([#186](https://github.com/lhajoosten/stream-io/pull/186)) by [@lhajoosten](https://github.com/lhajoosten)
+- add optional profiles, email verification and authenticator recovery ([#189](https://github.com/lhajoosten/stream-io/pull/189)) by [@lhajoosten](https://github.com/lhajoosten)
+- add an opt-in Windows playback trial ([#195](https://github.com/lhajoosten/stream-io/pull/195)) by [@lhajoosten](https://github.com/lhajoosten)
+- connect authenticated synthetic video to a native presentation trial ([#197](https://github.com/lhajoosten/stream-io/pull/197)) by [@lhajoosten](https://github.com/lhajoosten)
+- make pairing handoffs and session recovery explicit ([#198](https://github.com/lhajoosten/stream-io/pull/198)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- stage preview lifecycle in Windows Rust pilot ([#125](https://github.com/lhajoosten/stream-io/pull/125)) by [@lhajoosten](https://github.com/lhajoosten)
+- build independent Windows shell variants in parallel ([#132](https://github.com/lhajoosten/stream-io/pull/132)) by [@lhajoosten](https://github.com/lhajoosten)
+- explain skipped Rolling Release pushes ([#160](https://github.com/lhajoosten/stream-io/pull/160)) by [@lhajoosten](https://github.com/lhajoosten)
+- wait for WebView startup before the isolated status audit ([#164](https://github.com/lhajoosten/stream-io/pull/164)) by [@lhajoosten](https://github.com/lhajoosten)
+- reconcile overlapping PRs in the release preview ([#172](https://github.com/lhajoosten/stream-io/pull/172)) by [@lhajoosten](https://github.com/lhajoosten)
+- reject contradictory delivery ledgers ([#175](https://github.com/lhajoosten/stream-io/pull/175)) by [@lhajoosten](https://github.com/lhajoosten)
+- exclude verified target history from PR title checks ([#176](https://github.com/lhajoosten/stream-io/pull/176)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify stable evidence after timestamp-only changes ([#188](https://github.com/lhajoosten/stream-io/pull/188)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 📚 Documentation
+
+- introduce Stream I/O with the concept trailer ([#171](https://github.com/lhajoosten/stream-io/pull/171)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- prove one-way WebView status on the owned main window ([#115](https://github.com/lhajoosten/stream-io/pull/115)) by [@lhajoosten](https://github.com/lhajoosten)
+- add a self-hosted Windows Rust policy test ([#123](https://github.com/lhajoosten/stream-io/pull/123)) by [@lhajoosten](https://github.com/lhajoosten)
+- route workflows to self-hosted runners ([#126](https://github.com/lhajoosten/stream-io/pull/126)) by [@lhajoosten](https://github.com/lhajoosten)
+- run automatic checks on GitHub-hosted images and trim repeated work ([#129](https://github.com/lhajoosten/stream-io/pull/129)) by [@lhajoosten](https://github.com/lhajoosten)
+- use hosted manual checks and adopt Rolling Release v0.10.2 ([#137](https://github.com/lhajoosten/stream-io/pull/137)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate cold WebView2 timing from fixture checks ([#140](https://github.com/lhajoosten/stream-io/pull/140)) by [@lhajoosten](https://github.com/lhajoosten)
+- run offline audio, encoder and title regressions ([#187](https://github.com/lhajoosten/stream-io/pull/187)) by [@lhajoosten](https://github.com/lhajoosten)
+- reconcile gameplay attempts and independent repeats ([#196](https://github.com/lhajoosten/stream-io/pull/196)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.1.0...v0.2.0](https://github.com/lhajoosten/stream-io/compare/v0.1.0...v0.2.0)
+
 ## v0.1.0
 
 ### ✨ Features
