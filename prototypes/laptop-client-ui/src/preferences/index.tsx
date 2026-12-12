@@ -4,7 +4,8 @@ import { Button } from "../ui/Button";
 import { Panel, PanelPair } from "../ui/Panel";
 import { LocalVolume, StorageWarning } from "./Playback";
 import { AccountNavigation, AccountSections, Navigation, type Section } from "./Navigation";
-import { Confirm, Setting, SettingRow } from "./Setting";
+import { ResetPreferences } from "./ResetPreferences";
+import { Setting, SettingRow } from "./Setting";
 import { QualitySettings } from "./QualitySettings";
 import type { Preferences, Role } from "./usePreferences";
 import "./preferences.css";
@@ -17,17 +18,9 @@ type PanelProps = {
   role: Role;
   paired: boolean;
   onBack: () => void;
-  onResetAppearance: () => void;
 };
 
-function General({
-  prefs,
-  laptop,
-  paired,
-  onResetAppearance,
-}: Pick<PanelProps, "prefs" | "paired" | "onResetAppearance"> & { laptop: boolean }) {
-  const [reset, setReset] = useState(false);
-  const [notice, setNotice] = useState("");
+function General({ prefs, laptop, paired }: Pick<PanelProps, "prefs" | "paired"> & { laptop: boolean }) {
   const device = laptop ? "Laptop" : "Gaming PC";
   const pairing = paired ? "Paired" : "No paired device";
   return (
@@ -48,44 +41,12 @@ function General({
             : "Sharing stays off until you approve a connection. You choose the display and permissions each time."}
         </p>
       </Setting>
-      <SettingRow
-        variant="divided"
-        label="Restore defaults"
-        action={
-          <Button variant="secondary" leading={<Icon name="retry" />} onClick={() => setReset(true)}>
-            Preview reset
-          </Button>
-        }
-      >
-        Preview changes for this {laptop ? "laptop" : "gaming PC"}. Pairing stays intact.
-      </SettingRow>
-      <p role="status" className={notice ? undefined : "sr-only"}>
-        {notice}
-      </p>
-      {reset && (
-        <Confirm
-          title={`Reset ${device} preferences?`}
-          confirm="Restore defaults"
-          onClose={() => setReset(false)}
-          onConfirm={() => {
-            prefs.reset();
-            onResetAppearance();
-            setNotice(`${device} preferences restored.`);
-          }}
-        >
-          <ul>
-            <li>Theme → Ocean Depths now</li>
-            {laptop && <li>Playback → 70% volume, muted now</li>}
-            {laptop && paired && <li>Streaming → Balanced at next start, saved preset cleared</li>}
-          </ul>
-          <p>Pairing, permissions and the other device’s settings stay unchanged.</p>
-        </Confirm>
-      )}
+      <ResetPreferences variant="general" prefs={prefs} laptop={laptop} paired={paired} />
     </>
   );
 }
 
-export function PreferencesPanel({ prefs, role, paired, onBack, onResetAppearance }: PanelProps) {
+export function PreferencesPanel({ prefs, role, paired, onBack }: PanelProps) {
   const accounts = useContext(AccountSections);
   const [section, setSection] = useState<Section>(accounts?.initial ?? "General");
   const heading = useRef<HTMLHeadingElement>(null);
@@ -115,9 +76,7 @@ export function PreferencesPanel({ prefs, role, paired, onBack, onResetAppearanc
           </AccountNavigation.Provider>
         );
       case "General":
-        return (
-          <General prefs={prefs} laptop={laptop} paired={paired} onResetAppearance={onResetAppearance} />
-        );
+        return <General prefs={prefs} laptop={laptop} paired={paired} />;
       case "Streaming":
         return laptop ? (
           <QualitySettings prefs={prefs} paired={paired} />

@@ -3,7 +3,8 @@ import { Icon } from "../Icon";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
 import { Setting, QualityRequest } from "./Setting";
-import { supported, type Preferences } from "./usePreferences";
+import { ResetPreferences } from "./ResetPreferences";
+import { canSaveWorking, supported, target, type Preferences } from "./usePreferences";
 
 function PlaybackWarning({ children }: { children: React.ReactNode }) {
   return (
@@ -185,6 +186,7 @@ export function usePlaybackOptions(prefs: Preferences, audioAllowed: boolean) {
   const [disconnected, setDisconnected] = useState<Output[]>([]);
   const [quality] = useState(prefs.quality);
   const accepted = supported(quality, prefs.limited);
+  const pending = quality !== prefs.quality;
   const saved = quality === prefs.working;
 
   const audioStatus = audioAllowed
@@ -195,9 +197,10 @@ export function usePlaybackOptions(prefs: Preferences, audioAllowed: boolean) {
       {prefs.storageError && <StorageWarning />}
       {!accepted && (
         <PlaybackWarning>
-          {quality} exceeds the simulated 8 Mb/s limit. No preset applied. After disconnecting, confirm{" "}
-          {prefs.working && supported(prefs.working, prefs.limited) ? prefs.working : "Balanced"} or another
-          preset in Streaming.
+          {quality} exceeds the simulated 8 Mb/s limit. No preset applied.{" "}
+          {pending
+            ? `${prefs.quality} will be requested next session.`
+            : `After disconnecting, confirm ${prefs.working && supported(prefs.working, prefs.limited) ? prefs.working : "Balanced"} or another preset in Streaming.`}
         </PlaybackWarning>
       )}
     </>
@@ -217,13 +220,18 @@ export function usePlaybackOptions(prefs: Preferences, audioAllowed: boolean) {
           To test output switching, allow audio on the gaming PC at the next connection. No sound is sent.
         </p>
       )}
-      <QualityRequest quality={quality}>
-        {accepted && (
+      <QualityRequest quality={quality} variant="session">
+        {pending && (
+          <Setting label={`Next session · ${prefs.quality} · ${target(prefs.quality)}`}>
+            <p>Try this preset before saving it as working.</p>
+          </Setting>
+        )}
+        {canSaveWorking(quality, prefs.quality, prefs.limited) && (
           <Actions className="pref-actions">
             <Button
               variant="secondary"
               onClick={() => {
-                if (!saved) prefs.saveWorking();
+                if (!saved) prefs.saveWorking(quality);
               }}
               aria-disabled={saved}
               leading={saved && <Icon name="check" />}
@@ -236,6 +244,7 @@ export function usePlaybackOptions(prefs: Preferences, audioAllowed: boolean) {
           </Actions>
         )}
       </QualityRequest>
+      <ResetPreferences variant="session" prefs={prefs} current={quality} />
     </div>
   );
   return { audioStatus, warnings, settings };

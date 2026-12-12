@@ -36,10 +36,14 @@ an output makes it available again. Selecting it resumes the model.
 Disconnecting discards the route. No playback or microphone device opens.
 
 **General → Preview reset** lists the effects before confirmation. The
-gaming PC can reset its own appearance. The laptop can also reset local
-playback and its preset choices. Pairing and session permissions are
-separate. Forgetting the pair clears its quality choices and keeps volume,
-mute and appearance on their respective devices.
+gaming PC can reset its own appearance. The laptop also offers this preview
+in **Session settings**. Confirming restores Ocean Depths, mutes local
+playback at 70% and clears the saved preset. The session keeps its output,
+request and permissions. If the next request differs, both are shown and
+**Save as working** waits until the next session tries Balanced. With
+storage unavailable, previous choices may return after reload. Forgetting
+the pair clears its quality choices and keeps volume, mute and appearance
+on their respective devices.
 
 Run `npm run build` and `npm test -- tests/preferences.spec.ts` from the UI
 directory with all Everyday play components integrated. The tests use the
