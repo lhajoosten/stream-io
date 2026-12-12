@@ -180,6 +180,20 @@ class Packages(unittest.TestCase):
 
 
 class Rehearsal(unittest.TestCase):
+    def test_supplements_are_scoped_to_reviewed_versions_and_licenses(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        packages = [dict(name=name, version=version, license=license_id,
+                         source="registry+https://github.com/rust-lang/crates.io-index",
+                         manifest_path=str(root / "Cargo.toml"))
+                    for name, version, license_id in build.SUPPLEMENTS]
+        text = build.notices(dict(packages=packages))
+        self.assertEqual(text.count(b"Copyright (c) 2021 Bill Avery"), 3)
+        self.assertIn(b"Mozilla Public License Version 2.0", text)
+        self.assertIn(b"crates/selectors/0.41.0/download", text)
+        for changes in [dict(version="99.0.0"), dict(license="unknown")]:
+            with self.assertRaises(ValueError):
+                build.notices(dict(packages=[packages[0] | changes]))
+
     def test_mock_windows_build_and_earlier_release(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(chdir(root))

@@ -11,6 +11,21 @@ from packages import (
 )
 
 
+# Upstream revisions and copies are documented in licenses/README.md.
+WEBVIEW_LICENSE = "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE"
+SUPPLEMENTS = {
+    ("webview2-com", "0.39.1", "MIT"): ("webview2-rs-MIT.txt", WEBVIEW_LICENSE),
+    ("webview2-com-sys", "0.39.1", "MIT"): ("webview2-rs-MIT.txt", WEBVIEW_LICENSE),
+    ("webview2-com-macros", "0.8.1", "MIT"): (
+        "webview2-rs-MIT.txt",
+        "https://github.com/wravery/webview2-rs/blob/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE",
+    ),
+    ("selectors", "0.41.0", "MPL-2.0"): (
+        "MPL-2.0.txt", "Source code: https://crates.io/api/v1/crates/selectors/0.41.0/download",
+    ),
+}
+
+
 def notices(metadata):
     """Include the Windows resolution (including build dependencies) and crate notices."""
     lines = ["Third-party notices", "Cargo Windows resolution, including build tools.",
@@ -30,9 +45,11 @@ def notices(metadata):
         files = sorted(p for p in root.iterdir()
                        if re.match(r"(licen[cs]e|notice|copying|copyright)", p.name, re.I))
         if not files:
-            require(package["license"], "Missing license declaration")
-            print(f"Review missing crate license text for {name} {version}")
-            lines.append("License text absent from crate root. See upstream distribution.")
+            supplement = SUPPLEMENTS.get((name, version, package["license"]))
+            require(supplement, f"Review missing license text for {name} {version}")
+            filename, origin = supplement
+            lines.append(origin)
+            files = [Path(__file__).parent / "licenses" / filename]
         for path in files:
             require(path.is_file() and not path.is_symlink(), "Unexpected crate notice")
             lines.extend([f"--- {path.name} ---", path.read_text(encoding="utf-8")])
