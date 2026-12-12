@@ -4,7 +4,7 @@ use std::{
     thread,
 };
 use stream_io_laptop_shell::session_state::{Completion, SessionState};
-use stream_io_native_session::{Role, desktop};
+use stream_io_native_session::{LaptopPairing, Role, desktop, laptop_pairing};
 use tauri::{
     App, WebviewWindowBuilder, Wry,
     menu::{Menu, MenuItem, Submenu},
@@ -12,10 +12,59 @@ use tauri::{
 
 type State = Arc<Mutex<SessionState>>;
 
+fn saved_pairing() -> LaptopPairing {
+    use std::path::{Component, Prefix};
+    let Ok(dir) = desktop::directory() else {
+        return LaptopPairing::Unreadable;
+    };
+    // Never follow a UNC profile supplied through LOCALAPPDATA on launch.
+    match dir.components().next() {
+        Some(Component::Prefix(root))
+            if matches!(root.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+        {
+            laptop_pairing(&dir)
+        }
+        _ => LaptopPairing::Unreadable,
+    }
+}
+
+fn label(pairing: LaptopPairing) -> &'static str {
+    match pairing {
+        LaptopPairing::Missing => "No pairing saved on this laptop",
+        LaptopPairing::Approved => "Approved here — PC availability unchecked",
+        LaptopPairing::Revoked => "Pairing revoked on this laptop",
+        LaptopPairing::Unreadable => "Cannot read local pairing — check and refresh",
+    }
+}
+
+#[derive(Clone)]
+struct PairingMenu {
+    status: MenuItem<Wry>,
+    connect: MenuItem<Wry>,
+}
+
+impl PairingMenu {
+    fn update(&self, state: &State, pairing: LaptopPairing) -> tauri::Result<()> {
+        let approved = pairing == LaptopPairing::Approved;
+        let enabled = state.lock().unwrap().can_connect(approved);
+        self.connect.set_enabled(enabled)?;
+        self.status.set_text(label(pairing))
+    }
+}
+
 pub fn attach<'a>(
     app: &'a App<Wry>,
     builder: WebviewWindowBuilder<'a, Wry, App<Wry>>,
 ) -> tauri::Result<(WebviewWindowBuilder<'a, Wry, App<Wry>>, State)> {
+    let saved = saved_pairing();
+    let status = MenuItem::with_id(app, "pair-status", label(saved), false, None::<&str>)?;
+    let refresh = MenuItem::with_id(
+        app,
+        "refresh-pair",
+        "Refresh local pairing",
+        true,
+        None::<&str>,
+    )?;
     let pairing = MenuItem::with_id(
         app,
         "manage-pair",
@@ -27,7 +76,7 @@ pub fn attach<'a>(
         app,
         "connect-pair",
         "Connect to paired gaming PC",
-        true,
+        saved == LaptopPairing::Approved,
         None::<&str>,
     )?;
     let disconnect = MenuItem::with_id(app, "disconnect-pair", "Disconnect", true, None::<&str>)?;
@@ -35,24 +84,37 @@ pub fn attach<'a>(
         app,
         "Native session (no media)",
         true,
-        &[&pairing, &connect, &disconnect],
+        &[&status, &refresh, &pairing, &connect, &disconnect],
     )?;
     let menu = Menu::with_items(app, &[&group])?;
     let state: State = Arc::new(Mutex::new(SessionState::default()));
     let event_state = state.clone();
+    let items = PairingMenu { status, connect };
     let builder =
         builder
             .menu(menu)
             .on_menu_event(move |window, event| match event.id().as_ref() {
-                "manage-pair" => desktop::manage(Role::Laptop),
+                "manage-pair" | "refresh-pair" => {
+                    if event.id().as_ref() == "manage-pair" {
+                        desktop::manage(Role::Laptop);
+                    }
+                    let _ = items.update(&event_state, saved_pairing());
+                }
                 "connect-pair" => {
-                    let token = event_state.lock().unwrap().start();
+                    // A queued menu event can outlive the displayed approval.
+                    let saved = saved_pairing();
+                    let token = event_state
+                        .lock()
+                        .unwrap()
+                        .start(saved == LaptopPairing::Approved);
+                    let _ = items.update(&event_state, saved);
                     let Some(token) = token else {
                         return;
                     };
                     let _ = window.set_title("Stream I/O — Connecting");
                     let window = window.clone();
                     let state = event_state.clone();
+                    let items = items.clone();
                     thread::spawn(move || {
                         let result = (|| {
                             let dir = desktop::directory()?;
@@ -79,9 +141,11 @@ pub fn attach<'a>(
                                 }
                                 Completion::Disconnected => {
                                     let _ = target.set_title("Stream I/O — Disconnected");
+                                    let _ = items.update(&state, saved_pairing());
                                 }
                                 Completion::Failed => {
                                     let _ = target.set_title("Stream I/O — Connection failed");
+                                    let _ = items.update(&state, saved_pairing());
                                 }
                             }
                         });
