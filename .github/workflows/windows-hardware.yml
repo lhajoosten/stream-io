@@ -88,14 +88,13 @@ jobs:
         with:
           node-version-file: prototypes/laptop-client-ui/.nvmrc
           package-manager-cache: false
-      - name: Verify source and hosted installer compiler
+      - name: Verify source and hosted compiler path
         shell: pwsh
         run: |
           if ((git rev-parse HEAD) -cne $env:SOURCE_SHA) { throw 'Wrong checkout' }
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          $version = (Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion
-          Write-Output "Hosted Inno Setup compiler $version"
-          if ($version -notmatch '^6\.(\d+)\.' -or [int]$Matches[1] -lt 3) { throw 'Expected Inno Setup 6.3+' }
+          # installer.iss checks the actual compiler version during each build.
+          if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Expected hosted Inno Setup 6' }
       - name: Test staging with synthetic inputs
         run: python.exe -I -B -m unittest discover -s tools/windows-hardware -v -b
       - name: Populate the runner's npm cache

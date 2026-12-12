@@ -254,6 +254,16 @@ class HardwareTests(unittest.TestCase):
         self.assertIn(b"{app}\\Start-Here.txt", SCRIPT)
         self.assertIn(b"{uninstallexe}", SCRIPT)
 
+    def test_compiler_version_comes_from_inno_setup(self):
+        workflow = (hardware.ROOT / ".github/workflows/windows-hardware.yml").read_text(encoding="utf-8")
+        self.assertIn(r"Inno Setup 6\ISCC.exe", workflow)
+        self.assertNotIn("ProductVersion", workflow)
+        header = SCRIPT.split(b"[Setup]", 1)[0].splitlines()
+        self.assertIn(b'#pragma message "Inno Setup compiler " + DecodeVer(VER)', header)
+        guard = header.index(b"#if (VER < EncodeVer(6, 3, 0)) || (VER >= EncodeVer(7, 0, 0))")
+        self.assertTrue(header[guard + 1].strip().startswith(b"#error "))
+        self.assertEqual(header[guard + 2], b"#endif")
+
     def test_install_checks_with_fake_registry_and_shortcuts(self):
         sha = self.checkout()
         tag = "v1.2.3"
