@@ -13,7 +13,7 @@ use std::{
 const POLL: Duration = Duration::from_millis(20);
 const CLEANUP: Duration = Duration::from_secs(2);
 
-fn drain<T: Receipt>(stream: impl Read, mut receipt: T) -> Option<T> {
+fn drain<T: Receipt>(stream: impl Read, mut receipt: T, observe: impl Fn(&T)) -> Option<T> {
     let mut input = BufReader::new(stream);
     let mut remaining = 4 * 1024 * 1024usize;
     let mut line = Vec::new();
@@ -26,6 +26,7 @@ fn drain<T: Receipt>(stream: impl Read, mut receipt: T) -> Option<T> {
         remaining = remaining.checked_sub(size)?;
         let line = line.strip_suffix(b"\n")?;
         receipt.line(line.strip_suffix(b"\r").unwrap_or(line))?;
+        observe(&receipt);
     }
 }
 
@@ -42,6 +43,7 @@ impl<T: Receipt + Send + 'static> Job<T> {
         mut command: Command,
         take_stream: impl FnOnce(&mut Child) -> Option<R>,
         receipt: T,
+        observe: impl Fn(&T) + Send + 'static,
     ) -> Result<(), Reason> {
         #[cfg(windows)]
         {
@@ -56,7 +58,7 @@ impl<T: Receipt + Send + 'static> Job<T> {
         let stream = take_stream(child).ok_or(Reason::Launch)?;
         self.reader = Some(
             thread::Builder::new()
-                .spawn(move || drain(stream, receipt))
+                .spawn(move || drain(stream, receipt, observe))
                 .map_err(|_| Reason::Launch)?,
         );
         // Drop the command here so the parent retains neither media handle.
@@ -113,7 +115,12 @@ impl<T: Receipt + Send + 'static> Job<T> {
     }
 }
 
-pub fn run(mut trial: Trial, limit: Duration, mut cancelled: impl FnMut() -> bool) -> Report {
+pub fn run(
+    mut trial: Trial,
+    limit: Duration,
+    mut cancelled: impl FnMut() -> bool,
+    observe: impl Fn(&Receiver) + Send + 'static,
+) -> Report {
     let mut decoder = Job::default();
     let mut receiver = Job::default();
     let windowed = trial.windowed;
@@ -135,14 +142,24 @@ pub fn run(mut trial: Trial, limit: Duration, mut cancelled: impl FnMut() -> boo
             .stdin(source)
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        decoder.start(trial.decoder, |c| c.stdout.take(), Decoder::new(windowed))?;
+        decoder.start(
+            trial.decoder,
+            |c| c.stdout.take(),
+            Decoder::new(windowed),
+            |_| {},
+        )?;
         check()?;
         trial
             .receiver
             .stdin(Stdio::null())
             .stdout(sink)
             .stderr(Stdio::piped());
-        receiver.start(trial.receiver, |c| c.stderr.take(), Receiver::default())?;
+        receiver.start(
+            trial.receiver,
+            |c| c.stderr.take(),
+            Receiver::default(),
+            observe,
+        )?;
         loop {
             check()?;
             let played = decoder.poll(Reason::Decoder)?;
@@ -193,7 +210,7 @@ fn blocked_reader_never_confirms_cleanup() {
     // Model a leaked writer. Keep its stream open beyond the cleanup budget.
     let (source, sink) = io::pipe().unwrap();
     let mut decoder = Job {
-        reader: Some(thread::spawn(|| drain(source, Decoder::default()))),
+        reader: Some(thread::spawn(|| drain(source, Decoder::default(), |_| {}))),
         ..Default::default()
     };
     let mut receiver = Job::default();

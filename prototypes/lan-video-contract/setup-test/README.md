@@ -8,9 +8,9 @@ native window. Expect color bars and a changing counter repeating ten times
 at a nominal 1080p60. The first second is the same as the last.
 
 Use the Rust launcher on the laptop. Once the binaries and fixture are
-ready, neither device needs Python to run this trial. The launcher is a
-separate console tool, with no entry point in the connection apps or
-offline interface.
+ready, neither device needs Python to run this trial. Choose either the console launcher or the
+[optional laptop setup window](#optional-laptop-setup-window). They share the
+same Rust supervisor. Neither is accessible from the connection apps or offline demo.
 
 The host reads a pre-encoded fixture. This test exercises no capture, live
 encoder, audio, input, account service or default app mode. Native decode
@@ -70,6 +70,69 @@ Record hashes and signing status for both programs locally, along with
 the decoder checks on the laptop. Follow local execution policy. The
 launcher checks paths and filenames. Verify the binaries independently
 and keep them in trusted locations throughout the attempt.
+
+## Optional laptop setup window
+
+Use this separate build on the approved laptop with WebView2, Node.js
+24.22.3 and npm 11.19.1. Follow **Before either run** first. In the same
+developer PowerShell at the repository root, build the local controls and
+review the additional executable. Keep the receiver, decoder and fixtures
+in their approved locations.
+
+```powershell
+Push-Location prototypes/laptop-client-ui
+npm ci --ignore-scripts --no-audit --no-fund
+if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
+npm run build:setup
+if ($LASTEXITCODE -ne 0) { throw 'UI build failed' }
+Set-Location src-tauri
+if ($env:TAURI_CONFIG) { throw "Use a clean developer PowerShell without TAURI_CONFIG" }
+cargo fetch --locked --target x86_64-pc-windows-msvc
+if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
+cargo build --frozen --release --target-dir target --target x86_64-pc-windows-msvc --features setup-window --bin stream-io-setup-window
+if ($LASTEXITCODE -ne 0) { throw 'Window build failed' }
+$window = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-setup-window.exe).Path
+Pop-Location
+Get-FileHash -LiteralPath $window -Algorithm SHA256
+(Get-AuthenticodeSignature -LiteralPath $window).Status
+```
+
+Open this window **instead of** the laptop console commands below. Add
+`--windowed` only for an approved resizable player check. Opening the
+controls starts neither child and makes no connection.
+
+```powershell
+& $window --laptop $setup --decoder $decoder --fixture-dir $fixture --adapter-index $adapter
+```
+
+1. Check the laptop instructions. On the gaming PC start the host as in
+   [One attempt](#one-attempt). During its approved listening window,
+   confirm the checklist on the laptop, select **Start setup test** and
+   approve the separate Windows prompt. Only native code reads the
+   arguments. Each start rechecks them and reserves the laptop against
+   other setup windows and normal connection workers. The receiver checks
+   enrollment, local approval, peer authentication and fixture pins.
+2. Watch for connection and transfer updates in the controls. Check visible
+   playback separately in the native player. **Stop test** cancels the
+   attempt. Closing the controls during a run requests cancellation and
+   keeps the window open through cleanup. Wait for the end result, then
+   close again. Always check both PCs and stop any waiting host.
+3. Choose **Back to home** or **Last session**. The optional report
+   distinguishes playback completion from timing failure. Verified picture
+   size refers to the fixed visible dimensions checked by the decoder,
+   never to window size or physical refresh. See [Read the result](#read-the-result)
+   for measurement boundaries. Check the host result separately.
+4. **Clear result** or close the window to discard the local report.
+   After an unconfirmed cleanup, observations are withheld and new tests
+   remain blocked in that window. Verify cleanup manually. Any repeat
+   requires separate authorization, a fresh host and fresh approval on
+   each device.
+
+The dedicated Tauri entry point serves only its bundled React controls.
+The main view can request start, stop, status and clear with no arguments.
+No video, paths, identifiers or raw diagnostics cross that bridge. No
+reports are saved. The same watchdog, process cleanup and physical limits
+as the console apply. Forced termination can bypass cleanup.
 
 ## One attempt
 
@@ -206,7 +269,7 @@ in `prototypes/lan-video-contract/native-session` with the pinned Rust
 toolchain and dependencies already fetched for the development platform.
 
 ```text
-cargo test --frozen --features setup-test --bin stream-io-setup-launcher
+cargo test --frozen --features setup-test --lib
 ```
 
 From the repository root check the comparison tool with
@@ -215,3 +278,13 @@ Each suite uses isolated child processes in place of the two executables.
 These checks cover binary pipe behavior, backpressure, privacy, mode mismatches,
 invalid evidence, timing classification, partial rates, cancellation and cleanup.
 They exercise no network, certificates, display or native codecs.
+
+To check the controls with a deterministic bridge double, in
+`prototypes/laptop-client-ui` use the pinned dependencies above and the
+[local Chromium setup](../../laptop-client-ui/README.md). Run
+`npm run test:unit`, `npm run build:setup` and `npm run test:setup`.
+The last command serves only the setup build at `127.0.0.1:4191`. On Windows
+after the setup build, run
+`cargo test --frozen --features setup-window --bin stream-io-setup-window`
+in `src-tauri` for asset and invocation checks without opening a window.
+Mocked results and hosted builds provide no device or playback evidence.

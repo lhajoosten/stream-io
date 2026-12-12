@@ -2,7 +2,7 @@ use super::{
     Trial,
     diagnostics::{Decoder, Receipt, Receiver},
     report::Reason,
-    supervisor::run,
+    supervisor,
 };
 use std::{
     env,
@@ -29,7 +29,7 @@ fn fake(role: &str) -> Command {
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args([
         "--exact",
-        "tests::disposable_child",
+        "launcher::tests::disposable_child",
         "--nocapture",
         "--quiet",
     ])
@@ -351,4 +351,63 @@ fn incomplete_paint_deadlines_and_unfinished_tail() {
             .replace("2500000", "2500001")
             .replace("stalls=1", "stalls=2")
     ));
+}
+
+fn run(trial: Trial, limit: Duration, cancelled: impl FnMut() -> bool) -> super::Report {
+    supervisor::run(trial, limit, cancelled, |_| {})
+}
+
+#[test]
+fn window_receives_only_validated_progress_and_summary() {
+    use super::window::result;
+    use std::sync::mpsc;
+    for (mode, expected) in [
+        (
+            "decoder",
+            (
+                "complete",
+                Some((
+                    false,
+                    true,
+                    true,
+                    Some((600, 600, 0, 0, 100000000, Some(true))),
+                )),
+            ),
+        ),
+        (
+            "window",
+            (
+                "complete",
+                Some((
+                    true,
+                    true,
+                    true,
+                    Some((600, 600, 0, 0, 100000000, Some(false))),
+                )),
+            ),
+        ),
+        (
+            "partial",
+            (
+                "missing",
+                Some((false, true, true, Some((600, 599, 1, 0, 100000000, None)))),
+            ),
+        ),
+        ("contradiction", ("invalid", None)),
+    ] {
+        let (send, receive) = mpsc::channel();
+        let report = supervisor::run(
+            trial("receiver", mode),
+            Duration::from_secs(10),
+            || false,
+            move |r| {
+                send.send((r.connected, r.received)).unwrap();
+            },
+        );
+        assert_eq!(result(report), expected, "{mode}");
+        assert_eq!(
+            receive.into_iter().collect::<Vec<_>>(),
+            [(true, false), (true, true)]
+        );
+    }
 }

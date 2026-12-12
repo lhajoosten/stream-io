@@ -11,6 +11,11 @@ end or deployment. The Windows shell is a separate check.
 See the [laptop client style guide](STYLE_GUIDE.md) for components, states,
 colors, spacing, responsive behavior, and conventions for new controls.
 
+For an approved Windows pair, the separate
+[setup window](../lan-video-contract/setup-test/README.md#optional-laptop-setup-window)
+build embeds only the synthetic trial controls. The default demo, connection
+app and private preview have no entry point into the trial.
+
 ## Rehearse everyday play
 
 **Everyday play** and **Host center** in the demo header open a separate

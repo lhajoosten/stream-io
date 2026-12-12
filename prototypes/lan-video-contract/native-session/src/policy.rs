@@ -6,6 +6,11 @@ mod saved_pc;
 use ring::digest::{SHA256, digest};
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
 pub(crate) use saved_pc::valid_name;
+#[cfg(all(windows, feature = "setup-test", not(feature = "loopback-fixture")))]
+pub(super) fn reserve_setup(dir: &Path) -> Result<File> {
+    saved_pc::reserve(dir)
+}
+
 pub use saved_pc::{LaptopAttempt, LaptopPairing, SavedPc, laptop_pairing};
 use std::{
     fs::{self, File},

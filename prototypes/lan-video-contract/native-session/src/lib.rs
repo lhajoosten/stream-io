@@ -6,6 +6,8 @@ pub mod host;
 use host::Events;
 #[cfg(windows)]
 mod key_usage;
+#[cfg(feature = "setup-test")]
+pub mod launcher;
 mod policy;
 #[cfg(windows)]
 mod private_storage;
