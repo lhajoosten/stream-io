@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readLive, startAction, requestLabel, type Choice, type Role } from "../src/setup/live";
-import { liveMeasurements, liveOutcome } from "../src/setup/liveEvidence";
+import { interruptedSteps, liveMeasurements, liveOutcome } from "../src/setup/liveEvidence";
 
 const balanced: Choice = { preset: "Balanced", save: false };
 const counts = ["Balanced", false, 880, 15_000_000, 810, 15_000_000];
@@ -122,6 +122,27 @@ describe("live setup", () => {
         "Hardware, display rate and latency",
       ])
         expect(rows[label]).toBe("Unverified");
+    }
+  });
+
+  it("explains a late playback timeout from each device’s local evidence", () => {
+    const host = result(
+      ["timeout", ["transfer", "retry", ["inactivity", "drain_ack", "send"]], null],
+      "host",
+    );
+    expect(liveOutcome(host)[1]).toContain("Check the laptop result for a decode timeout");
+    expect(interruptedSteps.decoder_write).toContain("waiting for room in the decoder or sending it data");
+    for (const operation of ["decoder_write", "decoder_drain"]) {
+      const laptop = result([
+        "timeout",
+        ["decode", "retry", ["inactivity", operation, "decoder_write"]],
+        null,
+      ]);
+      expect(liveOutcome(laptop)[1]).toContain("The cause is unknown");
+      expect(liveMeasurements("laptop", balanced, laptop)).toContainEqual([
+        "Last confirmed local step",
+        "Decoder pipe write completed",
+      ]);
     }
   });
 

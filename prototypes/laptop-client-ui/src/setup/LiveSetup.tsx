@@ -109,10 +109,14 @@ function Trial({ role }: { role: Role }) {
           ) : (
             <>
               <p>
-                Confirm the separate local prompt to proceed.{" "}
-                {laptop
-                  ? "Look for the moving counter and color bars in the player. Escape disconnects."
-                  : "After approval, start the same test on the laptop within 60 seconds."}
+                If approval is still pending, check the separate prompt on this device.
+                {!laptop &&
+                  " If you haven’t started the same test on the laptop yet, do so within 60 seconds of approving here."}
+              </p>
+              <p>
+                After both approvals, just wait for the results. The player may take a moment to close.
+                {laptop && " Watch the moving counter and color bars. Escape disconnects the player."}{" "}
+                <strong>Stop the test if the picture flickers.</strong>
               </p>
               <p>
                 After approval, startup allows up to 20 seconds{!laptop && " plus listening time"}. Transfer

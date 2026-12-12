@@ -8,8 +8,8 @@ export const interruptedSteps = {
   drain_ack: "waiting for the final playback acknowledgement",
   receive: "receiving data from the gaming PC",
   reply: "sending an acknowledgement",
-  decoder_write: "writing to the decoder pipe",
-  decoder_drain: "waiting for the decoder to finish",
+  decoder_write: "waiting for room in the decoder or sending it data",
+  decoder_drain: "waiting for the decoder to finish or checking the final playback result",
   close: "finishing the closing exchange",
 } satisfies Record<Operation, string>;
 
@@ -71,7 +71,19 @@ export function liveOutcome(result: LiveResult): [string, string] {
           "Compare both results and check the private LAN. The cause of the delay is unknown.",
         ];
       }
-      if (observation?.step === "ack" || observation?.step === "drain_ack") {
+      if (observation?.step === "drain_ack") {
+        return [
+          interrupted,
+          "Check the laptop result for a decode timeout. The gaming PC can’t tell why playback wasn’t confirmed.",
+        ];
+      }
+      if (observation?.step === "decoder_drain" || observation?.step === "decoder_write") {
+        return [
+          interrupted,
+          "A completed write doesn’t confirm playback. The gaming PC may report waiting for that confirmation. Compare both results. The cause is unknown.",
+        ];
+      }
+      if (observation?.step === "ack") {
         return [
           interrupted,
           "Check the laptop result for a playback delay. The wait alone cannot identify the cause.",

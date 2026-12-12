@@ -3,7 +3,9 @@
 use std::{
     env, fs,
     io::{self, Read, Write},
-    process, thread,
+    process,
+    sync::mpsc,
+    thread,
     time::Duration,
 };
 
@@ -51,12 +53,76 @@ fn burst(encoder: bool) {
             input.read_exact(&mut observed).unwrap();
             assert!(observed == expected);
             println!("FRAME {} {} {}", tick, tick + 2_000, tick + 3_000);
+            io::stdout().flush().unwrap();
         }
         let mut trailer = Vec::new();
         input.take(9).read_to_end(&mut trailer).unwrap();
         assert_eq!(trailer, end);
         println!("DONE 900");
     }
+}
+
+// All 80 pictures and END fit in 4 KiB. Read ahead independently so
+// that an extra picture cannot hide behind a sleeping decoder.
+fn delayed_decoder(encoder: bool, case: &str) {
+    const COUNT: u32 = 80;
+    const WINDOW: u32 = 16;
+    let end = [b"END1".as_slice(), &COUNT.to_be_bytes()].concat();
+    let picture = |index| packet(index * 2, 8_000_000); // source gaps
+    if encoder {
+        let mut out = io::stdout().lock();
+        for index in 0..COUNT {
+            out.write_all(&picture(index)).unwrap();
+        }
+        out.write_all(&end).unwrap();
+        return;
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut input = io::stdin().lock();
+        for index in 0..COUNT {
+            let expected = picture(index);
+            let mut observed = vec![0; expected.len()];
+            input.read_exact(&mut observed).unwrap();
+            assert_eq!(observed, expected);
+            tx.send(index).unwrap();
+        }
+        let mut trailer = Vec::new();
+        input.take(9).read_to_end(&mut trailer).unwrap();
+        assert_eq!(trailer, end);
+    });
+    let report = |index: u32| {
+        println!("FRAME {} {} {}", index * 2, index + 2_000, index + 3_000);
+        io::stdout().flush().unwrap();
+    };
+    for index in 0..COUNT {
+        assert_eq!(rx.recv().unwrap(), index);
+        if index + 1 < WINDOW || index + 1 == COUNT {
+            continue;
+        }
+        // Sustain progress for over five seconds. Each FRAME must let
+        // exactly one more packet through, even at the last source gap.
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(90)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        if case == "25" {
+            fs::File::create("window-full").unwrap();
+            thread::sleep(Duration::from_secs(30));
+        }
+        if case == "26" {
+            report(1); // wrong oldest tick, no capacity may be released
+            thread::sleep(Duration::from_secs(30));
+        }
+        report(index + 1 - WINDOW);
+    }
+    // Require END and EOF while all 16 final pictures await drain.
+    reader.join().unwrap();
+    for index in COUNT - WINDOW..COUNT {
+        report(index);
+    }
+    println!("DONE {COUNT}");
 }
 
 // Real Share::run_gameplay workers need time for the simulated local
@@ -141,6 +207,9 @@ fn main() {
     marker.lock().unwrap();
     if case == "10" {
         return burst(encoder);
+    }
+    if matches!(case, "24" | "25" | "26") {
+        return delayed_decoder(encoder, case);
     }
     if case == "22" {
         let single = [packet(0, 8_000_000), b"END1\0\0\0\x01".to_vec()].concat();

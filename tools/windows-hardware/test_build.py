@@ -175,7 +175,7 @@ class HardwareTests(unittest.TestCase):
 
     def test_motion_candidate_builds_and_verifies_both_roles(self):
         sha = self.checkout()
-        tag = "v0.4.0-rc.2"
+        tag = "v0.4.0-rc.3"
         self.package(tag)
         release = import_module("windows-hardware.release")
         assets = release.verify(self.destination, tag, sha)
@@ -187,7 +187,7 @@ class HardwareTests(unittest.TestCase):
     def test_reject_bad_tags_dirty_source_and_existing_output(self):
         self.checkout()
         for tag in ("v1.0", "v1.0.0-rc", "v01.0.0", "v1.2.3\n", "hardware-preview-xxxxxxxxxxxx",
-                    "v0.4.0-rc", "v0.4.0-rc.20", "v0.4.0-RC.2", "v0.4.0-rc.2\n",
+                    "v0.4.0-rc", "v0.4.0-rc.2", "v0.4.0-rc.30", "v0.4.0-RC.3", "v0.4.0-rc.3\n",
                     "../unsafe", "v1.0.0/dir"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "tag"):
                 hardware.package(self.destination, tag)

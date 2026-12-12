@@ -432,6 +432,13 @@ private:
         if (!fit.valid() || !draw_borders(dc, client, fit)) {
             frame_.failed = true;
         } else if (RectVisible(dc, &picture)) {
+            // Shrinking with BLACKONWHITE can bitwise-AND neighboring
+            // compressed colors. Select source pixels on every paint DC.
+            if (!SetStretchBltMode(dc, COLORONCOLOR)) {
+                frame_.failed = true;
+                frame_.blitted = false;
+                return;
+            }
             const auto rows = StretchDIBits(dc, fit.left, fit.top, fit.width(), fit.height(),
                                             0, 0, present_reference::width,
                                             present_reference::visible_height, frame_.pixels.data(),
