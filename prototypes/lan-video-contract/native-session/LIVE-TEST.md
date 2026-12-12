@@ -1,0 +1,72 @@
+# Live synthetic motion over the paired connection
+
+`stream-io-live-test` runs one explicitly approved trial. The PC generates moving test pictures on demand. The laptop shows them in the [native viewer](../../windows-video/decode/README.md). Desktop capture, audio and remote input stay off. There is no media file argument, automatic retry, profile fallback or display change. The [600-picture replay](SETUP-TEST.md) remains separate.
+
+## Verify locally without a GPU
+
+Run in this directory with the [native lab toolchain](WINDOWS-LAB.md), locked dependencies already fetched, Python 3 and OpenSSL.
+
+```sh
+cargo fmt --check
+rustfmt --check --edition 2024 tests/owned_pair/live_codec.rs
+cargo clippy --frozen --features live-test --all-targets -- -D warnings
+cargo clippy --frozen --all-features --all-targets -- -D warnings
+cargo test --frozen --features live-test
+python3 -B tests/run_owned_pair.py --live-test
+python3 -B tests/run_owned_pair.py
+```
+
+The live runner builds disposable Rust codec stand-ins and creates fresh local identities. It uses the real CLI, pipes, process supervisor, policy, TLS 1.3 and close exchange on 127.0.0.1. Only the `loopback-fixture` build accepts `--approve-once <disposable-directory>`, bypasses native dialogs and treats a stdin byte as Stop. This build refuses LAN addresses. The fixtures model codec behavior and timestamps. Their bytes cannot verify H.264 playback, Windows controls or timing.
+
+The cases cover all presets, restore after restart, stale pair metadata, exact pipe bytes, gaps, 900 pictures, a 1 MiB unit, paired probes, wrong mode or pin, preset disagreement, child failure and hangs, truncation, local Disconnect, cancellation and revocation. Failed attempts must withhold successful completion and preserve the previous choice. The runner checks child-held locks after cleanup.
+
+## Separate owner-approved Windows trial
+
+First follow the [physical handoff](../../../docs/operations/physical-test-handoff.md) and [Windows lab enrollment](WINDOWS-LAB.md). Require scope for both devices, this synthetic encoder and viewer, approved private routing and temporary firewall scope. No command here enrolls a device or grants permission. Use a reviewed revision for all three binaries. Keep the executable directories and dependency search paths local, trusted and protected from replacement. A hash pin covers the executable only. Use the approved SHA-256 from the build record and compare the artifact independently. Never derive approval from the file presented at launch.
+
+Build the [encoder](../../windows-video/encode/README.md) and [decoder](../../windows-video/decode/README.md) with their documented Windows tools. Build this supervisor from this directory on the same revision.
+
+```powershell
+cargo build --frozen --release --features live-test --bin stream-io-live-test --target x86_64-pc-windows-msvc
+```
+
+Select the approved adapter index on each machine. Use absolute paths on a fixed local drive, without links, junctions or alternate streams. In these PowerShell examples `$trial` is the reviewed supervisor, `$encoder` and `$decoder` are the approved codec executables, and each SHA variable is a 64-digit hexadecimal pin. Use a console with readable diagnostics and drain output. Keep the approved pairing on each machine throughout.
+
+```powershell
+# PC first. Approve once and wait for the listener notice.
+& $trial host $hostAdapter 'Balanced' $encoder $encoderSha256
+# Laptop in a separate console. Confirm the same requested preset.
+& $trial laptop $laptopAdapter 'Balanced' $decoder $decoderSha256 --save-working
+```
+
+Each launch asks the local owner before networking. The PC waits up to 60 seconds for one connection. Both endpoints must match the current enrollment and selected preset in a full pinned TLS 1.3 session. A changed binding blocks codec launch. The decoder starts after the initial authenticated probe arrives. The encoder starts only after the laptop acknowledges that probe. Each trial starts new native processes and rechecks adapter and codec support. No setup result authorizes a later run.
+
+| Exact choice | Requested average bitrate | Tradeoff |
+| --- | ---: | --- |
+| Balanced | 8,000,000 bps | Medium bandwidth |
+| Low Latency | 5,000,000 bps | Less traffic may cost fine detail |
+| High Quality | 12,000,000 bps | More room for detail may congest the link |
+
+All choices request the same low-latency option and progressive 1920 × 1080 at 60 Hz. The names express intent. Actual delay, picture quality, hardware use and achieved bitrate require separate evidence. No 1440p mode is offered.
+
+Only the laptop accepts `--save-working`. After a verified decoder receipt, clean exits and authenticated close, it atomically replaces `live.quality` under the policy lock. This record contains a preset tag, pair binding and checksum. It grants no permissions. Omit the flag for experiments. To restore, use `Saved` instead of a preset on the laptop and choose the matching explicit preset on the PC. The laptop prompt shows the resolved choice. A missing, damaged or stale preference fails closed. If support or negotiation fails, check adapter selection and both approved builds, then explicitly retry a saved choice if available.
+
+Press Ctrl+C or Ctrl+Break to stop. Disconnect in the viewer exits the laptop supervisor with code 5 when the local child confirms it. Peer loss alone does not establish a cause. Exit 2 means invalid arguments. Other nonzero exits indicate an incomplete attempt, cancellation, report failure or a separately reported save error. A failure names the observed stage where possible. Do not infer completion of unreported stages. Require exit 0 and matching final summaries on **both** machines. After interruption verify both children, listener and window have stopped before trying again. Unconfirmed cleanup requires manual inspection. Never force a retry by deleting policy or lock files.
+
+## Protocol and limits
+
+- The opening records `L005`, `L008` and `L012` bind the requested preset to the new random session ID. The ordinary session, pinned replay and other presets cannot acknowledge a different opening. Only the reviewed `video-encode.exe --live-synthetic <index> --preset <name>` and `video-decode.exe --live-synthetic <index>` commands can run. No shell is involved. The supervisor hashes a regular executable of at most 128 MiB and retains its deny-write, deny-delete handle on Windows.
+- Each `FRM1` request carries one binary pipe record, with unsigned big-endian fields. `SIO1` precedes tick (u32), requested bps (u32), absolute host source and encoded QPC microseconds (two u64), length (u32) and 1–1,048,576 bytes of Annex B H.264. The first tick is zero, later ticks strictly increase through at most 899. PTS in 100 ns units is `floor(tick * 10000000 / 60)`. Both endpoints screen the envelope and require SPS/PPS before the first IDR. Codec validation, picture identity and rendering remain native responsibilities. `END1` and the matching nonzero u32 count require pipe EOF and encoder success.
+- One record is outstanding. The Rust endpoints retain one bounded payload each plus numeric rows. The sender waits for an acknowledgment after each decoder pipe write. OS pipes, socket buffers and codec resources have separate capacity. The encoder can skip obsolete source ticks under backpressure. Discarding an arbitrary dependent access unit could break later pictures, so broken framing or stalled delivery ends the trial. A permit check covers each send and local delivery. Stop and revocation cannot recall in-flight work.
+- The supervisor owns one reviewed leaf child. A separate I/O worker and concurrent bounded decoder receipt reader let the supervisor monitor cancellation and stalls. After consent the startup budget is 20 seconds plus the host listen allowance. Transfer and close share 30 seconds. Each blocking transfer stage has up to five seconds. Cleanup polls for confirmed process exit and worker completion for up to two seconds. Local dialogs, OS process creation, storage operations and final console output depend on the trusted machine. A lost peer during a blocking pipe operation can take until the stage deadline to detect.
+- Decoder stdout must have one ordered `FRAME tick decoded_us paint_us` line per delivered tick and an exact `DONE count` with EOF. Zero paint means no credited paint. The supervisor requires at least one paint and exit 0 before acknowledging the end. `POST`, `LAST`, the native `CLOS`/`DONE` exchange, TLS close alerts and TCP EOF complete the trial. A successful pipe write alone never completes it.
+
+## Read the timing report
+
+One process invocation is one stream epoch. Retain the numeric report with its run manifest privately. Discard credentials, identifiers, terminal transcripts and media. Native Rust callers can use `live::Request::run` on a dedicated worker with a fast cancellation predicate and consume the typed `Report` or `Failure`. There is no WebView command surface.
+
+The report gives each machine's QPC frequency, then `probe n h1 c2 c3 h4` in raw ticks. Probe zero precedes encoding. Each picture has one numbered probe, followed by the end and post-drain probes. The host samples h1 before writing and h4 after reading the acknowledgment. The laptop samples c2 after receipt and framing checks, then c3 before acknowledgment. All messages carry the session ID. Probe headers include the sequence, clock frequency, h1 and prior h4. Replies echo the sequence with the laptop frequency, c2 and c3. `LAST` supplies the final h4. Thus both reports can be compared without retaining session IDs. Probe spans include queueing, processing and payload delivery.
+
+Each `frame` row carries probe number, original tick, payload bytes, source, encoded, decoded, software paint and lower/upper source-to-paint diagnostics. Times after the byte count are absolute QPC microseconds in each event's local domain, except the final two elapsed bounds. A dash means unavailable. Missing source ticks use the fixed 900-tick workload. The longest paint gap covers consecutive credited paints only. Inspect the full rows for omissions, hidden frames and edge gaps.
+
+The optional software interval uses the last c3 whose h4 precedes source and the first c2 whose h1 follows source, requiring more than two microseconds of host separation. It brackets the start on the laptop's monotonic timeline. The calculation pads both sides by two microseconds for conversion and floors the lower elapsed endpoint at zero. It assumes continuous counters and sufficiently small read errors. It has no calibrated error budget or holdout qualification. Mocked codec runs suppress the interval. These observations cannot establish scanout, capture latency, an achieved frame rate or the p95 target. Follow the [measurement protocol](../../../docs/measurement/001-capture-to-presentation.md) separately.

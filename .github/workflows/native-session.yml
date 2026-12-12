@@ -70,12 +70,16 @@ jobs:
           cargo clippy --frozen --all-targets -- -D warnings || exit /b 1
           cargo clippy --frozen --features loopback-fixture --all-targets -- -D warnings || exit /b 1
           cargo clippy --frozen --features setup-test --all-targets -- -D warnings || exit /b 1
+          cargo clippy --frozen --features live-test --all-targets -- -D warnings || exit /b 1
+          cargo build --frozen --release --features live-test --bin stream-io-live-test --target x86_64-pc-windows-msvc || exit /b 1
+          cargo test --frozen --features live-test --lib || exit /b 1
           cargo clippy --frozen --all-features --all-targets -- -D warnings || exit /b 1
           cargo build --frozen --release --features setup-test --bin stream-io-setup-test --bin stream-io-setup-launcher --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --features setup-test --lib || exit /b 1
           cargo build --frozen --release --bins --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen || exit /b 1
           cargo test --frozen --lib --features loopback-fixture || exit /b 1
+          python.exe -E -B tests\run_owned_pair.py --live-test || exit /b 1
           openssl version || exit /b 1
           python.exe -E -B tests\run_owned_pair.py || exit /b 1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

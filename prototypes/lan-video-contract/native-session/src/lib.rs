@@ -8,6 +8,10 @@ use host::Events;
 mod key_usage;
 #[cfg(feature = "setup-test")]
 pub mod launcher;
+#[cfg(feature = "live-test")]
+pub mod live;
+#[cfg(any(feature = "live-test", feature = "setup-test"))]
+mod local;
 mod policy;
 #[cfg(windows)]
 mod private_storage;
@@ -400,15 +404,28 @@ fn open_host_inner(
     opening: &[u8; 4],
     status: &mut Events<'_>,
 ) -> Result<(Profile, HostStream, SessionId)> {
+    open_host_while(dir, window, opening, status, |_| true)
+}
+
+fn open_host_while(
+    dir: &Path,
+    window: Duration,
+    opening: &[u8; 4],
+    status: &mut Events<'_>,
+    active: impl Fn(&Profile) -> bool,
+) -> Result<(Profile, HostStream, SessionId)> {
     if window.is_zero() || window > Duration::from_secs(300) {
         return Err("listener window must be 1..300 seconds".into());
     }
     let profile = Profile::load(dir, Role::Host)?;
+    if !active(&profile) {
+        return Err("listener cancelled".into());
+    }
     let (listener, deadline) = status.bind(&profile, window)?;
     listener.set_nonblocking(true)?;
     status.waiting(window)?;
     let (socket, peer) = loop {
-        if Instant::now() >= deadline {
+        if !active(&profile) || Instant::now() >= deadline {
             return Err(Box::new(ListenerExpired));
         }
         status.authorized(&profile, || Ok(()))?;

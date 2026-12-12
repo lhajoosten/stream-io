@@ -14,6 +14,10 @@ A missing, invalid, revoked or busy policy prevents listening. A port may also b
 
 Follow [disposable verification](WINDOWS-LAB.md#disposable-verification). The Python runner tests the same host controller using fresh identities on 127.0.0.1. It covers immediate cancellation, waiting, a stalled handshake, partial opening record, stalled final close, an unapproved certificate, active Stop, normal disconnect, timeout, lock contention, revocation and reopening. The standard Windows `cargo test --frozen` also creates a hidden User32 dialog and checks control labels and the Stop command with simulated phases. Neither check establishes visible desktop behavior.
 
+## Live synthetic motion
+
+The opt-in [live synthetic trial](LIVE-TEST.md) runs separate, hash-checked encoder and viewer processes after authorization. It needs no clip and leaves the no-media listener and pinned replay modes unchanged.
+
 ## Separate owner-operated Windows verification
 
 Require [machine authorization and preflight](../../../docs/operations/physical-test-handoff.md), the reviewed [Windows builds](WINDOWS-LAB.md#windows-builds), approved pair and temporary firewall scope. Use only a designated test pair. Do not enable capture or input.
