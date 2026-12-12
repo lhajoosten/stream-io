@@ -1,8 +1,8 @@
 # Stream I/O
 
-Stream I/O is a self-hosted game streaming platform built in Rust for
-low-latency play over your home network. The goal is to leave a game running
-on your Windows gaming PC and keep playing on a Windows laptop.
+We’re building Stream I/O, a self-hosted game streaming platform for
+Windows. The goal is to leave a game running on your gaming PC and keep
+playing on your laptop over your home network.
 
 [![Leave the desk. Keep the game. Open the Stream I/O concept trailer.](docs/media/stream-io-wide.png)](docs/media/stream-io-wide.mp4?raw=true)
 
@@ -64,12 +64,12 @@ player require separate builds.
 
 ## How it fits together
 
-[Rust](docs/adr/0001-rust-engine-cpp-reference.md) powers the host and
-session code and is the preferred language for the streaming engine.
-The [React and TypeScript interface](prototypes/laptop-client-ui/) runs
-in a browser or the default Tauri shell. The native connection build uses
-a separate menu. The [C++ video reference](prototypes/windows-video/decode/README.md)
-lets us test Windows codecs and display frames outside the web interface.
+We use [Rust](docs/adr/0001-rust-engine-cpp-reference.md) for the host and
+session logic, [C++](prototypes/windows-video/decode/README.md) for the
+reference video player, [React and TypeScript](prototypes/laptop-client-ui/)
+for the demo in the browser and Tauri shell, and Python to
+[launch the setup test](prototypes/lan-video-contract/setup-test/run_setup.py)
+and [analyze latency](tools/latency-score/README.md).
 
 The [optional account service](prototypes/account-service/README.md)
 provides browser profiles. Signing in grants no access to a gaming PC.
