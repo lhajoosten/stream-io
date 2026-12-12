@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.0
+
+### ✨ Features
+
+- fit the authenticated setup stream to the laptop window ([#214](https://github.com/lhajoosten/stream-io/pull/214)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- return focus to rejected two-factor codes ([#220](https://github.com/lhajoosten/stream-io/pull/220)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.2.0...v0.3.0](https://github.com/lhajoosten/stream-io/compare/v0.2.0...v0.3.0)
+
 ## v0.2.0
 
 ### ✨ Features
