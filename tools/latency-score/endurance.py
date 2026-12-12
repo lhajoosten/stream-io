@@ -103,7 +103,8 @@ def check_summary(data, failed, gaps):
     if data["limits"] != LIMITS:
         gaps.add("unsupported_or_missing_limits")
     counts = data["counts"]
-    if not counts["valid_probes"]:
+    # C2 needs distinct anchors on either side and a separate holdout.
+    if (counts["valid_probes"] or 0) < 3:
         gaps.add("clock_probes")
     for name in EVENTS | {"reconnects", "process_restarts"}:
         if counts[name]:
@@ -129,6 +130,42 @@ def read_ledger(directory, data, name, gaps):
     return ledger
 
 
+def timing_possible(window, frames, error):
+    """Find a common mapped origin and ordered capture starts within the bounds."""
+    lo, hi = window["client_start_ns"]
+    if window["other_first_displays"]:
+        # Delivery validation excludes outside IDs between in-window IDs.
+        # Only a later ID in the same epoch is known to be post-window.
+        last_ids = {}
+        for epoch, frame_id in frames:
+            last_ids[epoch] = max(last_ids.get(epoch, -1), frame_id)
+        duration = window["duration_s"] * delivery.SECOND
+        for epoch, frame_id, display in window["other_first_displays"]:
+            if epoch in last_ids and frame_id > last_ids[epoch]:
+                hi = min(hi, display - duration + error)
+
+    previous_epoch, previous_start = None, 0
+    for epoch, frame_id, second, display in sorted(window["matched"]):
+        frame = frames[epoch, frame_id]
+        # Bound origin + elapsed host capture time, allowing offset drift.
+        earliest = display - frame["upper_ns"] - error
+        latest = display - frame["lower_ns"] + error
+        # The earliest feasible start for this ID must also accommodate
+        # all earlier IDs. Display order itself is unconstrained.
+        if epoch == previous_epoch:
+            earliest = max(earliest, previous_start)
+        if earliest > latest:
+            return False
+        previous_epoch, previous_start = epoch, earliest
+
+        # Host seconds are already nondecreasing by ID. Intersect the
+        # origins allowing this start to fall in its half-open second.
+        start = second * delivery.SECOND
+        lo = max(lo, earliest - (start + delivery.SECOND - 1))
+        hi = min(hi, latest - start)
+    return lo <= hi
+
+
 def check_ledgers(data, window, cohort, gaps):
     """Check all eligible identities and outcomes, including the non-displays."""
     for name, ledger in (("delivery", window), ("cohort", cohort)):
@@ -149,25 +186,21 @@ def check_ledgers(data, window, cohort, gaps):
         return
     if window["evidence"]["captured"] != cohort["cohort_size"]:
         gaps.add("cohort_size_mismatch")
-    # For each elapsed host second, the measured start interval plus the
-    # run-wide error envelope must permit at least one matching display.
-    bounds, error = window["client_start_ns"], data["counts"]["timing_error_ns"]
-    remaining = {(row[0], row[1]): (outcome, row)
-                 for outcome in delivery.OUTCOMES for row in window[outcome]}
-    for frame in cohort["frames"]:
-        identity = (frame["stream_epoch"], frame["frame_id"])
-        outcome, row = remaining.pop(identity, (None, None))
-        if outcome != frame["outcome"]:
-            gaps.add("frame_mismatch")
-            return
-        if outcome == "matched" and bounds is not None and error is not None:
-            start = row[2] * delivery.SECOND
-            earliest = bounds[0] + start + frame["lower_ns"] - error
-            latest = bounds[1] + start + delivery.SECOND - 1 + frame["upper_ns"] + error
-            if not earliest <= row[3] <= latest:
-                gaps.add("timing_mismatch")
-    if remaining:
+    frames = {(frame["stream_epoch"], frame["frame_id"]): frame for frame in cohort["frames"]}
+    # Both validators already enforce unique IDs within each ledger.
+    if len(frames) != sum(len(window[outcome]) for outcome in delivery.OUTCOMES):
         gaps.add("frame_mismatch")
+        return
+    for outcome in delivery.OUTCOMES:
+        for row in window[outcome]:
+            frame = frames.get((row[0], row[1]))
+            if frame is None or outcome != frame["outcome"]:
+                gaps.add("frame_mismatch")
+                return
+    error = data["counts"]["timing_error_ns"]
+    if (window["client_start_ns"] is not None and error is not None
+            and not timing_possible(window, frames, error)):
+        gaps.add("timing_mismatch")
 
 
 def fingerprint(rows):
@@ -221,7 +254,7 @@ def assess(directory):
     # measurements with an incompatible manifest, clock or linked ledger.
     qualified = (not contradictions and data["limits"] == LIMITS
                  and data["conditions"]["manifest"] and data["artifacts"]["calibration"]
-                 and data["counts"]["valid_probes"] and data["counts"]["timing_error_ns"] is not None
+                 and "clock_probes" not in gaps and data["counts"]["timing_error_ns"] is not None
                  and all(data["attestations"][key] for key in
                          ("manifest_approved", "conditions_as_declared", "markers_qualified", "clock_qualified")))
 

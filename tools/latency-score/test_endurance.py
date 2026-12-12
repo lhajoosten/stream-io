@@ -103,11 +103,64 @@ class EnduranceCLI(unittest.TestCase):
         self.assertEqual(attempt["conditional_result"], "unverified")
         self.assertIn("clock_probes", attempt["unverified"])
         self.data["attestations"]["clock_qualified"] = True
-        self.data["counts"]["valid_probes"] = 1
+        self.data["counts"]["valid_probes"] = 36020
         self.data["limits"]["max_drop_percent"] = 2
         attempt = self.assess()
         self.assertIn("unsupported_or_missing_limits", attempt["unverified"])
         self.assertEqual(attempt["conditional_result"], "unverified")
+
+    def test_probe_count_must_allow_bracketing_and_holdout(self):
+        for probes in (None, 0, 1, 2):
+            with self.subTest(probes=probes):
+                self.data["counts"]["valid_probes"] = probes
+                attempt = self.assess()
+                self.assertEqual(attempt["conditional_result"], "unverified")
+                self.assertIn("clock_probes", attempt["unverified"])
+                self.assertIn("latency", attempt["unverified"])
+                self.assertIn("cadence", attempt["unverified"])
+
+    def test_reordered_displays_require_feasible_capture_order(self):
+        first, second = self.window["matched"]
+        first[3], second[3] = second[3], first[3]
+        self.window["stage_bins"]["reordered_displays"][0] = 1
+        self.cohort["frames"].reverse()
+        self.window["matched"].reverse()
+        attempt = self.assess()
+        self.assertEqual(attempt["conditional_result"], "unverified")
+        self.assertIn("timing_mismatch", attempt["unverified"])
+
+        # A longer first latency permits a genuinely reordered display.
+        self.cohort["frames"][1].update(lower_ns=24_000_000, upper_ns=26_000_000)
+        self.assertEqual(self.assess()["unverified"], [])
+
+    def test_capture_order_is_per_epoch(self):
+        first, second = self.window["matched"]
+        first[3], second[3] = second[3], first[3]
+        second[0] = self.cohort["frames"][1]["stream_epoch"] = 1
+        self.assertEqual(self.assess()["unverified"], [])
+
+    def test_one_mapped_start_must_work_for_all_frames(self):
+        self.window["client_start_ns"] = [0, 5_000_000]
+        # Frame 0 requires an origin <= 2 ms. Frame 1 requires > 2 ms.
+        self.window["matched"][1][3] = 1_013_000_000
+        self.assertIn("timing_mismatch", self.assess()["unverified"])
+        self.window["matched"][1][3] -= 1
+        self.assertEqual(self.assess()["unverified"], [])
+
+    def test_outside_displays_respect_earliest_mapped_end(self):
+        for row, frame in zip(self.window["matched"], self.cohort["frames"]):
+            row[1] = frame["frame_id"] = row[1] + 1
+        self.window["client_start_ns"] = [1_000_000, 2_000_000]
+        # Warm-up and another epoch are unconstrained. ID 3 is post-window
+        # and just feasible after allowing 1 ms of timing error.
+        outside = [[0, 0, 1_000_000], [1, 8, 2_000_000], [0, 3, 3_600_000_000_000]]
+        self.window["other_first_displays"] = outside
+        self.window["evidence"]["first_displays"] += len(outside)
+        self.assertEqual(self.assess()["unverified"], [])
+        outside[-1][2] -= 1
+        attempt = self.assess()
+        self.assertEqual(attempt["conditional_result"], "unverified")
+        self.assertIn("timing_mismatch", attempt["unverified"])
 
     def test_observed_failures_remain_visible(self):
         self.data["mode"]["width"] = 1280

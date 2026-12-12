@@ -84,10 +84,13 @@ excluding warm-up and drain. Use `reconnects`, `process_restarts`,
 `interruptions` and `crashes` for events on either endpoint. Supply
 `audio_dropouts` even when zero. This count is reported without imposing a
 dropout threshold. Supply `valid_probes` for the number of accepted calibration
-probes and `timing_error_ns` for a conservative run-wide upper bound on
-the change in mapped offset from the start plus remaining marker and
-conversion error. Preserve the actual calibration and per-frame bounds.
-A positive probe count alone cannot establish calibration quality.
+probes, including valid holdouts. Fewer than three cannot provide even
+one anchor before and one after a capture plus a separate C2 holdout.
+A count alone cannot establish calibration quality. Verify actual coverage,
+cadence, holdouts and acceptable error against the approved manifest.
+Supply `timing_error_ns` for a conservative run-wide upper bound on the
+change in mapped offset from the start plus remaining marker and conversion
+error. Preserve the actual calibration and per-frame bounds.
 
 **Observations** are booleans. A definite false records failure of that
 behavior. Use null for an unobserved behavior.
@@ -125,9 +128,13 @@ outputs, `failed` and `unverified` findings. Known failures, including any
 interruption, restart, reconnect, crash or less than 3,600 seconds, take
 precedence over gaps. The CLI checks the delivery duration, continuity
 counters, approval, cohort size and every epoch/frame identity and outcome.
-For each matched frame it checks whether the declared host second, mapped
-start, latency bounds and timing error permit the supplied first-display
-timestamp. This coarse consistency check cannot reconstruct a frame join or
+The declared host seconds, display timestamps, latency bounds and timing
+error must admit a common mapped window start and nondecreasing capture
+times in frame ID order within each epoch. First displays can be reordered.
+An outside image with an ID above the last scored ID in its epoch must allow
+a capture at or after the mapped window end, accounting for timing error.
+This lower bound does not apply to warm-up captures or epochs without scored
+IDs. This coarse consistency check cannot reconstruct a frame join or
 calibrate clocks. Conflicting ledgers and unqualified clocks prevent use of
 the affected measurement verdicts. Raw scorer results remain visible for
 diagnosis.
