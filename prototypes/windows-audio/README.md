@@ -70,3 +70,73 @@ preference storage and UI separately. Test unavailable storage, reconnect,
 output replacement and disconnect during switching. Confirm mute before the
 first sample, no automatic speaker fallback and unchanged host settings.
 This fixture has no persistence, capture, microphone or hardware routing.
+
+## Optional Windows output trial
+
+[#193](https://github.com/lhajoosten/stream-io/issues/193) adds a separate
+[output](output/) package. The offline commands above stay device-free.
+This trial sends generated PCM to a real Windows render endpoint only after
+local approval and selection. There is no capture, microphone access, host,
+network, input hook, stored preference or system volume change.
+
+### Build and test without using a device
+
+From `prototypes/windows-audio/output` with Rust 1.100.1 on x64 Windows, run
+
+```sh
+cargo fmt --check
+cargo build --locked
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo test --locked --offline --bin stream-io-audio-output
+```
+
+The Windows build fetches the locked Microsoft `windows` bindings (0.62.2,
+MIT or Apache-2.0) for COM, console cancellation and WASAPI. The dependency
+is Windows-only. Its generated interfaces own COM references and property
+values. The lockfile pins transitive dependencies. CI links the executable
+and runs only unit tests with synthetic endpoint labels, a mock sink and
+simulated time. These check selection, PCM levels, loss, cancellation,
+timeout, starvation and teardown. On Linux the same unit tests run with
+`cargo test --locked`. With the MSVC Rust target installed, check the Windows
+code using `cargo check --locked --all-targets --target x86_64-pc-windows-msvc`.
+
+### Manual procedure for a separately approved owner
+
+Only the owner should do this, on an approved Windows PC in a private local
+console. Avoid recording the console or sharing endpoint names. Confirm safe
+listening conditions first. A digital level limit cannot ensure safe acoustic
+volume. Do not proceed if the intended output is unclear.
+
+1. Build as above. From the output package, start a single trial using
+   `cargo run --locked --offline -- --owner-approved`. Redirected input or
+   output and environments with `CI` set are refused.
+2. Review the numbered list of active render endpoints. Enter `q` to quit
+   before opening a stream. To verify silence first, enter `N mute`, replacing
+   N with the number beside the intended output. Missing, invalid or duplicate
+   names prevent selecting that output. Each launch requires a fresh selection.
+3. Only when ready for sound, repeat with `N level 1`. Levels 1 through 5
+   apply 1–5% gain to the generated ±10,000 signal. The digital peak is at
+   most 500 of 32,767 (about −36 dBFS). Press Ctrl+C to cancel playback.
+   Cancellation, output loss and errors exit unsuccessfully without retrying
+   or choosing another endpoint. If needed, review the output list again on
+   a fresh run.
+4. Check silence when muted, sound on the chosen output only, immediate
+   silence after teardown, unchanged settings and a clean second launch.
+   Record the revision, OS and driver versions, generic output type, mode,
+   result and any audible gaps privately without device names or IDs.
+
+The trial reuses `Playout` with a 500 Hz sine in 48 kHz, 16-bit stereo PCM.
+It queues at most 50 ms including a muted prefill, with 100 ms of silence
+before and after a 600 ms tone with 10 ms fades. Shared WASAPI may convert
+to the endpoint mix format. The app requests a nonpersistent stream, rejects
+a buffer below 50 ms and fails on unexpected starvation. It polls padding
+and checks for cancellation and a two-second deadline between calls from
+stream opening through draining. Blocking OS calls and device latency can
+extend wall time. The app attempts Stop and Reset and releases the stream on
+exit. See Microsoft's [render loop](https://learn.microsoft.com/windows/win32/coreaudio/rendering-a-stream)
+and [shared initialization contract](https://learn.microsoft.com/windows/win32/api/audioclient/nf-audioclient-iaudioclient-initialize).
+
+A successful exit means the shared stream drained and closed. Audibility,
+physical routing, device loss, latency and A/V synchronization remain
+unverified without approved hardware runs. This trial provides no evidence
+of authenticated session audio or permission to enable it.
