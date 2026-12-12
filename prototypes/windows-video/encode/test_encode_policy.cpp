@@ -68,21 +68,37 @@ void check_cli() {
     check(mode({"exe", "--adapter", "1", "--output", ""}) == EncodeMode::invalid, "empty path");
 }
 
-void submit(Progress& run, unsigned id, std::uint64_t now) {
+void submit(Progress& run, unsigned id, std::uint64_t now, std::uint64_t accepted) {
     check(run.request(), "unexpected credit overflow");
     bool called = false;
     check(!run.advance(now, [&](unsigned tick, unsigned slot) {
         check(!called && tick == id && slot == run.submitted() % slots, "wrong submission");
         called = true;
-        return now;
+        return accepted;
     }), "early EOS");
     check(called, "missed eligible tick");
+}
+
+void submit(Progress& run, unsigned id, std::uint64_t now) {
+    submit(run, id, now, now);
 }
 
 bool idle(Progress& run, std::uint64_t now) {
     return run.advance(now, [](unsigned, unsigned) -> std::uint64_t {
         throw std::runtime_error("submitted without capacity or outside schedule");
     });
+}
+
+void check_turnaround(const Progress& run, unsigned eligible, unsigned count,
+                      std::uint64_t p50 = 0, std::uint64_t p95 = 0, std::uint64_t maximum = 0) {
+    const auto stats = run.turnaround();
+    check(stats.eligible == eligible && stats.count == count && stats.missing() == eligible - count,
+          "turnaround coverage");
+    check(stats.ticks.has_value() == (count != 0), "turnaround availability");
+    if (count) {
+        check(stats.ticks->p50 == p50 && stats.ticks->p95 == p95 && stats.ticks->maximum == maximum,
+              "turnaround ranks");
+    }
 }
 
 void check_queue() {
@@ -106,6 +122,7 @@ void check_queue() {
         check(run.output(pts(i), false, end + 2, 100), "drain sample");
     }
     check(run.drain_outputs() == 4 && run.measured().skipped == 600, "drain accounting");
+    check_turnaround(run, 0, 0);
     expect_failure(run, "sustained-submission-count", end + 2);
 
     Progress stalled(frequency);
@@ -133,6 +150,87 @@ void check_payload_window() {
           "wrong measured cadence");
     check(run.measured_payload_bytes() == 3'001 && run.measured_payload_bps() == 2'400,
           "wrong payload window or rate");
+    check_turnaround(run, 3, 3, 100, 199, 199);
+}
+
+void check_turnaround_boundaries() {
+    Progress run(frequency);
+    check_turnaround(run, 0, 0);
+    submit(run, 299, 29'900, 30'001);
+    submit(run, 300, 30'002, 30'005);
+    check(run.output(pts(299), true, 30'010, 10), "warmup straddled boundary");
+    check_turnaround(run, 1, 0);
+    check(run.output(pts(300), false, 30'012, 20), "first measured match");
+    check_turnaround(run, 1, 1, 7, 7, 7);
+
+    // Leave gaps and recycle slot 0 from warmup and slot 1 from ID 300.
+    for (unsigned id : {894, 896, 897}) submit(run, id, id * 100);
+    submit(run, 899, end - 100, end + 1);
+    check(!run.output(pts(300), false, end + 2, 30), "duplicate consumed reused slot");
+    check(!run.output(pts(895), false, end + 3, 30), "skipped ID consumed slot");
+    check(!run.output(pts(899), false, end + 4, 30), "reordered ID consumed slot");
+    check(idle(run, end + 5), "late acceptance before EOS");
+    expect_failure(run, "incomplete-drain", end + 5);
+    check_turnaround(run, 5, 1, 7, 7, 7);
+    for (unsigned id : {894, 896, 897}) {
+        check(run.output(pts(id), false, end + 10, 30), "drain match");
+    }
+    check_turnaround(run, 5, 4, 310, 610, 610);
+    check(run.output(pts(899), false, end + 16, 40), "late input drain match");
+    check_turnaround(run, 5, 5, 310, 610, 610);
+    check(run.received() == 6 && run.drain_outputs() == 4 && run.measured().skipped == 595 &&
+          run.inputs().count == 4 && run.outputs().count == 1 && run.measured_payload_bytes() == 20,
+          "turnaround affected cadence or payload");
+    expect_failure(run, "sustained-submission-count", end + 16);
+}
+
+void check_invalid_times() {
+    Progress run(frequency);
+    submit(run, 300, 30'000, 30'005);
+    check(run.output(pts(300), true, 30'004, 10), "output before acceptance");
+    check_turnaround(run, 1, 0);
+    submit(run, 301, 30'100, 30'099);
+    check(run.output(pts(301), false, 30'105, 10), "acceptance before submission");
+    check_turnaround(run, 2, 0);
+    submit(run, 302, 30'200);
+    check(run.output(pts(302), false, 30'200, 10), "zero tick duration");
+    check_turnaround(run, 3, 1, 0, 0, 0);
+    submit(run, 303, 30'300);
+    submit(run, 304, 30'400);
+    check(run.output(pts(303), false, 30'500, 10), "valid delayed output");
+    check(run.output(pts(304), false, 30'499, 10), "clock reversed between outputs");
+    check_turnaround(run, 5, 2, 0, 200, 200);
+    check(run.outputs().count == 5 && run.measured_payload_bytes() == 50 && !run.pending(),
+          "timing excluded matched outputs");
+
+    // Both endpoints can regress independently, even on a reused slot.
+    // The cadence at each stage is still monotone in this run.
+    Progress complete(frequency);
+    for (unsigned id = 300; id < 900; ++id) {
+        const auto due = id * 100;
+        submit(complete, id, due, id == 304 ? due - 1 : due + 2);
+        check(complete.output(pts(id), id % 60 == 0, id == 899 ? due + 1 : due + 5, 10),
+              "invalid timing rejected matched ID");
+    }
+    check(idle(complete, end) && !complete.failure(end) && complete.inputs().count == 600 &&
+          complete.outputs().count == 600 && complete.measured_payload_bytes() == 6'000,
+          "invalid timing changed disposition or totals");
+    check_turnaround(complete, 600, 598, 3, 3, 3);
+}
+
+void check_turnaround_ranks() {
+    Progress run(max_qpc_frequency);
+    constexpr std::uint64_t step = 10'000'000;
+    for (unsigned id = 300; id < 900; ++id) {
+        const auto due = (id * max_qpc_frequency + pattern_rate - 1) / pattern_rate;
+        submit(run, id, due);
+        // Descending delays, including values larger than a 32-bit tick count.
+        check(run.output(pts(id), id % 60 == 0, due + (900 - id) * step, 10), "rank sample");
+        if (id == 319) check_turnaround(run, 20, 20, 590 * step, 599 * step, 600 * step);
+    }
+    const auto complete = 15 * run.frequency();
+    check(idle(run, complete) && !run.failure(complete), "full rank run failed");
+    check_turnaround(run, 600, 600, 300 * step, 570 * step, 600 * step);
 }
 
 void check_failed_submission() {
@@ -140,14 +238,15 @@ void check_failed_submission() {
     check(run.request(), "initial credit");
     bool failed = false;
     try {
-        run.advance(0, [](unsigned, unsigned) -> std::uint64_t {
+        run.advance(30'000, [](unsigned, unsigned) -> std::uint64_t {
             throw std::runtime_error("mock ProcessInput error");
         });
     } catch (const std::runtime_error&) {
         failed = true;
     }
     check(failed && !run.pending() && !run.submitted(), "failed input counted");
-    check(!run.output(0, true, 0, 100), "failed input became eligible");
+    check(!run.output(pts(300), true, 30'000, 100), "failed input became eligible");
+    check_turnaround(run, 0, 0);
 }
 
 template<class Skip>
@@ -183,11 +282,13 @@ void check_limits() {
     check(!delayed.failure(end) && delayed.outputs().count == 599 &&
           delayed.drain_outputs() == 1 && delayed.outputs().bins[0] == 59, "phase leak");
     check(delayed.measured_payload_bytes() == 599ULL * 8 * 1024 * 1024, "drain payload leak");
+    check_turnaround(delayed, 600, 600, 100, 100, 100);
     expect_failure(simulate(none, 0, 61), "sustained-idr-interval");
 
     const auto skip12 = [](unsigned i) { return i >= 300 && i % 50 == 0; };
     const auto at_limit = simulate(skip12);
     check(!at_limit.failure(end) && at_limit.measured().skipped == 12, "drop limit");
+    check_turnaround(at_limit, 588, 588, 0, 0, 0);
     expect_failure(simulate(skip12, 100), "sustained-output-count");
     expect_failure(simulate([&](unsigned i) { return skip12(i) || i == 888; }),
                    "sustained-submission-count");
@@ -206,6 +307,9 @@ int main() {
     check_cli();
     check_queue();
     check_payload_window();
+    check_turnaround_boundaries();
+    check_invalid_times();
+    check_turnaround_ranks();
     check_failed_submission();
     check_limits();
     std::cout << "PASS synthetic encoder policy\n";

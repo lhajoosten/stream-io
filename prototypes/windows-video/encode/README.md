@@ -211,6 +211,36 @@ warm-up pictures, late pre-EOS pictures and drain. Multiply the sum by eight
 and divide by the full ten seconds, rounding down to whole bits per second
 even when ticks are missed. Runs aborted before EOS have no rate summary.
 
+For [#157](https://github.com/lhajoosten/stream-io/issues/157), compare
+**observed encoder turnaround** alongside those results for Balanced, Low
+Latency and High Quality. Use separate rows for each run. Keep the requested
+and measured bitrates, frame size (`width` × `height`), skipped ticks,
+turnaround coverage and timing together. Compare only successful repeats
+under the same conditions. Retain partial summaries for diagnosis.
+
+- `turnaround_eligible` counts accepted IDs 300–899, even when
+  `ProcessInput` returns late. Skipped IDs have no accepted input and remain
+  in `measured_skipped`. Warm-up IDs never qualify.
+- Match each input's frame ID and PTS to its validated output, including
+  late pre-EOS and drain outputs. Subtract the input's `elapsed_qpc` from
+  the output's `elapsed_qpc`. Both readings use the same stream epoch.
+  `turnaround_count` counts valid pairs. Pending inputs or pairs with
+  regressing clock readings contribute to `turnaround_missing` instead.
+  Count plus missing equals eligible. A valid same-tick pair contributes zero.
+- Sort the valid differences in ascending order. `turnaround_p50_qpc` and
+  `turnaround_p95_qpc` use one-based nearest ranks ⌈0.50 × count⌉ and
+  ⌈0.95 × count⌉. `turnaround_max_qpc` is the largest difference. All three
+  fields are absent with zero valid pairs. The reporting resolution is one
+  QPC tick. Convert each run's values to milliseconds by multiplying by 1000
+  and dividing by its `turnaround_frequency_hz` (the run's `qpc_frequency`).
+
+These conditional times start after successful input submission and end
+after compressed sample validation. They include buffering, polling,
+host scheduling and validation overhead. They exclude input preparation
+and the `ProcessInput` call itself. They cannot establish GPU execution time.
+The existing cadence and drain gates apply independently. A preset
+recommendation requires comparable hardware results.
+
 The MFT can supersede a request during negotiation or an output format
 change. A measured compressed payload rate describes this synthetic stream
 only. Network overhead, visual quality and end-to-end latency need separate
@@ -218,9 +248,10 @@ measurements.
 
 ### Portable policy tests
 
-From the repository root, exercise preset parsing, payload rates, pacing, credits,
-saturation, ID matching, phase boundaries, drain, timeout, cadence, IDRs and
-failed input using a simulated QPC clock. Run `bash tools/check-portable.sh`
+From the repository root, exercise preset parsing, payload rates, turnaround
+coverage and percentiles, pacing, credits, saturation, ID matching, phase
+boundaries, drain, timeout, cadence, IDRs and failed input using a simulated
+QPC clock. Run `bash tools/check-portable.sh`
 for the full suite or use the following commands for just the encoder policy.
 Neither loads Windows APIs.
 
