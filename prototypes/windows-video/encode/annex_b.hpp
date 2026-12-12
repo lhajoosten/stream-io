@@ -23,9 +23,44 @@ inline std::size_t annex_b_prefix(std::string_view bytes, std::size_t position) 
     return remaining >= 4 && bytes[position + 2] == 0 && bytes[position + 3] == 1 ? 4 : 0;
 }
 
+// Only inspect the start of a progressive 1080p Main-profile slice. The
+// unsigned Exp-Golomb codes for first_mb_in_slice (0..8159) and slice_type
+// (0..9) fit in 32 bits and cannot contain two consecutive zero bytes, so
+// these fields need no emulation-prevention removal. Reject B and SP/SI.
+inline bool live_slice(std::string_view bytes, bool idr) {
+    unsigned position = 0;
+    const auto bit = [&]() -> int {
+        if (position / 8 >= bytes.size()) return -1;
+        const auto byte = static_cast<unsigned char>(bytes[position / 8]);
+        const auto shift = 7 - position % 8;
+        ++position;
+        return (byte >> shift) & 1;
+    };
+    const auto ue = [&]() -> int {
+        unsigned zeros = 0;
+        int b = 0;
+        while ((b = bit()) == 0) {
+            if (++zeros > 12) return -1;
+        }
+        if (b < 0) return -1;
+        int value = 1;
+        for (unsigned i = 0; i < zeros; ++i) {
+            b = bit();
+            if (b < 0) return -1;
+            value = value * 2 + b;
+        }
+        return value - 1;
+    };
+    const auto block = ue();
+    if (block < 0 || block >= 120 * 68) return false;
+    const auto type = ue();
+    return type == 2 || type == 7 || (!idr && (type == 0 || type == 5));
+}
+
 // Check the NAL framing of an MFVideoFormat_H264 sample. The negotiated media subtype
 // defines the sample as one picture. This scan does not decode or count slices.
-inline bool check_annex_b_sample(std::string_view bytes, bool first, AnnexBMarkers& markers) {
+inline bool check_annex_b_sample(std::string_view bytes, bool first, AnnexBMarkers& markers,
+                                 bool live = false) {
     markers = {};
     std::size_t position = 0;
     bool ordered_pps = false;
@@ -60,6 +95,13 @@ inline bool check_annex_b_sample(std::string_view bytes, bool first, AnnexBMarke
         }
         if (payload_end == payload && type != 10 && type != 11) {
             return false;
+        }
+        if (live) {
+            if (type == 7 && bytes[payload] != 77) return false; // Main profile
+            if ((type == 1 || type == 5) &&
+                !live_slice(bytes.substr(payload, payload_end - payload), type == 5)) {
+                return false;
+            }
         }
     }
     return first ? markers.idr && !markers.non_idr : markers.idr != markers.non_idr;

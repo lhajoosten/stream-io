@@ -10,7 +10,7 @@
 
 namespace windows_video {
 
-enum class EncodeMode { invalid, list, probe, smoke, paced };
+enum class EncodeMode { invalid, list, probe, smoke, paced, live };
 
 struct EncodePreset {
     const char* name;
@@ -38,13 +38,12 @@ inline EncodeOptions parse_encode_options(int argc, const char* const* argv) {
     }
     const std::string_view mode(argv[1]);
     if (argc == 3 && mode == "--probe") return {EncodeMode::probe, index};
-    if (mode == "--sustained") {
-        if (argc == 3) return {EncodeMode::paced, index};
-        if (std::string_view(argv[3]) == "--preset") {
-            for (const auto& preset : encode_presets) {
-                if (std::string_view(argv[4]) == preset.name) {
-                    return {EncodeMode::paced, index, preset};
-                }
+    if (mode == "--sustained" && argc == 3) return {EncodeMode::paced, index};
+    if ((mode == "--sustained" || mode == "--live-synthetic") &&
+        argc == 5 && std::string_view(argv[3]) == "--preset") {
+        for (const auto& preset : encode_presets) {
+            if (std::string_view(argv[4]) == preset.name) {
+                return {mode == "--sustained" ? EncodeMode::paced : EncodeMode::live, index, preset};
             }
         }
     }
