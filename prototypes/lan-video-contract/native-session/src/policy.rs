@@ -154,7 +154,19 @@ pub(super) fn commit(
 
 impl Profile {
     pub(super) fn authorized<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
-        let guard = lock(&self.dir, false)?;
+        self.with_permit(lock(&self.dir, false)?, action)
+    }
+
+    pub(super) fn try_authorized<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
+        let guard = File::options()
+            .read(true)
+            .write(true)
+            .open(self.dir.join(LOCK))?;
+        guard.try_lock()?;
+        self.with_permit(guard, action)
+    }
+
+    fn with_permit<T>(&self, guard: File, action: impl FnOnce() -> Result<T>) -> Result<T> {
         let policy = Policy::load(&self.dir, self.role)?;
         let mut permit = Vec::new();
         (&guard).take(33).read_to_end(&mut permit)?;

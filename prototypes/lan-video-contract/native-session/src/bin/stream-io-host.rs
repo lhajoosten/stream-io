@@ -1,19 +1,15 @@
 use std::{path::Path, time::Duration};
 use stream_io_native_session::{ListenerExpired, Result, serve};
 
+#[cfg(all(windows, not(feature = "loopback-fixture")))]
+#[path = "stream-io-host/window.rs"]
+mod window;
+
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
         #[cfg(all(windows, not(feature = "loopback-fixture")))]
-        [] => {
-            use stream_io_native_session::desktop;
-            if desktop::confirm(
-                "Wait up to 60 seconds for the approved laptop? One connection only. No media or input.",
-            ) {
-                serve(&desktop::directory()?, Duration::from_secs(60))?;
-            }
-            Ok(())
-        }
+        [] => window::run(),
         #[cfg(feature = "loopback-fixture")]
         [dir, window, flag, bundle] if flag == "--synthetic-video" => {
             let seconds = window.to_str().ok_or("invalid window")?.parse()?;

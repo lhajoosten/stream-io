@@ -2,6 +2,8 @@
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
 pub mod desktop;
 mod enrollment;
+pub mod host;
+use host::Events;
 #[cfg(windows)]
 mod key_usage;
 mod policy;
@@ -20,7 +22,7 @@ use std::{
     error::Error,
     fs,
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -167,6 +169,7 @@ struct DeadlineSocket {
     tcp: TcpStream,
     deadline: Instant,
     read_cap: Duration,
+    poll_control: Option<Arc<host::Control>>,
 }
 impl DeadlineSocket {
     fn new(tcp: TcpStream) -> Self {
@@ -174,12 +177,37 @@ impl DeadlineSocket {
             tcp,
             deadline: Instant::now() + IO_TIMEOUT,
             read_cap: IO_TIMEOUT,
+            poll_control: None,
         }
     }
     fn phase(&mut self, duration: Duration, read_cap: Duration) {
         self.deadline = Instant::now() + duration;
         self.read_cap = read_cap;
     }
+    // On Windows a pending blocking recv can outlive shutdown on a clone.
+    // Retry only nonblocking operations, retaining the absolute deadline even
+    // when TLS records arrive in fragments. Never retry after a socket timeout.
+    fn poll_io(
+        &self,
+        control: &host::Control,
+        mut operation: impl FnMut() -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        loop {
+            let phase = control.io_phase()?;
+            let delay = self.remaining(Duration::from_millis(10))?;
+            // During the connected idle phase expose WouldBlock to the
+            // policy loop. Still check Stop on every raw TLS read/write.
+            match operation() {
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock && phase != host::Phase::Connected =>
+                {
+                    std::thread::sleep(delay)
+                }
+                result => return result,
+            }
+        }
+    }
+
     fn remaining(&self, cap: Duration) -> io::Result<Duration> {
         let remaining = self
             .deadline
@@ -193,6 +221,9 @@ impl DeadlineSocket {
 }
 impl Read for DeadlineSocket {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(control) = &self.poll_control {
+            return self.poll_io(control, || (&self.tcp).read(buf));
+        }
         self.tcp
             .set_read_timeout(Some(self.remaining(self.read_cap)?))?;
         self.tcp.read(buf)
@@ -200,6 +231,9 @@ impl Read for DeadlineSocket {
 }
 impl Write for DeadlineSocket {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(control) = &self.poll_control {
+            return self.poll_io(control, || (&self.tcp).write(buf));
+        }
         self.tcp
             .set_write_timeout(Some(self.remaining(IO_TIMEOUT)?))?;
         self.tcp.write(buf)
@@ -347,28 +381,37 @@ fn close_client(profile: &Profile, mut s: ClientStream, id: SessionId) -> Result
     Ok(())
 }
 
+#[cfg(any(feature = "loopback-fixture", feature = "setup-test"))]
 fn open_host(
     dir: &Path,
     window: Duration,
     opening: &[u8; 4],
     status: &mut impl Write,
 ) -> Result<(Profile, HostStream, SessionId)> {
+    open_host_inner(dir, window, opening, &mut Events::Console(status))
+}
+
+fn open_host_inner(
+    dir: &Path,
+    window: Duration,
+    opening: &[u8; 4],
+    status: &mut Events<'_>,
+) -> Result<(Profile, HostStream, SessionId)> {
     if window.is_zero() || window > Duration::from_secs(300) {
         return Err("listener window must be 1..300 seconds".into());
     }
     let profile = Profile::load(dir, Role::Host)?;
-    let listener = profile.authorized(|| Ok(TcpListener::bind(profile.host)?))?;
+    let (listener, deadline) = status.bind(&profile, window)?;
     listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + window;
-    writeln!(status, "listener open for {} seconds", window.as_secs())?;
-    status.flush()?;
+    status.waiting(window)?;
     let (socket, peer) = loop {
         if Instant::now() >= deadline {
             return Err(Box::new(ListenerExpired));
         }
-        profile.authorized(|| Ok(()))?;
+        status.authorized(&profile, || Ok(()))?;
         match listener.accept() {
-            Ok(v) => break v,
+            Ok(v) if Instant::now() < deadline => break v,
+            Ok(_) => return Err(Box::new(ListenerExpired)),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50))
             }
@@ -376,13 +419,12 @@ fn open_host(
         }
     };
     drop(listener);
-    writeln!(status, "connection received; authenticating")?;
+    status.authenticating()?;
     if peer.ip() != IpAddr::V4(profile.client_ip) {
         return Err("source address does not match enrolled client".into());
     }
-    // Winsock accepted sockets inherit the listener's nonblocking mode.
-    socket.set_nonblocking(false)?;
     let mut socket = DeadlineSocket::new(socket);
+    status.prepare_io(&mut socket)?;
     let mut conn = ServerConnection::new(profile.server_config()?)?;
     while conn.is_handshaking() {
         conn.complete_io(&mut socket)?;
@@ -396,28 +438,34 @@ fn open_host(
     )?;
     socket.phase(IO_TIMEOUT, IO_TIMEOUT);
     let mut s = StreamOwned::new(conn, socket);
-    profile.authorized(|| Ok(()))?;
+    status.authorized(&profile, || Ok(()))?;
     let mut open = [0; 20];
     s.read_exact(&mut open)?;
     if &open[..4] != opening {
         return Err("unexpected opening record".into());
     }
     let id: [u8; 16] = open[4..].try_into()?;
-    profile.authorized(|| write_record(&mut s, b"ACK!", &id))?;
+    status.authorized(&profile, || write_record(&mut s, b"ACK!", &id))?;
     Ok((profile, s, id))
 }
 
 /// One listener, one client, one bounded session. No retry or concurrent admission.
 pub fn serve(dir: &Path, window: Duration) -> Result<()> {
-    let (profile, mut s, id) = open_host(dir, window, b"OPEN", &mut io::stdout())?;
-    println!("connected (TLS 1.3, no media)");
+    run_host(dir, window, &mut Events::Console(&mut io::stdout()))?;
+    println!("disconnected");
+    Ok(())
+}
+
+fn run_host(dir: &Path, window: Duration, status: &mut Events<'_>) -> Result<()> {
+    let (profile, mut s, id) = open_host_inner(dir, window, b"OPEN", status)?;
+    status.connected()?;
     // Check policy while idle, including between fragments of a close record.
     s.sock.phase(MAX_SESSION + IO_TIMEOUT, IO_TIMEOUT);
     s.sock.tcp.set_nonblocking(true)?;
     let mut close = [0; 20];
     let mut received = 0;
     while received < close.len() {
-        profile.authorized(|| Ok(()))?;
+        status.authorized(&profile, || Ok(()))?;
         match s.read(&mut close[received..]) {
             Ok(0) => return Err("unexpected EOF".into()),
             Ok(n) => received += n,
@@ -430,15 +478,24 @@ pub fn serve(dir: &Path, window: Duration) -> Result<()> {
     if close != record(b"CLOS", &id) {
         return Err("unexpected session record".into());
     }
-    s.sock.tcp.set_nonblocking(false)?;
-    close_host(&profile, s, id)?;
-    println!("disconnected");
-    Ok(())
+    status.stopping()?;
+    status.prepare_io(&mut s.sock)?;
+    close_host_inner(&profile, s, id, status)
 }
 
-fn close_host(profile: &Profile, mut s: HostStream, id: SessionId) -> Result<()> {
+#[cfg(any(feature = "loopback-fixture", feature = "setup-test"))]
+fn close_host(profile: &Profile, s: HostStream, id: SessionId) -> Result<()> {
+    close_host_inner(profile, s, id, &Events::Console(&mut io::sink()))
+}
+
+fn close_host_inner(
+    profile: &Profile,
+    mut s: HostStream,
+    id: SessionId,
+    status: &Events<'_>,
+) -> Result<()> {
     s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
-    profile.authorized(|| write_record(&mut s, b"DONE", &id))?;
+    status.authorized(profile, || write_record(&mut s, b"DONE", &id))?;
     let mut b = [0; 1];
     if s.read(&mut b)? != 0 || s.sock.read(&mut b)? != 0 {
         return Err("unexpected data after close".into());
