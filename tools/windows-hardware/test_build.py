@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 hardware = import_module("windows-hardware.build")
 from packages import CHECKSUMS, digest, git, require
 
+INSTALLERS = {"host": "Stream-IO-Desktop.exe", "laptop": "Stream-IO-Laptop.exe"}
 UNINSTALL = "Stream-IO Uninstaller.exe"
 COMMON = {UNINSTALL, "stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-live-test.exe",
           "stream-io-share.exe", "stream-io-audio-output.exe", "stream-io-input-fixture.exe",
@@ -135,7 +136,7 @@ class HardwareTests(unittest.TestCase):
                 f'Source: "{name}"; DestDir: "{{app}}"; Flags: ignoreversion' for name in sorted(names)
             ])
             self.entries[role] = {name: (cwd / name).read_bytes() for name in names}
-            installer = output / f"Stream-IO-Installer-{role.title()}-{tag}-windows-x64.exe"
+            installer = output / INSTALLERS[role]
             installer.write_bytes(b"MZ" + role.encode())
             if compiler:
                 compiler(role, installer)
@@ -155,7 +156,7 @@ class HardwareTests(unittest.TestCase):
                     "Unsigned hardware preview", "SHA-256"]
         names = {"SHA256SUMS.txt", "INVENTORY.txt"}
         for role, binaries in EXPECTED.items():
-            filename = f"Stream-IO-Installer-{role.title()}-{tag}-windows-x64.exe"
+            filename = INSTALLERS[role]
             names.add(filename)
             setup = (self.destination / filename).read_bytes()
             self.assertEqual(setup, b"MZ" + role.encode())
@@ -309,18 +310,53 @@ class HardwareTests(unittest.TestCase):
     def test_passive_installer_template(self):
         sections = re.findall(rb"(?m)^\[([^\]]+)\]", SCRIPT)
         self.assertEqual([s for s in sections if s not in (b"LangOptions", b"Messages")],
-                         [b"Setup", b"Files", b"Icons"])
-        for setting in (b"PrivilegesRequired=lowest", b"ArchitecturesAllowed=x64os",
+                         [b"Setup", b"Files", b"InstallDelete", b"Icons"])
+        for setting in (b"AppId=StreamIOHardware{#KitRole}", b"UsePreviousAppDir=no",
+                        rb"DefaultDirName={localappdata}\Programs\Stream IO {#KitRole}",
+                        b"PrivilegesRequired=lowest", b"ArchitecturesAllowed=x64os",
                         b"ArchitecturesInstallIn64BitMode=x64os", b"CloseApplications=no",
                         b"RestartApplications=no", b'#include "payload.iss"', b"SetupIconFile=icon.ico",
-                        b"OutputBaseFilename=Stream-IO-Installer-{#KitRole}-{#KitTag}-windows-x64"):
+                        b"OutputBaseFilename=Stream-IO-Desktop", b"OutputBaseFilename=Stream-IO-Laptop"):
             self.assertIn(setting, SCRIPT.splitlines())
         self.assertNotIn(b"PrivilegesRequiredOverridesAllowed", SCRIPT)
         self.assertNotIn(b"*", SCRIPT)
-        self.assertEqual(SCRIPT.count(b"{userprograms}"), 3)
+        cleanup, icons = SCRIPT.split(b"[InstallDelete]", 1)[1].split(b"[Icons]", 1)
+        self.assertEqual(cleanup.strip(),
+                         rb'Type: files; Name: "{userprograms}\Stream IO {#KitRole}\Uninstall Stream IO {#KitRole}.lnk"')
+        self.assertEqual(icons.count(b"{userprograms}"), 3)
         self.assertIn(b"{app}\\stream-io-first-run.exe", SCRIPT)
         self.assertIn(b"{app}\\Start-Here.txt", SCRIPT)
         self.assertIn(b'Stream-IO Uninstaller"; Filename: "{app}\\Stream-IO Uninstaller.exe"', SCRIPT)
+
+    def test_lifecycle_rejects_non_disposable_runner(self):
+        lifecycle = import_module("windows-hardware.installer_lifecycle")
+        with patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "self-hosted"}), \
+                self.assertRaisesRegex(ValueError, "disposable"):
+            lifecycle.main()
+
+    def test_lifecycle_fixtures_use_matching_apps_and_different_shortcuts(self):
+        lifecycle = import_module("windows-hardware.installer_lifecycle")
+        (self.temp / "uninstall.exe").write_bytes(image(UNINSTALL))
+        for role, name in INSTALLERS.items():
+            for tag in (lifecycle.OLD, lifecycle.NEW):
+                with self.subTest(role=role, tag=tag), patch.object(lifecycle, "iscc", return_value="ISCC"), \
+                        patch.object(lifecycle.subprocess, "run") as run:
+                    setup = lifecycle.compile_setup(self.temp, role.title(), tag)
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[:4], ["ISCC", f"/DKitRole={role.title()}",
+                                                   f"/DKitTag={tag}", f"/O{setup.parent}"])
+                    script = (setup.parent / command[-1]).read_bytes()
+                    self.assertIn(b"AppId=StreamIOHardware{#KitRole}", script.splitlines())
+                    self.assertFalse((setup.parent / lifecycle.FIRST_RUN).read_bytes().startswith(b"MZ"))
+                    entries = (setup.parent / "payload.iss").read_text(encoding="ascii")
+                    if tag == lifecycle.OLD:
+                        self.assertIn(b'Uninstall Stream IO {#KitRole}"; Filename: "{uninstallexe}"', script)
+                        self.assertNotIn(UNINSTALL, entries)
+                    else:
+                        self.assertEqual(setup.name, name)
+                        self.assertEqual(script, SCRIPT)
+                        self.assertIn(UNINSTALL, entries)
+                        self.assertEqual((setup.parent / UNINSTALL).read_bytes(), image(UNINSTALL))
 
     def test_compiler_version_comes_from_inno_setup(self):
         workflow = (hardware.ROOT / ".github/workflows/windows-hardware.yml").read_text(encoding="utf-8")
