@@ -46,7 +46,7 @@ function checkLiteral(value: string) {
     if (problem) return problem;
   }
   if (
-    /@(?:import|source|config|apply|tailwind|layer|theme|utility|custom-variant|plugin|reference)\b/i.test(
+    /(?<![\w.+-])@(?:import|source|config|apply|tailwind|layer|theme|utility|custom-variant|plugin|reference)\b/i.test(
       value,
     )
   ) {
@@ -56,10 +56,10 @@ function checkLiteral(value: string) {
       .replace(/@(?:source(?:\s+not)?|config)\s+["'][^"'{};]+["']\s*;/g, "");
     if (remaining.trim()) return "authored CSS directive or rule";
   }
-  if (
-    /[^\s{]\s*\{\s*(?:[\w-]+\s*:|@)|@(?:keyframes|font-face|media|supports|container)\b[^{}]*\{/i.test(value)
-  )
-    return "embedded CSS rule";
+  // Check both forms. Comments can separate tokens, and a license banner
+  // must not conceal rules that would otherwise be detected.
+  const rule = /[^\s{]\s*\{\s*(?:[\w-]+\s*:|@)|@(?:keyframes|font-face|media|supports|container)\b[^{}]*\{/i;
+  if (rule.test(value) || rule.test(value.replace(/\/\*[\s\S]*?\*\//g, " "))) return "embedded CSS rule";
 }
 
 const styleMember =
@@ -71,11 +71,32 @@ const styleApi = /^(?:createElement(?:NS)?|setAttribute(?:NS)?|createAttribute(?
 function literal(node: ts.Node | undefined): string | undefined {
   if (!node) return;
   if (ts.isStringLiteralLike(node)) return node.text;
-  if (ts.isAsExpression(node) || ts.isParenthesizedExpression(node)) return literal(node.expression);
+  if (ts.isJsxExpression(node) || ts.isAsExpression(node) || ts.isParenthesizedExpression(node))
+    return literal(node.expression);
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
     const left = literal(node.left);
     const right = literal(node.right);
     if (left !== undefined && right !== undefined) return left + right;
+  }
+}
+
+// Resolve only direct const names in this block. Do not infer values across
+// function boundaries, through mutable bindings or from unrelated scopes.
+function staticName(node: ts.Node | undefined) {
+  if (!node || !ts.isIdentifier(node)) return literal(node);
+  const scope = ts.findAncestor(
+    node,
+    (ancestor) => ts.isBlock(ancestor) || ts.isSourceFile(ancestor) || ts.isFunctionLike(ancestor),
+  );
+  if (!scope || ts.isFunctionLike(scope)) return;
+  for (const statement of scope.statements) {
+    if (statement.pos >= node.pos) break;
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const))
+      continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.name.text === node.text)
+        return literal(declaration.initializer);
+    }
   }
 }
 
@@ -84,35 +105,39 @@ function checkScript(file: string, source: string) {
 
   function visit(node: ts.Node): string | undefined {
     if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
-      const tag = node.tagName.getText();
+      const tag = ts.isJsxNamespacedName(node.tagName) ? node.tagName.name.text : node.tagName.getText();
       if (tag === "style") return "style element";
       if (
         tag === "link" &&
-        node.attributes.properties.some(
-          (prop) =>
-            ts.isJsxAttribute(prop) &&
-            prop.name.getText() === "rel" &&
-            (!prop.initializer ||
-              !ts.isStringLiteral(prop.initializer) ||
-              /\bstylesheet\b/i.test(prop.initializer.text)),
-        )
+        node.attributes.properties.some((prop) => {
+          if (!ts.isJsxAttribute(prop) || prop.name.getText() !== "rel") return false;
+          const rel = literal(prop.initializer);
+          return rel === undefined || /\bstylesheet\b/i.test(rel);
+        })
       )
         return "stylesheet link";
     }
     if (ts.isJsxAttribute(node) || ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
       const key = ts.isComputedPropertyName(node.name)
-        ? literal(node.name.expression)
-        : (literal(node.name) ?? node.name.getText());
+        ? staticName(node.name.expression)
+        : ts.isIdentifier(node.name)
+          ? node.name.text
+          : (literal(node.name) ?? node.name.getText());
       if (key && /^(?:style|css|dangerouslySetInnerHTML)$/i.test(key)) {
         const owner = node.parent.parent;
-        if (!ts.isNewExpression(owner) || !owner.expression.getText().startsWith("Intl."))
-          return "style or HTML injection prop";
+        const intlOption =
+          key === "style" &&
+          (ts.isNewExpression(owner) || ts.isCallExpression(owner)) &&
+          /^Intl\.(?:NumberFormat|ListFormat|RelativeTimeFormat|DurationFormat|DisplayNames)$/.test(
+            owner.expression.getText(),
+          );
+        if (!intlOption) return "style or HTML injection prop";
       }
     }
     if (ts.isBindingElement(node) && styleMember.test((node.propertyName ?? node.name).getText()))
       return "destructured style API";
     if (ts.isPropertyAccessExpression(node) && styleMember.test(node.name.text)) return "runtime style API";
-    if (ts.isElementAccessExpression(node) && styleMember.test(literal(node.argumentExpression) ?? ""))
+    if (ts.isElementAccessExpression(node) && styleMember.test(staticName(node.argumentExpression) ?? ""))
       return "runtime style API";
     if (ts.isIdentifier(node) && node.text === "CSSStyleSheet") return "constructed stylesheet";
     if (ts.isCallExpression(node)) {
@@ -122,7 +147,7 @@ function checkScript(file: string, source: string) {
           ? (literal(node.expression.argumentExpression) ?? "")
           : node.expression.getText();
       if (styleApi.test(method)) {
-        const name = literal(node.arguments[method.endsWith("NS") ? 1 : 0]);
+        const name = staticName(node.arguments[method.endsWith("NS") ? 1 : 0]);
         if (name && /^(?:style|link)$/i.test(name)) return "runtime style injection";
       }
       if (method === "eval" && node.arguments[0]) {
