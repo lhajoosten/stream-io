@@ -38,8 +38,8 @@ export function liveOutcome(result: LiveResult): [string, string] {
       ];
     case "halted":
       return [
-        "Start cancelled",
-        "Stop arrived first. End the other test and close this window before trying again.",
+        "Test result unavailable",
+        "Stop the test on the other device and close this window before trying again.",
       ];
   }
 }
@@ -48,7 +48,8 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
   const laptop = role === "laptop";
   const report = result.reason === "complete" ? result : undefined;
   const at = "stage" in result ? result.stage : null;
-  const skipped = result.reason === "launch" || result.reason === "halted" || at === "approval";
+  // Stop can overtake a pending result as well as a launch.
+  const skipped = result.reason === "launch" || at === "approval";
   // The opening exchange precedes both codec launches. Later stages
   // interleave, so a failed transfer alone cannot confirm any picture.
   const unknown = skipped || at === "connection" ? "Not run" : "Unverified";

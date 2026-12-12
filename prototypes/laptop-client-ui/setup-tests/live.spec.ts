@@ -180,12 +180,28 @@ test("Stop supersedes a delayed poll and waits through teardown", async ({ page 
   expect(calls).toEqual([["live_balanced"], ["live_status"], ["live_stop"], ["live_status"]]);
 });
 
+test("Stop overtaking a failed poll leaves the result unverified and blocks retry", async ({ page }) => {
+  const poll = Promise.withResolvers<unknown>();
+  const calls = await load(page, "laptop", [run, poll.promise, ["halted", null, null]]);
+  await start(page);
+  await expect.poll(() => calls.length).toBe(2);
+  await button(page, "Stop test").click();
+  await expect(page.getByRole("heading")).toHaveText("Test result unavailable");
+  poll.resolve(["failed", ["transfer", "retry"], null]);
+  await expect(page.getByRole("main")).toBeFocused();
+  await expect(page.getByRole("main")).toContainText("close this window before trying again");
+  await expect(page.locator("dl")).not.toContainText(/Not run|Failed|paints\/s/);
+  await expect(page.locator("dd").filter({ hasText: "Unverified" })).toHaveCount(9);
+  await expect(page.getByRole("button")).toHaveCount(0);
+  expect(calls).toEqual([["live_balanced"], ["live_status"], ["live_stop"]]);
+});
+
 test("a Stop that overtakes Start prevents a late launch", async ({ page }) => {
   const opening = Promise.withResolvers<unknown>();
   const calls = await load(page, "host", [opening.promise, ["halted", null, null]]);
   await start(page);
   await button(page, "Stop test").click();
-  await expect(page.getByRole("heading")).toHaveText("Start cancelled");
+  await expect(page.getByRole("heading")).toHaveText("Test result unavailable");
   opening.resolve(run);
   await expect(page.getByRole("button")).toHaveCount(0);
   expect(calls).toEqual([["live_balanced"], ["live_stop"]]);
@@ -418,7 +434,7 @@ test("Stop overtaking the retry blocks any delayed launch", async ({ page }) => 
   await consent(page).check();
   await button(page, "Start retry").click();
   await button(page, "Stop test").click();
-  await expect(page.getByRole("heading")).toHaveText("Start cancelled");
+  await expect(page.getByRole("heading")).toHaveText("Test result unavailable");
   opening.resolve(run);
   await expect(page.getByRole("main")).toBeFocused();
   await expect(page.getByRole("button")).toHaveCount(0);
