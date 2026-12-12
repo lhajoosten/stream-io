@@ -12,7 +12,7 @@ mod private_storage;
 #[cfg(any(feature = "loopback-fixture", feature = "setup-test"))]
 pub mod synthetic_video;
 pub use enrollment::{Change, ReviewError, Role, guided_review, review};
-pub use policy::{LaptopPairing, laptop_pairing};
+pub use policy::{LaptopAttempt, LaptopPairing, SavedPc, laptop_pairing};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,

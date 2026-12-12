@@ -2,7 +2,11 @@
 //! Hold its exclusive OS lock across each authorization and control write, but
 //! never over an owner dialog or a network read. Drop releases the lock.
 use super::{Profile, Result, Role};
+mod saved_pc;
 use ring::digest::{SHA256, digest};
+#[cfg(all(windows, not(feature = "loopback-fixture")))]
+pub(crate) use saved_pc::valid_name;
+pub use saved_pc::{LaptopAttempt, LaptopPairing, SavedPc, laptop_pairing};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -71,19 +75,23 @@ impl Policy {
     }
 
     fn save(&self, dir: &Path) -> Result<()> {
-        let path = dir.join(NEXT);
-        let mut file = File::create_new(&path)?;
-        let result = (|| {
-            file.write_all(&self.encode())?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&path, dir.join(RECORD))
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(path);
-        }
-        Ok(result?)
+        replace(dir, NEXT, RECORD, &self.encode())
     }
+}
+
+fn replace(dir: &Path, stage: &str, record: &str, bytes: &[u8]) -> Result<()> {
+    let path = dir.join(stage);
+    let mut file = File::create_new(&path)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&path, dir.join(record))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    Ok(result?)
 }
 
 fn lock(dir: &Path, create: bool) -> Result<File> {
@@ -104,52 +112,6 @@ pub(super) fn snapshot(dir: &Path, role: Role) -> Result<Option<Policy>> {
     Ok(Some(Policy::load(dir, role)?))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LaptopPairing {
-    Missing,
-    Approved,
-    Revoked,
-    Unreadable,
-}
-
-/// Read only saved local approval, never credentials or the peer. This is
-/// advisory. Only connect() validates the current profile and authenticates.
-pub fn laptop_pairing(dir: &Path) -> LaptopPairing {
-    saved_pairing(dir).unwrap_or(LaptopPairing::Unreadable)
-}
-
-fn saved_pairing(dir: &Path) -> Result<LaptopPairing> {
-    use LaptopPairing::*;
-    match dir.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Missing),
-        Ok(meta) if meta.is_dir() => (),
-        _ => return Ok(Unreadable),
-    }
-    super::check_storage(dir)?;
-    if dir.join(NEXT).try_exists()? {
-        return Ok(Unreadable);
-    }
-    let lock = dir.join(LOCK);
-    match lock.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.join(RECORD).try_exists()? => {
-            return Ok(Missing);
-        }
-        Ok(meta) if meta.is_file() => (),
-        _ => return Ok(Unreadable),
-    }
-    // Never block the UI behind a policy update or session control write.
-    let guard = File::open(lock)?;
-    guard.try_lock_shared()?;
-    let policy = Policy::load(dir, Role::Laptop)?;
-    let mut permit = Vec::new();
-    (&guard).take(33).read_to_end(&mut permit)?;
-    Ok(match policy.active {
-        true if permit == policy.binding => Approved,
-        false if permit.is_empty() => Revoked,
-        _ => Unreadable,
-    })
-}
-
 pub(super) fn commit(
     dir: &Path,
     role: Role,
@@ -158,6 +120,13 @@ pub(super) fn commit(
 ) -> Result<()> {
     // Re-read under lock after the modal prompt. Never let a delayed approval
     // replace a newer record, or a stale revocation target a new pairing.
+    // A native laptop worker reserves the approved PC before spawning.
+    // Always take this separate lock before the short-lived policy lock.
+    let _idle = if role == Role::Laptop && proposed.is_none() {
+        Some(saved_pc::reserve(dir)?)
+    } else {
+        None
+    };
     let mut guard = lock(dir, before.is_none())?;
     if let Some(expected) = &before {
         if &Policy::load(dir, role)? != expected {
@@ -187,15 +156,21 @@ pub(super) fn commit(
         guard.sync_all()?;
         Ok(())
     } else {
-        let mut current = before.filter(|p| p.active).ok_or("no current approval")?;
-        // Fence the generation before replacing its policy. If replacement
-        // fails, the empty permit denies admission even on a clean restart.
-        // Leave the previous record intact so the owner can retry revocation.
-        guard.set_len(0)?;
-        guard.sync_all()?;
-        current.active = false;
-        current.save(dir)
+        let current = before.filter(|p| p.active).ok_or("no current approval")?;
+        revoke(dir, &guard, current)
     }
+}
+
+fn revoke(dir: &Path, guard: &File, mut current: Policy) -> Result<()> {
+    // Fence the generation before any cleanup or replacement. On failure
+    // the empty permit denies admission and the owner can retry revocation.
+    guard.set_len(0)?;
+    guard.sync_all()?;
+    if current.role == Role::Laptop {
+        saved_pc::clear_name(dir)?;
+    }
+    current.active = false;
+    current.save(dir)
 }
 
 impl Profile {

@@ -132,6 +132,9 @@ mod tests {
         assert!(end.contains("<strong>Stop</strong>"));
         assert!(end.contains("Wait for laptop"));
         assert!(html.contains("Refresh local pairing"));
+        assert!(html.contains("Rename this PC"));
+        assert!(html.contains("disconnect first"));
+        assert!(html.contains("Forget this PC"));
         assert!(!html.contains("<script"));
         assert!(assets.get(&AssetKey::from("/session.css")).is_some());
         assert!(assets.get(&AssetKey::from("/assets/index.js")).is_none());

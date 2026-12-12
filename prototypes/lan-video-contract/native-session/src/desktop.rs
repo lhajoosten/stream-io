@@ -44,3 +44,47 @@ pub fn manage(role: Role) {
         }
     }
 }
+
+mod rename;
+
+pub fn disconnect_first() {
+    dialog(
+        "Disconnect first. Wait for the connection test to end in all laptop windows before changing the pairing.",
+        MB_ICONINFORMATION | MB_OK,
+    );
+}
+
+pub fn changed() {
+    dialog(
+        "The saved pairing changed or is busy. Check the refreshed menu and disconnect any other laptop window before trying again.",
+        MB_ICONWARNING | MB_OK,
+    );
+}
+
+/// The owner belongs to the laptop UI thread running the modal loop.
+pub fn rename_pc(owner: isize, pc: &super::SavedPc, dir: &std::path::Path) {
+    if pc.rename(dir, |name| rename::prompt(owner, name)).is_err() {
+        dialog(
+            "Cannot save the local name. Check the current approval and owner-only folder. Refresh before trying again.",
+            MB_ICONWARNING | MB_OK,
+        );
+    }
+}
+
+pub fn forget_pc(pc: &super::SavedPc, dir: &std::path::Path, still_idle: impl FnOnce() -> bool) {
+    match pc.forget(dir, |question| confirm(question) && still_idle()) {
+        Ok(false) => (),
+        Ok(true) => {
+            dialog(
+                "PC forgotten here. To pair again, prepare a new PC key and certificate and review approval.",
+                MB_ICONINFORMATION | MB_OK,
+            );
+        }
+        Err(_) => {
+            dialog(
+                "Could not confirm revocation. Disconnect all laptop windows first. Keep both apps offline, check local approval and owner-only storage, then retry revocation if needed. Do not delete pairing files.",
+                MB_ICONWARNING | MB_OK,
+            );
+        }
+    }
+}
