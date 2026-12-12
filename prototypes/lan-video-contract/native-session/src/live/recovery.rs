@@ -1,7 +1,8 @@
 //! A setup window may offer one reviewed retry after confirmed local teardown.
 //! The token identifies the original target. It never grants permission.
 use super::{
-    Approved, Failure, Presenter, Preset, Profile, Report, Request, Role, Stage, supervisor,
+    Approved, Failure, Presenter, Preset, Profile, Report, Request, Role, Stage,
+    approval::MotionReview, supervisor,
 };
 use crate::{LaptopPairing, SavedPc};
 use std::path::PathBuf;
@@ -109,7 +110,27 @@ impl Request {
         retry: Option<Retry>,
         cancel: impl Fn() -> bool,
     ) -> (Result<Report, Failure>, Recovery) {
-        let approved = match self.approved(&cancel) {
+        self.run_motion(MotionReview::Native, retry, cancel)
+    }
+
+    /// The installed hardware home must call this only after a fresh
+    /// local Start live test or Start retry decision. This approval is
+    /// for generated motion only. It never grants desktop access.
+    pub fn run_home_motion(
+        self,
+        retry: Option<Retry>,
+        cancel: impl Fn() -> bool,
+    ) -> (Result<Report, Failure>, Recovery) {
+        self.run_motion(MotionReview::Home, retry, cancel)
+    }
+
+    fn run_motion(
+        self,
+        review: MotionReview,
+        retry: Option<Retry>,
+        cancel: impl Fn() -> bool,
+    ) -> (Result<Report, Failure>, Recovery) {
+        let approved = match self.approved(review, &cancel) {
             Ok(approved) => approved,
             Err(error) => {
                 let recovery = match (error, retry) {

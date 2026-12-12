@@ -1,4 +1,6 @@
-use super::{Endpoint, Presenter, Profile, Result, Role, ShareLength, gameplay::Session};
+use super::{
+    Endpoint, Presenter, Profile, Result, Role, ShareLength, gameplay::Session, share::Surface,
+};
 pub use crate::Preset;
 use crate::{local, playback, policy};
 use ring::digest::{Context, SHA256};
@@ -33,9 +35,14 @@ pub(super) fn save(profile: &Profile, preset: Preset) -> Result<()> {
     })
 }
 
+pub(super) enum MotionReview {
+    Native,
+    Home,
+}
+
 pub(super) enum Mode {
-    Synthetic,
-    Display(Endpoint, ShareLength, Option<Session>),
+    Synthetic(MotionReview),
+    Display(Endpoint, ShareLength, Surface),
 }
 
 pub(super) struct Approved {
@@ -99,17 +106,61 @@ impl Request {
         (action, prompt)
     }
 
-    pub(super) fn approve(self) -> Result<Approved> {
-        self.approve_mode(Mode::Synthetic, None)
+    pub(super) fn approve(self, review: MotionReview) -> Result<Approved> {
+        self.approve_mode(Mode::Synthetic(review), &|| false)
     }
 
-    pub(super) fn approve_mode(
-        self,
-        mode: Mode,
-        _window_stop: Option<&dyn Fn() -> bool>,
-    ) -> Result<Approved> {
+    // Repeat the launcher identity and local build pin checks here. A
+    // caller-supplied path and hash alone cannot suppress a native prompt.
+    #[cfg(any(test, all(windows, not(feature = "loopback-fixture"))))]
+    fn matches_home(&self, window: &std::path::Path, pin: Option<&str>) -> bool {
+        let name = match self.role {
+            Role::Host => "video-encode.exe",
+            Role::Laptop => "video-decode.exe",
+        };
+        self.adapter <= 15
+            && window.is_absolute()
+            && window
+                .file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case("stream-io-setup-window.exe"))
+            && self.executable == window.with_file_name(name)
+            && pin.is_some_and(|hex| {
+                let expected: String = self
+                    .expected_sha256
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect();
+                expected.eq_ignore_ascii_case(hex)
+            })
+    }
+
+    fn home_motion_allowed(&self) -> bool {
+        #[cfg(all(windows, not(feature = "loopback-fixture")))]
+        {
+            let pin = match self.role {
+                Role::Host => option_env!("STREAM_IO_HOME_ENCODE_SHA256"),
+                Role::Laptop => option_env!("STREAM_IO_SHARE_DECODE_SHA256"),
+            };
+            std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--home"))
+                && std::env::current_exe().is_ok_and(|window| self.matches_home(&window, pin))
+        }
+        #[cfg(not(any(windows, feature = "loopback-fixture")))]
+        {
+            false
+        }
+        // The disposable fixture cannot connect to private LAN addresses.
+        #[cfg(feature = "loopback-fixture")]
+        {
+            true
+        }
+    }
+
+    pub(super) fn approve_mode(self, mode: Mode, _stopped: &dyn Fn() -> bool) -> Result<Approved> {
+        if matches!(mode, Mode::Synthetic(MotionReview::Home)) && !self.home_motion_allowed() {
+            return Err("unavailable home motion review".into());
+        }
         if self.presenter == Presenter::D3d11
-            && (self.role != Role::Laptop || !matches!(mode, Mode::Synthetic))
+            && (self.role != Role::Laptop || !matches!(mode, Mode::Synthetic(_)))
         {
             return Err("D3D11 presentation requires a synthetic laptop test".into());
         }
@@ -123,7 +174,7 @@ impl Request {
             None => Preset::restore(&profile.dir, &profile.binding()),
         });
         if preset.is_err()
-            && let Mode::Display(_, _, Some(session)) = &mode
+            && let Mode::Display(_, _, Surface::Gameplay(session)) = &mode
             && crate::SavedPc::for_role(&dir, self.role).status() == crate::LaptopPairing::Revoked
         {
             session
@@ -133,15 +184,9 @@ impl Request {
         let preset = preset?;
         let binding = profile.binding();
         #[cfg(all(windows, not(feature = "loopback-fixture")))]
-        if let Mode::Display(endpoint, length, channels) = &mode {
-            endpoint.confirm(
-                &profile,
-                &self.expected_sha256,
-                *length,
-                channels.as_ref(),
-                _window_stop,
-            )?;
-        } else {
+        if let Mode::Display(endpoint, length, surface) = &mode {
+            endpoint.confirm(&profile, &self.expected_sha256, *length, surface, _stopped)?;
+        } else if let Mode::Synthetic(MotionReview::Native) = mode {
             let (action, prompt) = self.trial_prompt(preset);
             if !crate::first_run::approve_trial(&prompt, action) {
                 return Err("declined".into());
@@ -164,30 +209,42 @@ impl Approved {
 
     pub fn length(&self) -> ShareLength {
         match self.mode {
-            Mode::Synthetic => ShareLength::Trial,
+            Mode::Synthetic(_) => ShareLength::Trial,
             Mode::Display(_, length, _) => length,
         }
     }
 
     pub fn channels(&self) -> Option<&Session> {
         match &self.mode {
-            Mode::Display(_, _, channels) => channels.as_ref(),
-            Mode::Synthetic => None,
+            Mode::Display(_, _, surface) => surface.channels(),
+            Mode::Synthetic(_) => None,
         }
     }
 
     pub fn opening(&self) -> &'static [u8; 4] {
         match self.mode {
             // Fail closed against a stop-and-wait peer before either codec starts.
-            Mode::Synthetic => match self.preset {
+            Mode::Synthetic(_) => match self.preset {
                 Preset::LowLatency => b"L205",
                 Preset::Balanced => b"L208",
                 Preset::HighQuality => b"L212",
             },
-            Mode::Display(_, ShareLength::Trial, None) => b"DSP1",
-            Mode::Display(_, ShareLength::UpTo65Minutes, None) => b"DSP2",
-            Mode::Display(_, ShareLength::Trial, Some(_)) => b"PLY1",
-            Mode::Display(_, ShareLength::UpTo65Minutes, Some(_)) => b"PLY2",
+            Mode::Display(_, ShareLength::Trial, Surface::Console | Surface::Window) => b"DSP1",
+            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Console | Surface::Window) => {
+                b"DSP2"
+            }
+            Mode::Display(_, ShareLength::Trial, Surface::Window1440) => b"DQP1",
+            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Window1440) => b"DQP2",
+            Mode::Display(_, ShareLength::Trial, Surface::Gameplay(_)) => b"PLY1",
+            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Gameplay(_)) => b"PLY2",
+        }
+    }
+
+    pub fn greeting(&self) -> &'static str {
+        match self.mode {
+            Mode::Display(_, ShareLength::Trial, Surface::Window1440) => "QHD15",
+            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Window1440) => "QHD65",
+            _ => self.length().greeting(),
         }
     }
 
@@ -195,7 +252,13 @@ impl Approved {
     /// CreateProcess. The operator must also control the parent directories.
     pub fn command(&self) -> Result<(Command, File)> {
         let host = self.request.role == Role::Host;
-        let name = if host && self.display() {
+        let name = if matches!(self.mode, Mode::Display(_, _, Surface::Window1440)) {
+            if host {
+                "video-share-1440.exe"
+            } else {
+                "video-decode-1440.exe"
+            }
+        } else if host && self.display() {
             "video-share.exe"
         } else if host {
             "video-encode.exe"
@@ -208,7 +271,7 @@ impl Approved {
             self.request.expected_sha256,
         )?;
         match &self.mode {
-            Mode::Synthetic => {
+            Mode::Synthetic(_) => {
                 command
                     .arg(match self.request.presenter {
                         Presenter::Reference => "--live-synthetic",
@@ -323,4 +386,81 @@ fn trial_consent_shows_the_resolved_request_and_full_codec_pin() {
     assert_eq!(action, "&Send test once");
     assert!(prompt.contains("60 seconds") && prompt.contains("Delay is unverified"));
     assert!(!prompt.contains("on success"));
+}
+
+#[test]
+fn home_motion_requires_the_installed_sibling_and_reviewed_codec_pin() {
+    let dir = std::env::temp_dir();
+    let window = dir.join("stream-io-setup-window.exe");
+    let pin = "AB".repeat(32);
+    for (role, name) in [
+        (Role::Host, "video-encode.exe"),
+        (Role::Laptop, "video-decode.exe"),
+    ] {
+        let mut request = Request {
+            role,
+            presenter: Presenter::Reference,
+            adapter: 0,
+            preset: Some(Preset::Balanced),
+            executable: dir.join(name),
+            expected_sha256: [0xab; 32],
+            save_working: false,
+            #[cfg(feature = "loopback-fixture")]
+            fixture: PathBuf::new(),
+        };
+        assert!(request.matches_home(&window, Some(&pin)));
+        assert!(!request.matches_home(&window, None));
+        assert!(!request.matches_home(&window, Some(&pin[1..])));
+        assert!(!request.matches_home(&dir.join("other.exe"), Some(&pin)));
+        assert!(!request.matches_home(&dir.join("other/stream-io-setup-window.exe"), Some(&pin)));
+        request.adapter = 16;
+        assert!(!request.matches_home(&window, Some(&pin)));
+        request.adapter = 0;
+        request.expected_sha256[0] ^= 1;
+        assert!(!request.matches_home(&window, Some(&pin)));
+        request.expected_sha256[0] ^= 1;
+        request.executable = dir.join("video-share.exe");
+        assert!(!request.matches_home(&window, Some(&pin)));
+    }
+}
+
+#[test]
+fn display_opening_and_local_greeting_bind_both_dimensions_and_duration() {
+    for (surface, length, opening, greeting) in [
+        (Surface::Window, ShareLength::Trial, b"DSP1", "VIEW1"),
+        (
+            Surface::Window,
+            ShareLength::UpTo65Minutes,
+            b"DSP2",
+            "PLAY1",
+        ),
+        (Surface::Window1440, ShareLength::Trial, b"DQP1", "QHD15"),
+        (
+            Surface::Window1440,
+            ShareLength::UpTo65Minutes,
+            b"DQP2",
+            "QHD65",
+        ),
+    ] {
+        let approved = Approved {
+            mode: Mode::Display(Endpoint::Laptop(0), length, surface),
+            request: Request {
+                role: Role::Laptop,
+                presenter: Presenter::Reference,
+                adapter: 0,
+                preset: Some(Preset::Balanced),
+                executable: PathBuf::new(),
+                expected_sha256: [0; 32],
+                save_working: false,
+                #[cfg(feature = "loopback-fixture")]
+                fixture: PathBuf::new(),
+            },
+            preset: Preset::Balanced,
+            dir: PathBuf::new(),
+            binding: [0; 32],
+        };
+        assert_eq!(approved.opening(), opening);
+        assert_eq!(approved.greeting(), greeting);
+        assert!(approved.channels().is_none());
+    }
 }

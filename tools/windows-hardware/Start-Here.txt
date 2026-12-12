@@ -47,32 +47,36 @@ LAN. Each test needs fresh approval on both PCs.
    alone does not start a stream. See the guide for one-sided approvals.
 
 3. To view the real desktop, read Hardware-Test-Guide.txt steps 3 and 5.
-   Check Adapter on each PC. Keep 0 only for the confirmed local GPU.
+   Check Adapter under Advanced. Keep 0 if it matches the chosen GPU.
    Prepare a clean moving scene. Everything on the chosen monitor can
    be shared, including notifications. Stay present and keep Stop visible.
 
    Gaming PC   Choose Find displays. Match the intended Display number
                and size. Use one eligible NVIDIA output in 8-bit SDR,
                1920 x 1080 or 2560 x 1440. Stop if unsure.
-   Both        Choose 15 seconds. Check each local approval against the
-               paired device, addresses, codec hash, action and duration.
+   Both        Choose the same Stream resolution and 15 seconds.
+               Keep 1080p or select experimental 1440p on both PCs for
+               a 2560 x 1440 desktop. Check each native approval for
+               paired device, addresses, codec hash, resolution and time.
    Gaming PC   Choose Share desktop, then Approve once.
    Laptop      Within 60 seconds choose Watch desktop, then Approve once.
    Gaming PC   Within 30 seconds check the monitor, dimensions and laptop
                fingerprint prefix again. Choose Share display once.
 
-   Expect view-only GDI video at a requested 1080p60, 8 Mbps. No audio
-   or remote control. In the viewer, Fit fills the available space while
-   preserving proportions. Use 1:1 to center the 1080p picture when it
-   fits. Leave Windows scaling and resolution unchanged.
+   View-only GDI video requests 60 pictures/s at 8 Mbps. No audio or
+   remote control. Experimental 1440p sends the full 2560 x 1440 over
+   the LAN if supported. There is no automatic fallback. In the viewer,
+   use F8 for Fit or 1:1. Leave Windows scaling and resolution unchanged.
 
-   Use Stop in either app, Stop sharing on the PC or
-   Disconnect in the viewer. Check both machines have stopped. Compare
-   the results. For a fresh attended session choose Up to 65 minutes on
-   both sides and approve the longer duration again at each prompt.
+   Use Stop in either app, Stop sharing on the PC or Disconnect in the
+   viewer. Check both machines have stopped. Compare the results. For
+   a fresh attended session choose Up to 65 minutes on both sides and
+   approve the longer duration again at each prompt.
 
    To send a generated moving box instead, choose Motion test on each PC
-   and follow step 4 in the guide. It does not share your desktop.
+   and follow step 4 in the guide. Start live test and Start retry grant
+   local approval immediately for one generated test. Start on the
+   gaming PC first, then on the laptop. This keeps your desktop private.
 
 Before retiring a device, revoke pairing on both via Review pairing.
 Use Stream-IO Uninstaller in that role's Start menu folder or remove the

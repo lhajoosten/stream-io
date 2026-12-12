@@ -25,9 +25,15 @@ pub enum DesktopReply {
     Complete(Counts),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Resolution {
+    P1080,
+    P1440,
+}
+
 enum Action {
     List,
-    Start(ShareLength, u32),
+    Start(Resolution, ShareLength, u32),
     Poll,
     Stop,
 }
@@ -39,15 +45,16 @@ impl Action {
             "desktop_stop" => Some(Self::Stop),
             "desktop_list" if role == Role::Host => Some(Self::List),
             _ => {
-                let (length, digits) = match name.strip_prefix("desktop_trial_") {
+                let (resolution, start) = match name.strip_prefix("desktop_1440_") {
+                    Some(start) => (Resolution::P1440, start),
+                    None => (Resolution::P1080, name.strip_prefix("desktop_")?),
+                };
+                let (length, digits) = match start.strip_prefix("trial_") {
                     Some(digits) => (ShareLength::Trial, digits),
-                    None => (
-                        ShareLength::UpTo65Minutes,
-                        name.strip_prefix("desktop_session_")?,
-                    ),
+                    None => (ShareLength::UpTo65Minutes, start.strip_prefix("session_")?),
                 };
                 let n = ordinal(digits)?;
-                (role == Role::Host || n == 0).then_some(Self::Start(length, n))
+                (role == Role::Host || n == 0).then_some(Self::Start(resolution, length, n))
             }
         }
     }
@@ -55,7 +62,7 @@ impl Action {
 
 enum Job {
     List(PathBuf, [u8; 32], u32),
-    Share(Share, ShareLength),
+    Share(Share, ShareLength, Resolution),
 }
 
 enum Output {
@@ -69,10 +76,14 @@ impl Job {
             Self::List(path, pin, adapter) => {
                 list_displays(&path, pin, adapter).map(Output::Inventory)
             }
-            Self::Share(share, length) => {
+            Self::Share(share, length, resolution) => {
                 let role = share.endpoint.role();
                 let start = Instant::now();
-                let report = share.run_window(length, || stop.load(Ordering::Acquire))?;
+                let cancelled = || stop.load(Ordering::Acquire);
+                let report = match resolution {
+                    Resolution::P1080 => share.run_window(length, cancelled),
+                    Resolution::P1440 => share.run_window_1440(length, cancelled),
+                }?;
                 let counts = counts(role, length, report, start.elapsed());
                 Ok(Output::Result(DesktopReply::Complete(counts)))
             }
@@ -135,30 +146,72 @@ enum Phase {
     Cleanup,
 }
 
-pub(super) struct Desktop {
+struct Codec {
     executable: PathBuf,
     pin: [u8; 32],
+}
+
+#[derive(Clone, Copy)]
+struct Pins<'a> {
+    motion_host: &'a str,
+    host: &'a str,
+    laptop: &'a str,
+    host_1440: &'a str,
+    laptop_1440: &'a str,
+}
+
+/// Only an installed hardware home has this capability. The synthetic
+/// worker checks its actual request (including a retry) against it.
+pub(super) struct Motion {
+    role: Role,
+    codec: Codec,
+}
+
+impl Motion {
+    pub(super) fn matches(&self, request: &super::Request) -> bool {
+        request.role == self.role
+            && request.executable == self.codec.executable
+            && request.expected_sha256 == self.codec.pin
+    }
+}
+
+pub(super) struct Desktop {
+    pub(super) motion: Arc<Motion>,
+    p1080: Codec,
+    p1440: Codec,
     phase: Phase,
 }
 
 impl Desktop {
     pub(super) fn installed(owner: &Owner) -> Option<Self> {
-        // Packaging checks that both ASCII pins survived release optimization.
+        // Packaging checks that all five ASCII pins survived release optimization.
         // Neither the runtime environment nor the supplied motion pin grants
         // access to any other desktop executable.
-        let host = option_env!("STREAM_IO_SHARE_SHA256")?;
-        let laptop = option_env!("STREAM_IO_SHARE_DECODE_SHA256")?;
+        let pins = Pins {
+            motion_host: option_env!("STREAM_IO_HOME_ENCODE_SHA256")?,
+            host: option_env!("STREAM_IO_SHARE_SHA256")?,
+            laptop: option_env!("STREAM_IO_SHARE_DECODE_SHA256")?,
+            host_1440: option_env!("STREAM_IO_SHARE_1440_SHA256")?,
+            laptop_1440: option_env!("STREAM_IO_SHARE_DECODE_1440_SHA256")?,
+        };
         Self::package(
             owner,
             &std::env::current_exe().ok()?,
-            std::hint::black_box(host),
-            std::hint::black_box(laptop),
+            std::hint::black_box(pins),
         )
     }
 
-    pub(super) fn package(owner: &Owner, window: &Path, host: &str, laptop: &str) -> Option<Self> {
-        let host = parse_pin(host)?;
-        let laptop = parse_pin(laptop)?;
+    fn package(owner: &Owner, window: &Path, pins: Pins<'_>) -> Option<Self> {
+        let motion_host = parse_pin(pins.motion_host)?;
+        let host = parse_pin(pins.host)?;
+        let laptop = parse_pin(pins.laptop)?;
+        let host_1440 = parse_pin(pins.host_1440)?;
+        let laptop_1440 = parse_pin(pins.laptop_1440)?;
+        // A repeated digest could run the default binary for a 1440p
+        // request or substitute a desktop encoder for synthetic motion.
+        if host == host_1440 || laptop == laptop_1440 || [host, host_1440].contains(&motion_host) {
+            return None;
+        }
         if !window.is_absolute()
             || !window
                 .file_name()?
@@ -167,20 +220,32 @@ impl Desktop {
             return None;
         }
         let folder = window.parent()?;
-        let (executable, pin) = match owner.role {
-            Role::Host if owner.executable == folder.join("video-encode.exe") => {
-                (folder.join("video-share.exe"), host)
-            }
-            Role::Laptop
-                if owner.executable == folder.join("video-decode.exe") && owner.pin == laptop =>
-            {
-                (owner.executable.clone(), laptop)
-            }
-            _ => return None,
-        };
-        Some(Self {
-            executable,
+        let codec = |name: &str, pin| Codec {
+            executable: folder.join(name),
             pin,
+        };
+        let (motion, p1080, p1440) = match owner.role {
+            Role::Host => (
+                codec("video-encode.exe", motion_host),
+                codec("video-share.exe", host),
+                codec("video-share-1440.exe", host_1440),
+            ),
+            Role::Laptop => (
+                codec("video-decode.exe", laptop),
+                codec("video-decode.exe", laptop),
+                codec("video-decode-1440.exe", laptop_1440),
+            ),
+        };
+        if owner.executable != motion.executable || owner.pin != motion.pin {
+            return None;
+        }
+        Some(Self {
+            motion: Arc::new(Motion {
+                role: owner.role,
+                codec: motion,
+            }),
+            p1080,
+            p1440,
             phase: Phase::Ready(Vec::new()),
         })
     }
@@ -244,24 +309,34 @@ impl Desktop {
         };
         let role = owner.role;
         let job = match action {
-            Action::List => Job::List(self.executable.clone(), self.pin, owner.adapter),
-            Action::Start(length, index) => {
+            Action::List => Job::List(self.p1080.executable.clone(), self.p1080.pin, owner.adapter),
+            Action::Start(resolution, length, index) => {
                 let endpoint = match role {
-                    Role::Host => Endpoint::Host(
-                        std::mem::take(displays)
-                            .into_iter()
-                            .nth(index as usize)?
-                            .endpoint,
-                    ),
+                    Role::Host => {
+                        // Keep the original inventory order across profiles.
+                        // The native helper rechecks this before capture.
+                        let display = std::mem::take(displays).into_iter().nth(index as usize)?;
+                        if resolution == Resolution::P1440
+                            && (display.width, display.height) != (2560, 1440)
+                        {
+                            return None;
+                        }
+                        Endpoint::Host(display.endpoint)
+                    }
                     Role::Laptop => Endpoint::Laptop(owner.adapter),
+                };
+                let codec = match resolution {
+                    Resolution::P1080 => &self.p1080,
+                    Resolution::P1440 => &self.p1440,
                 };
                 Job::Share(
                     Share {
                         endpoint,
-                        executable: self.executable.clone(),
-                        expected_sha256: self.pin,
+                        executable: codec.executable.clone(),
+                        expected_sha256: codec.pin,
                     },
                     length,
+                    resolution,
                 )
             }
             _ => return None,

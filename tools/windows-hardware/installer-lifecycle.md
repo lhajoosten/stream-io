@@ -10,7 +10,8 @@ The job compiles the original [pre-brand template](installer-lifecycle-legacy.is
 from `88fcefc` and the [current template](installer.iss) with the runner's Inno
 Setup 6. The four test installers contain an inert app marker and the
 real Start Here guide. The two current installers include an inert window
-marker for the shortcut icon path and the real MSVC-built removal launcher.
+marker for the shortcut icon path, inert markers for that role’s motion
+and desktop helpers and the real MSVC-built removal launcher.
 This tests installation behavior with small fixtures. The
 [hardware build](../../.github/workflows/windows-hardware.yml) checks the
 complete payload and hashes separately.

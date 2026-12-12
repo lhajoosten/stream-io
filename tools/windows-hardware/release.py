@@ -27,8 +27,8 @@ COMMON = {
 }
 PAYLOAD = {
     "host": COMMON | {"stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe",
-                      "video-share.exe", "dxgi-routing.exe"},
-    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe"},
+                      "video-share.exe", "video-share-1440.exe", "dxgi-routing.exe"},
+    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe", "video-decode-1440.exe"},
 }
 
 

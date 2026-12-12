@@ -332,6 +332,21 @@ class Rehearsal(unittest.TestCase):
             self.publish()
         self.assertEqual(self.api.posts, [])
 
+    def test_both_1440_helpers_required_only_in_the_correct_roles(self):
+        inventory = self.assets[release.INVENTORY]
+        self.assertLess(len(inventory), 16384)
+        for helper in (b"host/video-share-1440.exe", b"laptop/video-decode-1440.exe"):
+            row, = [line for line in inventory.splitlines(keepends=True) if helper in line]
+            other = helper.replace(b"share", b"decode") if b"share" in helper else helper.replace(b"decode", b"share")
+            for replacement in (b"", row + row, row.replace(helper, other)):
+                changed = inventory.replace(row, replacement)
+                self.assets[release.INVENTORY] = changed
+                (self.downloads / release.INVENTORY).write_bytes(changed)
+                with self.subTest(helper=helper), self.assertRaisesRegex(ValueError, "inventory|installed"):
+                    self.publish()
+        self.assertEqual(self.api.reads, [])
+        self.assertEqual(self.api.posts, [])
+
     def test_transfer_tampering_and_unexpected_inventory_fail_before_api_use(self):
         host = next(iter(self.assets))
         inventory = self.assets[release.INVENTORY]

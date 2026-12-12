@@ -93,18 +93,26 @@ impl Home {
         if self.manager.is_some() || desktop_busy {
             return None;
         }
+        let motion = self.desktop.as_ref().map(|kit| kit.motion.clone());
         let reply = self
             .live
             .command(action, move |request, retry, stop| {
-                // An earlier snapshot is never permission. Recheck even for
-                // retries, then retain every check in Request::run_reviewed.
+                // Recheck local pairing for every Start, including retries.
                 if stop.load(Ordering::Acquire) {
                     return (Err(Failure::Cancelled), Recovery::None);
                 }
                 if status(request.role) != "paired" {
                     return (Err(Failure::At(Stage::Approval)), Recovery::None);
                 }
-                reviewed(request, retry, stop)
+                match motion {
+                    // Only the pinned hardware home uses the explicit
+                    // in-app Start as approval for one synthetic attempt.
+                    Some(pin) if pin.matches(&request) => {
+                        request.run_home_motion(retry, || stop.load(Ordering::Acquire))
+                    }
+                    Some(_) => (Err(Failure::At(Stage::Approval)), Recovery::None),
+                    None => reviewed(request, retry, stop),
+                }
             })
             .map(|reply| Reply::Live(Box::new(reply)));
         if !matches!(self.live.state, State::Ready) {

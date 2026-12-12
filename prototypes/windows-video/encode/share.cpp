@@ -45,6 +45,7 @@ ComPtr<IDXGIFactory1> local_factory() {
     return factory;
 }
 
+#ifndef STREAM_IO_DESKTOP_1440
 // Metadata only. Collect the bounded response before writing to the local
 // supervisor. A snapshot grants no permission and no object survives listing.
 void list_displays(std::uint32_t index) {
@@ -90,6 +91,8 @@ void list_displays(std::uint32_t index) {
     }
 }
 
+#endif
+
 void trial(const share::Request& request) {
     const auto& selection = request.selection;
     const share::Supervisor supervisor(request.duration);
@@ -115,6 +118,7 @@ void trial(const share::Request& request) {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifndef STREAM_IO_DESKTOP_1440
     if (const auto adapter = share::parse_inventory(argc, argv)) {
         try {
             list_displays(*adapter);
@@ -125,10 +129,15 @@ int main(int argc, char** argv) {
             return static_cast<int>(Exit::error);
         }
     }
+#endif
     const auto request = share::parse(argc, argv);
     if (!request) {
+#ifdef STREAM_IO_DESKTOP_1440
+        std::fputs("usage: video-share-1440.exe --share-display-once|--share-display-session "
+#else
         std::fputs("usage: video-share --list-share-displays <adapter> (supervisor pipe)\n"
                    "       video-share --share-display-once|--share-display-session "
+#endif
                    "<adapter> <output> "
                    "<0xDEVICE> <HIGH8:LOW8> <DISPLAYn> (approved supervisor only)\n", stderr);
         return static_cast<int>(Exit::usage);

@@ -70,7 +70,11 @@ inline constexpr unsigned max_gap_ms = 100;
 inline constexpr unsigned max_idr_interval = 60;
 inline constexpr unsigned slots = 4;
 inline constexpr unsigned max_credits = 64;
+#ifdef STREAM_IO_DESKTOP_1440
+static_assert(pattern_rate == 60 && pattern_width == 2560 && pattern_height == 1440);
+#else
 static_assert(pattern_rate == 60 && pattern_width == 1920 && pattern_height == 1080);
+#endif
 
 struct Cadence {
     std::array<unsigned, measured_seconds> bins{};

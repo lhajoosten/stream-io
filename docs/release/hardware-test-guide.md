@@ -204,24 +204,29 @@ approved pairing. The separate console tests use their own executables.
 
 ## 4. Test generated motion
 
-In each app, check **Adapter** against the approved local index from step 3.
-Leave it at 0 only if that is the right adapter. If the correct index is
-outside the offered range (0–15), stop.
+Open **Advanced** in each app. Check **Adapter** against the approved
+local index from step 3. Leave it at 0 only if that is the right adapter.
+If the correct index is outside the offered range (0–15), stop.
 
 Both choose **Balanced** then **Review test**.
 On the laptop, leave **Player for this test only** set to **GDI (reference)**
 for the first run. **D3D11 (experimental)** is optional for generated motion.
 
-Choose **Start live test** only after completing the checks and obtaining
-permission on both sides. This choice confirms both. At each local prompt
-check the preset, adapter and full codec SHA-256 against the approved build.
-Choose **Send test once** on the gaming PC first. Start on the laptop and
-choose **View test once** within 60 seconds.
+Before starting, check the preset, adapter and paired devices on both
+sides. Confirm the local files against step 1, including `video-encode.exe`
+on the gaming PC and `video-decode.exe` on the laptop. Get both owners’
+permission first.
 
-Look for steady color bars, a moving box and a changing counter. Compare
-both results. **Stop test** cancels. Before another test verify that both
-codecs, the player and listener have closed. **Start retry** requires the
-same checks and fresh approvals.
+1. Choose **Start live test** on the gaming PC. This is the final local
+   approval for **one generated motion test** in the installed app. The PC
+   can start listening immediately. There is no second approval popup.
+2. Within 60 seconds choose **Start live test** on the laptop to approve
+   receiving this test. Look for color bars, a moving box and a changing
+   counter. Compare both results. **Stop test** cancels.
+3. Before trying again, verify both codecs, the player and listener have
+   closed. Each **Start retry** gives fresh permission for just that
+   attempt. Desktop sharing keeps its own native prompts. The private
+   kit and console tests still require separate local approval.
 
 After a successful test, check the [connection results](../measurement/d3d11-player.md#check-the-connection)
 on both PCs. Compare **Send gap p95** with **Arrival gap p95**. A long
@@ -256,38 +261,43 @@ and stay present. Stop if anything unexpected could appear.
 
 Use one active physical output on the selected NVIDIA adapter, connected
 via HDMI, external DisplayPort or DVI, upright in 8-bit SDR. The source
-must be 1920 × 1080 or 2560 × 1440. The host scales the latter to 1080p.
-You can choose one of two eligible monitors without changing either
-resolution. Use the in-player **Fit** and **1:1** controls on the laptop.
-Leave Windows resolution and scaling alone. Check physical pixels when
-comparing the picture size. At 200% Windows scaling, a 2880 × 1800 panel
-can have a logical size of 1440 × 900.
+must be 1920 × 1080 or 2560 × 1440. You can choose one of two eligible
+monitors. Leave Windows resolution and scaling alone.
 
-- **Fit** is the default. It preserves the aspect ratio. At 2880 × 1800
-  fullscreen, expect 2880 × 1620 with 90 black pixels above and below.
-- **1:1** centers the decoded 1920 × 1080 picture when there is room.
-  At that same fullscreen size, expect 480 black pixels on each side and
-  360 above and below. This shows one physical pixel per decoded pixel.
-  The stream stays at 1080p in both modes.
+Choose the same **Stream resolution** on both machines. Check the
+corresponding files against the verified INVENTORY.txt from step 1.
+
+| Stream | Eligible desktop | Gaming PC | Laptop |
+| --- | --- | --- | --- |
+| **1080p** (default) | 1920 × 1080 or 2560 × 1440 | `video-share.exe` | `video-decode.exe` |
+| **1440p · Experimental** | 2560 × 1440 only | `video-share-1440.exe` | `video-decode-1440.exe` |
+
+At 1080p the host reduces a 2560 × 1440 desktop to 1920 × 1080. The
+experimental choice sends the full 2560 × 1440 over the LAN. It requires
+compatible H.264 encode and decode at that size and does not upscale a
+1080p desktop. At the same bitrate more pixels can mean more compression
+artifacts, higher GPU load or skipped frames. A successful 1080p test
+does not establish 1440p support.
 
 ### Share your desktop from the app
 
-1. On both paired home screens, check **Adapter** against step 3. If you
-   just tested motion, choose **Back to desktop**. Leave adapter 0 on
-   each PC only if confirmed locally, for example NVIDIA on the gaming
-   PC and Intel on the laptop.
+1. If you just tested motion, choose **Back to desktop**. On both paired
+   home screens, open **Advanced** to check **Adapter** against step 3.
+   Leave the default 0 when confirmed locally, for example NVIDIA on the
+   gaming PC and Intel on the laptop.
 2. On the gaming PC choose **Find displays**. This checks local display
    information without capturing a picture. Choose the intended **Display**
    by its DISPLAY number and size. If two displays have the same size,
    use the exact output from step 3. Stop if the list is empty or unclear.
-   Find displays again after a restart or hardware change.
-3. Choose **15 seconds** on both sides. On the gaming PC choose **Share
-   desktop**. Check the addresses, paired peer fingerprint, local codec
-   hash, action and duration in the native window against your approved
-   records. The host uses `video-share.exe` and the laptop uses
-   `video-decode.exe`. Choose **Approve once** within 60 seconds only
-   if correct. Enter alone on opening does not approve the request.
-   Choose **Cancel** or press Esc to decline.
+   Refresh the list after a restart or hardware change.
+3. Choose matching **Stream resolution** and **15 seconds** on both sides.
+   For a 1440p trial select the 2560 × 1440 display first, then choose
+   **1440p · Experimental** on each PC. On the gaming PC choose **Share
+   desktop**. In the native window check the addresses, paired peer
+   fingerprint, codec hash, action, resolution and duration against the
+   approved records. Choose **Approve once** within 60 seconds only if
+   correct. Enter alone on opening does not approve the request. Choose
+   **Cancel** or press Esc to decline.
 4. The gaming PC now waits up to 60 seconds. On the laptop choose
    **Watch desktop** and check its native prompt the same way. Approve
    only the expected gaming PC. After authentication the host has a
@@ -303,19 +313,36 @@ can have a logical size of 1440 × 900.
 6. On normal completion, compare the picture and skipped tick counts
    on both PCs. A static desktop or pointer movement alone can leave
    the encoder with no new picture. A stall or disconnect can end the
-   session early. If either side fails, check the route, display and
-   pairing again before a fresh attempt.
+   session early. Resolution or duration mismatches prevent sharing.
+   There is no automatic fallback. If either side fails, check cleanup,
+   route, display and pairing before trying again. To switch to 1080p
+   choose it on both PCs and start a fresh attempt.
 7. For a longer attended session, return **Back to home** and repeat
    with **Up to 65 minutes** chosen on both sides. Check the longer
    duration at each prompt and choose **Share up to 65 minutes** on
    the gaming PC. Stay present. Each attempt needs fresh local approvals.
    A running session cannot be extended.
 
-Desktop sharing uses the Balanced H.264 request of 1080p60 at 8 Mbps
-and the GDI reference player. It carries video only. Motion presets
-and experimental D3D11 settings do not change it. Successful viewing
-does not establish sustained 60 FPS, hardware acceleration or latency.
-For separate hardware qualification use the procedures below.
+Both modes request 60 pictures per second at 8 Mbps using H.264 and the
+GDI reference player. They carry video only. Motion presets and D3D11
+settings do not change desktop sharing. Successful viewing does not
+establish sustained 60 FPS, hardware acceleration or latency. The 1440p
+experiment is separate from the 1080p hardware qualification below.
+
+### Size the picture on the laptop
+
+Use **Fit / 1:1 (F8)** in the viewer or press **F8** with the player in
+focus. This changes only the local presentation. At 200% Windows scaling,
+a 2880 × 1800 panel can have a logical size of 1440 × 900. Use physical
+pixels when checking fullscreen sizing on that panel.
+
+- **Fit** starts each session with the largest centered 16:9 picture.
+  Expect 2880 × 1620 with 90 black pixels above and below for either
+  stream resolution.
+- **1:1** centers one physical pixel per decoded pixel. For a 1920 × 1080
+  stream expect 480 black pixels on each side and 360 above and below.
+  For 2560 × 1440 expect 160 on each side and 180 above and below.
+  A smaller window uses Fit until there is room for 1:1.
 
 ### Console settings for the optional tests
 
@@ -356,6 +383,10 @@ $LASTEXITCODE
 ```
 
 ### Console display test and hardware qualification
+
+Keep the original 1080p helpers for these console steps and gameplay.
+The experimental 1440p helpers are for supervised desktop sharing in the
+installed app only.
 
 First require the approved pairing, [hardware encode](../../prototypes/windows-video/encode/README.md#approved-operator-procedure)
 and [decode](../research/004-native-decoder-target-check.md) checks

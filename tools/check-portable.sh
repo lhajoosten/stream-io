@@ -21,6 +21,9 @@ printf '\n== Portable conversion model ==\n'
 printf '\n== Synthetic encoder policy ==\n'
 "$cxx" "${flags[@]}" "$video/encode/test_encode_policy.cpp" "$build/pattern.o" -o "$build/encode-policy-test"
 "$build/encode-policy-test"
+"$cxx" "${flags[@]}" -DSTREAM_IO_DESKTOP_1440=1 "$video/encode/test_encode_policy.cpp" \
+  "$video/pattern/pattern.cpp" -o "$build/encode-policy-1440-test"
+"$build/encode-policy-1440-test"
 
 printf '\n== Fixture index CLI ==\n'
 "$cxx" "${flags[@]}" -c "$video/fixture_index.cpp" -o "$build/fixture_index.o"
@@ -40,6 +43,13 @@ printf '\n== Pre-EOS fixture and phase accounting ==\n'
 "$cxx" "${flags[@]}" "$video/decode/test_pre_eos_contract.cpp" \
   "$build/fixture_index.o" -o "$build/pre-eos-contract-test"
 "$build/pre-eos-contract-test"
+
+printf '\n== Desktop decode profiles ==\n'
+"$cxx" "${flags[@]}" "$video/decode/test_desktop_profile.cpp" -o "$build/desktop-profile-test"
+"$build/desktop-profile-test"
+"$cxx" "${flags[@]}" -DSTREAM_IO_DESKTOP_1440=1 "$video/decode/test_desktop_profile.cpp" \
+  -o "$build/desktop-profile-1440-test"
+"$build/desktop-profile-1440-test"
 
 printf '\n== Synthetic GPU presentation pacing ==\n'
 "$cxx" "${flags[@]}" "$video/decode/test_gpu_pacing.cpp" -o "$build/gpu-pacing-test"

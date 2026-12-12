@@ -6,7 +6,8 @@ The host can send the **whole selected desktop**, including visible overlays
 and notifications. The default is **15 seconds** (900 source ticks at
 60 Hz). Both owners may separately opt into **up to 65 minutes** for one
 attended session. Neither choice can extend an existing connection.
-The fixed request is progressive 1920 × 1080 H.264 at 8,000,000 bps.
+The default is progressive 1920 × 1080 H.264 at 8,000,000 bps.
+The installed app also offers experimental 2560 × 1440 at the same rate.
 No audio, input, saving, replay, automatic retries or fallback displays.
 The [generated trial](LIVE-TEST.md) and [local display check](../../windows-video/encode/LOCAL-DISPLAY.md)
 remain independent. Their approvals never authorize sharing.
@@ -18,12 +19,25 @@ fresh local decisions for optional playback audio and the owned test pad.
 Follow the [paired app walkthrough](../../../docs/release/hardware-test-guide.md#share-your-desktop-from-the-app)
 on two attended, privately owned PCs. Find displays on the gaming PC
 checks metadata only. Choose the exact Windows display number, even
-when two displays have the same size. A 2560 × 1440 source is scaled to
-1920 × 1080 for the stream. Leave the Windows display settings unchanged.
-Use a clean moving scene and keep private content off the selected display.
+when two displays have the same size. Leave Windows display settings
+unchanged. Use a clean moving scene and keep private content off the
+selected display.
 
-The native worker calls `live::Share::run_window(length, cancel)` once
-with the Balanced preset and GDI reference viewer. It opens a local
+Choose the same resolution and duration on both machines. The app uses
+the Balanced preset, 60 Hz source schedule and GDI reference viewer.
+
+- **1080p** calls `live::Share::run_window(length, cancel)`. The host
+  sends a 1920 × 1080 stream from a 1920 × 1080 source or scales down a
+  2560 × 1440 source.
+- **1440p (experimental)** calls `run_window_1440(length, cancel)`. It
+  requires an exact 2560 × 1440 source, sends 2560 × 1440 and uses
+  separately pinned `video-share-1440.exe` and `video-decode-1440.exe`.
+  The viewer fits the picture to its window. There is no source upscaling
+  or automatic fallback. A mismatch ends the attempt before either
+  codec starts. Check both choices before starting again. This option
+  does not establish hardware qualification or sustained frame rate.
+
+Each attempt opens a local
 **Review display share** dialog on each machine before listening or
 connecting. Check the peer, fingerprints, action and duration. Scroll
 if necessary. Initial Enter makes no decision. Choose **Approve once**
@@ -139,8 +153,10 @@ after its acknowledgment may the host launch the sharing child.
 
 | Owner choice | Opening | Host child | Local greeting | Viewer child | Allowed ticks |
 | --- | --- | --- | --- | --- | --- |
-| 15-second trial | `DSP1` | `--share-display-once` | `VIEW1` | `--live-display` | 0–899 |
-| Up to 65 minutes | `DSP2` | `--share-display-session` | `PLAY1` | `--live-display-session` | 0–233999 |
+| 1080p · 15 seconds | `DSP1` | `--share-display-once` | `VIEW1` | `--live-display` | 0–899 |
+| 1080p · up to 65 minutes | `DSP2` | `--share-display-session` | `PLAY1` | `--live-display-session` | 0–233999 |
+| 1440p · 15 seconds | `DQP1` | `--share-display-once` | `QHD15` | `--live-display` | 0–899 |
+| 1440p · up to 65 minutes | `DQP2` | `--share-display-session` | `QHD65` | `--live-display-session` | 0–233999 |
 
 The local greeting is followed by a space, the leading 8 bytes of the
 authenticated laptop certificate's SHA-256 as 16 uppercase hex digits,
@@ -173,7 +189,7 @@ means successful software paint. The reported interval from PRE through
 drain includes owner decision time and startup. The monotonic clock
 brackets are uncalibrated.
 
-The trial prints raw numeric probes and frame rows. The long session
+The 1080p console trial prints raw numeric probes and frame rows. The long console session
 instead prints up to 65 nonempty source-minute rows and aggregate
 diagnostics. Minute zero covers scheduled ticks 0–3599. A missing minute
 has no emitted frames. The frame, receipt and timing vectors contain at
@@ -240,8 +256,10 @@ Only `loopback-fixture` replaces prompts with `--approve-once DIR` and
 a stdin byte for Stop. It rejects LAN addresses. The tests run the CLI,
 policy and TLS on 127.0.0.1 with disposable identities and stand-in codecs.
 They exercise matching duration, mismatch, interruption and near-end
-tick IDs. Two disposable workers also call `run_window` for both durations,
-Stop during simulated host review and Stop after the first delivered frame.
+tick IDs. Disposable workers call both app APIs for both durations and
+verify refusal of mismatched resolutions, lengths, codec names and pins.
+The 1080p cases also cover Stop during simulated host review and Stop
+after the first delivered frame.
 The loopback build bypasses the GUI. Windows-only hidden dialog tests
 check the initial focus order, explicit decisions, Stop and expiry. Unit
 tests simulate all 234,000 IDs and numeric receipts and check a compact

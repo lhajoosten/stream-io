@@ -1,3 +1,4 @@
+import { SetupIcon } from "./SetupIcon";
 import { Children, type ComponentPropsWithRef, type ReactNode, type Ref } from "react";
 
 // The setup executable embeds only this entry point. Keep these shared
@@ -8,7 +9,12 @@ const accent = "text-teal-700 dark:text-teal-300";
 const surface = "rounded-2xl border border-slate-300 bg-white py-1 dark:border-slate-700 dark:bg-slate-900";
 const panel = `${surface} divide-y divide-slate-200 px-5 dark:divide-slate-700`;
 
-export function SetupWindow({ title, footer, children }: Content & { title: string; footer: string }) {
+export function SetupWindow({
+  title,
+  footer,
+  device,
+  children,
+}: Content & { title: string; footer: string; device?: "host" | "laptop" }) {
   return (
     <>
       <header
@@ -27,7 +33,14 @@ export function SetupWindow({ title, footer, children }: Content & { title: stri
             Stream <span className={accent}>I/O</span>
           </span>
         </strong>
-        <span>{title}</span>
+        {device ? (
+          <span className="flex w-fit items-center gap-2 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900">
+            <SetupIcon name={device === "host" ? "monitor" : "laptop"} />
+            {title}
+          </span>
+        ) : (
+          <span>{title}</span>
+        )}
       </header>
       {children}
       <footer className="border-t border-slate-300 py-3 text-sm leading-6 dark:border-slate-700">

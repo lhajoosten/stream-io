@@ -908,6 +908,81 @@ fn gpu_retries_pin_the_presenter_and_device_failures_end_review() {
 
 #[test]
 #[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn home_motion_rechecks_each_start_and_one_recovery_without_granting_a_share() {
+    clear();
+    let (host, laptop) = pair("home-motion");
+    let balanced = Some(Preset::Balanced);
+    let pc = || local_trial(Role::Host, &host, balanced);
+    let client = || trial(&laptop, balanced);
+    let (result, recovery) = pc().run_home_motion(None, || true);
+    assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    assert!(matches!(recovery, Recovery::None));
+
+    let mut bad = client();
+    bad.expected_sha256[0] ^= 1;
+    let (result, _) = bad.run_home_motion(None, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Setup));
+    let mut bad = pc();
+    bad.presenter = Presenter::D3d11;
+    let (result, _) = bad.run_home_motion(None, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Approval));
+
+    let (result, recovery) = client().run_home_motion(None, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    let Recovery::Review(retry) = recovery else {
+        panic!("no retry available")
+    };
+    let mut changed = client();
+    changed.save_working = true;
+    let (result, recovery) = changed.run_home_motion(Some(retry), || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Approval));
+    assert!(matches!(recovery, Recovery::Unverified));
+    assert!(!codecs().join("encoded").exists());
+    assert!(!codecs().join("decoded").exists());
+
+    // Occupy only the disposable loopback address to obtain a host retry.
+    let occupied =
+        TcpListener::bind(fs::read_to_string(host.join("host-address.txt")).unwrap()).unwrap();
+    let (result, recovery) = pc().run_home_motion(None, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    let Recovery::Review(retry) = recovery else {
+        panic!("no host retry")
+    };
+    drop(occupied);
+    let next = pc();
+    let until = Instant::now() + Duration::from_secs(8);
+    let server =
+        thread::spawn(move || next.run_home_motion(Some(retry), || Instant::now() >= until));
+    // The test client can race initial listener setup. Only the fixture
+    // retries a refused socket while no codec could have started.
+    let laptop_report = loop {
+        let (result, recovery) = client().run_home_motion(None, || Instant::now() >= until);
+        if matches!(result, Err(Failure::At(Stage::Connection))) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        assert!(matches!(recovery, Recovery::None));
+        break result.unwrap();
+    };
+    let (result, recovery) = server.join().unwrap();
+    assert!(matches!(recovery, Recovery::None));
+    for report in [result.unwrap(), laptop_report] {
+        assert_eq!(report.preset, Preset::Balanced);
+        assert_eq!(report.frames.len(), 2);
+        assert!(!report.saved);
+    }
+    assert_eq!(
+        review(&laptop, Role::Laptop, |_| true).unwrap(),
+        Change::Revoked
+    );
+    let (result, recovery) = client().run_home_motion(None, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Approval));
+    assert!(matches!(recovery, Recovery::None));
+    released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
 fn one_reviewed_retry_authenticates_again_without_carrying_save_permission() {
     let (host, laptop) = pair("retry-once");
     let balanced = Some(Preset::Balanced);

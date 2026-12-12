@@ -15,8 +15,10 @@ enum class Source { synthetic, synthetic_d3d11, display, display_session };
 enum class Presentation { accepted, hidden, superseded, skipped };
 
 constexpr std::optional<Source> parse_source(std::string_view command) {
+#ifndef STREAM_IO_DESKTOP_1440
     if (command == "--live-synthetic") return Source::synthetic;
     if (command == "--live-synthetic-d3d11") return Source::synthetic_d3d11;
+#endif
 #ifndef STREAM_IO_SYNTHETIC_KIT
     if (command == "--live-display") return Source::display;
     if (command == "--live-display-session") return Source::display_session;
@@ -41,8 +43,14 @@ constexpr ShareDuration duration(Source source) {
 constexpr const wchar_t* window_title(Source source) {
     if (source == Source::synthetic_d3d11) return L"Stream I/O synthetic player (D3D11)";
     if (!is_display(source)) return L"Stream I/O synthetic player";
+#ifdef STREAM_IO_DESKTOP_1440
+    return duration(source) == ShareDuration::session
+        ? L"Stream I/O shared display (experimental 1440p, up to 65 minutes)"
+        : L"Stream I/O shared display (experimental 1440p)";
+#else
     return duration(source) == ShareDuration::session
         ? L"Stream I/O shared display (up to 65 minutes)" : L"Stream I/O shared display";
+#endif
 }
 
 constexpr std::size_t tick_limit = 900;

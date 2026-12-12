@@ -3,6 +3,8 @@ import { expect, test, type Page } from "@playwright/test";
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const display = (page: Page) => page.getByRole("combobox", { name: "Display", exact: true });
 const adapter = (page: Page) => page.getByRole("combobox", { name: "Adapter", exact: true });
+const standard = (page: Page) => page.getByRole("radio", { name: "1080p" });
+const experimental = (page: Page) => page.getByRole("radio", { name: /1440p · Experimental/ });
 const trial = (page: Page) => page.getByRole("radio", { name: "15 seconds" });
 const long = (page: Page) => page.getByRole("radio", { name: "Up to 65 minutes" });
 const listed = [
@@ -56,7 +58,7 @@ test("gaming PC requires explicit discovery and choice, sends the ordinal and re
   await expect(page.getByRole("heading")).toHaveText("Share your desktop");
   await expect(page.getByRole("main")).toBeFocused();
   await expect(trial(page)).toBeChecked();
-  await expect(adapter(page)).toHaveValue("0");
+  await expect(adapter(page)).toHaveCount(0);
   await expect(button(page, "Share desktop")).toBeDisabled();
   await expect(button(page, "Share desktop")).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole("contentinfo")).toBeInViewport({ ratio: 1 });
@@ -66,19 +68,21 @@ test("gaming PC requires explicit discovery and choice, sends the ordinal and re
   await page.keyboard.press("Tab");
   await expect(button(page, "Review pairing")).toBeFocused();
   await page.keyboard.press("Tab");
+  await expect(button(page, "Advanced")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(adapter(page)).toHaveValue("0");
+  await expect(adapter(page).getByRole("option")).toHaveCount(16);
+  await page.keyboard.press("Tab");
   await expect(adapter(page)).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(button(page, "Find displays")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(display(page)).toBeFocused();
   await expect(button(page, "Share desktop")).toBeDisabled();
-  await expect(display(page).getByRole("option")).toHaveText([
-    "Choose a display",
-    "Display 3 · 2560 × 1440",
-    "Display 1 · 2560 × 1440",
-  ]);
+  await expect(display(page).getByRole("option")).toHaveText(["Choose a display", "Display 3", "Display 1"]);
   await page.keyboard.press("End");
   await expect(display(page)).toHaveValue("1");
+  await expect(display(page)).toHaveAccessibleDescription("2560 × 1440");
   await long(page).check();
   await expect(button(page, "Share desktop")).toHaveAccessibleDescription(/entire display.*notifications/);
   await page.screenshot({ path: info.outputPath("desktop-selected.png"), fullPage: true });
@@ -187,11 +191,13 @@ test("list refresh, adapter change, pairing review and motion navigation all inv
   await expect(button(page, "Share desktop")).toBeDisabled();
   await button(page, "Refresh displays").click();
   await display(page).selectOption("0");
+  await button(page, "Advanced").click();
   await adapter(page).selectOption("4");
   await expect(button(page, "Find displays")).toBeDisabled();
   await expect(button(page, "Motion test")).toBeDisabled();
   changed.resolve("paired");
   await expect(adapter(page)).toHaveValue("4");
+  await expect(adapter(page)).toBeFocused();
   await button(page, "Find displays").click();
   await display(page).selectOption("0");
   await button(page, "Review pairing").click();
@@ -277,9 +283,211 @@ test("desktop controls fit narrow forced-color and large text layouts", async ({
   const chromium = await page.context().newCDPSession(page);
   await chromium.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
   await expect(page.locator("html")).toHaveCSS("font-size", "24px");
+  await expect(page.getByText("2560 × 1440", { exact: true })).toBeVisible();
+  await expect(display(page)).toHaveAccessibleDescription("2560 × 1440");
+  await display(page).scrollIntoViewIfNeeded();
+  await expect(page.getByText("2560 × 1440", { exact: true })).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: info.outputPath("desktop-compact-large.png") });
   for (const width of [320, 639, 640, 860]) {
     await page.setViewportSize({ width, height: 480 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(button(page, "Share desktop")).toBeEnabled();
   }
+});
+
+for (const role of ["host", "laptop"]) {
+  test(`${role} · experimental 1440p uses an explicit request and displays only the chosen stream mode`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 860, height: 720 });
+    const host = role === "host";
+    const mixed = [
+      "listed",
+      [
+        [1, 1920, 1080],
+        [2, 2560, 1440],
+      ],
+    ];
+    const complete = ["complete", [15, 880, 20, host ? null : 877, 21901]];
+    const calls = await home(
+      page,
+      role,
+      host ? ["paired", mixed, running, complete, "paired"] : ["paired", running, complete, "paired"],
+    );
+    const start = button(page, host ? "Share desktop" : "Watch desktop");
+
+    await expect(standard(page)).toBeChecked();
+    await expect(button(page, "Advanced")).toHaveAttribute("aria-expanded", "false");
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect(page.getByRole("contentinfo")).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: info.outputPath(`center-${role}-${colorScheme}.png`), fullPage: true });
+      await page.setViewportSize({ width: 320, height: 480 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.screenshot({
+        path: info.outputPath(`center-${role}-${colorScheme}-compact.png`),
+        fullPage: true,
+      });
+      await page.setViewportSize({ width: 860, height: 720 });
+    }
+    await expect(start).toBeInViewport({ ratio: 1 });
+    if (host) {
+      await expect(experimental(page)).toBeDisabled();
+      await button(page, "Find displays").click();
+      await display(page).selectOption("0");
+      await expect(experimental(page)).toBeDisabled();
+      await expect(start).toBeEnabled();
+      await display(page).selectOption("1");
+      await expect(experimental(page)).toBeEnabled();
+    }
+    await experimental(page).check();
+    await expect(experimental(page)).toBeChecked();
+    await expect(start).toBeEnabled();
+    await page.screenshot({ path: info.outputPath(`center-${role}-1440.png`), fullPage: true });
+    await start.click();
+    await expect(page.getByRole("heading")).toHaveText("Desktop session complete");
+    await expect(page.getByRole("main")).toContainText("1440p stream (experimental)");
+    await button(page, "Back to home").click();
+    await expect(standard(page)).toBeChecked();
+    expect(calls).toEqual([
+      ["home_status"],
+      ...(host ? [["desktop_list"]] : []),
+      [host ? "desktop_1440_trial_1" : "desktop_1440_trial_0"],
+      ["desktop_status"],
+      ["home_status"],
+    ]);
+  });
+}
+
+test("choosing a smaller display cannot silently downgrade the stream", async ({ page }, info) => {
+  await page.setViewportSize({ width: 860, height: 720 });
+  const calls = await home(page, "host", [
+    "paired",
+    [
+      "listed",
+      [
+        [2, 1920, 1080],
+        [5, 2560, 1440],
+      ],
+    ],
+    ["failed", "connection"],
+    "paired",
+  ]);
+  await button(page, "Find displays").click();
+  await display(page).selectOption("1");
+  await standard(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(experimental(page)).toBeFocused();
+  await expect(experimental(page)).toBeChecked();
+  await long(page).check();
+  await display(page).selectOption("0");
+  await expect(display(page)).toHaveAccessibleDescription("1920 × 1080");
+  await expect(experimental(page)).toBeDisabled();
+  await expect(standard(page)).not.toBeChecked();
+  await expect(button(page, "Share desktop")).toBeDisabled();
+  await expect(page.getByRole("alert")).toContainText("Select a 2560 × 1440 display or choose 1080p");
+  await page.screenshot({ path: info.outputPath("desktop-incompatible.png"), fullPage: true });
+  await display(page).selectOption("1");
+  await button(page, "Share desktop").click();
+  await expect(page.getByRole("main")).toContainText("choose the same resolution and duration");
+  await expect(page.getByRole("main")).toContainText("Up to 65 minutes · 1440p stream");
+  await button(page, "Back to home").click();
+  await expect(standard(page)).toBeChecked();
+  await expect(trial(page)).toBeChecked();
+  await expect(display(page)).toHaveCount(0);
+  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_1440_session_1"], ["home_status"]]);
+});
+
+test("laptop explicitly starts a long experimental session and can stop while waiting for approval", async ({
+  page,
+}) => {
+  const launch = Promise.withResolvers<unknown>();
+  const calls = await home(page, "laptop", [
+    "paired",
+    launch.promise,
+    ["stopping", null],
+    ["cancelled", null],
+  ]);
+  await experimental(page).check();
+  await long(page).check();
+  await button(page, "Watch desktop").click();
+  await expect(page.getByRole("main")).toContainText("separate Windows prompt");
+  await button(page, "Stop").click();
+  launch.resolve(["running", null]);
+  await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
+  expect(calls).toEqual([["home_status"], ["desktop_1440_session_0"], ["desktop_stop"], ["desktop_status"]]);
+});
+
+for (const role of ["host", "laptop"]) {
+  test(`${role} · hardware motion Start and retry each approve one attempt, with no second prompt`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 860, height: 720 });
+    await page.emulateMedia({ colorScheme: role === "host" ? "light" : "dark" });
+    const progress = Promise.withResolvers<unknown>();
+    const calls = await home(page, role, [
+      "paired",
+      ["running", null, null],
+      progress.promise,
+      ["cancelled", null, null],
+    ]);
+    await button(page, "Motion test").click();
+    await expect(button(page, "Advanced")).toHaveAttribute("aria-expanded", "false");
+    await page.getByRole("radio", { name: /Balanced/ }).check();
+    await page.screenshot({ path: info.outputPath(`motion-${role}.png`), fullPage: true });
+    await button(page, "Review test").dblclick({ delay: 25 });
+    const start = button(page, "Start live test");
+    const main = page.getByRole("main");
+    await expect(start).toHaveAccessibleDescription(
+      /Start live test approves one motion test on this device/,
+    );
+    await expect(main).not.toContainText(/prompt|dialog/i);
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath(`review-${role}.png`), fullPage: true });
+    expect(calls).toEqual([["home_status"]]);
+    await start.focus();
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(button(page, "Stop test")).toBeFocused();
+    await expect(main).not.toContainText(/prompt|dialog/i);
+    await expect.poll(() => calls.length).toBe(3);
+    progress.resolve(["failed", ["connection", "retry", null], null]);
+    await button(page, "Review retry").click();
+    const retry = button(page, "Start retry");
+    await expect(retry).toHaveAccessibleDescription(/Start retry approves one motion test on this device/);
+    await expect(main).not.toContainText(/prompt|dialog/i);
+    expect(calls).toEqual([["home_status"], ["live_balanced"], ["live_status"]]);
+    await retry.click();
+    await expect(button(page, "Back to presets")).toBeVisible();
+    expect(calls).toEqual([["home_status"], ["live_balanced"], ["live_status"], ["live_retry"]]);
+  });
+}
+
+test("hardware motion review explains the saved-preset requirement without a second approval", async ({
+  page,
+}) => {
+  const calls = await home(page, "laptop", ["paired"]);
+  await button(page, "Motion test").click();
+  await page.getByRole("radio", { name: /Saved/ }).check();
+  await button(page, "Review test").click();
+  await expect(page.getByRole("main")).toContainText("Match the gaming PC to this pair’s saved preset");
+  await expect(page.getByRole("main")).not.toContainText(/prompt|dialog/i);
+  expect(calls).toEqual([["home_status"]]);
+});
+
+test("a private home still requires a separate motion approval", async ({ page }) => {
+  const calls = await home(
+    page,
+    "host",
+    ["paired", ["running", null, null], ["cancelled", null, null]],
+    false,
+  );
+  await page.getByRole("radio", { name: /Balanced/ }).check();
+  await button(page, "Review test").click();
+  await expect(page.getByRole("main")).toContainText("Check the local prompt on each device");
+  await button(page, "Start live test").click();
+  await expect(page.getByRole("main")).toContainText("check the separate prompt on this device");
+  await expect(button(page, "Back to presets")).toBeVisible();
+  expect(calls).toEqual([["home_status"], ["live_balanced"], ["live_status"]]);
 });

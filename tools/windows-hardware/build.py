@@ -39,8 +39,8 @@ COMMON = ("stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-li
           "windows_preflight.exe", LAUNCHER)
 PROGRAMS = {
     "host": (*COMMON, "stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe",
-             "video-share.exe", "dxgi-routing.exe"),
-    "laptop": (*COMMON, "stream-io-laptop-shell.exe", "video-decode.exe"),
+             "video-share.exe", "video-share-1440.exe", "dxgi-routing.exe"),
+    "laptop": (*COMMON, "stream-io-laptop-shell.exe", "video-decode.exe", "video-decode-1440.exe"),
 }
 GUI = {LAUNCHER, "stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-pair.exe",
        "stream-io-laptop-shell.exe"}
@@ -69,12 +69,15 @@ def build(work):
         subprocess.run(args, cwd=cwd, env=env, check=True)
 
     src = work / stage.VIDEO
-    run(work, "cl.exe", "/nologo", "/Bv", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
-        "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/D_WIN32_WINNT=0x0A00", "/Fevideo-share.exe",
-        src / "encode/share.cpp", src / "conversion/synthetic_nv12.cpp", src / "pattern/pattern.cpp",
-        "/link", "/MACHINE:X64", "d3d11.lib", "dxgi.lib", "dxguid.lib", "mfplat.lib",
-        "mfuuid.lib", "ole32.lib", "user32.lib", "gdi32.lib", "dwmapi.lib")
-    stage.build_programs(work, env, share=work / "video-share.exe")
+    for name, flags in (("video-share.exe", ()), ("video-share-1440.exe", ("/DSTREAM_IO_DESKTOP_1440=1",))):
+        run(work, "cl.exe", "/nologo", "/Bv", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
+            "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/D_WIN32_WINNT=0x0A00", *flags, f"/Fe{name}",
+            src / "encode/share.cpp", src / "conversion/synthetic_nv12.cpp", src / "pattern/pattern.cpp",
+            "/link", "/MACHINE:X64", "d3d11.lib", "dxgi.lib", "dxguid.lib", "mfplat.lib",
+            "mfuuid.lib", "ole32.lib", "user32.lib", "gdi32.lib", "dwmapi.lib")
+    run(work, "cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd",
+        "decode-1440", "decode-1440")
+    stage.build_programs(work, env, desktop=True)
 
     cargo = ("cargo", "build", "--frozen", "--release", "--target", TARGET,
              "--target-dir", work / "target", "--no-default-features")
@@ -118,8 +121,29 @@ def inventory(revision, tag, hashes):
 def verify_pins(folder, role, hashes):
     stage.verify_motion_pins(folder, role, hashes)
     window = read(folder / "stream-io-setup-window.exe")
-    codec = {"host": "video-share.exe", "laptop": "video-decode.exe"}[role]
-    require(hashes[codec].upper().encode("ascii") in window, f"Missing desktop pin for {codec}")
+    for name in stage.DESKTOP_PINS.values():
+        if name in PROGRAMS[role]:
+            require(hashes[name].upper().encode("ascii") in window, f"Missing desktop pin for {name}")
+
+
+def verify_codec(name, data):
+    """Check compiled usage text without starting any media application."""
+    if name == "video-encode.exe":
+        require(b"--live-synthetic <index> --preset " in data, "Expected motion encoder")
+    elif name == "video-share.exe":
+        require(b"--list-share-displays" in data, "Missing desktop display inventory")
+    elif name == "video-share-1440.exe":
+        require(all(command in data for command in
+                    (b"video-share-1440.exe", b"--share-display-once", b"--share-display-session"))
+                and b"--list-share-displays" not in data, "Expected 1440p desktop encoder")
+    elif name in ("video-decode.exe", "video-decode-1440.exe"):
+        require(b"--live-display " in data and b"--live-display-session " in data,
+                "Missing hardware decoder modes")
+        if name == "video-decode-1440.exe":
+            require(b"video-decode-1440.exe" in data and b"--live-synthetic" not in data,
+                    "Expected 1440p desktop decoder")
+        else:
+            require(b"--live-synthetic " in data, "Expected shared 1080p decoder")
 
 
 def assemble(work, revision, tag):
@@ -129,7 +153,7 @@ def assemble(work, revision, tag):
     docs[NOTICES] = notices(work)
     require(docs[NOTICES].startswith(b"Third-party notices\n") and b"rustls " in docs[NOTICES],
             "Missing third-party notices")
-    native = {name: work / name for name in ("video-share.exe", "windows_preflight.exe", "dxgi-routing.exe")}
+    native = {name: work / name for name in ("windows_preflight.exe", "dxgi-routing.exe")}
     native[LAUNCHER] = work / TOOLS / "uninstall.exe"
     hashes = {}
     for role, programs in PROGRAMS.items():
@@ -140,14 +164,7 @@ def assemble(work, revision, tag):
             if name in programs:
                 data = read(native.get(name, stage.program_path(work, name)))
                 check_executable(name, data, console=name not in GUI)
-                if name == "video-share.exe":
-                    require(b"--list-share-displays" in data, "Missing desktop display inventory")
-                if name == "video-decode.exe":
-                    # The private kit also has a file with this name. Check
-                    # the compiled usage text without launching the decoder.
-                    require(all(command in data for command in
-                                (b"--live-synthetic ", b"--live-display ", b"--live-display-session ")),
-                            "Missing hardware decoder modes")
+                verify_codec(name, data)
                 if name == "dxgi-routing.exe":
                     require(b"--check-host-routing" in data and b"scope=routing-only" in data
                             and b"--confirm-clean" not in data and b"D3D11CreateDevice" not in data,

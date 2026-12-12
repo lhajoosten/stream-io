@@ -27,9 +27,19 @@ Expect `NotSigned`. The installer includes `Start-Here.txt`, `Hardware-Test-Guid
 - Interactive, non-elevated setup also offers **Open Stream I/O** on **Finish**. This option starts unchecked. Silent and elevated installs cannot launch the app.
 - The **Stream-IO Uninstaller** shortcut opens `Stream-IO Uninstaller.exe`, which checks the local registration and launches the role’s Inno Setup uninstaller (`unins000.exe` on a clean installation). Removing the application does not revoke a pairing.
 
-For a new pair, choose [Pair devices](hardware-test-guide.md#2-pair-with-a-six-digit-code) on both devices. Show the code on the gaming PC, enter it on the laptop, compare both screens and approve on each. LAN discovery is the default. Optional Bluetooth discovery still requires a private LAN. Pairing by code requires no OpenSSL installation, hash entry or file copying. The paired app opens to [view-only desktop sharing](hardware-test-guide.md#share-your-desktop-from-the-app). **Find displays** reads local metadata only. Sharing waits for native approvals on both PCs and a separate confirmation of the monitor on the gaming PC. **Motion test** opens the generated presets. Keep the independent installer and payload checks above. Separate console tests still need verified hashes and approval.
+For a new pair, choose [Pair devices](hardware-test-guide.md#2-pair-with-a-six-digit-code) on both devices. Show the code on the gaming PC, enter it on the laptop, compare both screens and approve on each. LAN discovery is the default. Optional Bluetooth discovery still requires a private LAN. Pairing by code requires no OpenSSL installation, hash entry or file copying. The paired app opens to [view-only desktop sharing](hardware-test-guide.md#share-your-desktop-from-the-app). **Find displays** reads local metadata only. Sharing waits for native approvals on both PCs and a separate confirmation of the monitor on the gaming PC. **Motion test** opens the generated presets. In this installed app, **Start live test** and **Start retry** each grant local permission for one generated test without another prompt. Keep the independent installer and payload checks above. Separate console tests still need verified hashes and approval.
 
-The hardware builder compiles `video-share.exe` and the hardware `video-decode.exe` before the setup window. It passes their exact SHA-256 values as `STREAM_IO_SHARE_SHA256` and `STREAM_IO_SHARE_DECODE_SHA256` only to that window build. First Run then pins the window and motion helpers. Staging and the disposable installation test check each role’s embedded hashes against its actual files. The [private first-run kit](first-run-kit.md) clears desktop pins and contains no sharing encoder.
+The hardware builder compiles five helpers before the setup window. It passes their exact SHA-256 values only to the hardware window build. The host keeps display discovery in the 1080p encoder. The dedicated 1440p helpers use `/DSTREAM_IO_DESKTOP_1440=1` for every translation unit and accept only supervised desktop streaming. Choosing 1440p requires a 2560 × 1440 source and matching approval on both PCs.
+
+| Installed role and file | Window build variable | Use |
+| --- | --- | --- |
+| `host/video-encode.exe` | `STREAM_IO_HOME_ENCODE_SHA256` | Generated motion |
+| `host/video-share.exe` | `STREAM_IO_SHARE_SHA256` | Display inventory and 1080p desktop |
+| `host/video-share-1440.exe` | `STREAM_IO_SHARE_1440_SHA256` | Experimental 1440p desktop |
+| `laptop/video-decode.exe` | `STREAM_IO_SHARE_DECODE_SHA256` | Generated motion and 1080p desktop |
+| `laptop/video-decode-1440.exe` | `STREAM_IO_SHARE_DECODE_1440_SHA256` | Experimental 1440p desktop |
+
+First Run separately pins the window and motion helpers. Staging and the disposable installation test check each role’s embedded hashes against its actual files. The [private first-run kit](first-run-kit.md) clears the hardware pins and omits the display encoders and 1440p decoder.
 
 ## How a release gets its downloads
 

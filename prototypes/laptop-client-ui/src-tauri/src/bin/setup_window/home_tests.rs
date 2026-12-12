@@ -226,14 +226,7 @@ fn pairing_is_rechecked_before_trial_and_frozen_until_clear() {
 
 fn hardware(role: Role) -> Home {
     let mut home = home(role);
-    let window = std::env::temp_dir().join("stream-io-setup-window.exe");
-    let desktop = Desktop::package(
-        &home.live.owner,
-        &window,
-        &"CD".repeat(32),
-        &"AB".repeat(32),
-    )
-    .unwrap();
+    let desktop = Desktop::mock(&home.live.owner);
     home.desktop = Some(Box::new(desktop));
     home
 }
@@ -258,6 +251,8 @@ fn desktop_requires_hardware_home_and_latest_pairing() {
                 "desktop_list",
                 "desktop_trial_0",
                 "desktop_session_0",
+                "desktop_1440_trial_0",
+                "desktop_1440_session_0",
                 "desktop_status",
                 "desktop_stop",
             ] {
@@ -311,13 +306,13 @@ fn desktop_requires_hardware_home_and_latest_pairing() {
 
 #[test]
 fn desktop_stop_and_close_exclude_every_other_worker_until_join() {
-    for close in [true, false] {
+    for (close, start) in [(true, "desktop_trial_0"), (false, "desktop_1440_session_0")] {
         let mut home = hardware(Role::Laptop);
         let (entered, worker) = mpsc::sync_channel(0);
         let (release, wait) = mpsc::sync_channel(0);
         let caller = thread::current().id();
         home.dispatch(
-            "desktop_trial_0",
+            start,
             move |role| {
                 assert!(role == Role::Laptop);
                 assert_ne!(thread::current().id(), caller);
@@ -341,7 +336,12 @@ fn desktop_stop_and_close_exclude_every_other_worker_until_join() {
             desktop(&mut home, "desktop_status"),
             DesktopReply::State("stopping")
         );
-        for action in ["desktop_trial_0", "desktop_session_0"] {
+        for action in [
+            "desktop_trial_0",
+            "desktop_session_0",
+            "desktop_1440_trial_0",
+            "desktop_1440_session_0",
+        ] {
             assert_eq!(desktop(&mut home, action), DesktopReply::State("busy"));
         }
         for action in ["home_manage", "home_status", "home_adapter_1"] {
@@ -385,4 +385,46 @@ fn desktop_worker_panic_blocks_pairing_motion_and_desktop_rearm() {
         matches!(home.command("live_balanced"), Some(Reply::Live(reply)) if reply.0 == "halted")
     );
     assert!(home.allow_close());
+}
+
+#[test]
+fn hardware_motion_repeated_start_uses_one_worker_and_keeps_stop() {
+    for role in [Role::Host, Role::Laptop] {
+        let mut home = hardware(role);
+        let (entered, worker) = mpsc::sync_channel(0);
+        let (release, wait) = mpsc::sync_channel(0);
+        home.dispatch(
+            "live_balanced",
+            move |selected| {
+                assert!(selected == role);
+                entered.send(()).unwrap();
+                wait.recv_timeout(TIMEOUT).unwrap();
+                "paired"
+            },
+            |_| panic!(),
+        )
+        .unwrap();
+        worker.recv_timeout(TIMEOUT).unwrap();
+        for action in ["live_balanced", "live_high_quality", "live_clear"] {
+            assert!(
+                matches!(home.dispatch(action, |_| panic!(), |_| panic!()), Some(Reply::Live(reply)) if reply.0 == "running")
+            );
+        }
+        assert!(home.command("live_retry").is_none());
+        assert_eq!(pairing(&mut home, "home_manage", |_| panic!()), "busy");
+        assert_eq!(
+            desktop(&mut home, "desktop_1440_session_0"),
+            DesktopReply::State("busy")
+        );
+        assert!(
+            matches!(home.command("live_stop"), Some(Reply::Live(reply)) if reply.0 == "stopping")
+        );
+        // The real synthetic entry point sees Stop before loading any profile.
+        release.send(()).unwrap();
+        wait_until(|| home.live.status().0 != "stopping");
+        assert_eq!(home.live.status().0, "cancelled");
+        assert!(
+            matches!(home.dispatch("live_balanced", |_| panic!(), |_| panic!()), Some(Reply::Live(reply)) if reply.0 == "cancelled")
+        );
+    }
 }

@@ -250,17 +250,21 @@ void check_pixel_size(Playback& playback, PlayerWindowProbe probe) {
             GetPixel(dc, 0, 89) == 0 && GetPixel(dc, 0, 90) == white &&
             GetPixel(dc, 2879, 1709) == white && GetPixel(dc, 2879, 1710) == 0, "fit-2880");
     SendMessageW(probe.handle(), WM_KEYDOWN, VK_F8, 1);
+    constexpr int left = (client.right - pattern_width) / 2;
+    constexpr int top = (client.bottom - pattern_height) / 2;
+    constexpr int last_x = left + pattern_width - 1;
+    constexpr int last_y = top + pattern_height - 1;
     require(probe.one_to_one() && probe.draw(dc, client, false) &&
-            GetPixel(dc, 480, 360) == white && GetPixel(dc, 481, 360) == RGB(255, 255, 0) &&
-            GetPixel(dc, 482, 360) == white && GetPixel(dc, 2399, 1439) == white,
+            GetPixel(dc, left, top) == white && GetPixel(dc, left + 1, top) == RGB(255, 255, 0) &&
+            GetPixel(dc, left + 2, top) == white && GetPixel(dc, last_x, last_y) == white,
             "physical-pixels");
-    require(GetPixel(dc, 479, 360) == 0 && GetPixel(dc, 480, 359) == 0 &&
-            GetPixel(dc, 2400, 1439) == 0 && GetPixel(dc, 2399, 1440) == 0,
+    require(GetPixel(dc, left - 1, top) == 0 && GetPixel(dc, left, top - 1) == 0 &&
+            GetPixel(dc, last_x + 1, last_y) == 0 && GetPixel(dc, last_x, last_y + 1) == 0,
             "four-borders");
     SendMessageW(probe.handle(), WM_KEYDOWN, VK_F8, 1);
     require(!probe.one_to_one() && probe.draw(dc, client, false) &&
-            GetPixel(dc, 479, 360) == white && GetPixel(dc, 480, 359) == white &&
-            GetPixel(dc, 2400, 1439) == white && GetPixel(dc, 2399, 1440) == white,
+            GetPixel(dc, left - 1, top) == white && GetPixel(dc, left, top - 1) == white &&
+            GetPixel(dc, last_x + 1, last_y) == white && GetPixel(dc, last_x, last_y + 1) == white,
             "fit-restored");
 }
 
@@ -573,8 +577,13 @@ void run(std::string_view mode) {
     require(IsWindowVisible(hwnd) && probe.visible() && probe.blitted(), "initial-paint");
     wchar_t title[128]{};
     const auto expected = gpu ? L"Stream I/O synthetic player (D3D11)"
+#ifdef STREAM_IO_DESKTOP_1440
+        : session ? L"Stream I/O shared display (experimental 1440p, up to 65 minutes)"
+        : display ? L"Stream I/O shared display (experimental 1440p)" : L"Stream I/O synthetic player";
+#else
         : session ? L"Stream I/O shared display (up to 65 minutes)"
         : display ? L"Stream I/O shared display" : L"Stream I/O synthetic player";
+#endif
     require(GetWindowTextW(hwnd, title, ARRAYSIZE(title)) > 0 &&
             std::wstring_view(title) == expected, "window-title");
     if (mode == "recover" || display || mode == "bars" || mode == "drop") {
@@ -586,6 +595,10 @@ void run(std::string_view mode) {
         } else {
             check_layout(playback, probe);
             check_stall(playback, probe);
+            if (display) {
+                key(playback, VK_F8); // return from the restored 1:1 view to Fit
+                check_pixel_size(playback, probe);
+            }
         }
         require(!playback.next(), "expected-end");
         playback.finish();

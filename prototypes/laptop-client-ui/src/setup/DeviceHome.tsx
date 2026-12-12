@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { bridge, desktopMode } from "./bridge";
 import { Actions, Button, Heading, Note, Screen, Steps } from "./Controls";
+import { SetupIcon } from "./SetupIcon";
 import { Desktop } from "./DesktopHome";
 import { Presets } from "./LiveOptions";
 import type { Choice, Role } from "./live";
@@ -36,9 +37,21 @@ const adapters = Array.from({ length: 16 }, (_, index) => index);
 
 export function DeviceHome({ role, motion, setMotion, adapter, setAdapter, initial, choose }: Props) {
   const [status, setStatus] = useState<Status>("checking");
+  const [advanced, setAdvanced] = useState(false);
   const [selection, setSelection] = useState<"idle" | "changing" | "unchanged">("idle");
   const changing = selection === "changing";
   const main = useRef<HTMLElement>(null);
+  const adapterInput = useRef<HTMLSelectElement>(null);
+  const restoreFocus = useRef(false);
+
+  // The keyed desktop resets its inventory on every adapter request.
+  // Keep keyboard focus on the new picker once Rust confirms the change.
+  useEffect(() => {
+    if (!changing && restoreFocus.current) {
+      restoreFocus.current = false;
+      adapterInput.current?.focus();
+    }
+  }, [adapter, changing]);
 
   useEffect(() => {
     main.current?.focus();
@@ -74,6 +87,7 @@ export function DeviceHome({ role, motion, setMotion, adapter, setAdapter, initi
   async function changeAdapter(value: string) {
     const index = adapters.find((n) => String(n) === value);
     if (changing || index === undefined || index === adapter) return;
+    restoreFocus.current = desktopMode && !motion;
     setSelection("changing");
     try {
       const next = readStatus(await bridge?.invoke(`home_adapter_${index}`));
@@ -88,29 +102,54 @@ export function DeviceHome({ role, motion, setMotion, adapter, setAdapter, initi
 
   const waiting = status === "checking" || status === "managing";
   const controls = (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm dark:border-slate-700 dark:bg-slate-900">
+    <div
+      className={
+        desktopMode && !motion
+          ? "flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 px-4 py-2 text-sm sm:px-5 dark:border-slate-700"
+          : "flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+      }
+    >
       {desktopMode && motion && (
         <button type="button" disabled={changing} className={link} onClick={() => setMotion(false)}>
           Back to desktop
         </button>
       )}
-      <strong className="text-teal-700 dark:text-teal-300">Paired here</strong>
+      <strong className="flex items-center gap-2 text-teal-700 dark:text-teal-300">
+        {desktopMode && <SetupIcon name="paired" />}
+        Paired here
+      </strong>
       <button type="button" disabled={changing} className={link} onClick={manage}>
         Review pairing
       </button>
-      <label className="flex items-center gap-2 sm:ml-auto">
-        Adapter
-        <select
-          value={adapter}
-          aria-busy={changing}
-          className="min-h-9 rounded-lg border border-slate-500 bg-white px-2 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 dark:bg-slate-900"
-          onChange={(event) => void changeAdapter(event.target.value)}
+      {desktopMode && (
+        <button
+          type="button"
+          className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md font-semibold hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 sm:ml-auto dark:hover:text-teal-300"
+          disabled={changing}
+          aria-expanded={advanced}
+          onClick={() => setAdvanced(!advanced)}
         >
-          {adapters.map((n) => (
-            <option key={n}>{n}</option>
-          ))}
-        </select>
-      </label>
+          <SetupIcon name="settings" /> Advanced
+        </button>
+      )}
+      {desktopMode && !advanced && adapter !== 0 && <span>Adapter {adapter}</span>}
+      {(!desktopMode || advanced) && (
+        <label className={desktopMode ? "flex items-center gap-2" : "flex items-center gap-2 sm:ml-auto"}>
+          Adapter
+          <select
+            ref={adapterInput}
+            disabled={desktopMode && changing}
+            value={adapter}
+            aria-busy={changing}
+            className="min-h-9 rounded-lg border border-slate-500 bg-white px-2 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 dark:bg-slate-900"
+            onChange={(event) => void changeAdapter(event.target.value)}
+          >
+            {adapters.map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
+      )}
       {changing && <span role="status">Applying selection…</span>}
       {selection === "unchanged" && <span role="status">Adapter unchanged. Check your selection.</span>}
     </div>

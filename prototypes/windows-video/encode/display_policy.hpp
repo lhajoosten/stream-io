@@ -44,14 +44,18 @@ struct FrameSize {
 
 inline constexpr FrameSize encoded_size{pattern_width, pattern_height};
 
-// Keep the local-only diagnostic at native 1080p. A share may additionally
-// downscale a full 16:9 desktop, never crop a larger or rotated source.
+// Only the default share helper can downscale a full 16:9 desktop. The
+// experimental helper requires an exact match, including after approval.
 inline std::optional<FrameSize> source_size(const host_routing::OutputIdentity& output,
                                             Purpose purpose) {
     const auto width = std::int64_t(output.right) - output.left;
     const auto height = std::int64_t(output.bottom) - output.top;
-    if (width == encoded_size.width && height == encoded_size.height) return encoded_size;
+#ifdef STREAM_IO_DESKTOP_1440
+    if (purpose != Purpose::share) return std::nullopt;
+#else
     if (purpose == Purpose::share && width == 2560 && height == 1440) return FrameSize{2560, 1440};
+#endif
+    if (width == encoded_size.width && height == encoded_size.height) return encoded_size;
     return std::nullopt;
 }
 

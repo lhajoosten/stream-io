@@ -12,6 +12,12 @@ namespace {
 using namespace windows_video;
 using namespace windows_video::display::share;
 
+#ifdef STREAM_IO_DESKTOP_1440
+constexpr bool experimental = true;
+#else
+constexpr bool experimental = false;
+#endif
+
 void require(bool ok) {
     if (!ok) throw std::runtime_error("unexpected share guard result");
 }
@@ -76,22 +82,24 @@ void check_desktop_descriptors() {
     const auto source = source_size(identity(screen), Purpose::share).value();
     const auto content = desktop_content(source);
     require(content.InputWidth == 2560 && content.InputHeight == 1440 &&
-            content.OutputWidth == 1920 && content.OutputHeight == 1080 &&
+            content.OutputWidth == (experimental ? 2560u : 1920u) &&
+            content.OutputHeight == (experimental ? 1440u : 1080u) &&
             content.InputFrameRate.Numerator == 60 && content.InputFrameRate.Denominator == 1 &&
             content.OutputFrameRate.Numerator == 60 && content.OutputFrameRate.Denominator == 1);
     const auto full = full_rect(source);
     const auto target = full_rect(encoded_size);
     require(!full.left && !full.top && full.right == 2560 && full.bottom == 1440 &&
-            !target.left && !target.top && target.right == 1920 && target.bottom == 1080);
+            !target.left && !target.top && target.right == (experimental ? 2560 : 1920) &&
+            target.bottom == (experimental ? 1440 : 1080));
     D3D11_TEXTURE2D_DESC texture{};
     texture.Width = 2560;
     texture.Height = 1440;
     texture.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     texture.MipLevels = texture.ArraySize = texture.SampleDesc.Count = 1;
-    require(matches_source(texture, source) && !matches_source(texture, encoded_size));
+    require(matches_source(texture, source) && matches_source(texture, encoded_size) == experimental);
     texture.Width = 1920;
     texture.Height = 1080;
-    require(!matches_source(texture, source) && matches_source(texture, encoded_size));
+    require(!matches_source(texture, source) && matches_source(texture, encoded_size) == !experimental);
     texture.Format = DXGI_FORMAT_NV12;
     require(!matches_source(texture, encoded_size));
     screen.BitsPerColor = 10;
@@ -106,9 +114,12 @@ void check_desktop_descriptors() {
 
 void exercise() {
     check_desktop_descriptors();
+    constexpr auto trial = experimental ? "QHD15 " : "VIEW1 ";
+    constexpr auto session = experimental ? "QHD65 " : "PLAY1 ";
     for (bool extra : {false, true}) {
         Channel channel;
-        channel.send("VIEW1 01234567");
+        channel.send(trial);
+        channel.send("01234567");
         channel.send("89ABCDEF\n");
         const Supervisor supervisor;
         require(supervisor.hint() == "0123456789ABCDEF");
@@ -123,19 +134,21 @@ void exercise() {
     }
     {
         Channel channel;
-        channel.send("VIEW1 invalid-peer-hex\n");
+        channel.send(trial);
+        channel.send("invalid-peer-hex\n");
         rejects("share-control-format", [] { (void)Supervisor{}; });
     }
     {
         Channel channel;
-        channel.send("VIEW1 ");
+        channel.send(trial);
         channel.disconnect();
         rejects("share-control-ended", [] { (void)Supervisor{}; });
     }
 
     {
         Channel channel;
-        channel.send("PLAY1 0123456789ABCDEF\n");
+        channel.send(session);
+        channel.send("0123456789ABCDEF\n");
         const Supervisor supervisor(ShareDuration::session);
         require(supervisor.duration() == ShareDuration::session &&
                 supervisor.hint() == "0123456789ABCDEF");
@@ -143,12 +156,20 @@ void exercise() {
     }
     {
         Channel channel;
-        channel.send("VIEW1 0123456789ABCDEF\n");
+        channel.send(trial);
+        channel.send("0123456789ABCDEF\n");
         rejects("share-control-format", [] { (void)Supervisor{ShareDuration::session}; });
     }
     {
         Channel channel;
-        channel.send("PLAY1 0123456789ABCDEF\n");
+        channel.send(session);
+        channel.send("0123456789ABCDEF\n");
+        rejects("share-control-format", [] { (void)Supervisor{}; });
+    }
+    {
+        Channel channel;
+        channel.send(experimental ? "VIEW1 " : "QHD15 ");
+        channel.send("0123456789ABCDEF\n");
         rejects("share-control-format", [] { (void)Supervisor{}; });
     }
     Consent prompt(10);

@@ -241,7 +241,16 @@ fn hidden_window_review_has_no_initial_action() {
         assert_eq!(GetNextDlgTabItem(hwnd, 0, 0), text);
         assert_eq!(GetNextDlgTabItem(hwnd, text, 0), GetDlgItem(hwnd, IDCANCEL));
         assert_eq!(GetDlgItem(hwnd, IDOK), 0);
-        assert_eq!(SendMessageW(hwnd, DM_GETDEFID, 0, 0), 0);
+        // User32 may advertise an implicit IDOK even though there is
+        // no such control. Neither actual decision can be the default.
+        let default = SendMessageW(hwnd, DM_GETDEFID, 0, 0) as u16;
+        assert!(default == 0 || default == IDOK as u16);
+        let mut enter: MSG = std::mem::zeroed();
+        enter.hwnd = text;
+        enter.message = WM_KEYDOWN;
+        enter.wParam = 0x0d; // VK_RETURN
+        IsDialogMessageW(hwnd, &enter);
+        assert_eq!(DECISION.get(), None);
         SendMessageW(hwnd, WM_COMMAND, IDOK as usize, 0);
         assert_eq!(DECISION.get(), None);
         SendMessageW(hwnd, WM_COMMAND, IDYES as usize, 0);

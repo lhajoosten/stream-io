@@ -1,20 +1,42 @@
 import type { Role } from "./live";
 
+export type Resolution = "1080p" | "1440p";
 export type Duration = "trial" | "session";
 export const durationLabels = { trial: "15 seconds", session: "Up to 65 minutes" };
 export type DesktopAction =
   | "desktop_list"
   | "desktop_status"
   | "desktop_stop"
-  | `desktop_${Duration}_${number}`;
+  | `desktop_${"" | "1440_"}${Duration}_${number}`;
 
 export type Display = { number: number; width: number; height: number };
 export const displayName = ({ number, width, height }: Display) => `Display ${number} · ${width} × ${height}`;
 
+export type Source = { display: Display; index: number };
+
+export function supports1440(role: Role, source?: Source) {
+  return role === "laptop" || (source?.display.width === 2560 && source.display.height === 1440);
+}
+
+// A display change never silently downgrades an experimental request.
+// Keep the original inventory ordinal, even in a mixed-resolution list.
+export function desktopStart(
+  role: Role,
+  source: Source | undefined,
+  resolution: Resolution,
+  duration: Duration,
+): DesktopAction | undefined {
+  if (resolution === "1440p" && !supports1440(role, source)) return;
+  const index = role === "host" ? source?.index : 0;
+  if (!counter(index, 15)) return;
+  return resolution === "1440p" ? `desktop_1440_${duration}_${index}` : `desktop_${duration}_${index}`;
+}
+
 export const advice = {
   approval: "Check pairing and local permission on both devices. A prompt may have expired or been declined.",
   setup: "Check the installed hardware kit and selected adapter on this device.",
-  connection: "Check pairing, the private network and matching durations. Start on the gaming PC first.",
+  connection:
+    "Check pairing and your private network. For a new attempt, choose the same resolution and duration on both devices. Start on the gaming PC first.",
   encode: "Check the gaming PC’s adapter and display. Keep the approved display connected and visible.",
   transfer: "Check the private network and both devices. An interruption alone cannot identify its cause.",
   decode: "Check the laptop’s adapter and decoder. Keep the player visible.",

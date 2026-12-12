@@ -94,9 +94,10 @@ struct Panel {
                 progress.peak, stream.payload_bytes / 1024);
         } else {
             used = std::swprintf(text, size,
-                L"%ls\nH.264 Main   1920 × 1080\n"
+                L"%ls\nH.264 Main   %d × %d\n"
                 L"%ls   %u Mbps requested\n%ls",
-                view, name, static_cast<unsigned>(stream.bitrate / 1'000'000), capabilities);
+                view, pattern_width, pattern_height, name,
+                static_cast<unsigned>(stream.bitrate / 1'000'000), capabilities);
         }
         if (used < 0 || static_cast<std::size_t>(used) >= size) {
             return false;

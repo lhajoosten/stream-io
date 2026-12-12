@@ -359,6 +359,23 @@ transfer and close budget at the first byte and keeps the five-second idle
 timeout. Its title identifies the longer session. Wire data cannot change
 the local mode, display deadline or tick limit.
 
+The standard helper receives **1920 × 1080** by default. Both PCs can
+explicitly select **experimental 2560 × 1440** for a matching physical
+source. The supervisor uses the separately pinned `video-decode-1440.exe`
+with the same display arguments, durations, GDI path and requested
+60 Hz at 8 Mb/s. It accepts only the two display commands. The first
+access unit must have a progressive H.264 Main level 5.1 SPS with
+160 × 90 macroblocks and no crop. Subsequent SPS headers must match.
+The decoder requires a 2560 × 1440 NV12 target and surface on the selected
+device. A mismatched stream or unsupported decoder fails the attempt.
+To try 1080p, explicitly choose it on both PCs and approve a fresh session.
+Hardware compatibility, latency and sustained frame rate remain unverified.
+
+Build the experimental helper in a **separate new** directory using
+`build_target.cmd <new-output-directory> decode-1440`. This passes
+`/DSTREAM_IO_DESKTOP_1440=1` to every translation unit and rejects the
+synthetic-only kit setting. The default build command stays unchanged.
+
 In either live display mode use the [local controls](#local-controls-and-windows-checks-still-required)
 to switch between **Fit** and **1:1**. Sizing affects only the laptop viewer.
 
@@ -538,6 +555,11 @@ cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32
 python -B "%src%\test_player_window.py" "%out%\test-player-window.exe"
 ```
 
+The job repeats the two shared-display cases at 1440p. To reproduce,
+compile the same test
+with `/DSTREAM_IO_DESKTOP_1440=1` and append `--desktop-1440` to the
+Python command. Both runs use generated pixels and a private bitmap.
+
 The test opens only its own player window. It checks the synthetic,
 shared display and longer session titles with generated pixels. It resizes the window, sends synthetic
 DPI and display notifications directly to it, toggles fullscreen, minimizes
@@ -598,8 +620,9 @@ scaling a 2880 × 1800 fullscreen client still uses 2880 × 1800 pixels.
 
 - **Fit** starts each session with the largest centered 16:9 picture.
   At 2880 × 1800 this gives 2880 × 1620 with 90 black pixels above and below.
-- **1:1** centers the decoded 1920 × 1080 picture. At that same size
-  the side borders are 480 pixels each and the top and bottom are 360.
+- **1:1** centers the decoded picture. At 2880 × 1800, a 1920 × 1080
+  stream leaves 480 pixels on each side and 360 above and below.
+  A 2560 × 1440 stream leaves 160 on each side and 180 above and below.
   When either client dimension is too small, the bar says **Fit until
   there is room for 1:1**. Enlarge the window or enter fullscreen to
   return to 1:1 automatically when the picture fits.
@@ -640,7 +663,9 @@ No automatic reconnect occurs.
 sequence, saturation, hidden-paint accounting, geometry and navigation tests.
 Portable tests also simulate losing a 150% display during fullscreen,
 returning to 100%, repeated transitions, larger text, a stalled pipe and
-late output crossing minimize and restore.
+late output crossing minimize and restore. `test_desktop_profile.cpp`
+runs for both resolutions and checks cross-profile rejection, SPS crop,
+slice bounds, display framing, pitched NV12 conversion and physical sizing.
 For Windows checks follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
 and use the approved synthetic supervisor only. Check both aspect ratios,
 small windows, forced colors, enlarged text, per-monitor v2 DPI changes,

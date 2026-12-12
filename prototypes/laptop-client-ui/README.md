@@ -21,7 +21,8 @@ the safety numbers before approving. **Review pairing** opens the local
 pairing controls. After they close, the app checks status again.
 
 **Paired here** means the local device has a valid pairing. Use
-**Adapter** to choose the approved local index (0–15, initially 0).
+**Advanced** to reveal **Adapter** and choose the approved local index
+(0–15, initially 0).
 The index applies to this window only. Pairing and adapter changes
 never start a stream. If the app cannot confirm an adapter change,
 close and reopen it.
@@ -37,15 +38,21 @@ notifications before sharing. Stay present throughout.
 1. On the gaming PC choose **Find displays**. This checks display metadata
    only. Choose the exact display to share, even if only one is listed.
    Supported NVIDIA sources are upright 8-bit SDR displays at 1920 × 1080
-   or 2560 × 1440. Both target 1080p60 at 8 Mbps with the GDI laptop player.
-2. On both devices choose **15 seconds** (default) or explicitly opt into
+   or 2560 × 1440. The source size appears next to the display picker.
+2. Match **Stream resolution** and **Duration** on both devices. **1080p**
+   (default) sends 1920 × 1080 from either source size. **1440p · Experimental**
+   sends 2560 × 1440 only from an exact 2560 × 1440 source. Both modes
+   target 60 fps at 8 Mbps with the GDI laptop player. The viewer fits the
+   video to its window. Windows display settings stay unchanged. A mismatch
+   requires a new attempt. There is no automatic fallback.
+3. On both devices choose **15 seconds** (default) or explicitly opt into
    **Up to 65 minutes** for this session. Choose **Share desktop** on
    the PC and verify the separate approval prompt. After approval, choose
    **Watch desktop** on the laptop and approve within 60 seconds.
-3. On the PC verify the exact display and paired laptop in the capture
+4. On the PC verify the exact display and paired laptop in the capture
    prompt within 30 seconds. Decline any mismatch. Keep the Stop control
    visible. The laptop viewer opens separately.
-4. **Stop** requests cancellation. Closing the app also requests Stop.
+5. **Stop** requests cancellation. Closing the app also requests Stop.
    Check both devices and verify that capture, playback and listening
    have ended before another attempt. Compare exchanged pictures and
    skipped source ticks. Local elapsed time includes approval. Distinct
@@ -66,14 +73,17 @@ For live motion, choose the same preset on both devices, review the checks,
 then explicitly start and approve on the gaming PC first. The laptop can
 save a preset for this pair only on success. **Saved** rechecks that preset
 on a fresh attempt. There is no automatic fallback. **Stop test** requests
-cancellation. Decline any pending Windows prompt and wait for cleanup on
-both devices. The player runs separately from the controls.
+cancellation. Wait for cleanup on both devices. The player runs separately
+from the controls.
 
 On the laptop, **Review test** offers **GDI (reference)** by default. Choose
 **D3D11 (experimental)** to try GPU presentation for generated motion.
 Choosing a player never starts a test. **Start live test** or **Start
-retry** confirms permission and completion of the checks. Review and
-approve the separate Windows prompt each time. A retry keeps the reviewed player.
+retry** confirms permission and completion of the checks. In the installed
+hardware app, that button approves one local motion test. Each device requires its own Start action. If you are unsure
+which preset was saved, choose a named preset instead. Direct launches
+and the private test kit still require the separate native approval.
+A retry keeps the reviewed player.
 Saving a preset never saves the player. If D3D11 is unavailable or the
 device is lost, check the laptop adapter and driver. After cleanup, choose
 **Back to presets** for a new GDI test with fresh approval on both devices.

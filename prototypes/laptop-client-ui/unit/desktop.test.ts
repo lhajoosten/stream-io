@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readDesktop } from "../src/setup/desktop";
+import { desktopStart, readDesktop } from "../src/setup/desktop";
 
 const hostList = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", true);
 const host = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", false);
@@ -97,4 +97,24 @@ describe("paired desktop bridge", () => {
       expect(() => laptop(["complete", data])).toThrow();
     expect(() => host(["complete", [15, 900, 0, 900, 1]])).toThrow();
   });
+});
+
+describe("explicit desktop starts", () => {
+  const full = { index: 0, display: { number: 3, width: 1920, height: 1080 } };
+  const high = { index: 15, display: { number: 1, width: 2560, height: 1440 } };
+  for (const duration of ["trial", "session"] as const) {
+    it(`${duration} uses distinct resolution commands and the native ordinal`, () => {
+      expect(desktopStart("host", full, "1080p", duration)).toBe(`desktop_${duration}_0`);
+      expect(desktopStart("host", high, "1080p", duration)).toBe(`desktop_${duration}_15`);
+      expect(desktopStart("host", high, "1440p", duration)).toBe(`desktop_1440_${duration}_15`);
+      expect(desktopStart("laptop", undefined, "1440p", duration)).toBe(`desktop_1440_${duration}_0`);
+      expect(desktopStart("laptop", undefined, "1080p", duration)).toBe(`desktop_${duration}_0`);
+    });
+    it(`${duration} refuses missing and incompatible selections without fallback`, () => {
+      expect(desktopStart("host", undefined, "1080p", duration)).toBeUndefined();
+      expect(desktopStart("host", undefined, "1440p", duration)).toBeUndefined();
+      expect(desktopStart("host", full, "1440p", duration)).toBeUndefined();
+      expect(desktopStart("host", { ...high, index: 16 }, "1440p", duration)).toBeUndefined();
+    });
+  }
 });

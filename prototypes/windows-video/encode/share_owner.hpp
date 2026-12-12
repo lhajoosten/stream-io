@@ -100,6 +100,9 @@ public:
         wchar_t prompt[512]{};
         const auto count = std::swprintf(prompt, ARRAYSIZE(prompt),
             L"Share this entire screen (%ls) for %ls?\r\n"
+#ifdef STREAM_IO_DESKTOP_1440
+            L"Experimental 1440p sharing\r\n"
+#endif
             L"%u x %u SDR desktop to %u x %u video\r\n"
             L"Paired laptop certificate starts with %ls\r\n"
             L"NVIDIA adapter %u, output %u, PCI 0x%04X, LUID %08X:%08X\r\n"

@@ -166,7 +166,9 @@ fn gameplay(encoder: bool, long: bool, timeout: bool) {
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let exe = env::current_exe().unwrap();
-    let sharing = exe.ends_with("video-share.exe");
+    let high = exe.ends_with("video-share-1440.exe") || exe.ends_with("video-decode-1440.exe");
+    assert_eq!(high, env::var_os("STREAM_IO_FIXTURE_1440").is_some());
+    let sharing = exe.ends_with("video-share.exe") || exe.ends_with("video-share-1440.exe");
     let encoder = sharing || exe.ends_with("video-encode.exe");
     let case = args[1].to_str().unwrap();
     let session = env::var_os("STREAM_IO_FIXTURE_SESSION").is_some();
@@ -188,7 +190,12 @@ fn main() {
         let expected = env::var("STREAM_IO_FIXTURE_HINT").unwrap();
         let mut bytes = [0; 23];
         io::stdin().read_exact(&mut bytes).unwrap();
-        let tag = if session { "PLAY1" } else { "VIEW1" };
+        let tag = match (high, session) {
+            (false, false) => "VIEW1",
+            (false, true) => "PLAY1",
+            (true, false) => "QHD15",
+            (true, true) => "QHD65",
+        };
         assert!(bytes == format!("{tag} {expected}\n").as_bytes());
     } else if env::var_os("STREAM_IO_FIXTURE_HINT").is_some() {
         assert!(!encoder);

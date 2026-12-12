@@ -6,8 +6,18 @@
 
 namespace windows_video {
 
+// Set consistently across every translation unit of the two dedicated
+// desktop helpers. No runtime resize or capability fallback.
+#if defined(STREAM_IO_DESKTOP_1440)
+#if STREAM_IO_DESKTOP_1440 != 1 || defined(STREAM_IO_SYNTHETIC_KIT)
+#error The experimental 1440p profile is for dedicated desktop helpers only
+#endif
+inline constexpr int pattern_width = 2560;
+inline constexpr int pattern_height = 1440;
+#else
 inline constexpr int pattern_width = 1920;
 inline constexpr int pattern_height = 1080;
+#endif
 inline constexpr std::uint32_t pattern_rate = 60;
 inline constexpr std::uint64_t max_qpc_frequency = 1'000'000'000'000;
 

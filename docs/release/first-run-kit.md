@@ -44,9 +44,10 @@ synthetic encoder and decoder with the [native video toolchain](../../.github/wo
 The builder embeds the setup window, encoder and decoder SHA-256 values
 in First Run so motion checks need no hash entry.
 It requests `STREAM_IO_SYNTHETIC_KIT=1` to omit display modes from decoders
-that support them. It clears both hardware desktop pins before building
-the window, so the [hardware installer](windows-hardware.md) desktop
-actions stay unavailable here. There is no loopback build, desktop capture program,
+that support them. It clears all [hardware installer](windows-hardware.md)
+home window pins before compilation and verifies the decoder contains
+only synthetic live modes. This kit keeps its local motion approval prompt
+and has no desktop actions. There is no loopback build, desktop capture program,
 audio or input session, offline demo, profile, key or certificate in either kit.
 
 ## Review before any use

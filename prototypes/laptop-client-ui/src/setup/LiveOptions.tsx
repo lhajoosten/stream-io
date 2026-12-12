@@ -91,6 +91,7 @@ export function Presets({
 }
 
 export function Review({
+  inAppApproval,
   role,
   adapter,
   choice,
@@ -100,6 +101,7 @@ export function Review({
   change,
 }: {
   role: Role;
+  inAppApproval: boolean;
   adapter?: number;
   choice: Choice;
   retry: boolean;
@@ -118,7 +120,7 @@ export function Review({
       <p>
         <strong>
           {requestLabel(choice.preset)}
-          {choice.preset === "Saved" && " · check the local prompt"}
+          {choice.preset === "Saved" && !inAppApproval && " · check the local prompt"}
         </strong>{" "}
         · 1920 × 1080 at 60 pictures/s requested
         {adapter !== undefined && ` · Adapter ${adapter}`}
@@ -160,8 +162,11 @@ export function Review({
             : "Start here first. Once approved, the gaming PC listens for up to 60 seconds. Start on the laptop during that time."}
         </span>
         <span>
-          Check the local prompt on each device. Decline if the presets or approvals differ. No fallback or
-          automatic retry.
+          {inAppApproval
+            ? choice.preset === "Saved"
+              ? "Match the gaming PC to this pair’s saved preset. If unsure, go back and choose a named preset."
+              : "Choose the same preset on both devices. Only a generated pattern is sent. No desktop, audio or input."
+            : "Check the local prompt on each device. Decline if the presets or approvals differ. No fallback or automatic retry."}
         </span>
       </Steps>
       {laptop && !retry && choice.preset !== "Saved" && (
@@ -171,8 +176,17 @@ export function Review({
       )}
       {retry && <Note>Both devices must authenticate again. This test won’t replace a saved preset.</Note>}
       <p id="start-confirmation" className="text-sm leading-6">
-        By choosing <strong>{action}</strong>, you confirm you have permission for this test and completed the
-        checks.
+        {inAppApproval ? (
+          <>
+            <strong>{action}</strong> approves one motion test on this device. Choose it only with permission
+            and after completing the checks.
+          </>
+        ) : (
+          <>
+            By choosing <strong>{action}</strong>, you confirm you have permission for this test and completed
+            the checks.
+          </>
+        )}
       </p>
       <Actions align="end">
         <Button variant="secondary" onClick={back}>
