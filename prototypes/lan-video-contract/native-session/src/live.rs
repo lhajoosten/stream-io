@@ -1,6 +1,7 @@
 //! Single-use synthetic trials and separately authorized display sharing.
 mod approval;
 mod decoder;
+mod diagnostics;
 pub mod gameplay;
 mod pending;
 mod recovery;
@@ -15,6 +16,7 @@ use super::{
     open_client_while, open_host_while, receive, record,
 };
 pub use approval::{Preset, Request};
+pub use diagnostics::{Interruption, Limit, Step};
 pub use recovery::{Recovery, Retry};
 pub use share::{Display, Endpoint, Share, ShareLength};
 use std::{
@@ -42,6 +44,7 @@ pub enum Stage {
 pub enum Failure {
     At(Stage),
     Timeout(Stage),
+    Interrupted(Interruption),
     Cancelled,
     ViewerClosed,
     Cleanup,
@@ -143,8 +146,12 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             // Display approval has already read one validated frame. Never
             // queue another frame until this one has been acknowledged.
             let mut buffered = display;
+            let mut pending = None;
             loop {
-                let read = if buffered {
+                let read = if !display {
+                    watch.observe(Step::EncoderRead)?;
+                    stream.next(&mut pipe)
+                } else if buffered {
                     buffered = false;
                     Ok(false)
                 } else {
@@ -167,19 +174,45 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                     (_, None) => None,
                 };
                 if end {
+                    if !display {
+                        watch.observe(Step::EncoderDrain)?;
+                    }
                     if pipe.read(&mut [0])? != 0 {
                         return Err("encoder trailing data".into());
                     }
                     watch.wait()?;
                 }
-                watch.progress(Stage::Transfer)?;
-                timing.exchange(&profile, &mut tls, &id, b"FRM1", &stream.packet, extension)?;
+                if display {
+                    watch.progress(Stage::Transfer)?;
+                    timing.exchange(&profile, &mut tls, &id, b"FRM1", &stream.packet, extension)?;
+                } else {
+                    if end {
+                        watch.observe(Step::Ack)?;
+                        let last = pending.take().ok_or("missing final picture")?;
+                        timing.confirm_synthetic(&mut tls, &id, last)?;
+                    }
+                    watch.observe(Step::Send)?;
+                    let wait = profile.try_authorized(|| {
+                        timing.send_synthetic(&mut tls, &id, &stream.packet, &mut pending, end)
+                    })?;
+                    if let Some(h1) = wait {
+                        watch.observe(if end { Step::DrainAck } else { Step::Ack })?;
+                        timing.confirm_synthetic(&mut tls, &id, h1)?;
+                    }
+                }
                 if end {
                     break;
                 }
             }
-            watch.progress(Stage::Completion)?;
+            if display {
+                watch.progress(Stage::Completion)?;
+            } else {
+                watch.observe(Step::Close)?;
+            }
             timing.exchange(&profile, &mut tls, &id, b"POST", &[], None)?;
+            if !display && !timing.ordered(true) {
+                return Err("invalid synthetic timing".into());
+            }
             profile.try_authorized(|| {
                 tls.write_all(&record(b"LAST", &id))?;
                 tls.write_all(
@@ -223,9 +256,18 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                     tls.sock.phase(length.transfer(), read_cap);
                 }
                 loop {
-                    watch.progress(Stage::Transfer)?;
-                    let h1 = timing.begin(&mut tls, &id, b"FRM1", channels)?;
+                    let tag = if display {
+                        watch.progress(Stage::Transfer)?;
+                        b"FRM1"
+                    } else {
+                        watch.observe(Step::Receive)?;
+                        b"FRM2"
+                    };
+                    let h1 = timing.begin(&mut tls, &id, tag, channels)?;
                     let end = stream.next(&mut tls)?;
+                    if !display && end {
+                        timing.previous(&mut tls, h1)?;
+                    }
                     let c2 = timing.received()?;
                     let extension = match (end, channels) {
                         (false, Some(session)) => {
@@ -240,15 +282,25 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                         }
                         (_, None) => None,
                     };
-                    watch.progress(Stage::Decode)?;
+                    if display {
+                        watch.progress(Stage::Decode)?;
+                    } else {
+                        watch.observe(Step::DecoderWrite)?;
+                    }
                     profile.try_authorized(|| {
                         pipe.write_all(&stream.packet)?;
                         Ok(())
                     })?;
                     if end {
+                        if !display {
+                            watch.observe(Step::DecoderDrain)?;
+                        }
                         drop(pipe);
                         watch.wait()?;
                         return Ok((h1, c2));
+                    }
+                    if !display {
+                        watch.observe(Step::Reply)?;
                     }
                     timing.ack(&profile, &mut tls, &id, h1, c2, extension)?;
                 }
@@ -266,13 +318,23 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 let drained = timing.received()?;
                 timing.check_markers(&stream.frames, drained)?;
             }
+            if !display {
+                watch.observe(Step::Reply)?;
+            }
             timing.ack(&profile, &mut tls, &id, h1, c2, None)?;
-            watch.progress(Stage::Completion)?;
+            if display {
+                watch.progress(Stage::Completion)?;
+            } else {
+                watch.observe(Step::Close)?;
+            }
             let h1 = timing.begin(&mut tls, &id, b"POST", None)?;
             let c2 = timing.received()?;
             timing.ack(&profile, &mut tls, &id, h1, c2, None)?;
             receive(&mut tls, b"LAST", &id)?;
-            timing.previous(&mut tls)?;
+            timing.previous(&mut tls, u64::MAX)?;
+            if !display && !timing.ordered(true) {
+                return Err("invalid synthetic timing".into());
+            }
             close_client_inner(&profile, tls, id, &control)?;
             profile
         }

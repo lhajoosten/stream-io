@@ -37,7 +37,7 @@ jobs:
       ((github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         (github.head_ref == 'o001/windows-hardware' ||
-         (github.head_ref == 'o001/pairing-connection' && github.base_ref == 'main'))) ||
+         (github.head_ref == 'o001/motion-flow' && github.base_ref == 'main'))) ||
        (github.ref == 'refs/heads/main' && github.ref_protected &&
         github.event.repository.default_branch == 'main' &&
         (github.event_name == 'workflow_dispatch' ||

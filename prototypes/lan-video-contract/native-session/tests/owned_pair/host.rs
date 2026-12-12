@@ -175,7 +175,7 @@ fn stop_during_stalled_handshake() {
 
 // A disposable approved client that can pause at precise protocol boundaries.
 // Only the test peer delays its messages, never the production host.
-fn paused_client(dir: &Path) -> StreamOwned<ClientConnection, TcpStream> {
+pub(super) fn paused_client(dir: &Path) -> StreamOwned<ClientConnection, TcpStream> {
     let read = |file| fs::read(dir.join(file)).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(read("root.der").into()).unwrap();

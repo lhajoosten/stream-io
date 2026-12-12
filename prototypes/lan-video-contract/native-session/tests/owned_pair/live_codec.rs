@@ -142,6 +142,32 @@ fn main() {
     if case == "10" {
         return burst(encoder);
     }
+    if case == "22" {
+        let single = [packet(0, 8_000_000), b"END1\0\0\0\x01".to_vec()].concat();
+        if encoder {
+            io::stdout().write_all(&single).unwrap();
+        } else {
+            let mut bytes = Vec::new();
+            io::stdin().take(200).read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, single);
+            println!("FRAME 0 2000 2100");
+            println!("DONE 1");
+        }
+        return;
+    }
+    if case == "23" {
+        if encoder {
+            // The first picture exceeds the decoder's pipe capacity.
+            // A second picture fills the host window without an ACK.
+            let mut out = io::stdout().lock();
+            out.write_all(&burst_packet(0)).unwrap();
+            out.write_all(&burst_packet(1)).unwrap();
+            out.write_all(b"END1\0\0\0\x02").unwrap();
+        } else {
+            thread::sleep(Duration::from_secs(30));
+        }
+        return;
+    }
     if matches!(case, "20" | "21") {
         return gameplay(encoder, session, case == "21");
     }

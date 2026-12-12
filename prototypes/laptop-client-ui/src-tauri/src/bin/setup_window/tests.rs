@@ -130,7 +130,7 @@ fn only_fixed_role_specific_requests_reach_the_worker() {
             });
             assert_eq!(
                 finish(&mut controller),
-                ("failed", Some(("connection", "none")), None)
+                ("failed", Some(("connection", "none", None)), None)
             );
             assert_eq!(send(&mut controller, "live_clear").0, "idle");
         }
@@ -242,11 +242,11 @@ fn aggregates_only_local_paints_over_the_whole_laptop_interval() {
     }
     assert_eq!(
         snapshot(Role::Laptop, Err(Failure::Timeout(Stage::Decode))),
-        ("timeout", Some(("decode", "none")), None)
+        ("timeout", Some(("decode", "none", None)), None)
     );
     assert_eq!(
         snapshot(Role::Laptop, Err(Failure::At(Stage::Save))),
-        ("failed", Some(("save", "none")), None)
+        ("failed", Some(("save", "none", None)), None)
     );
     assert_eq!(
         snapshot(Role::Laptop, Err(Failure::ViewerClosed)),
@@ -267,7 +267,7 @@ fn unavailable_access_is_advisory_and_never_arms_a_retry() {
         live.command("live_balanced", move |_, _, _| {
             (Err(Failure::Timeout(Stage::Transfer)), access)
         });
-        let result = ("timeout", Some(("transfer", label)), None);
+        let result = ("timeout", Some(("transfer", label, None)), None);
         assert_eq!(finish(&mut controller), result);
         assert!(controller.command("live_retry").is_none());
         assert!(controller.command("live_retry_saved").is_none());
@@ -287,9 +287,60 @@ fn native_dispatch_requires_windows_approval_on_every_attempt() {
             send(&mut controller, action);
             assert_eq!(
                 finish(&mut controller),
-                ("failed", Some(("approval", "none")), None)
+                ("failed", Some(("approval", "none", None)), None)
             );
             assert_eq!(send(&mut controller, "live_clear").0, "idle");
         }
     }
+}
+
+#[test]
+fn interrupted_results_preserve_unknowns_and_do_not_return_measurements() {
+    use stream_io_native_session::live::Interruption;
+    let interrupted =
+        |step, last, limit| Err(Failure::Interrupted(Interruption { step, last, limit }));
+    assert_eq!(
+        snapshot(Role::Host, interrupted(Step::EncoderRead, None, None)),
+        (
+            "failed",
+            Some(("encode", "none", Some((None, "encoder_read", None)))),
+            None
+        )
+    );
+    for (limit, label) in [
+        (Limit::Inactivity, "inactivity"),
+        (Limit::Total, "total"),
+        (Limit::Socket, "socket"),
+    ] {
+        assert_eq!(
+            snapshot(
+                Role::Host,
+                interrupted(Step::Ack, Some(Step::Send), Some(limit))
+            ),
+            (
+                "timeout",
+                Some(("transfer", "none", Some((Some(label), "ack", Some("send"))))),
+                None
+            )
+        );
+    }
+    assert_eq!(
+        snapshot(
+            Role::Laptop,
+            interrupted(
+                Step::DecoderDrain,
+                Some(Step::DecoderWrite),
+                Some(Limit::Total)
+            )
+        ),
+        (
+            "timeout",
+            Some((
+                "decode",
+                "none",
+                Some((Some("total"), "decoder_drain", Some("decoder_write")))
+            )),
+            None
+        )
+    );
 }

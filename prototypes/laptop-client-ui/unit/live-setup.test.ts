@@ -92,6 +92,73 @@ describe("live setup", () => {
     expect(liveMeasurements("laptop", balanced, save)).toContainEqual(["Distinct paint rate", "Unverified"]);
   });
 
+  it("reports local progress without inferring frame counts, peer results or playback", () => {
+    for (const [role, stage, step, last, confirmed] of [
+      ["host", "encode", "encoder_read", null, "Paired connection"],
+      ["host", "encode", "encoder_drain", "encoder_read", "Encoder output read"],
+      ["host", "transfer", "send", "ack", "Picture acknowledgement received"],
+      ["host", "transfer", "ack", "send", "Data sent"],
+      ["host", "transfer", "drain_ack", "send", "Data sent"],
+      ["host", "completion", "close", "drain_ack", "Final playback acknowledgement received"],
+      ["laptop", "transfer", "receive", null, "Paired connection"],
+      ["laptop", "decode", "decoder_write", "receive", "Data received"],
+      ["laptop", "decode", "decoder_drain", "decoder_write", "Decoder pipe write completed"],
+      ["laptop", "transfer", "reply", "decoder_drain", "Decoder finished"],
+      ["laptop", "completion", "close", "reply", "Acknowledgement sent"],
+    ] as const) {
+      const report = result(["timeout", [stage, "retry", ["inactivity", step, last]], null], role);
+      expect(liveOutcome(report)[0]).toBe("5-second inactivity limit reached");
+      const rows = Object.fromEntries(liveMeasurements(role, balanced, report));
+      expect(rows["Last confirmed local step"]).toBe(confirmed);
+      expect(rows["Paired connection"]).toBe("Confirmed");
+      expect(rows["Other device’s result"]).toBe("Unverified");
+      expect(rows["Transfer"]).toBe(stage === "transfer" ? "Timed out" : "Unverified");
+      expect(rows["Decode"]).toBe(stage === "decode" ? "Timed out" : "Unverified");
+      for (const label of [
+        "Software presentation",
+        "Distinct paint rate",
+        "Measured payload rate",
+        "Laptop test interval",
+        "Hardware, display rate and latency",
+      ])
+        expect(rows[label]).toBe("Unverified");
+    }
+  });
+
+  it("distinguishes total, socket, unknown and non-timeout interruptions and respects revocation", () => {
+    const report = (limit: string | null, recovery = "retry") =>
+      result([limit ? "timeout" : "failed", ["transfer", recovery, [limit, "ack", "send"]], null], "host");
+    expect(liveOutcome(report("total"))[0]).toBe("30-second total limit reached");
+    expect(liveOutcome(report("socket"))[0]).toBe("Network operation timed out");
+    expect(liveOutcome(report(null))[0]).toBe("Transfer interrupted");
+    expect(liveOutcome(report("total", "revoked"))[0]).toBe("Access revoked on this device");
+    const unknown = result(["timeout", ["transfer", "none", null], null]);
+    expect(liveOutcome(unknown)[0]).toBe("Time limit reached · Transfer interrupted");
+    expect(liveMeasurements("laptop", balanced, unknown)).toContainEqual(["Paired connection", "Unverified"]);
+  });
+
+  it("rejects malformed, cross-role or inconsistent interruption details", () => {
+    for (const observation of [
+      undefined,
+      ["inactivity", "decoder_write"],
+      ["inactivity", "decoder_write", "receive", "private"],
+      ["inactivity", "__proto__", null],
+      ["inactivity", "decoder_write", "constructor"],
+      ["inactivity", "decoder_write", "close"],
+      ["inactivity", "decoder_write", "ack"],
+      ["inactivity", "encoder_read", null],
+      ["inactivity", "receive", null],
+      ["socket", "decoder_write", "receive"],
+      ["private", "decoder_write", "receive"],
+      [null, "decoder_write", "receive"],
+    ])
+      expect(() => result(["timeout", ["decode", "retry", observation], null])).toThrow();
+    expect(() => result(["timeout", ["transfer", "retry", ["total", "send", null]], null])).toThrow();
+    expect(() =>
+      result(["failed", ["decode", "saved", ["total", "decoder_write", "receive"]], null]),
+    ).toThrow();
+  });
+
   it("accepts only a first reviewed interruption and the authorized role", () => {
     const retry = ["failed", ["connection", "retry"], null];
     const restore = ["failed", ["decode", "saved"], null];

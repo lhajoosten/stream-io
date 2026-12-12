@@ -1,7 +1,7 @@
 import type { Ref } from "react";
 import { Note, Measurements, Actions, Button } from "./Controls";
 import { type Choice, type LiveResult, type Role } from "./live";
-import { liveMeasurements } from "./liveEvidence";
+import { interruptedSteps, liveMeasurements } from "./liveEvidence";
 
 type Props = {
   role: Role;
@@ -22,7 +22,12 @@ export function LiveResultView({ role, choice, result, advice, primary, review, 
   const restore = (repeat || recovery === "saved") && laptop && choice.preset !== "Saved";
   return (
     <>
-      <p>{advice}</p>
+      <p>
+        {"observation" in result && result.observation && (
+          <strong>Stopped while {interruptedSteps[result.observation.step]}. </strong>
+        )}
+        {advice}
+      </p>
       {complete && laptop && (
         <p>
           <strong>{result.saved ? "Preset saved for this pair." : "Saved preset unchanged."}</strong>

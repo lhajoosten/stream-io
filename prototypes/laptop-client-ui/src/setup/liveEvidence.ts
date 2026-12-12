@@ -1,4 +1,35 @@
-import { requestLabel, stages, type Choice, type LiveResult, type Role } from "./live";
+import { requestLabel, stages, type Choice, type LiveResult, type Operation, type Role } from "./live";
+
+export const interruptedSteps = {
+  encoder_read: "reading from the encoder",
+  encoder_drain: "waiting for the encoder to finish",
+  send: "sending data to the laptop",
+  ack: "waiting for a picture acknowledgement",
+  drain_ack: "waiting for the final playback acknowledgement",
+  receive: "receiving data from the gaming PC",
+  reply: "sending an acknowledgement",
+  decoder_write: "writing to the decoder pipe",
+  decoder_drain: "waiting for the decoder to finish",
+  close: "finishing the closing exchange",
+} satisfies Record<Operation, string>;
+
+const confirmedSteps = {
+  encoder_read: "Encoder output read",
+  encoder_drain: "Encoder finished",
+  send: "Data sent",
+  ack: "Picture acknowledgement received",
+  drain_ack: "Final playback acknowledgement received",
+  receive: "Data received",
+  reply: "Acknowledgement sent",
+  decoder_write: "Decoder pipe write completed",
+  decoder_drain: "Decoder finished",
+} satisfies Record<Exclude<Operation, "close">, string>;
+
+const limits = {
+  inactivity: "5-second inactivity limit reached",
+  total: "30-second total limit reached",
+  socket: "Network operation timed out",
+};
 
 export function liveOutcome(result: LiveResult): [string, string] {
   switch (result.reason) {
@@ -10,7 +41,12 @@ export function liveOutcome(result: LiveResult): [string, string] {
     case "failed":
     case "timeout": {
       const [title, advice] = stages[result.stage];
-      const interrupted = result.reason === "timeout" ? `Time limit reached · ${title}` : title;
+      const { observation } = result;
+      const interrupted = observation?.limit
+        ? limits[observation.limit]
+        : result.reason === "timeout"
+          ? `Time limit reached · ${title}`
+          : title;
       if (result.recovery === "revoked") {
         return [
           "Access revoked on this device",
@@ -21,6 +57,24 @@ export function liveOutcome(result: LiveResult): [string, string] {
         return [
           interrupted,
           "The original pairing or preset could not be verified. Check both devices and choose a new test only with fresh permission.",
+        ];
+      }
+      if (observation?.limit === "total") {
+        return [
+          interrupted,
+          "Transfer and closing share one time limit, even when pictures keep moving. Compare both results and check for other heavy workloads before a new test.",
+        ];
+      }
+      if (observation?.limit === "socket") {
+        return [
+          interrupted,
+          "Compare both results and check the private LAN. The cause of the delay is unknown.",
+        ];
+      }
+      if (observation?.step === "ack" || observation?.step === "drain_ack") {
+        return [
+          interrupted,
+          "Check the laptop result for a playback delay. The wait alone cannot identify the cause.",
         ];
       }
       return [interrupted, advice];
@@ -47,6 +101,7 @@ export function liveOutcome(result: LiveResult): [string, string] {
 export function liveMeasurements(role: Role, choice: Choice, result: LiveResult) {
   const laptop = role === "laptop";
   const report = result.reason === "complete" ? result : undefined;
+  const observation = "observation" in result ? result.observation : null;
   const at = "stage" in result ? result.stage : null;
   // Stop can overtake a pending result as well as a launch.
   const skipped = result.reason === "launch" || at === "approval";
@@ -65,8 +120,17 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
   return [
     ["Requested preset", requestLabel(report?.preset ?? choice.preset)],
     ["Requested video", "1920 × 1080 · 60 pictures/s"],
+    ...(observation
+      ? ([
+          [
+            "Last confirmed local step",
+            observation.last ? confirmedSteps[observation.last] : "Paired connection",
+          ],
+          ["Other device’s result", "Unverified"],
+        ] as const)
+      : []),
     ...(at && Object.hasOwn(extra, at) ? [[extra[at as keyof typeof extra], failure] as const] : []),
-    ["Paired connection", stage("connection", "Confirmed")],
+    ["Paired connection", observation ? "Confirmed" : stage("connection", "Confirmed")],
     ["Live encoding", stage("encode", laptop ? "Encoded pictures received" : "Completed")],
     ["Transfer", stage("transfer", `${report?.frames} of 900 source ticks`)],
     [

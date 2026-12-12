@@ -118,12 +118,7 @@ impl Timing {
             tls.flush()?;
             Ok((h1, offer))
         })?;
-        receive(tls, b"RCV1", id)?;
-        if word(tls)? != n {
-            return Err("unexpected acknowledgment".into());
-        }
-        verify_rate(&mut self.laptop_hz, word(tls)?)?;
-        let (c2, c3) = (word(tls)?, word(tls)?);
+        let (c2, c3) = self.read_ack(tls, id)?;
         let reply = offer
             .map(|(session, challenge)| challenge.answer(tls).map(|answer| (session, answer)))
             .transpose()?;
@@ -136,6 +131,57 @@ impl Timing {
             profile.try_authorized(|| session.apply(answer, self.roundtrip_us()))?;
         }
         Ok(())
+    }
+
+    fn read_ack(&mut self, tls: &mut impl Read, id: &SessionId) -> Result<(u64, u64)> {
+        let n = self.probes.len() as u64;
+        receive(tls, b"RCV1", id)?;
+        if word(tls)? != n {
+            return Err("unexpected acknowledgment".into());
+        }
+        verify_rate(&mut self.laptop_hz, word(tls)?)?;
+        let (c2, c3) = (word(tls)?, word(tls)?);
+        Ok((c2, c3))
+    }
+
+    /// Synthetic v2 keeps only the previous picture's h1. On a full
+    /// window the caller must consume the returned probe before sending
+    /// again. Drain that last pending picture before sending END.
+    pub(super) fn send_synthetic(
+        &mut self,
+        tls: &mut impl Write,
+        id: &SessionId,
+        packet: &[u8],
+        pending: &mut Option<u64>,
+        end: bool,
+    ) -> Result<Option<u64>> {
+        let n = self.probes.len() + usize::from(pending.is_some());
+        // The first picture has no two-back stamp. END also carries
+        // the final picture stamp, after the eight-byte END1 payload.
+        let lagged = if n >= 2 { self.probes[n - 2].h4 } else { 0 };
+        let h1 = stamp(&mut self.host_hz)?;
+        tls.write_all(&message(b"FRM2", id, [n as u64, self.host_hz, h1, lagged]))?;
+        tls.write_all(packet)?;
+        if end {
+            let last = self.probes.last().ok_or("missing final picture")?;
+            tls.write_all(&last.h4.to_be_bytes())?;
+        }
+        tls.flush()?;
+        Ok(if end { Some(h1) } else { pending.replace(h1) })
+    }
+
+    pub(super) fn confirm_synthetic(
+        &mut self,
+        tls: &mut impl Read,
+        id: &SessionId,
+        h1: u64,
+    ) -> Result<()> {
+        let (c2, c3) = self.read_ack(tls, id)?;
+        let h4 = stamp(&mut self.host_hz)?;
+        if h4 < h1 || self.probes.last().is_some_and(|p| p.h4 > h4) {
+            return Err("reversed host clock".into());
+        }
+        self.push_ordered(Probe { h1, c2, c3, h4 })
     }
 
     pub(super) fn begin(
@@ -162,18 +208,45 @@ impl Timing {
         }
         verify_rate(&mut self.host_hz, word(tls)?)?;
         let h1 = word(tls)?;
-        self.previous(tls)?;
+        if tag == b"FRM2" {
+            let lagged = word(tls)?;
+            let n = self.probes.len();
+            let prior = self.probes.last().ok_or("missing initial probe")?;
+            if h1 < prior.h1 {
+                return Err("unordered send".into());
+            }
+            if n == 1 {
+                if lagged != 0 {
+                    return Err("unexpected first stamp".into());
+                }
+            } else {
+                // PRE must finish before the first picture. Other
+                // replies must precede the send two pictures ahead.
+                let until = if n == 2 { prior.h1 } else { h1 };
+                self.close_stamp(n - 2, lagged, until)?;
+            }
+        } else {
+            self.previous(tls, h1)?;
+        }
         Ok(h1)
     }
 
-    pub(super) fn previous(&mut self, tls: &mut impl Read) -> Result<()> {
-        let h4 = word(tls)?;
-        match self.probes.last_mut() {
-            Some(p) if h4 >= p.h1 => p.h4 = h4,
-            None if h4 == 0 => (),
-            _ => return Err("invalid closing stamp".into()),
+    fn close_stamp(&mut self, index: usize, h4: u64, until: u64) -> Result<()> {
+        if h4 < self.probes[index].h1 || h4 > until || (index > 0 && h4 < self.probes[index - 1].h4)
+        {
+            return Err("invalid closing stamp".into());
         }
+        self.probes[index].h4 = h4;
         Ok(())
+    }
+
+    pub(super) fn previous(&mut self, tls: &mut impl Read, until: u64) -> Result<()> {
+        let h4 = word(tls)?;
+        match self.probes.len() {
+            0 if h4 == 0 => Ok(()),
+            0 => Err("unexpected prior stamp".into()),
+            n => self.close_stamp(n - 1, h4, until),
+        }
     }
 
     pub(super) fn received(&mut self) -> Result<u64> {
@@ -227,12 +300,33 @@ impl Timing {
         Ok(())
     }
 
+    /// Only adjacent synthetic picture probes can overlap. PRE, END
+    /// and POST are barriers. Both host stamp sequences stay sorted,
+    /// which also preserves the two binary searches for paint bounds.
+    pub fn ordered(&self, synthetic: bool) -> bool {
+        let probes = &self.probes;
+        probes.iter().all(|p| p.h4 >= p.h1 && p.c3 >= p.c2)
+            && probes.windows(2).enumerate().all(|(i, pair)| {
+                let (a, b) = (&pair[0], &pair[1]);
+                let pictures = synthetic && i > 0 && i + 3 < probes.len();
+                a.c3 <= b.c2 && a.h1 <= b.h1 && a.h4 <= b.h4 && (pictures || a.h4 <= b.h1)
+            })
+            && probes.windows(3).all(|p| p[0].h4 <= p[2].h1)
+    }
+
     fn push(&mut self, next: Probe) -> Result<()> {
+        if self.probes.last().is_some_and(|p| next.h1 < p.h4) {
+            return Err("overlapping probe".into());
+        }
+        self.push_ordered(next)
+    }
+
+    fn push_ordered(&mut self, next: Probe) -> Result<()> {
         if next.c3 < next.c2
             || self
                 .probes
                 .last()
-                .is_some_and(|p| next.c2 < p.c3 || next.h1 < p.h4)
+                .is_some_and(|p| next.c2 < p.c3 || next.h1 < p.h1)
         {
             return Err("unordered probe".into());
         }
@@ -254,7 +348,7 @@ impl Report {
     pub fn source_to_paint_us(&self, frame: &Frame) -> Option<(u64, u64)> {
         let paint = frame.paint_us?;
         let t = &self.timing;
-        // A completed exchange has ordered, non-overlapping probes. Find
+        // Both h1 and h4 are independently ordered. Find
         // the tightest two anchors in logarithmic time even for a request
         // near the end of a 234,000-tick session. Keep the two-us margin
         // strict on each side, including clocks with different QPC rates.
@@ -288,6 +382,122 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const ID: SessionId = [0x33; 16];
+
+    #[test]
+    fn delayed_acks_overlap_with_at_most_two_pictures_in_flight() {
+        use std::collections::VecDeque;
+        // A ready burst, no codec or send cost, independent 40 ms ACK
+        // delays. Drive the real send/confirm path with a virtual clock.
+        let mut host = Timing::default();
+        let mut queue = VecDeque::new();
+        let mut now_ms = 0;
+        let mut pending = None;
+        let confirm = |host: &mut Timing, h1, (ready, n), now: &mut u64| {
+            *now = ready;
+            let ack = message(b"RCV1", &ID, [n, 1_000_000, n * 2, n * 2 + 1]);
+            host.confirm_synthetic(&mut ack.as_slice(), &ID, h1)
+                .unwrap();
+        };
+        confirm(&mut host, 0, (0, 0), &mut now_ms); // PRE
+        for n in 1..=900 {
+            let mut wire = Vec::new();
+            let wait = host
+                .send_synthetic(&mut wire, &ID, b"picture", &mut pending, false)
+                .unwrap();
+            assert_eq!(word(&mut &wire[20..]).unwrap(), n);
+            queue.push_back((now_ms + 40, n));
+            assert!(queue.len() <= 2);
+            if let Some(h1) = wait {
+                confirm(&mut host, h1, queue.pop_front().unwrap(), &mut now_ms);
+            }
+        }
+        confirm(
+            &mut host,
+            pending.take().unwrap(),
+            queue.pop_front().unwrap(),
+            &mut now_ms,
+        );
+        assert!(queue.is_empty());
+        assert_eq!(host.probes.len(), 901);
+        assert_eq!(now_ms, 18_000);
+        let serialized_ms = 900 * 40;
+        let deadline = super::super::ShareLength::Trial.transfer().as_millis() as u64;
+        assert!(now_ms < deadline && deadline < serialized_ms);
+    }
+
+    #[test]
+    fn truncated_wrong_session_stale_or_reordered_ack_never_completes_a_picture() {
+        let mut host = Timing::default();
+        let first = message(b"RCV1", &ID, [0, 1000, 10, 11]);
+        host.confirm_synthetic(&mut first.as_slice(), &ID, 0)
+            .unwrap();
+        let good = message(b"RCV1", &ID, [1, 1000, 15, 16]);
+        for n in 0..good.len() {
+            assert!(host.confirm_synthetic(&mut &good[..n], &ID, 0).is_err());
+        }
+        for bad in [
+            first,
+            message(b"RCV1", &ID, [2, 1000, 15, 16]),
+            message(b"RCV1", &[1; 16], [1, 1000, 15, 16]),
+            message(b"RCV1", &ID, [1, 900, 15, 16]),
+            message(b"RCV1", &ID, [1, 1000, 9, 10]),
+            message(b"RCV1", &ID, [1, 1000, 16, 15]),
+        ] {
+            assert!(host.confirm_synthetic(&mut bad.as_slice(), &ID, 0).is_err());
+        }
+        assert_eq!(host.probes.len(), 1);
+    }
+
+    #[test]
+    fn only_adjacent_synthetic_pictures_may_overlap() {
+        let mut t = Timing::default();
+        for (h1, h4) in [(0, 10), (10, 30), (20, 40), (30, 50), (50, 60), (60, 70)] {
+            t.probes.push(Probe {
+                h1,
+                c2: h1,
+                c3: h1 + 1,
+                h4,
+            });
+        }
+        assert!(t.ordered(true));
+        assert!(!t.ordered(false));
+        for (i, h4) in [(0, 11), (1, 31), (2, 25), (3, 51), (4, 61)] {
+            let original = std::mem::replace(&mut t.probes[i].h4, h4);
+            assert!(!t.ordered(true));
+            t.probes[i].h4 = original;
+        }
+    }
+
+    #[test]
+    fn synthetic_header_rejects_legacy_frame_and_invalid_lagged_stamps() {
+        let mut t = Timing::default();
+        t.push(Probe {
+            h1: 1,
+            c2: 5,
+            c3: 6,
+            h4: 0,
+        })
+        .unwrap();
+        for bad in [
+            message(b"FRM1", &ID, [1, 1000, 10, 0]),
+            message(b"FRM2", &ID, [1, 1000, 10, 1]),
+            message(b"FRM2", &ID, [2, 1000, 10, 0]),
+        ] {
+            assert!(t.begin(&mut bad.as_slice(), &ID, b"FRM2", None).is_err());
+        }
+        t.push(Probe {
+            h1: 10,
+            c2: 7,
+            c3: 8,
+            h4: 0,
+        })
+        .unwrap();
+        for lagged in [0, 11, 21] {
+            let bad = message(b"FRM2", &ID, [2, 1000, 20, lagged]);
+            assert!(t.begin(&mut bad.as_slice(), &ID, b"FRM2", None).is_err());
+        }
+    }
     #[test]
     fn reversed_and_overlapping_probes_fail() {
         let mut t = Timing::default();
@@ -301,7 +511,10 @@ mod tests {
         for (h1, c2, c3) in [(1, 4, 5), (2, 3, 5), (2, 5, 4)] {
             assert!(t.push(Probe { h1, c2, c3, h4: 6 }).is_err());
         }
-        assert!(t.previous(&mut 0u64.to_be_bytes().as_slice()).is_err());
+        assert!(
+            t.previous(&mut 0u64.to_be_bytes().as_slice(), u64::MAX)
+                .is_err()
+        );
     }
 
     #[test]
