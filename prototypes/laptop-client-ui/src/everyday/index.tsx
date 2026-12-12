@@ -16,6 +16,14 @@ import "./everyday.css";
 
 export type { Role } from "./useRehearsal";
 
+const warnings = {
+  blocked: "Practice data unavailable. New progress may be lost on reload.",
+  invalid: "Unreadable practice pairing. Start again with Pair a PC.",
+  stale: "Storage unavailable. Changes apply here only. An older practice pairing may return after reload.",
+  incomplete:
+    "Removal incomplete. A saved practice pairing or its quality choice may remain after reload. Restore storage access and retry removal before leaving.",
+};
+
 export function Everyday({
   role,
   setRole,
@@ -46,6 +54,7 @@ export function Everyday({
     test,
     stop,
     retryCleanup,
+    retryRemoval,
     setupControls,
     playerControls,
     laptopControls,
@@ -55,6 +64,7 @@ export function Everyday({
   const idle = session.phase === "idle";
   const ending = session.phase === "stopping" || session.phase === "uncertain";
   const removing = pair?.step === "removing";
+  const incomplete = issue === "incomplete";
   const player = screen === "play" || screen === "test";
   useLayoutEffect(() => {
     const section = home.current;
@@ -64,7 +74,7 @@ export function Everyday({
       target.focus();
       if (target.tagName === "H1") window.scrollTo(0, 0);
     }
-  }, [screen, role, pair?.step, session.phase]);
+  }, [screen, role, pair?.step, session.phase, incomplete]);
 
   // Keep the rehearsal mounted, including unsaved preferences and the current role.
   if (accounts?.flow) return accounts.flow;
@@ -96,11 +106,7 @@ export function Everyday({
       )}
       {issue && (
         <p className="ep-banner" role="alert">
-          {issue === "invalid"
-            ? "Unreadable practice pairing. Start again with Pair a PC."
-            : issue === "stale"
-              ? "Storage unavailable. Changes apply here only. An older practice pairing may return after reload."
-              : "Practice data unavailable. New progress may be lost on reload."}
+          {warnings[issue]}
         </p>
       )}
     </>
@@ -183,7 +189,7 @@ export function Everyday({
           ) : (
             <>
               <div className="ep-title">
-                <h1>{title}</h1>
+                <h1>{incomplete && !ending ? "Couldn’t remove the practice pairing" : title}</h1>
                 <p role="status">{notice}</p>
               </div>
               {ending ? (
@@ -203,6 +209,13 @@ export function Everyday({
                       </Button>
                     </Actions>
                   )}
+                </Panel>
+              ) : incomplete ? (
+                <Panel className="ep-panel">
+                  <p>Sharing, audio and input are off. You can’t connect here until removal is resolved.</p>
+                  <Button data-ep-focus onClick={retryRemoval}>
+                    Retry removal
+                  </Button>
                 </Panel>
               ) : removing ? (
                 <Panel className="ep-panel">

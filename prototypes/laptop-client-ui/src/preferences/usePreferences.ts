@@ -81,11 +81,36 @@ function parseRequest(data: unknown): Request {
   return { pairId, quality, working };
 }
 
-export function forgetPlaybackPreferences() {
+// A changed preset can still belong to this attempt, even if its quality
+// is no longer recognized. Only an empty key or another owner confirms removal.
+function playbackCleared(attempt: number) {
+  const saved = localStorage.getItem(pairKey);
+  if (saved === null) return true;
+  let data: unknown;
   try {
-    localStorage.removeItem(pairKey);
+    data = JSON.parse(saved);
   } catch {
-    // A replacement rehearsal has a different pairId even if removal failed.
+    return false;
+  }
+  if (data === null) return true;
+  if (typeof data !== "object" || !("pairId" in data)) return false;
+  const { pairId } = data;
+  return typeof pairId === "number" && Number.isSafeInteger(pairId) && pairId > 0 && pairId !== attempt;
+}
+
+export function forgetPlaybackPreferences(attempt: number) {
+  try {
+    if (playbackCleared(attempt)) return true;
+    try {
+      localStorage.removeItem(pairKey);
+    } catch {
+      // Deletion and replacement can fail independently.
+    }
+    if (playbackCleared(attempt)) return true;
+    localStorage.setItem(pairKey, "null");
+    return playbackCleared(attempt);
+  } catch {
+    return false;
   }
 }
 

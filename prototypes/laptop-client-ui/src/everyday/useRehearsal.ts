@@ -24,7 +24,7 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
   const [display, setDisplay] = useState<Display | null>("Display 1");
   const [missing, setMissing] = useState<Display[]>([]);
   const [hold, setHold] = useState(false);
-  const { pair, issue, current, save } = useBookmark();
+  const { pair, issue, current, save, clear } = useBookmark();
   const paired = pair?.step === "paired";
   const insights = useInsights();
   const laptop = usePreferences("laptop", paired || pair?.step === "removing" ? pair.attempt : undefined);
@@ -47,8 +47,8 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
     go("home", device, message);
   }
 
-  function recheck() {
-    if (current()) return true;
+  function recheck(removal = false) {
+    if (current(removal)) return true;
     // The bookmark fence invalidated the attempt without confirming cleanup.
     insights.end("Cleanup unconfirmed");
     leave("laptop", "The practice pairing changed. Check the saved device before continuing.");
@@ -66,7 +66,7 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
 
   function reject(message: string) {
     if (!recheck()) return;
-    save(null);
+    clear();
     leave("laptop", message);
   }
 
@@ -97,18 +97,23 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
   }
 
   function remove() {
-    save(null);
-    forgetPlaybackPreferences();
+    return clear(forgetPlaybackPreferences);
   }
 
-  function finish(reason: End) {
+  function retryRemoval() {
+    if (idle && issue === "incomplete" && recheck() && remove()) {
+      leave(role, "Practice pairing removed. Pair again to reconnect.");
+    }
+  }
+
+  function finish(reason: End, revoked = issue !== "incomplete") {
     if (reason === "forget") {
-      insights.end("PC forgotten");
-      remove();
-      leave("laptop", "PC removed from this rehearsal. Pair again to reconnect.");
+      const forgotten = remove();
+      insights.end(forgotten ? "PC forgotten" : "Disconnected");
+      leave("laptop", forgotten ? "PC removed from this rehearsal. Pair again to reconnect." : "");
     } else if (reason === "revoke") {
-      insights.end("Access revoked");
-      leave("host", "Laptop blocked in this rehearsal. Pair again to reconnect.");
+      insights.end(revoked ? "Access revoked" : "Host stopped sharing");
+      leave("host", revoked ? "Laptop blocked in this rehearsal. Pair again to reconnect." : "");
     } else if (reason === "lost") {
       insights.end("Display unavailable");
       leave("host", "Display removed. Sharing stopped. Select a new display before connecting again.");
@@ -119,10 +124,10 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
   }
 
   function stop(reason: End) {
-    if (!recheck()) return;
+    if (!recheck(reason === "forget" || reason === "revoke")) return;
     setDialog(null);
-    if (reason === "revoke") remove();
-    if (idle) return finish(reason);
+    const revoked = reason === "revoke" && remove();
+    if (idle) return finish(reason, revoked);
     // Keep the bookmark until teardown, but fence it against a reload
     // between confirmation and cleanup. No session survives navigation.
     if (reason === "forget" && pair) save({ ...pair, step: "removing" });
@@ -196,7 +201,7 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
   function changeAddress() {
     if (pair && recheck()) {
       save({ ...pair, step: "changed", endpoint: pair.endpoint === "A" ? "B" : "A" });
-      forgetPlaybackPreferences();
+      forgetPlaybackPreferences(pair.attempt);
     }
   }
 
@@ -228,6 +233,7 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
     test,
     stop,
     retryCleanup,
+    retryRemoval,
     setupControls: {
       advance: setup,
       review: reviewOnHost,
@@ -242,7 +248,12 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
       onRetry: retry,
       onDisplayLost: dropDisplay,
       onReturnToHost: () => leave("host", "Display removed. Choose another display before sharing again."),
-      onAccessRevoked: remove,
+      onAccessRevoked: () => {
+        if (recheck(true) && !remove()) {
+          insights.end("Host stopped sharing");
+          leave("laptop");
+        }
+      },
       onRevoke: () => leave("laptop", "Access revoked. Pair again before connecting."),
     },
     laptopControls: {

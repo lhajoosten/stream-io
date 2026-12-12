@@ -151,7 +151,7 @@ export function Setup({
                 </h2>
                 <p>
                   Compare the entire sample fingerprint{step === "checkPC" ? " and endpoint" : ""} with the
-                  other device. Cancel if anything differs.
+                  other device. If anything differs, pause setup and start over.
                 </p>
                 <div className="ep-samples grid gap-3 rounded-xl bg-canvas p-3.5">
                   {["On " + peer, "On this " + role.toLowerCase()].map((label) => (
@@ -173,10 +173,11 @@ export function Setup({
               </>
             )
           )}
+          <p>Pausing keeps only confirmed steps.{check && " The two-minute timer keeps running."}</p>
           <Actions className="ep-actions">
             <Button onClick={confirm}>{waiting ? "Switch to gaming PC" : action}</Button>
             <Button variant="secondary" onClick={cancel}>
-              Cancel setup
+              Pause setup
             </Button>
           </Actions>
         </Panel>

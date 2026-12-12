@@ -20,18 +20,30 @@ export const expired = (pair: Bookmark) =>
   (pair.step === "checkPC" || pair.step === "checkLaptop") &&
   (Date.now() < pair.started || Date.now() >= pair.started + lifetime);
 
-type Snapshot = { pair: Bookmark | null; issue: "blocked" | "invalid" | "stale" | null };
+// Keep the last observed storage value separate from the in-memory rehearsal.
+// Even after a failed write, a retry must not remove a replacement in another tab.
+type Stored = string | null | undefined;
+type Snapshot = {
+  stored: Stored;
+  pair: Bookmark | null;
+  issue: "blocked" | "invalid" | "stale" | "incomplete" | null;
+};
 
-function read(): Snapshot {
-  let raw;
+const empty = "null";
+
+function readStored(): Stored {
   try {
-    raw = localStorage.getItem(key);
+    return localStorage.getItem(key);
   } catch {
-    return { issue: "blocked", pair: null };
+    return undefined;
   }
-  if (raw === null) return { issue: null, pair: null };
+}
+
+function read(stored: Stored): Snapshot {
+  if (stored === undefined) return { stored, issue: "blocked", pair: null };
+  if (stored === null || stored === empty) return { stored, issue: null, pair: null };
   try {
-    const data: Bookmark = JSON.parse(raw);
+    const data: Bookmark = JSON.parse(stored);
     if (
       data &&
       Object.keys(data).length === 6 &&
@@ -44,52 +56,78 @@ function read(): Snapshot {
       Number.isSafeInteger(data.started) &&
       data.started > 0
     ) {
-      return { issue: null, pair: data };
+      return { stored, issue: null, pair: data };
     }
   } catch {
     // Invalid local bookmarks start at the empty state.
   }
-  return { issue: "invalid", pair: null };
+  return { stored, issue: "invalid", pair: null };
+}
+
+function clearStored(expected: Stored): Snapshot {
+  const failed: Snapshot = { stored: expected, pair: null, issue: "incomplete" };
+  let stored = readStored();
+  if (stored === null || stored === empty) return read(stored);
+  if (stored === undefined || stored !== expected) return failed;
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Deletion can fail even when replacement is available.
+  }
+  stored = readStored();
+  if (stored === expected) {
+    try {
+      localStorage.setItem(key, empty);
+    } catch {
+      // Only a verified empty value counts as removal.
+    }
+    stored = readStored();
+  }
+  return stored === null || stored === empty ? read(stored) : failed;
 }
 
 export function useBookmark() {
-  const [snapshot, setSnapshot] = useState(read);
-  function save(pair: Bookmark | null) {
-    try {
-      if (pair) localStorage.setItem(key, JSON.stringify(pair));
-      else localStorage.removeItem(key);
-      setSnapshot({ pair, issue: null });
-    } catch {
-      // Keep playing through the tutorial with in-memory props. Do not
-      // report durable removal if even storage removal is unavailable.
-      let issue: "blocked" | "stale" = "blocked";
-      try {
-        localStorage.removeItem(key);
-      } catch {
-        issue = "stale";
-      }
-      setSnapshot({ pair, issue });
-    }
-  }
+  const [snapshot, setSnapshot] = useState(() => read(readStored()));
 
-  function current() {
-    if (snapshot.issue) return true;
-    const latest = read();
-    const saved = latest.pair;
-    const expected = snapshot.pair;
-    if (
-      latest.issue ||
-      saved?.attempt !== expected?.attempt ||
-      saved?.step !== expected?.step ||
-      saved?.started !== expected?.started ||
-      saved?.endpoint !== expected?.endpoint ||
-      saved?.pc !== expected?.pc ||
-      saved?.laptop !== expected?.laptop
-    ) {
-      setSnapshot(latest);
+  function clear(forgetQuality?: (attempt: number) => boolean) {
+    const result = clearStored(snapshot.stored);
+    const previous = snapshot.pair;
+    if (result.issue || (previous && forgetQuality?.(previous.attempt) === false)) {
+      setSnapshot({
+        stored: result.stored,
+        issue: "incomplete",
+        pair: previous && { ...previous, step: "removing" },
+      });
       return false;
     }
+    setSnapshot(result);
     return true;
   }
-  return { ...snapshot, save, current };
+
+  function save(pair: Bookmark) {
+    const value = JSON.stringify(pair);
+    try {
+      if (snapshot.stored !== undefined && readStored() === snapshot.stored) localStorage.setItem(key, value);
+    } catch {
+      // Check the result below, including writes that silently did nothing.
+    }
+    if (readStored() === value) {
+      setSnapshot({ stored: value, pair, issue: null });
+      return;
+    }
+    // Fence a stale bookmark even when writing a pending removal failed.
+    const result = clearStored(snapshot.stored);
+    const issue = result.issue === null ? "blocked" : pair.step === "removing" ? "incomplete" : "stale";
+    setSnapshot({ stored: result.stored, pair, issue });
+  }
+
+  function current(removal = false) {
+    const stored = readStored();
+    if (stored === snapshot.stored) return true;
+    // Keep the intended target for retry. An unreadable key cannot be cleared.
+    if (stored === undefined && (removal || snapshot.issue === "incomplete")) return true;
+    setSnapshot(read(stored));
+    return false;
+  }
+  return { pair: snapshot.pair, issue: snapshot.issue, save, clear, current };
 }
