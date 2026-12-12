@@ -46,7 +46,9 @@ jobs:
           mkdir reports
           for command in scan inventory workflow-pins; do
             status=0
-            bin/upkeep "$command" --path consumer > "reports/$command.json" || status=$?
+            args=()
+            if [[ "$command" == scan ]]; then args=(--format json); fi
+            bin/upkeep "$command" --path consumer "${args[@]}" > "reports/$command.json" || status=$?
             case "$status" in
               0) result=complete ;;
               4) result=partial; echo "::warning::Incomplete $command coverage. Review the report." ;;
