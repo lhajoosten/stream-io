@@ -81,14 +81,14 @@ async function choose(page: Page, ...steps: string[]) {
 async function pair(page: Page) {
   await page.goto("/");
   await choose(page, "Everyday play", "Pair a PC", "Continue on gaming PC",
-    "Compare on laptop", "Confirm PC", "Confirm laptop");
+    "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop");
 }
 
 test("keeps keyboard focus in view when marking a stutter at 200% zoom", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await pair(page);
   await page.addStyleTag({ content: "html { zoom: 2 }" });
-  await choose(page, "Return home", "Connect", "Approve sharing", "View on laptop",
+  await choose(page, "Return home", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop",
     "Fullscreen", "Exit fullscreen", "Diagnostics");
   const dialog = page.getByRole("dialog", { name: "Diagnostics" });
   const close = dialog.getByRole("button", { name: "Close diagnostics" });
@@ -117,7 +117,7 @@ test("keeps keyboard focus in view when marking a stutter at 200% zoom", async (
 test("marks the preview, inspects separate examples and clears a private summary", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await pair(page);
-  await choose(page, "Return home", "Connect", "Approve sharing", "View on laptop", "Diagnostics");
+  await choose(page, "Return home", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop", "Diagnostics");
   const dialog = page.getByRole("dialog", { name: "Diagnostics" });
   const view = dialog.getByRole("combobox", { name: "View" });
   await expect(dialog).toContainText("0 updates/s");
@@ -151,8 +151,8 @@ test("marks the preview, inspects separate examples and clears a private summary
 
 test("reports a short interruption, then replaces it on a fresh synthetic test", async ({ page }) => {
   await pair(page);
-  await choose(page, "Return home", "Connect", "Approve sharing", "View on laptop",
-    "Simulate", "Lost connection", "Back to PC picker", "Last session");
+  await choose(page, "Return home", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop",
+    "Simulate", "Lost connection", "Back to home", "Last session");
   await expect(page.getByRole("heading", { name: "Connection lost" })).toBeVisible();
   await expect(page.getByText("Interruptions").locator("..")).toContainText("1");
   await choose(page, "Back to home", "Test your setup", "Cancel test", "Last session");

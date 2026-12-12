@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 const practiceKey = "stream-io.rehearsal.v1";
-const pairSteps = ["Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop"];
+const pairSteps = ["Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop"];
 
 async function choose(page: Page, ...actions: string[]) {
   for (const action of actions) await button(page, action).click();
@@ -19,7 +19,10 @@ async function connect(page: Page) {
   await choose(page, "Connect");
   await expect(button(page, "Cancel")).toBeFocused();
   await page.clock.runFor(751);
-  await expect(page.getByText("Connected · Sharing off")).toBeVisible();
+  await expect(heading(page)).toHaveText("Waiting for Gaming PC to approve");
+  await expect(button(page, "Cancel")).toBeFocused();
+  await choose(page, "Review on gaming PC");
+  await expect(page.getByText("Request pending · Sharing off")).toBeVisible();
   for (const name of ["Allow audio", "Allow input"]) {
     await expect(page.getByRole("checkbox", { name })).not.toBeChecked();
   }
@@ -50,6 +53,8 @@ test("guided setup explains each role, resumes only confirmed steps and keeps th
   await choose(page, "Compare on laptop");
   await expect(page.getByRole("heading", { name: /Den PC · Host at endpoint A/ })).toBeVisible();
   await choose(page, "Confirm PC", "Cancel setup", "Resume setup");
+  await expect(heading(page)).toHaveText("Waiting for confirmation on the gaming PC");
+  await choose(page, "Switch to gaming PC", "Cancel setup", "Resume setup", "Switch to gaming PC");
   await expect(heading(page)).toHaveText("Check the laptop");
   await choose(page, "Confirm laptop");
   await expect(button(page, "Test your setup")).toBeVisible();
@@ -91,6 +96,53 @@ test("rejects mismatches, expired confirmations and stale resumes", async ({ pag
   await choose(page, "Resume setup");
   await expect(button(page, "Pair a PC")).toBeVisible();
   await expect(button(page, "Connect")).toHaveCount(0);
+});
+
+test("the laptop waits for the PC and either role can end a request by keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await start(page);
+  await choose(page, ...pairSteps.slice(0, 3));
+  await page.getByRole("combobox").selectOption("Travel laptop");
+  await choose(page, "Compare on laptop", "Confirm PC");
+  await expect(heading(page)).toBeFocused();
+  await expect(button(page, "Confirm laptop")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Switch to gaming PC")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("Check the laptop");
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Confirm laptop")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await choose(page, "Return home", "Connect");
+  await page.clock.runFor(2500);
+  await expect(button(page, "Cancel")).toBeFocused();
+  await expect(button(page, "Cancel")).toBeInViewport({ ratio: 1 });
+  await expect(button(page, "Approve sharing")).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("status")).toContainText("canceled");
+  await choose(page, "Connect");
+  await page.clock.runFor(751);
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Review on gaming PC")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("Request from Travel laptop");
+  await expect(heading(page)).toBeFocused();
+  await expect(button(page, "Stop sharing")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Decline")).toBeFocused();
+  await expect(button(page, "Decline")).toBeInViewport({ ratio: 1 });
+  await page.getByRole("checkbox", { name: "Allow audio" }).press("Space");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("checkbox", { name: "Allow input" })).toBeChecked();
+  await button(page, "Decline").press("Enter");
+  await expect(page.getByRole("status")).toContainText("declined");
+  await expect(button(page, "Last session")).toHaveCount(0);
+  await expect(heading(page)).toBeFocused();
+  await connect(page);
+  await choose(page, "Laptop", "Cancel", "Host center");
+  await expect(button(page, "Approve sharing")).toHaveCount(0);
+  await expect(page.getByText("Paired · Not connected")).toBeVisible();
 });
 
 test("cancel blocks stale completion, changed endpoint needs new pairing, corrupt data cannot connect", async ({ page }) => {
@@ -307,12 +359,16 @@ test("setup, saved PC and host cards have equal bounds with separate simulation 
   await panelBounds(page, cards, sizes);
   await page.getByText("Simulation controls").click();
   await panelBounds(page, cards, [1280]);
-  await choose(page, ...pairSteps.slice(4), "Return home");
+  await choose(page, "Confirm PC");
+  await panelBounds(page, cards, sizes);
+  await choose(page, ...pairSteps.slice(5), "Return home");
   await panelBounds(page, cards, sizes);
   await choose(page, "Host center");
   await panelBounds(page, cards, sizes);
-  await choose(page, "Laptop");
-  await connect(page);
+  await choose(page, "Laptop", "Connect");
+  await page.clock.runFor(751);
+  await panelBounds(page, cards, sizes);
+  await choose(page, "Review on gaming PC");
   await panelBounds(page, cards, sizes);
   await choose(page, "Approve sharing");
   await panelBounds(page, cards, sizes);

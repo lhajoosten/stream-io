@@ -11,12 +11,12 @@ async function choose(page: Page, ...actions: string[]) {
 
 async function pair(page: Page) {
   await page.goto("./");
-  await choose(page, "Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop");
+  await choose(page, "Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop");
 }
 
 async function play(page: Page) {
   await pair(page);
-  await choose(page, "Return home", "Connect");
+  await choose(page, "Return home", "Connect", "Review on gaming PC");
   const input = page.getByRole("checkbox", { name: "Allow input" });
   await expect(input).not.toBeChecked();
   await input.check();
@@ -51,7 +51,7 @@ test("setup test and play without permission have no input surface", async ({ pa
   await expect(target(page)).toHaveCount(0);
   const widths = await page.locator(".sp-test > *").evaluateAll(items => items.map(item => item.clientWidth));
   expect(widths[0]).toBe(widths[1]);
-  await choose(page, "Cancel test", "Connect", "Approve sharing", "View on laptop");
+  await choose(page, "Cancel test", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop");
   await expect(page.getByText("Input off at host")).toBeVisible();
   await expect(button(page, "Start practice")).toHaveCount(0);
   await picture(page).click();
@@ -146,8 +146,8 @@ test("disconnect, loss, retry and revocation never carry approval or position fo
       await expect(button(page, "Start practice")).toHaveCount(0);
       break;
     }
-    if (reason === "Lost connection") await choose(page, "Retry Gaming PC");
-    await choose(page, "Connect");
+    if (reason === "Lost connection") await choose(page, "Check PC");
+    await choose(page, "Connect", "Review on gaming PC");
     const input = page.getByRole("checkbox", { name: "Allow input" });
     await expect(input).not.toBeChecked();
     await input.check();

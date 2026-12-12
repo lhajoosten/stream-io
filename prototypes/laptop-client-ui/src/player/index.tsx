@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type Ref } from "react";
 import { Icon } from "../Icon";
-import type { Diagnostics } from "../insights";
+import { LastSession, type Diagnostics } from "../insights";
 import type { PlaybackOptions } from "../preferences";
 import { Playback } from "./Playback";
 import { guardDoubleClick, guardRepeat, TestStages } from "./Shared";
@@ -18,6 +18,7 @@ export type PlayerProps = {
   onRevoke: () => void;
   onAccessRevoked?: () => void;
   onDisplayLost?: () => void;
+  onReturnToHost: () => void;
   onAbandon?: () => void;
 };
 
@@ -40,7 +41,7 @@ const interruptions = {
 export type Reason = keyof typeof testResults | keyof typeof interruptions | "Disconnected" | "Test cancelled";
 type State =
   | { phase: "running" }
-  | { phase: "closing" | "ended" | "retrying" | "cancelled" | "ready"; reason: Reason };
+  | { phase: "closing" | "ended" | "summary" | "retrying" | "cancelled" | "ready"; reason: Reason };
 
 export function Player(props: PlayerProps) {
   const { kind, insights, onExit, onRetry } = props;
@@ -51,6 +52,8 @@ export function Player(props: PlayerProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
   const started = useRef(false);
+  const eligible = state.phase !== "running" &&
+    (state.reason === "Connection lost" || state.reason === "Connection timed out");
 
   useLayoutEffect(() => {
     if (!started.current) {
@@ -88,20 +91,29 @@ export function Player(props: PlayerProps) {
         onExit();
         return;
       }
+      // The completed summary will take focus on the next render.
+      if (eligible) return;
     }
     (primary.current ?? heading.current)?.focus();
-  }, [state, insights.end, onExit, onRetry]);
+  }, [state, insights.end, onExit, onRetry, eligible]);
 
   if (state.phase === "running") {
     return <Playback {...props} stop={reason => {
       if (reason === "Access revoked") props.onAccessRevoked?.();
+      if (reason === "Display unavailable") props.onDisplayLost?.();
       setState(current => current === state ? { phase: "closing", reason } : current);
     }} />;
   }
 
   const { phase, reason } = state;
   const closing = phase === "closing";
-  const eligible = reason === "Connection lost" || reason === "Connection timed out";
+  const checkPC = () => setState({ phase: "retrying", reason });
+  if (phase === "summary") {
+    return <LastSession insights={insights} onBack={onExit} onCheck={eligible ? checkPC : undefined} />;
+  }
+  const summary = kind === "play" && phase === "ended" && insights.hasSummary &&
+    <button type="button" className="action secondary" aria-describedby="sp-outcome-title sp-description"
+      autoFocus={eligible} onClick={() => setState({ phase: "summary", reason })}>Last session</button>;
   const messages: Partial<Record<Reason, string>> = { ...testResults, ...interruptions };
   let title: string = reason;
   let description = messages[reason];
@@ -110,11 +122,11 @@ export function Player(props: PlayerProps) {
       "Cancelling test…" : "Closing session…";
     description = "Clearing the local preview. The game stays open.";
   } else if (phase === "retrying") {
-    title = "Preparing retry…";
-    description = "Returning to the same PC. You’ll need to connect and request fresh host approval.";
+    title = "Checking PC…";
+    description = "Checking the saved pairing. Connect again and request fresh approval on the gaming PC.";
   } else if (phase === "cancelled") {
     title = "Retry cancelled";
-    description = "No retries left. Return to the picker to start again.";
+    description = "No retries left. Return home to start again.";
   }
 
   return (
@@ -125,9 +137,11 @@ export function Player(props: PlayerProps) {
         <h1 id="sp-outcome-title" ref={heading} tabIndex={-1}>{title}</h1>
         <p id="sp-description">{description}</p>
         {eligible && phase === "ended" &&
-          <p>One retry available. Connect again and request fresh host approval.</p>}
+          <p>Check your saved PC once, then connect again for fresh approval. Checking won’t start sharing.</p>}
         <div className="sp-outcome-actions">
-          <Actions {...props} pcName={pcName} state={state} advance={setState} primary={primary} />
+          {eligible && summary}
+          <Actions {...props} state={state} advance={setState} primary={primary} />
+          {!eligible && summary}
         </div>
       </div>
       {kind === "test" && !closing && <TestStages reason={reason} />}
@@ -135,7 +149,7 @@ export function Player(props: PlayerProps) {
   );
 }
 
-function Actions({ state, advance, primary, pcName = "Gaming PC", onExit, onRevoke, onDisplayLost, onAbandon, insights }: PlayerProps & {
+function Actions({ state, advance, primary, kind, onExit, onRevoke, onReturnToHost, onAbandon, insights }: PlayerProps & {
   state: Exclude<State, { phase: "running" }>;
   advance: (next: State) => void;
   primary: Ref<HTMLButtonElement>;
@@ -161,17 +175,19 @@ function Actions({ state, advance, primary, pcName = "Gaming PC", onExit, onRevo
       case "Connection timed out":
         return <>
           <button type="button" className="action" {...focus}
-            onClick={() => advance({ phase: "retrying", reason })}><Icon name="retry" />Retry {pcName}</button>
-          <button type="button" className="action secondary" onClick={onExit}>Back to PC picker</button>
+            onClick={() => advance({ phase: "retrying", reason })}><Icon name="retry" />Check PC</button>
+          <button type="button" className="action secondary" onClick={onExit}>Back to home</button>
         </>;
       case "Access revoked":
         return <button type="button" className="action" {...focus} onClick={onRevoke}>Return to pairing</button>;
       case "Display unavailable":
-        return <button type="button" className="action" {...focus} onClick={onDisplayLost ?? onExit}>Return to gaming PC</button>;
+        return <button type="button" className="action" {...focus} onClick={onReturnToHost}>Return to gaming PC</button>;
     }
   }
   if (phase === "cancelled" || phase === "ended") {
-    return <button type="button" className="action" {...focus} onClick={onExit}>Back to PC picker</button>;
+    return <button type="button" className="action" {...focus} onClick={onExit}>
+      {kind === "play" ? "Back to home" : "Back to PC picker"}
+    </button>;
   }
   return null;
 }

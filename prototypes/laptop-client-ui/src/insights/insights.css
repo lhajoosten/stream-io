@@ -124,7 +124,8 @@
 .ins-note svg { margin-top: 1px; }
 .ins-summary { margin: clamp(20px, 4dvh, 38px) auto; max-width: 680px; }
 .ins-summary h1 { width: fit-content; }
-.ins-summary h1:focus { outline: none; }
+.ins-summary h1:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 3px; }
+.ins-summary .ins-note + p { margin-top: 16px; }
 .ins-card {
   background: var(--panel);
   border-radius: 16px;

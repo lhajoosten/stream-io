@@ -55,7 +55,7 @@ async function exercise(browser, fixture, currentCode) {
     await heading("Welcome back");
     await button("Continue locally").press("Enter");
   }
-  await click("Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Confirm laptop",
+  await click("Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop",
     "Return home", "Preferences");
   await tab("Streaming");
   const preference = page.getByRole("radio", { name: "Low Latency" });
@@ -91,10 +91,16 @@ async function exercise(browser, fixture, currentCode) {
   await tab("Streaming");
   await expect(preference).toBeChecked();
   await click("Back", "Connect");
+  await heading("Waiting for Gaming PC to approve");
+  await expect(button("Approve sharing")).toHaveCount(0);
+  await click("Review on gaming PC");
+  await heading("Request from Laptop");
   await expect(button("Approve sharing")).toBeVisible();
   for (const name of ["Allow audio", "Allow input"]) {
     await expect(page.getByRole("checkbox", { name })).not.toBeChecked();
   }
+  await click("Decline");
+  await expect(button("Connect")).toBeVisible();
   expect(unexpectedRequest).toBe(false);
   expect(pageError).toBe(false);
 

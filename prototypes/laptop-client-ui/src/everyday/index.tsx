@@ -84,12 +84,16 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
     leave("laptop", message);
   }
 
+  function reviewOnHost() {
+    if (recheck()) setRole("host");
+  }
+
   function setup(next: Bookmark) {
     if (!recheck()) return;
     if (expired(next)) return reject("Confirmation expired. Pair again and compare both devices.");
     save(next);
     if (next.step === "paired") go("done", "laptop");
-    else go("setup", next.step === "host" || next.step === "checkLaptop" ? "host" : "laptop");
+    else go("setup", next.step === "host" ? "host" : "laptop");
   }
 
   function start(resume: boolean) {
@@ -125,7 +129,11 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
     // Keep the bookmark until teardown, but fence it against a reload
     // between confirmation and cleanup. No session survives navigation.
     if (reason === "forget" && pair) save({ ...pair, step: "removing" });
-    if (session.phase === "connecting") return leave("laptop", "Connection canceled.");
+    if (reason === "stop" && (session.phase === "connecting" || session.phase === "requested")) {
+      return leave("laptop", role === "host"
+        ? `${pair?.pc} declined the request. Nothing was shared. You can connect again.`
+        : "Connection canceled. Nothing was shared.");
+    }
     setNotice("");
     setSession({ phase: "stopping", reason });
   }
@@ -135,8 +143,7 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
   const complete = useEffectEvent((attempt: Session) => {
     if (session !== attempt || !recheck()) return;
     if (attempt.phase === "connecting" && paired) {
-      setSession({ phase: "connected" });
-      go("home", "host");
+      setSession({ phase: "requested" });
     } else if (attempt.phase === "stopping") {
       if (hold) setSession({ ...attempt, phase: "uncertain" });
       else finish(attempt.reason);
@@ -148,11 +155,14 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
     return () => window.clearTimeout(timer);
   }, [session]);
 
-  function loseDisplay() {
+  function dropDisplay() {
     if (display) setMissing([...missing, display]);
     setDisplay(null);
-    if (player) leave("host", "Display removed. Choose another display before sharing again.");
-    else if (idle) setNotice("Display removed. Select a new display before sharing.");
+  }
+
+  function loseDisplay() {
+    dropDisplay();
+    if (idle) setNotice("Display removed. Select a new display before sharing.");
     else stop("lost");
   }
 
@@ -171,6 +181,7 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
     : removing ? "Finish removing this PC"
     : screen === "done" ? "Practice pairing complete"
     : session.phase === "connecting" ? `Connecting to ${pair?.pc}…`
+    : session.phase === "requested" ? role === "host" ? `Request from ${pair?.laptop}` : `Waiting for ${pair?.pc} to approve`
     : role === "host" ? "Gaming PC control center" : "Everyday play";
 
   return (
@@ -208,8 +219,11 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
           inputAllowed={session.phase === "sharing" && session.input}
           pcName={pair?.pc}
           onExit={() => leave("laptop")}
-          onRetry={() => leave("laptop", "Retry on this PC. Choose Connect and approve sharing again on the gaming PC.")}
-          onDisplayLost={loseDisplay} onAbandon={onDemo} onAccessRevoked={remove}
+          onRetry={() => {
+            if (recheck()) leave("laptop", "Choose Connect to send a new request. Approve sharing again on the gaming PC.");
+          }}
+          onDisplayLost={dropDisplay} onReturnToHost={() => leave("host", "Display removed. Choose another display before sharing again.")}
+          onAbandon={onDemo} onAccessRevoked={remove}
           onRevoke={() => leave("laptop", "Access revoked. Pair again before connecting.")} />
       : <div className="ep" ref={home} onClickCapture={(event) => {
           if (event.detail > 1 && (event.target as HTMLElement).closest("button")) event.stopPropagation();
@@ -233,7 +247,8 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
         </nav>}
         {screen === "setup" && pair && pair.step !== "paired" && pair.step !== "changed" && pair.step !== "removing" ?
           <Setup key={pair.step} pair={pair} step={pair.step} advance={setup} reject={reject} demo={onDemo}
-            cancel={() => leave(role, "Setup paused. Resume to check the last confirmed step.")} />
+            waiting={pair.step === "checkLaptop" && role === "laptop"} review={reviewOnHost}
+            cancel={() => leave(role, "Setup paused. Nothing is paired.")} />
         : <>
           <div className="ep-title">
             <h1>{title}</h1>
@@ -271,6 +286,7 @@ export function Everyday({ role, setRole, appearance, onDemo }: {
               }}
               stop={() => stop("stop")} view={play} revoke={() => setDialog("revoke")} lose={loseDisplay} />
           : <Laptop key={session.phase} pair={pair} prefs={laptop} session={session} test={test} view={play}
+              review={reviewOnHost}
               connect={() => {
                 if (recheck()) {
                   setNotice("");

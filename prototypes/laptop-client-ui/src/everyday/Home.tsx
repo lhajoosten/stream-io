@@ -7,7 +7,7 @@ import type { Bookmark } from "./pairing";
 export type Display = "Display 1" | "Display 2";
 export type Removal = "forget" | "revoke";
 export type Session =
-  | { phase: "idle" | "connecting" | "connected" }
+  | { phase: "idle" | "connecting" | "requested" }
   | { phase: "sharing"; audio: boolean; input: boolean }
   | { phase: "stopping" | "uncertain"; reason: Removal | "stop" | "lost" };
 
@@ -60,7 +60,7 @@ export function Empty({ pair, host, start, demo }: {
         <p>{host
           ? "The gaming PC runs your game. You choose the display and approve each session here. Sharing, audio and input are off."
           : "Pair one gaming PC, try a generated scene and choose when to connect. Start on your laptop with both devices nearby."}</p>
-        {draft && <p>Resume to recheck the last confirmed step, or start a new pairing.</p>}
+        {draft && <p>Resume keeps the names you confirmed and your place in setup. It won’t extend the two-minute comparison window.</p>}
         {pair?.step === "changed" &&
           <p>PC address changed. Confirm the new endpoint on both devices by pairing again.</p>}
         <div className="ep-actions">
@@ -86,7 +86,7 @@ export function TestChoice({ test, done, home }: { test: () => void; done?: bool
       <div>
         <h2>{done ? "Both devices confirmed" : "Check playback first"}</h2>
         {done && <p>This laptop is paired in the rehearsal. Nothing is connected.</p>}
-        <p>A real test would send a generated scene over your LAN. This rehearsal runs locally with desktop, audio and input off.</p>
+        <p>This simulation shows a generated scene locally. It doesn’t test your LAN or share your desktop, audio or input.</p>
         <div className="ep-actions">
           <button type="button" className={done ? "action" : "action secondary"} onClick={test}>
             <Icon name="play" /> Test your setup
@@ -99,11 +99,12 @@ export function TestChoice({ test, done, home }: { test: () => void; done?: bool
   );
 }
 
-export function Laptop({ pair, prefs, session, connect, stop, forget, test, view, change }: {
+export function Laptop({ pair, prefs, session, connect, review, stop, forget, test, view, change }: {
   pair: Bookmark;
   prefs: Preferences;
   session: Session;
   connect: () => void;
+  review: () => void;
   stop: () => void;
   forget: () => void;
   test: () => void;
@@ -111,7 +112,8 @@ export function Laptop({ pair, prefs, session, connect, stop, forget, test, view
   change: () => void;
 }) {
   const idle = session.phase === "idle";
-  const pending = session.phase === "connecting";
+  const requested = session.phase === "requested";
+  const pending = session.phase === "connecting" || requested;
   return (
     <div className="ep-layout">
       <section className="ep-panel">
@@ -120,8 +122,8 @@ export function Laptop({ pair, prefs, session, connect, stop, forget, test, view
           <span className="host-icon"><Icon name="monitor" /></span>
           <div>
             <h2>{pair.pc}</h2>
-            <p role={pending ? "status" : undefined}>{idle ? "Availability · Not checked" : pending ? "Checking this pairing…" :
-              session.phase === "sharing" ? "Connected · Sharing" : "Connected · Sharing off"}</p>
+            <p role={pending ? "status" : undefined}>{idle ? "Availability · Not checked" : requested ? "Request sent · Sharing off" :
+              pending ? "Checking this pairing…" : "Connected · Sharing"}</p>
           </div>
         </div>
         <dl className="ep-stats">
@@ -131,18 +133,25 @@ export function Laptop({ pair, prefs, session, connect, stop, forget, test, view
         {prefs.working && <p>You marked {prefs.working} as working in the rehearsal.
           {prefs.limited && prefs.working === "High Quality" && " The simulated limit now prevents that choice."}
         </p>}
-        <p>{idle || pending
+        <p>{requested ? "Switch to the gaming PC to review the request, or cancel here. Picture, audio and input are off."
+          : idle || pending
           ? "Connect to request a session. The gaming PC must approve sharing each time."
           : "Use the gaming PC to manage permissions. Disconnecting leaves the game running."}</p>
         <div className="ep-actions">
           {idle && <button className="action" type="button" onClick={connect}>Connect</button>}
           {session.phase === "sharing" && <button className="action" type="button" onClick={view}>View on laptop</button>}
-          {!idle && <button data-ep-focus className="action secondary" type="button" onClick={stop}>
+          {!idle && <button data-ep-focus aria-describedby={requested ? "ep-wait" : undefined} className="action secondary" type="button" onClick={stop}>
             {pending ? "Cancel" : "Disconnect"}
           </button>}
-          {!pending && <button type="button" className="ep-link" onClick={forget}>Forget this PC</button>}
+          {requested && <button type="button" className="action" onClick={review}>Review on gaming PC</button>}
+          {session.phase !== "connecting" && <button type="button" className="ep-link" onClick={forget}>Forget this PC</button>}
         </div>
       </section>
+      {requested && <aside className="ep-aside">
+        <Devices paired />
+        <h2>Next on {pair.pc}</h2>
+        <p id="ep-wait">Waiting for the gaming PC to approve or decline the request from {pair.laptop}.</p>
+      </aside>}
       {idle && <>
         <TestChoice test={test} />
         <details className="ep-fixtures">
@@ -170,8 +179,8 @@ export function Host({ pair, session, display, missing, choose, approve, stop, v
   restore: () => void;
 }) {
   const sharing = session.phase === "sharing";
-  const connected = session.phase === "connected";
-  const status = sharing ? "Sharing" : connected ? "Connected · Sharing off" : "Paired · Not connected";
+  const requested = session.phase === "requested";
+  const status = sharing ? "Sharing" : requested ? "Request pending · Sharing off" : "Paired · Not connected";
   return (
     <div className="ep-layout">
       <section className="ep-panel">
@@ -192,11 +201,13 @@ export function Host({ pair, session, display, missing, choose, approve, stop, v
           <div className="ep-actions">
             <button type="button" className="action" data-ep-focus onClick={stop}><Icon name="close" /> Stop sharing</button>
           </div>
-        </> : connected ?
-          <div className="ep-actions">
-            <button type="button" className="action secondary" onClick={stop}>Disconnect</button>
-          </div> : <p>Connect from the laptop to request a session.</p>}
-        <button type="button" className="ep-link" onClick={revoke}>Revoke laptop access</button>
+        </> : requested ?
+          <p>Decline to keep sharing off. The laptop stays paired and can ask again.</p>
+          : <p>Connect from the laptop to request a session.</p>}
+        <div className="ep-actions">
+          {requested && <button type="button" className="action secondary" onClick={stop}>Decline</button>}
+          <button type="button" className="ep-link" onClick={revoke}>Revoke laptop access</button>
+        </div>
       </section>
       {sharing ?
         <section className="ep-aside">
@@ -208,10 +219,10 @@ export function Host({ pair, session, display, missing, choose, approve, stop, v
         <form className="ep-panel" onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
-          if (connected && display) approve(data.has("audio"), data.has("input"));
+          if (requested && display) approve(data.has("audio"), data.has("input"));
         }}>
           <h2>Share one display</h2>
-          {!connected && <p>Choose the display to offer. Sharing stays off until you approve a request from the laptop.</p>}
+          {!requested && <p>Choose the display to offer. Sharing stays off until you approve a request from the laptop.</p>}
           <label className="ep-field">Selected display
             <select value={display ?? ""} onChange={(e) => choose(e.target.value as Display || null)}>
               <option value="" disabled>Choose a display</option>
@@ -220,7 +231,7 @@ export function Host({ pair, session, display, missing, choose, approve, stop, v
             </select>
           </label>
           {!display && <p>Select a new display before sharing.{missing.length === 2 && " Restore a display in Simulation controls."}</p>}
-          {connected && <>
+          {requested && <>
             <p>Approval applies only to this session on {pair.laptop}.</p>
             <div className="ep-checks">
               <label><input type="checkbox" name="audio" /> Allow audio</label>
