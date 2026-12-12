@@ -169,6 +169,7 @@ struct DeadlineSocket {
     tcp: TcpStream,
     deadline: Instant,
     read_cap: Duration,
+    poll_control: Option<Arc<host::Control>>,
 }
 impl DeadlineSocket {
     fn new(tcp: TcpStream) -> Self {
@@ -176,12 +177,37 @@ impl DeadlineSocket {
             tcp,
             deadline: Instant::now() + IO_TIMEOUT,
             read_cap: IO_TIMEOUT,
+            poll_control: None,
         }
     }
     fn phase(&mut self, duration: Duration, read_cap: Duration) {
         self.deadline = Instant::now() + duration;
         self.read_cap = read_cap;
     }
+    // On Windows a pending blocking recv can outlive shutdown on a clone.
+    // Retry only nonblocking operations, retaining the absolute deadline even
+    // when TLS records arrive in fragments. Never retry after a socket timeout.
+    fn poll_io(
+        &self,
+        control: &host::Control,
+        mut operation: impl FnMut() -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        loop {
+            let phase = control.io_phase()?;
+            let delay = self.remaining(Duration::from_millis(10))?;
+            // During the connected idle phase expose WouldBlock to the
+            // policy loop. Still check Stop on every raw TLS read/write.
+            match operation() {
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock && phase != host::Phase::Connected =>
+                {
+                    std::thread::sleep(delay)
+                }
+                result => return result,
+            }
+        }
+    }
+
     fn remaining(&self, cap: Duration) -> io::Result<Duration> {
         let remaining = self
             .deadline
@@ -195,6 +221,9 @@ impl DeadlineSocket {
 }
 impl Read for DeadlineSocket {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(control) = &self.poll_control {
+            return self.poll_io(control, || (&self.tcp).read(buf));
+        }
         self.tcp
             .set_read_timeout(Some(self.remaining(self.read_cap)?))?;
         self.tcp.read(buf)
@@ -202,6 +231,9 @@ impl Read for DeadlineSocket {
 }
 impl Write for DeadlineSocket {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(control) = &self.poll_control {
+            return self.poll_io(control, || (&self.tcp).write(buf));
+        }
         self.tcp
             .set_write_timeout(Some(self.remaining(IO_TIMEOUT)?))?;
         self.tcp.write(buf)
@@ -387,13 +419,12 @@ fn open_host_inner(
         }
     };
     drop(listener);
-    status.authenticating(&socket)?;
+    status.authenticating()?;
     if peer.ip() != IpAddr::V4(profile.client_ip) {
         return Err("source address does not match enrolled client".into());
     }
-    // Winsock accepted sockets inherit the listener's nonblocking mode.
-    socket.set_nonblocking(false)?;
     let mut socket = DeadlineSocket::new(socket);
+    status.prepare_io(&mut socket)?;
     let mut conn = ServerConnection::new(profile.server_config()?)?;
     while conn.is_handshaking() {
         conn.complete_io(&mut socket)?;
@@ -448,7 +479,7 @@ fn run_host(dir: &Path, window: Duration, status: &mut Events<'_>) -> Result<()>
         return Err("unexpected session record".into());
     }
     status.stopping()?;
-    s.sock.tcp.set_nonblocking(false)?;
+    status.prepare_io(&mut s.sock)?;
     close_host_inner(&profile, s, id, status)
 }
 

@@ -1,7 +1,14 @@
 //! Exercise the same single-use controller as the Windows dialog, with no GUI
 //! automation, real profiles or LAN sockets.
 use super::*;
-use std::net::{SocketAddr, TcpStream};
+use rustls::{
+    ClientConfig, ClientConnection, RootCertStore, StreamOwned,
+    pki_types::{PrivateKeyDer, ServerName},
+};
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+};
 use stream_io_native_session::host::{HostSession, Outcome, Phase, Status};
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -79,9 +86,96 @@ fn stop_during_stalled_handshake() {
     let mut host = listen(&dir);
     let stalled = TcpStream::connect_timeout(&endpoint(&dir), Duration::from_secs(2)).unwrap();
     expect(&mut host, Status::Running(Phase::Authenticating));
-    // Keep the peer open. Stop must beat the five-second TLS I/O deadline.
+    // Allow time for the worker to enter the stalled read. Keep the peer
+    // open. Stop must beat the five-second TLS I/O deadline.
+    thread::sleep(Duration::from_millis(100));
     stop(&mut host);
     drop(stalled);
+}
+
+// A disposable approved client that can pause at precise protocol boundaries.
+// Only the test peer delays its messages, never the production host.
+fn paused_client(dir: &Path) -> StreamOwned<ClientConnection, TcpStream> {
+    let read = |file| fs::read(dir.join(file)).unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(read("root.der").into()).unwrap();
+    let config = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_root_certificates(roots)
+        .with_client_auth_cert(
+            vec![read("identity.der").into()],
+            PrivateKeyDer::try_from(read("identity-key.der")).unwrap(),
+        )
+        .unwrap();
+    let mut conn = ClientConnection::new(
+        config.into(),
+        ServerName::IpAddress(Ipv4Addr::LOCALHOST.into()),
+    )
+    .unwrap();
+    let timeout = Duration::from_secs(3);
+    let mut tcp = TcpStream::connect_timeout(&endpoint(dir), timeout).unwrap();
+    tcp.set_read_timeout(Some(timeout)).unwrap();
+    tcp.set_write_timeout(Some(timeout)).unwrap();
+    while conn.is_handshaking() {
+        conn.complete_io(&mut tcp).unwrap();
+    }
+    assert!(conn.peer_certificates().unwrap()[0].as_ref() == read("peer.der"));
+    StreamOwned::new(conn, tcp)
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn stop_while_open_record_incomplete() {
+    let (dir, client) = pair("host-partial-open");
+    let mut host = listen(&dir);
+    let mut tls = paused_client(&client);
+    tls.write_all(b"OP").unwrap();
+    tls.flush().unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(host.poll(), Status::Running(Phase::Authenticating));
+    stop(&mut host);
+    drop(tls);
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn partial_progress_does_not_restart_the_opening_deadline() {
+    let (dir, client) = pair("host-open-expiry");
+    let mut host = listen(&dir);
+    let mut tls = paused_client(&client);
+    let start = Instant::now();
+    for byte in b"OPEN" {
+        tls.write_all(&[*byte]).unwrap();
+        tls.flush().unwrap();
+        thread::sleep(Duration::from_millis(900));
+    }
+    // Still missing the 16-byte session ID. At 3.6 s a fresh five-second
+    // timeout on the last fragment would exceed the three-second assertion.
+    assert_eq!(host.poll(), Status::Running(Phase::Authenticating));
+    expect(&mut host, Status::Finished(Outcome::Rejected));
+    assert!(start.elapsed() >= Duration::from_secs(4));
+    drop(tls);
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn stop_while_waiting_for_peer_close() {
+    let (dir, client) = pair("host-pending-close");
+    let mut host = listen(&dir);
+    let mut tls = paused_client(&client);
+    let mut message = [0; 20];
+    for (send, expected) in [(b"OPEN", b"ACK!"), (b"CLOS", b"DONE")] {
+        message[..4].copy_from_slice(send);
+        tls.write_all(&message).unwrap();
+        tls.flush().unwrap();
+        let mut response = [0; 20];
+        tls.read_exact(&mut response).unwrap();
+        message[..4].copy_from_slice(expected);
+        assert!(response == message);
+    }
+    // Withhold both close_notify and TCP FIN so the worker must cancel.
+    assert_eq!(host.poll(), Status::Running(Phase::Stopping));
+    stop(&mut host);
+    drop(tls);
 }
 
 #[test]

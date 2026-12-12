@@ -12,7 +12,7 @@ A missing, invalid, revoked or busy policy prevents listening. A port may also b
 
 ## Disposable software checks
 
-Follow [disposable verification](WINDOWS-LAB.md#disposable-verification). The Python runner tests the same host controller using fresh identities on 127.0.0.1. It covers immediate cancellation, waiting, a stalled handshake, an unapproved certificate, active Stop, normal disconnect, timeout, lock contention, revocation and reopening. The standard Windows `cargo test --frozen` also creates a hidden User32 dialog and checks control labels and the Stop command with simulated phases. Neither check establishes visible desktop behavior.
+Follow [disposable verification](WINDOWS-LAB.md#disposable-verification). The Python runner tests the same host controller using fresh identities on 127.0.0.1. It covers immediate cancellation, waiting, a stalled handshake, partial opening record, stalled final close, an unapproved certificate, active Stop, normal disconnect, timeout, lock contention, revocation and reopening. The standard Windows `cargo test --frozen` also creates a hidden User32 dialog and checks control labels and the Stop command with simulated phases. Neither check establishes visible desktop behavior.
 
 ## Separate owner-operated Windows verification
 

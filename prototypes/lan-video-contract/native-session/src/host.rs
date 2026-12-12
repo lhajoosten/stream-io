@@ -1,10 +1,10 @@
 //! Single-use owner control for the no-media listener. No UI handles cross
-//! threads. The worker owns the listener, TLS and profile. Stop also interrupts
-//! blocking TLS I/O via a duplicate of the one accepted socket.
-use super::{ListenerExpired, Profile, Result, run_host};
+//! threads. The worker owns the listener, accepted socket, TLS and profile.
+//! Stop only signals cancellation. Even during authentication and teardown
+//! the window never needs to interrupt a blocking Winsock call.
+use super::{DeadlineSocket, ListenerExpired, Profile, Result, run_host};
 use std::{
-    io::Write,
-    net::{Shutdown, TcpStream},
+    io::{self, Write},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     thread::{self, JoinHandle},
@@ -40,7 +40,6 @@ pub enum Status {
 struct Progress {
     phase: Phase,
     cancelled: bool,
-    socket: Option<TcpStream>,
 }
 
 impl Progress {
@@ -63,27 +62,28 @@ impl Control {
         self.progress.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn update(&self, phase: Phase, socket: Option<TcpStream>) -> Result<()> {
+    pub(super) fn io_phase(&self) -> io::Result<Phase> {
+        let progress = self.lock();
+        if progress.cancelled {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        Ok(progress.phase)
+    }
+
+    fn update(&self, phase: Phase) -> Result<()> {
         let mut progress = self.lock();
         progress.check()?;
-        if let Some(socket) = socket {
-            progress.socket = Some(socket);
-        }
         progress.phase = phase;
         Ok(())
     }
 
-    fn run(&self, dir: PathBuf, window: Duration) -> Outcome {
-        let result = run_host(&dir, window, &mut Events::Window(self));
-        let (phase, cancelled, socket) = {
-            let mut progress = self.lock();
-            (progress.phase, progress.cancelled, progress.socket.take())
-        };
-        drop(socket);
-        if cancelled {
+    fn run(self: Arc<Self>, dir: PathBuf, window: Duration) -> Outcome {
+        let result = run_host(&dir, window, &mut Events::Window(self.clone()));
+        let progress = self.lock();
+        if progress.cancelled {
             return Outcome::Stopped;
         }
-        match (phase, result) {
+        match (progress.phase, result) {
             (_, Ok(())) => Outcome::Disconnected,
             (_, Err(error)) if error.is::<ListenerExpired>() => Outcome::Expired,
             (Phase::Authenticating, _) => Outcome::Rejected,
@@ -117,7 +117,6 @@ impl HostSession {
             progress: Mutex::new(Progress {
                 phase: Phase::Preparing,
                 cancelled: false,
-                socket: None,
             }),
             started: Instant::now(),
         });
@@ -133,15 +132,9 @@ impl HostSession {
 
     pub fn stop(&mut self) {
         if let Some((control, _)) = &self.worker {
-            let socket = {
-                let mut progress = control.lock();
-                progress.phase = Phase::Stopping;
-                progress.cancelled = true;
-                progress.socket.take()
-            };
-            if let Some(socket) = socket {
-                let _ = socket.shutdown(Shutdown::Both);
-            }
+            let mut progress = control.lock();
+            progress.phase = Phase::Stopping;
+            progress.cancelled = true;
         }
     }
 
@@ -170,7 +163,7 @@ impl Drop for HostSession {
 
 pub(super) enum Events<'a> {
     Console(&'a mut dyn Write),
-    Window(&'a Control),
+    Window(Arc<Control>),
 }
 
 impl Events<'_> {
@@ -196,9 +189,19 @@ impl Events<'_> {
         })
     }
 
+    // Set the mode explicitly on both platforms. Accepted Winsock sockets
+    // inherit nonblocking mode, while Unix sockets generally do not.
+    pub(super) fn prepare_io(&self, socket: &mut DeadlineSocket) -> Result<()> {
+        socket.poll_control = match self {
+            Self::Console(_) => None,
+            Self::Window(control) => Some(control.clone()),
+        };
+        Ok(socket.tcp.set_nonblocking(socket.poll_control.is_some())?)
+    }
+
     pub(super) fn stopping(&self) -> Result<()> {
         if let Self::Window(control) = self {
-            control.update(Phase::Stopping, None)?;
+            control.update(Phase::Stopping)?;
         }
         Ok(())
     }
@@ -225,21 +228,21 @@ impl Events<'_> {
                 writeln!(out, "listener open for {} seconds", window.as_secs())?;
                 Ok(out.flush()?)
             }
-            Self::Window(control) => control.update(Phase::Waiting, None),
+            Self::Window(control) => control.update(Phase::Waiting),
         }
     }
 
-    pub(super) fn authenticating(&mut self, tcp: &TcpStream) -> Result<()> {
+    pub(super) fn authenticating(&mut self) -> Result<()> {
         match self {
             Self::Console(out) => Ok(writeln!(out, "connection received; authenticating")?),
-            Self::Window(control) => control.update(Phase::Authenticating, Some(tcp.try_clone()?)),
+            Self::Window(control) => control.update(Phase::Authenticating),
         }
     }
 
     pub(super) fn connected(&mut self) -> Result<()> {
         match self {
             Self::Console(out) => Ok(writeln!(out, "connected (TLS 1.3, no media)")?),
-            Self::Window(control) => control.update(Phase::Connected, None),
+            Self::Window(control) => control.update(Phase::Connected),
         }
     }
 }
