@@ -190,6 +190,67 @@ These tests replace the native timing and presentation events with supplied
 values. Real decoder, window, device-loss and teardown behavior still require
 the approved Windows runs.
 
+## Opt-in window check for [#202](https://github.com/lhajoosten/stream-io/issues/202)
+
+`--show-window60 <index>` uses the same pinned disk input, 600 scheduled
+pictures, verification, pending limit, single BGRA buffer and GDI counters
+as the continuous reference. It opens a resizable local window on the first
+verified frame. There is no host, network, global shortcut or input forwarding.
+The fixed measurement and received setup commands remain separate.
+
+### Approved Windows procedure
+
+Obtain approval for the laptop, decoder and display first. Complete the
+[native target check](../../../docs/research/004-native-decoder-target-check.md)
+on the same revision. Keep its PowerShell variables and record the same
+build, hardware, driver and fixture details plus resolution, scaling and
+work area. From the repository root, use a fresh private log for each run.
+
+```powershell
+$log = Join-Path $env:TEMP ("player-" + [guid]::NewGuid() + ".log")
+python -B $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-window60 > $log 2>&1
+"decoder runner exit=$LASTEXITCODE log=$log"
+```
+
+1. Observe the changing counter and all color bars. Resize briefly to wide
+   and tall shapes. The full 1920 × 1080 source fits the client below the
+   menu, rounded to the nearest pixel. Expect black side or top and bottom
+   borders differing by at most one pixel. Record any clipping or stretching.
+2. With the window focused, click **Fullscreen (F11)**, then use **F11**
+   to restore the prior bounds. Repeat with the keyboard first and the
+   **Windowed (F11)** command to restore. The menu remains available in
+   borderless fullscreen. Compare the observed window to the `player_mode`
+   records. If separately approved, repeat across a display change. Expect
+   fullscreen on the nearest monitor and restored window bounds clamped
+   to its current work area. A work area smaller than 400 × 240 cannot
+   support the windowed check.
+3. Allow a complete run. Require exit 0, early output, clean drain,
+   `distinct_gdi_blits=600`, zero drops and `status=window_check_complete frames=600`.
+   Inspect `window_timing` separately. An `outside_limits` run can complete
+   this geometry check. Only a fresh verified ID with a synchronous paint
+   across the full client and a successful GDI flush earns a marker.
+   Resize and exposure repaints add no samples. A GDI marker establishes
+   neither physical visibility nor scanout.
+4. In separate runs during playback, click **Exit (Esc)**, press **Esc**,
+   close the window and minimize it. Each interrupts replay with nonzero
+   exit and no completion marker. Expect `player-cancelled` or
+   `player-minimized`, partial `continuous_summary` and stream cleanup
+   for an active stream. Check the process and window disappear. Restart
+   and check frame IDs start at 1. Save failures and stop on unexpected
+   device, timeout or teardown errors.
+
+The same 15-second probe and 40-second playback child watchdogs apply.
+The native 12-second preparation and 20-second playback budgets are
+checked between calls. A Windows modal resize, move or menu loop can
+suspend playback until it returns. A watchdog kill may leave no summary.
+Minimizing ends this check without a resume path.
+
+The portable suite exercises geometry, display changes, control state,
+paint eligibility and duplicate IDs. The hosted Windows workflow builds
+the decoder and runs CPU-only checks. [#152](https://github.com/lhajoosten/stream-io/issues/152)
+remains open for integrated live playback, approved multi-monitor and DPI
+tests, minimization and resume, pointer alignment and game continuity.
+
 ## Received setup test for [#190](https://github.com/lhajoosten/stream-io/issues/190)
 
 On an approved Windows laptop, follow the
