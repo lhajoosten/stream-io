@@ -70,7 +70,7 @@ WizardInstalling=Installing Stream I/O {#KitRole}
 ExitSetupTitle=Stream-IO Installer
 ExitSetupMessage=Cancel the {#KitRole} installation?%n%nYou can run Stream-IO Installer again later.
 FinishedHeadingLabel=Stream I/O {#KitRole} installed
-FinishedLabel=Open Start Here in the Stream IO {#KitRole} folder of the Start menu.%n%nVerify the installed files before opening First Run on both PCs.
+FinishedLabel=Verify the installed files before opening Stream I/O {#KitRole}.%n%nYou can open Stream-IO {#KitRole} later from the Start menu.
 ConfirmUninstall=Remove %1 and its shortcuts for this Windows account?%n%nPairing credentials and approvals will stay on this PC. Removal does not revoke trust.%n%nRetiring a device? Choose No and revoke pairing on both PCs in Review pairing first.
 WizardUninstalling=Removing Stream I/O {#KitRole}
 UninstalledAll=%1 was removed. Local pairing credentials and approvals were kept.
@@ -80,12 +80,17 @@ UninstalledMost=Some %1 files could not be removed. Local pairing credentials an
 ; Only literal Source entries generated from the validated role inventory.
 #include "payload.iss"
 
-; Before the branded launcher, this role's Start shortcut went straight
-; to Inno's uninstaller. Leave the other role and all other files alone.
+; Retire just this role's old First Run and direct uninstall links.
 [InstallDelete]
+Type: files; Name: "{userprograms}\Stream IO {#KitRole}\First Run.lnk"
 Type: files; Name: "{userprograms}\Stream IO {#KitRole}\Uninstall Stream IO {#KitRole}.lnk"
 
 [Icons]
-Name: "{userprograms}\Stream IO {#KitRole}\First Run"; Filename: "{app}\stream-io-first-run.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\Stream IO {#KitRole}\Stream-IO {#KitRole}"; Filename: "{app}\stream-io-first-run.exe"; WorkingDir: "{app}"; IconFilename: "{app}\stream-io-setup-window.exe"; IconIndex: 0
 Name: "{userprograms}\Stream IO {#KitRole}\Start Here"; Filename: "{app}\Start-Here.txt"; WorkingDir: "{app}"
 Name: "{userprograms}\Stream IO {#KitRole}\Stream-IO Uninstaller"; Filename: "{app}\Stream-IO Uninstaller.exe"; WorkingDir: "{app}"
+
+; PrivilegesRequired=lowest does not de-elevate a manually elevated Setup.
+; runasoriginaluser alone would still launch elevated in that case.
+[Run]
+Filename: "{app}\stream-io-first-run.exe"; WorkingDir: "{app}"; Description: "Open Stream I/O {#KitRole}"; Flags: postinstall unchecked skipifsilent nowait runasoriginaluser; Check: not IsAdminLoggedOn

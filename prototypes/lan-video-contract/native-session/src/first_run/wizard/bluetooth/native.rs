@@ -36,7 +36,7 @@ const SCAN_START: &str = "This laptop could not start scanning. Check Bluetooth 
 const SCAN_LOST: &str =
     "Bluetooth scanning stopped early. Check Bluetooth on this laptop and try a new code.";
 const DENIED: &str = "Windows denied Bluetooth access. Check this app’s permissions on this PC or use LAN on both PCs.";
-const CLEANUP: &str = "Windows could not confirm Bluetooth discovery stopped. Close First Run on both PCs before trying a new code.";
+const CLEANUP: &str = "Windows could not confirm Bluetooth discovery stopped. Close Stream I/O on both PCs before trying a new code.";
 
 fn failure(error: Error, fallback: &'static str) -> &'static str {
     if error.code().0 == E_ACCESSDENIED {

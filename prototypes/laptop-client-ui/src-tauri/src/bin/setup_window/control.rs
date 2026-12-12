@@ -14,29 +14,50 @@ use stream_io_native_session::{
     live::{Failure, Limit, Presenter, Preset, Recovery, Report, Request, Retry, Stage, Step},
 };
 
+#[path = "home.rs"]
+mod home;
+use home::Home;
+
 pub enum Controller {
     Replay(launcher::Window),
     Live(Live),
+    Home(Home),
     Invalid,
 }
 
 pub enum Reply {
     Replay(launcher::Snapshot),
     Live(Box<Snapshot>),
+    Home(&'static str),
 }
 
 impl Controller {
     pub fn new(mut args: impl Iterator<Item = OsString>) -> Self {
-        if args.next().is_none_or(|first| first != "--live") {
+        let home = match args.next().as_ref().and_then(|mode| mode.to_str()) {
+            Some("--home") => true,
+            Some("--live") => false,
             // The replay supervisor validates its own native arguments.
-            return Self::Replay(launcher::Window::default());
+            _ => return Self::Replay(launcher::Window::default()),
+        };
+        let Some(owner) = Owner::parse(args, home) else {
+            return Self::Invalid;
+        };
+        let live = Live {
+            owner,
+            state: State::Ready,
+        };
+        if home {
+            Self::Home(Home::new(live))
+        } else {
+            Self::Live(live)
         }
-        match Owner::parse(args) {
-            Some(owner) => Self::Live(Live {
-                owner,
-                state: State::Ready,
-            }),
-            None => Self::Invalid,
+    }
+
+    pub fn title(&self) -> &'static str {
+        if matches!(self, Self::Home(_)) {
+            "Stream I/O"
+        } else {
+            "Stream I/O · Setup test"
         }
     }
 
@@ -46,6 +67,7 @@ impl Controller {
             Self::Replay(_) => "",
             Self::Live(live) if live.owner.role == Role::Host => "window.__SETUP_LIVE__ = 'host';",
             Self::Live(_) => "window.__SETUP_LIVE__ = 'laptop';",
+            Self::Home(home) => home.initialization(),
             Self::Invalid => "window.__SETUP_LIVE__ = 'invalid';",
         }
     }
@@ -54,10 +76,9 @@ impl Controller {
         match self {
             Self::Replay(window) => window.command(action).map(Reply::Replay),
             Self::Live(live) => live
-                .command(action, |request, retry, stop| {
-                    request.run_reviewed(retry, || stop.load(Ordering::Acquire))
-                })
+                .command(action, reviewed)
                 .map(|reply| Reply::Live(Box::new(reply))),
+            Self::Home(home) => home.command(action),
             Self::Invalid => None,
         }
     }
@@ -66,6 +87,7 @@ impl Controller {
         match self {
             Self::Replay(window) => window.allow_close(),
             Self::Live(live) => live.allow_close(),
+            Self::Home(home) => home.allow_close(),
             Self::Invalid => true,
         }
     }
@@ -79,7 +101,7 @@ struct Owner {
 }
 
 impl Owner {
-    fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Self> {
+    fn parse(mut args: impl Iterator<Item = OsString>, home: bool) -> Option<Self> {
         let (role, expected) = match args.next()?.to_str()? {
             "host" => (Role::Host, "video-encode.exe"),
             "laptop" => (Role::Laptop, "video-decode.exe"),
@@ -87,7 +109,10 @@ impl Owner {
         };
         let index = args.next()?;
         let digits = index.to_str()?;
-        if digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        if (home && digits != "0")
+            || digits.len() > 10
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
             return None;
         }
         let adapter = digits.parse().ok()?;
@@ -147,13 +172,25 @@ impl Owner {
     }
 }
 
-// Presenter, distinct successes, first-to-last success span in microseconds
-// and optional D3D11 miss counts. Per-picture timestamps stay in the worker.
-type Presentation = (&'static str, usize, Option<u64>, Option<[usize; 6]>);
-// Picture exchange and arrival jitter p95 in microseconds, picture count.
-type Network = (u64, Option<u64>, usize);
+// Wait p95 (us), expired, wake limit, matched presents, valid intervals
+// and p95 refresh periods. No raw display counters cross the bridge.
+type Dxgi = (u64, usize, usize, usize, usize, u32);
+// Presenter, distinct successes, active span (us), miss counts, gap p95
+// (us) and optional DXGI evidence. Timestamps stay in the worker.
+type Presentation = (
+    &'static str,
+    usize,
+    Option<u64>,
+    Option<[usize; 6]>,
+    Option<u64>,
+    Option<Dxgi>,
+);
+// Exchange, jitter, picture count, handoff, send and arrival gaps.
+// All timings are p95 in microseconds.
+type Network = (u64, Option<u64>, usize, u64, Option<u64>, Option<u64>);
 // Resolved request, saved, distinct pictures, payload bytes, local presentation,
-// laptop interval, exchange metrics and local outgoing TCP retransmitted bytes.
+// laptop interval, exchange metrics, local TCP retransmitted bytes and RTT
+// snapshot (us), local codec engine samples and active subset.
 type Counts = (
     &'static str,
     bool,
@@ -163,6 +200,8 @@ type Counts = (
     Option<u64>,
     Option<Network>,
     Option<u32>,
+    Option<u32>,
+    Option<(usize, usize)>,
 );
 // Optional fixed codes for the observed limit, current step and last
 // confirmed step. Never forward a native error or peer-supplied string.
@@ -170,6 +209,10 @@ type Observation = (Option<&'static str>, &'static str, Option<&'static str>);
 type Interruption = (&'static str, &'static str, Option<Observation>);
 type Snapshot = (&'static str, Option<Interruption>, Option<Counts>);
 type Outcome = Result<Report, Failure>;
+
+fn reviewed(request: Request, retry: Option<Retry>, stop: Arc<AtomicBool>) -> (Outcome, Recovery) {
+    request.run_reviewed(retry, || stop.load(Ordering::Acquire))
+}
 
 fn stage(stage: Stage) -> &'static str {
     match stage {
@@ -182,6 +225,58 @@ fn stage(stage: Stage) -> &'static str {
         Stage::Completion => "completion",
         Stage::Save => "save",
     }
+}
+
+const MAX_INTERVAL_US: u64 = 120_000_000;
+
+fn presentation(report: &Report) -> Presentation {
+    let (presenter, misses, dxgi) = match report.presenter {
+        Presenter::Reference => ("gdi", None, None),
+        Presenter::D3d11 => (
+            "d3d11",
+            report.gpu_misses.map(|m| {
+                [
+                    m.readiness,
+                    m.busy,
+                    m.occluded,
+                    m.hidden,
+                    m.superseded,
+                    m.other,
+                ]
+            }),
+            report.presentation_stats.map(|s| {
+                (
+                    s.wait_p95_us,
+                    s.expired,
+                    s.wake_limit,
+                    s.observed,
+                    s.intervals,
+                    s.refresh_p95,
+                )
+            }),
+        ),
+    };
+    // The decoder validates nondecreasing markers. Skip misses, retaining
+    // their elapsed time in the gap between adjacent successes.
+    let mut stamps = report.frames.iter().filter_map(|f| f.paint_us);
+    let count = stamps.clone().count();
+    let mut gaps = Vec::with_capacity(count.saturating_sub(1));
+    let mut span = None;
+    if let Some(first) = stamps.next() {
+        let mut last = first;
+        for stamp in stamps {
+            gaps.push(stamp - last);
+            last = stamp;
+        }
+        span = Some(last - first).filter(|us| (1..=MAX_INTERVAL_US).contains(us));
+    }
+    // Nearest rank ceil(0.95 n), including coincident markers.
+    let n = gaps.len();
+    let gap = (n - n / 20)
+        .checked_sub(1)
+        .map(|index| *gaps.select_nth_unstable(index).1)
+        .filter(|&us| us <= MAX_INTERVAL_US);
+    (presenter, count, span, misses, gap, dxgi)
 }
 
 fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
@@ -211,34 +306,7 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
     };
     let frames = &report.frames;
     let payload = frames.iter().map(|f| u64::from(f.bytes)).sum();
-    let presentation = (role == Role::Laptop).then(|| {
-        let (presenter, misses) = match report.presenter {
-            Presenter::Reference => ("gdi", None),
-            Presenter::D3d11 => (
-                "d3d11",
-                report.gpu_misses.map(|m| {
-                    [
-                        m.readiness,
-                        m.busy,
-                        m.occluded,
-                        m.hidden,
-                        m.superseded,
-                        m.other,
-                    ]
-                }),
-            ),
-        };
-        // The decoder validates timestamp order. Ignore missed pictures at
-        // either end and require two successes with a positive time span.
-        let mut stamps = frames.iter().filter_map(|f| f.paint_us);
-        let count = stamps.clone().count();
-        let span = stamps
-            .next()
-            .zip(stamps.next_back())
-            .and_then(|(first, last)| last.checked_sub(first))
-            .filter(|us| (1..=120_000_000).contains(us));
-        (presenter, count, span, misses)
-    });
+    let presentation = (role == Role::Laptop).then(|| presentation(&report));
     // PRE precedes codec work and POST follows decoder drain. Keep the
     // denominator in one clock domain. No estimates from requested cadence.
     let timing = &report.timing;
@@ -249,12 +317,34 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
             .c2
             .checked_sub(timing.probes.first()?.c2)?;
         let us = (u128::from(ticks) * 1_000_000).checked_div(timing.laptop_hz.into())?;
-        (1..=120_000_000).contains(&us).then_some(us as u64)
+        (1..=u128::from(MAX_INTERVAL_US))
+            .contains(&us)
+            .then_some(us as u64)
     })();
     let network = report
         .network_metrics()
-        .filter(|m| m.exchange_p95_us <= 120_000_000 && m.jitter_p95_us.unwrap_or(0) <= 120_000_000)
-        .map(|m| (m.exchange_p95_us, m.jitter_p95_us, m.samples));
+        .filter(|m| {
+            [
+                Some(m.exchange_p95_us),
+                m.jitter_p95_us,
+                Some(m.handoff_p95_us),
+                m.send_gap_p95_us,
+                m.arrival_gap_p95_us,
+            ]
+            .into_iter()
+            .flatten()
+            .all(|us| us <= MAX_INTERVAL_US)
+        })
+        .map(|m| {
+            (
+                m.exchange_p95_us,
+                m.jitter_p95_us,
+                m.samples,
+                m.handoff_p95_us,
+                m.send_gap_p95_us,
+                m.arrival_gap_p95_us,
+            )
+        });
     (
         "complete",
         None,
@@ -267,6 +357,8 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
             elapsed,
             network,
             report.retransmitted_bytes,
+            report.tcp_rtt_us,
+            report.engine_activity.map(|a| (a.samples, a.active)),
         )),
     )
 }

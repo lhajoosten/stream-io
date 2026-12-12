@@ -2,7 +2,7 @@ import { SetupWindow, Screen, Heading, Steps, Measurements, Actions, Button, Che
 import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { measurements, outcome, progress, readSession, type Report, type Session } from "./session";
-import { bridge, liveRole, useSetup, type ReplayAction as Action } from "./bridge";
+import { bridge, homeMode, liveRole, useSetup, type ReplayAction as Action } from "./bridge";
 import { LiveSetup } from "./LiveSetup";
 import "tailwindcss/index.css";
 
@@ -187,5 +187,7 @@ function App() {
 }
 
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>{liveRole === undefined ? <App /> : <LiveSetup role={liveRole} />}</StrictMode>,
+  <StrictMode>
+    {liveRole === undefined && homeMode === undefined ? <App /> : <LiveSetup role={liveRole} />}
+  </StrictMode>,
 );

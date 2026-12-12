@@ -1,19 +1,15 @@
 use super::{
-    CHANGED, Lan, Preparation, Role, STORAGE, SavedPc, Step, bluetooth, choose, device,
+    CHANGED, Lan, Preparation, Role, STORAGE, SavedPc, Step, bluetooth, device,
     invitation::{self, EXPIRED, TCP, accept_once},
     network, private_directory, progress,
 };
-use crate::{
-    desktop::dialog,
-    first_run::{code, form, identity},
-};
+use crate::first_run::{code, form, identity};
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream},
     path::Path,
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK};
 
 use zeroize::Zeroizing;
 
@@ -55,12 +51,13 @@ fn select(role: Role, revoked: bool) -> Step<Option<(Lan, Discovery)>> {
     } else {
         "Ready to pair"
     };
-    let mode = match choose(
-        &format!("{} · {status}\r\n{selected}\r\n{notice}", device(role)),
-        action,
-        "&Bluetooth",
-        "Cancel",
-    ) {
+    let prompt = format!("{} · {status}\r\n{selected}\r\n{notice}", device(role));
+    let choice = if role == Role::Host {
+        form::consent(&prompt, action, Some("&Bluetooth"))
+    } else {
+        form::choose(&prompt, action, "&Bluetooth", "&Cancel")
+    };
+    let mode = match choice {
         Some(true) => Discovery::Lan,
         Some(false) => Discovery::Bluetooth,
         None => return Ok(None),
@@ -79,10 +76,16 @@ fn select(role: Role, revoked: bool) -> Step<Option<(Lan, Discovery)>> {
     for &(lan, medium) in networks.iter().cycle() {
         let prompt = format!("{} · {medium} · {}\r\n{instructions}", device(role), lan.ip);
         if networks.len() == 1 {
-            let agreed = mode == Discovery::Lan || form::consent(&prompt, action);
+            let agreed =
+                mode == Discovery::Lan || form::consent(&prompt, action, None) == Some(true);
             return Ok(agreed.then_some((lan, mode)));
         }
-        match choose(&prompt, action, "&Next network", "Cancel") {
+        let choice = if role == Role::Host || mode == Discovery::Bluetooth {
+            form::consent(&prompt, action, Some("&Next network"))
+        } else {
+            form::choose(&prompt, action, "&Next network", "&Cancel")
+        };
+        match choice {
             Some(true) => return Ok(Some((lan, mode))),
             Some(false) => continue,
             None => break,
@@ -99,16 +102,7 @@ fn read_code(mode: Discovery) -> Option<Zeroizing<String>> {
     let instructions = format!(
         "Laptop · Read the six digits on the gaming PC. Keep leading zeros.\r\nFind PC looks for one invitation {source} for 6 seconds and tries one connection on the selected network."
     );
-    loop {
-        let pin = form::code(&instructions)?;
-        if pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit()) {
-            return Some(pin);
-        }
-        dialog(
-            "Enter exactly six digits from the gaming PC, including any leading zero.",
-            MB_ICONWARNING | MB_OK,
-        );
-    }
+    form::code(&instructions)
 }
 
 fn connect(
@@ -142,11 +136,11 @@ fn connect(
 
 fn ready(ip: Ipv4Addr, mode: Discovery, pin: &str) -> String {
     let steps = match mode {
-        Discovery::Lan => "Laptop → Enter code",
-        Discovery::Bluetooth => "Laptop → Bluetooth → Enter code",
+        Discovery::Lan => "Enter code",
+        Discovery::Bluetooth => "Bluetooth → Enter code",
     };
     format!(
-        "Gaming PC   {ip}     Ready · TCP {TCP}\n\nOne-time code     {pin}\n\nChoose {steps}.\nType all six digits and choose Find PC. Keep the code private.\n\nWaiting for one laptop. Cancel to stop inviting."
+        "Gaming PC   {ip}     Ready · TCP {TCP}\n\nOne-time code     {pin}\n\nOn the laptop, choose {steps}.\nType all six digits and choose Find PC. Keep the code private.\n\nWaiting for one laptop. Cancel to stop inviting."
     )
 }
 
@@ -201,7 +195,7 @@ pub(super) fn enroll(dir: &Path, role: Role, revoked: bool) -> Step<Option<Saved
     let (pin, prompt) = match role {
         Role::Host => {
             let pin = code::generate()
-                .map_err(|_| "Could not generate a secure code. Close First run and try again.")?;
+                .map_err(|_| "Could not generate a secure code. Close Stream I/O and try again.")?;
             let prompt = format!(
                 "Gaming PC   {}\n\nStarting the invitation on {method}…\nWait for Ready and a one-time code.",
                 lan.ip

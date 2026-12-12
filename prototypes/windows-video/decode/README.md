@@ -402,9 +402,15 @@ converts limited-range BT.709 NV12 for the fitted picture. On a 1440 × 900
 client this centers a 1440 × 810 image between 45-pixel black borders.
 The local controls use GDI on the swap-chain surface. A two-buffer flip
 chain limits frame latency to one. Only a new picture can wait for
-swap-chain readiness. The wait budget is 4 ms at most, capped by picture
-expiry and the playback deadline. Window messages wake the wait so the
-player can handle Disconnect. Redraws poll immediately. `Present` remains
+swap-chain readiness. Poll first. For a busy slot, wait on the DXGI
+frame latency object and window messages. Anchor the 60 Hz schedule at
+the first decoded picture and allow through the end of the current
+tick's period. Cap this at one period from local decoder output, picture
+expiry and the playback deadline. Validation consumes part of that budget.
+Late pictures can still take an immediately available slot. Message wakes
+let the player process Disconnect without restarting the budget. A wake
+limit bounds work under sustained messages.
+Redraws poll immediately. `Present` remains
 nonblocking. A busy return ends that attempt and the previous submission
 keeps its original expiry.
 Incidental repaints cannot display a dropped frame. The next accepted
@@ -466,12 +472,15 @@ reviving old video. It neither measures source latency nor declares a
 connection timeout.
 
 The local stdout pipe uses LF-terminated ASCII. Emit one line per verified
-tick in source order, then one `DONE` line. Only `--live-synthetic-d3d11`
-uses `GPU`. All other live modes use `FRAME`. The network format is unchanged.
+tick in source order. Only `--live-synthetic-d3d11` uses `GPU` and emits
+one aggregate `STATS` line after all ticks. Other live modes use `FRAME`
+and omit `STATS`. End either sequence with one `DONE` line. The network
+format is unchanged.
 
 ```text
 FRAME <tick> <decoded_qpc_us> <present_qpc_us_or_zero>
 GPU <tick> <decoded_qpc_us> <present_qpc_us_or_zero> <reason>
+STATS <wait_p95_us> <expired> <wake_limit> <observed> <intervals> <refresh_p95>
 DONE <actual_au_count>
 ```
 
@@ -482,6 +491,19 @@ the marker is positive. A zero marker requires one of `readiness`, `busy`,
 `occluded`, `hidden`, `superseded` or `other`. See the
 [miss categories](../../../docs/measurement/d3d11-player.md#compare-the-results).
 Redraws and overlays never earn extra records.
+
+The six unsigned decimal `STATS` values describe distinct video pictures.
+
+- `wait_p95_us` covers slot attempts, including immediate polls at zero.
+  `expired` and `wake_limit` count readiness misses that ran out of time
+  or hit the message wake limit. They are already in the miss total.
+- `observed` counts accepted video presents whose `GetLastPresentCount`
+  matches the `PresentCount` in `GetFrameStatistics`, once per picture.
+  Redraws earn no credit. `intervals` counts valid gaps between matches
+  with strictly increasing `PresentRefreshCount`. Never bridge disjoint
+  statistics. `refresh_p95` measures these gaps in refresh periods, with
+  zero reserved for no intervals. If statistics are unavailable, all
+  three fields are zero. `SyncQPCTime` cannot date a picture's scanout.
 
 Never subtract a host timestamp from a laptop timestamp without calibration.
 These markers do not establish scanout, observed display FPS, hardware

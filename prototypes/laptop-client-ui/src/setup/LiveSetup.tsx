@@ -1,6 +1,6 @@
 import { SetupWindow, Screen, Heading, Note, Actions, Button } from "./Controls";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bridge, useSetup } from "./bridge";
+import { bridge, homeMode, useSetup } from "./bridge";
 import {
   presenters,
   readLive,
@@ -12,6 +12,7 @@ import {
   type Role,
 } from "./live";
 import { Presets, Review } from "./LiveOptions";
+import { DeviceHome } from "./DeviceHome";
 import { LiveResultView } from "./LiveResultView";
 import { liveOutcome } from "./liveEvidence";
 
@@ -22,6 +23,7 @@ type Selection = { choice: Choice; reviewing: boolean; retry?: "same" | "saved";
 
 function Trial({ role }: { role: Role }) {
   const [selection, setSelection] = useState<Selection>();
+  const [adapter, setAdapter] = useState(0);
   const choice = selection?.choice;
   const retry = selection?.retry;
   const reviewing = selection?.reviewing;
@@ -70,6 +72,14 @@ function Trial({ role }: { role: Role }) {
   const title =
     session.kind === "active" ? (stopping ? "Stopping the test" : "Live test in progress") : summary?.[0];
 
+  // Only idle home launches can check or change pairing. Recheck after
+  // clearing a result or leaving review, preserving the local adapter.
+  if (homeMode === true && session.kind === "idle" && !reviewing) {
+    return (
+      <DeviceHome role={role} adapter={adapter} setAdapter={setAdapter} initial={choice} choose={choose} />
+    );
+  }
+
   return (
     <Screen ref={main}>
       <div role="status" aria-atomic="true" className={title ? undefined : "sr-only"}>
@@ -80,6 +90,7 @@ function Trial({ role }: { role: Role }) {
       {selection && reviewing && (session.kind === "idle" || session.kind === "ended") && (
         <Review
           role={role}
+          adapter={homeMode === true ? adapter : undefined}
           choice={selection.choice}
           retry={!!retry}
           back={() => {
@@ -104,9 +115,11 @@ function Trial({ role }: { role: Role }) {
           <p>
             Requested {requestLabel(choice.preset)} · 1080p60{laptop && ` · ${presenters[choice.presenter]}`}
           </p>
-          <Button ref={primary} disabled={session.stopping} onClick={cancel}>
-            {session.stopping ? "Stopping…" : "Stop test"}
-          </Button>
+          <Actions align="end">
+            <Button ref={primary} disabled={session.stopping} onClick={cancel}>
+              {session.stopping ? "Stopping…" : "Stop test"}
+            </Button>
+          </Actions>
           {session.stopping ? (
             <p>Decline any open prompt so the worker can finish. Wait for the local program to close.</p>
           ) : (
@@ -139,12 +152,12 @@ function Trial({ role }: { role: Role }) {
             Stop the test on both devices. Decline any open prompts and verify the encoder, player and
             listener have closed.
           </p>
-          <Actions>
-            <Button ref={primary} onClick={cancel}>
-              Stop test
-            </Button>
+          <Actions align="end">
             <Button variant="secondary" onClick={() => void request("live_status")}>
               Check status
+            </Button>
+            <Button ref={primary} onClick={cancel}>
+              Stop test
             </Button>
           </Actions>
         </>
@@ -170,10 +183,11 @@ function Trial({ role }: { role: Role }) {
 }
 
 export function LiveSetup({ role }: { role: unknown }) {
-  const valid = role === "laptop" || role === "host";
+  const valid = (homeMode === undefined || homeMode === true) && (role === "laptop" || role === "host");
+  const device = role === "host" ? "Gaming PC" : "Laptop";
   return (
     <SetupWindow
-      title={`${valid ? (role === "host" ? "Gaming PC · " : "Laptop · ") : ""}Live setup test`}
+      title={valid && homeMode === true ? device : `${valid ? device + " · " : ""}Live setup test`}
       footer="Each test needs fresh approval on both devices. A saved preset grants no permissions."
     >
       {valid && bridge ? (

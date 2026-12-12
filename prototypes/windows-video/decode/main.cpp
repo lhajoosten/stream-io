@@ -969,7 +969,7 @@ int main(int argc, char** argv) {
         } // All native decode owners released before the optional final-frame preview.
         if (live) {
             live->pump();
-            live->report.send("DONE %zu\n", live->progress.decoded);
+            live->report_done();
         }
         if (preview) {
             ensure_preview_budget();

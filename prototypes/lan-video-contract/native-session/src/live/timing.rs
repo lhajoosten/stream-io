@@ -5,7 +5,9 @@ use super::{
     gameplay::{Packet, Session},
 };
 use crate::{receive, record};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, IoSlice, Read, Write};
+
+pub(super) const MESSAGE_LEN: usize = 52;
 
 #[derive(Debug)]
 pub struct Probe {
@@ -74,8 +76,8 @@ fn word(tls: &mut impl Read) -> Result<u64> {
     Ok(u64::from_be_bytes(bytes))
 }
 
-fn message(tag: &[u8; 4], id: &SessionId, fields: [u64; 4]) -> [u8; 52] {
-    let mut bytes = [0; 52];
+fn message(tag: &[u8; 4], id: &SessionId, fields: [u64; 4]) -> [u8; MESSAGE_LEN] {
+    let mut bytes = [0; MESSAGE_LEN];
     bytes[..20].copy_from_slice(&record(tag, id));
     for (slot, value) in bytes[20..].as_chunks_mut::<8>().0.iter_mut().zip(fields) {
         slot.copy_from_slice(&value.to_be_bytes());
@@ -160,8 +162,18 @@ impl Timing {
         // the final picture stamp, after the eight-byte END1 payload.
         let lagged = if n >= 2 { self.probes[n - 2].h4 } else { 0 };
         let h1 = stamp(&mut self.host_hz)?;
-        tls.write_all(&message(b"FRM2", id, [n as u64, self.host_hz, h1, lagged]))?;
-        tls.write_all(packet)?;
+        let header = message(b"FRM2", id, [n as u64, self.host_hz, h1, lagged]);
+        // Submit the small probe and the access unit together so rustls
+        // can fill the first TLS record without a separate header write.
+        let mut parts = &mut [IoSlice::new(&header), IoSlice::new(packet)][..];
+        while !parts.is_empty() {
+            match tls.write_vectored(parts) {
+                Ok(0) => return Err(std::io::Error::from(ErrorKind::WriteZero).into()),
+                Ok(n) => IoSlice::advance_slices(&mut parts, n),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
         if end {
             let last = self.probes.last().ok_or("missing final picture")?;
             tls.write_all(&last.h4.to_be_bytes())?;
@@ -386,6 +398,52 @@ mod tests {
     const ID: SessionId = [0x33; 16];
 
     #[test]
+    fn synthetic_header_and_packet_survive_short_vectored_writes() {
+        use std::io;
+        struct Sink {
+            bytes: Vec<u8>,
+            first: Option<usize>,
+        }
+        impl Write for Sink {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                panic!("unexpected separate header or packet write")
+            }
+            fn write_vectored(&mut self, parts: &[IoSlice<'_>]) -> io::Result<usize> {
+                if let Some(limit) = self.first.take() {
+                    assert_eq!(parts.len(), 2);
+                    assert_eq!(parts[0].len(), MESSAGE_LEN);
+                    assert_eq!(&*parts[1], b"picture");
+                    self.bytes
+                        .extend(parts.iter().flat_map(|p| p.iter()).take(limit));
+                    return Ok(self.bytes.len());
+                }
+                self.bytes.write_vectored(parts)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for limit in [0, 10, MESSAGE_LEN, MESSAGE_LEN + 1, MESSAGE_LEN + 7] {
+            let mut out = Sink {
+                bytes: Vec::new(),
+                first: Some(limit),
+            };
+            let mut t = Timing::default();
+            let mut pending = None;
+            let result = t.send_synthetic(&mut out, &ID, b"picture", &mut pending, false);
+            if limit == 0 {
+                assert!(result.is_err());
+                assert_eq!(pending, None);
+            } else {
+                assert_eq!(result.unwrap(), None);
+                let expected = message(b"FRM2", &ID, [0, t.host_hz, pending.unwrap(), 0]);
+                assert_eq!(out.bytes, [expected.as_slice(), b"picture"].concat());
+            }
+        }
+    }
+
+    #[test]
     fn delayed_acks_overlap_with_at_most_two_pictures_in_flight() {
         use std::collections::VecDeque;
         // A ready burst, no codec or send cost, independent 40 ms ACK
@@ -425,6 +483,40 @@ mod tests {
         let serialized_ms = 900 * 40;
         let deadline = super::super::ShareLength::Trial.transfer().as_millis() as u64;
         assert!(now_ms < deadline && deadline < serialized_ms);
+    }
+
+    #[test]
+    fn cancelled_or_timed_out_ack_stops_with_a_full_window() {
+        use std::io::{self, ErrorKind};
+        struct Stop(Option<ErrorKind>);
+        impl Read for Stop {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(self.0.take().expect("retried a failed read").into())
+            }
+        }
+
+        for kind in [ErrorKind::ConnectionAborted, ErrorKind::TimedOut] {
+            let mut host = Timing::default();
+            let pre = message(b"RCV1", &ID, [0, 1000, 10, 11]);
+            host.confirm_synthetic(&mut pre.as_slice(), &ID, 0).unwrap();
+            let mut pending = None;
+            let mut send = || {
+                host.send_synthetic(&mut io::sink(), &ID, b"picture", &mut pending, false)
+                    .unwrap()
+            };
+            assert!(send().is_none());
+            let first = send().unwrap();
+            assert!(pending.is_some());
+            // Interrupt before the final byte of a valid reply. Neither
+            // picture may contribute a completed probe after teardown.
+            let ack = message(b"RCV1", &ID, [1, 1000, 15, 16]);
+            let mut partial = ack[..ack.len() - 1].chain(Stop(Some(kind)));
+            let error = host
+                .confirm_synthetic(&mut partial, &ID, first)
+                .unwrap_err();
+            assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), kind);
+            assert_eq!(host.probes.len(), 1);
+        }
     }
 
     #[test]
@@ -570,6 +662,9 @@ mod tests {
         let mut report = Report {
             presenter: crate::live::Presenter::Reference,
             gpu_misses: None,
+            presentation_stats: None,
+            engine_activity: None,
+            tcp_rtt_us: None,
             retransmitted_bytes: None,
             preset: crate::live::Preset::Balanced,
             saved: false,

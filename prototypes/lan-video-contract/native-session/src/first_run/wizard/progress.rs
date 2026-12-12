@@ -80,11 +80,12 @@ thread_local! {
     static DECISION: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-unsafe extern "system" fn dialog(_: HWND, msg: u32, w: WPARAM, _: LPARAM) -> isize {
+unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, _: LPARAM) -> isize {
     // No Rust pointers cross the ABI. Record only on the UI thread, never
     // destroy in a callback. Closing always wins over a pending decision.
     catch_unwind(|| match (msg, w as i32) {
-        (WM_INITDIALOG, _) => 1,
+        (WM_INITDIALOG, _) => form::initialize(hwnd),
+        (WM_COMMAND, IDOK) => 1,
         (WM_COMMAND, IDYES) => {
             if DECISION.get().is_none() {
                 DECISION.set(Some(true));
@@ -135,11 +136,11 @@ impl Window {
     }
 
     fn review(&self, visible: bool) {
-        // SAFETY: local child controls of a live dialog. Keep Cancel as the
-        // default and initial focus when revealing or hiding Approve.
+        // SAFETY: local child controls of a live dialog. Keep the review text
+        // focused while revealing or hiding Approve. Enter grants nothing.
         unsafe {
-            let cancel = GetDlgItem(self.0, IDCANCEL);
-            SendMessageW(self.0, WM_NEXTDLGCTL, cancel as usize, 1);
+            let status = GetDlgItem(self.0, form::STATUS);
+            SendMessageW(self.0, WM_NEXTDLGCTL, status as usize, 1);
             ShowWindow(
                 GetDlgItem(self.0, IDYES),
                 if visible { SW_SHOW } else { SW_HIDE },
@@ -255,17 +256,19 @@ pub(super) fn run<T: Send>(
 }
 
 #[test]
-fn hidden_progress_defaults_to_cancel_and_closes_without_approval() {
+fn hidden_progress_never_defaults_to_approve_and_closes_without_approval() {
     for _ in 0..3 {
         let window = Window::create("Synthetic waiting state").unwrap();
         // SAFETY: only this thread's hidden modeless dialog. Pointer-free
         // default-button query and close request. Drop owns destruction.
         unsafe {
             assert_eq!(IsWindowVisible(window.0), 0);
-            assert_eq!(
+            window.review(true);
+            assert_ne!(
                 SendMessageW(window.0, DM_GETDEFID, 0, 0) as u16,
-                IDCANCEL as u16
+                IDYES as u16
             );
+            SendMessageW(window.0, WM_COMMAND, IDOK as usize, 0);
             assert_eq!(DECISION.get(), None);
             SendMessageW(window.0, WM_CLOSE, 0, 0);
             assert_eq!(DECISION.get(), Some(false));

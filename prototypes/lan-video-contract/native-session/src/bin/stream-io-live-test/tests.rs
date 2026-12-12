@@ -21,6 +21,9 @@ fn trial() -> Report {
     Report {
         presenter: Presenter::Reference,
         gpu_misses: None,
+        presentation_stats: None,
+        engine_activity: None,
+        tcp_rtt_us: None,
         retransmitted_bytes: None,
         preset: Preset::Balanced,
         saved: false,
@@ -131,7 +134,52 @@ fn host_does_not_infer_paints_or_omissions_from_absent_receipts() {
     assert!(text.contains("decoded_pictures=- withheld_paints=-"));
     assert!(text.contains("local_software_paints=-"));
     assert!(text.contains("software_timing=unavailable"));
-    assert!(!text.contains("p95"));
+    assert!(!text.contains("paint_gap_p95") && !text.contains("software_p95"));
+    assert_eq!(
+        text.contains("picture_samples=3 exchange_p95_us=500 handoff_p95_us=100 send_gap_p95_us=1200 arrival_gap_p95_us=1600 jitter_p95_us=400"),
+        TRIAL == "live_synthetic" && !cfg!(feature = "loopback-fixture")
+    );
+}
+
+#[cfg(not(feature = "loopback-fixture"))]
+#[test]
+fn synthetic_diagnostics_distinguish_unknown_zero_and_observed_activity() {
+    use stream_io_native_session::live::{EngineActivity, PresentationStats};
+
+    let mut report = trial();
+    report.retransmitted_bytes = Some(0);
+    let host = output(Role::Host, &report);
+    assert_eq!(
+        host.contains("local_tcp_rtt_us=- local_retransmitted_bytes=0 local_engine=VideoEncode engine_samples=- engine_active=-"),
+        TRIAL == "live_synthetic"
+    );
+    report.presenter = Presenter::D3d11;
+    report.tcp_rtt_us = Some(128);
+    report.engine_activity = Some(EngineActivity {
+        samples: 9,
+        active: 0,
+    });
+    report.presentation_stats = Some(PresentationStats::default());
+    let laptop = output(Role::Laptop, &report);
+    for line in [
+        "local_tcp_rtt_us=128 local_retransmitted_bytes=0 local_engine=VideoDecode engine_samples=9 engine_active=0",
+        "gpu_wait_p95_us=0 gpu_expired=0 gpu_wake_limit=0 dxgi_observed=0 dxgi_intervals=0 dxgi_gap_p95_refreshes=-",
+    ] {
+        assert_eq!(laptop.contains(line), TRIAL == "live_synthetic", "{laptop}");
+    }
+    report.presentation_stats = Some(PresentationStats {
+        wait_p95_us: 281,
+        expired: 1,
+        observed: 2,
+        intervals: 1,
+        refresh_p95: 3,
+        ..Default::default()
+    });
+    let text = output(Role::Laptop, &report);
+    assert_eq!(
+        text.contains("gpu_wait_p95_us=281 gpu_expired=1 gpu_wake_limit=0 dxgi_observed=2 dxgi_intervals=1 dxgi_gap_p95_refreshes=3"),
+        TRIAL == "live_synthetic"
+    );
 }
 
 #[cfg(feature = "loopback-fixture")]
@@ -154,7 +202,11 @@ fn missing_and_invalid_observations_withhold_diagnostics() {
         assert!(text.contains(&format!("software_timing=unavailable reason={reason}")));
         assert!(!text.contains("paint_window"));
         assert!(text.contains("longest_paint_gap_us=-"));
-        assert!(!text.contains("p95"));
+        assert!(
+            !text.contains("stage=")
+                && !text.contains("software_p95")
+                && !text.contains("paint_gap_p95")
+        );
         assert!(
             text.lines()
                 .filter(|s| s.starts_with("frame "))
@@ -237,6 +289,9 @@ fn full_duration_numeric_report_stays_compact_and_brackets_every_paint() {
     let report = Report {
         presenter: Presenter::Reference,
         gpu_misses: None,
+        presentation_stats: None,
+        engine_activity: None,
+        tcp_rtt_us: None,
         retransmitted_bytes: None,
         preset: Preset::Balanced,
         saved: false,

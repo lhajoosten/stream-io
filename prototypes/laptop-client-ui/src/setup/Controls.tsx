@@ -5,34 +5,44 @@ import { Children, type ComponentPropsWithRef, type ReactNode, type Ref } from "
 type Content = { children: ReactNode };
 const emphasis = "text-slate-950 dark:text-slate-100";
 const accent = "text-teal-700 dark:text-teal-300";
-const panel =
-  "divide-y divide-slate-200 rounded-2xl border border-slate-300 bg-white px-5 py-1 dark:divide-slate-700 dark:border-slate-700 dark:bg-slate-900";
+const surface = "rounded-2xl border border-slate-300 bg-white py-1 dark:border-slate-700 dark:bg-slate-900";
+const panel = `${surface} divide-y divide-slate-200 px-5 dark:divide-slate-700`;
 
 export function SetupWindow({ title, footer, children }: Content & { title: string; footer: string }) {
   return (
     <>
       <header
-        className={`flex flex-col gap-2 border-b border-slate-300 py-4 font-semibold sm:flex-row sm:items-center sm:justify-between dark:border-slate-700 ${emphasis}`}
+        className={`flex flex-col gap-2 border-b border-slate-300 py-3 font-semibold sm:flex-row sm:items-center sm:justify-between dark:border-slate-700 ${emphasis}`}
       >
-        <strong className="text-2xl">
-          Stream <span className={accent}>I/O</span>
+        <strong className="flex items-center gap-2.5 text-2xl">
+          <svg aria-hidden="true" viewBox="0 0 192 192" className="size-10 shrink-0 forced-color-adjust-none">
+            <rect width="192" height="192" rx="40" fill="#08111d" />
+            <g fill="#56d9c6" transform="skewX(-15)">
+              <rect x="64" y="58" width="24" height="76" rx="10" />
+              <rect x="110" y="34" width="24" height="124" rx="10" />
+              <rect x="156" y="48" width="24" height="96" rx="10" />
+            </g>
+          </svg>
+          <span>
+            Stream <span className={accent}>I/O</span>
+          </span>
         </strong>
         <span>{title}</span>
       </header>
       {children}
-      <footer className="border-t border-slate-300 py-4 text-sm leading-6 dark:border-slate-700">
+      <footer className="border-t border-slate-300 py-3 text-sm leading-6 dark:border-slate-700">
         {footer}
       </footer>
     </>
   );
 }
 
-export function Screen({ ref, children }: Content & { ref?: Ref<HTMLElement> }) {
+export function Screen({ ref, children, compact }: Content & { ref?: Ref<HTMLElement>; compact?: boolean }) {
   return (
     <main
       ref={ref}
       tabIndex={-1}
-      className="space-y-4 py-6 outline-none"
+      className={compact ? "space-y-3 py-4 outline-none" : "space-y-4 py-6 outline-none"}
       onKeyDownCapture={(event) => {
         // Holding Start must not activate Stop when focus moves to it.
         if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
@@ -75,14 +85,21 @@ export function Steps({ children }: Content) {
   );
 }
 
-export function Measurements({ rows }: { rows: readonly (readonly [string, string])[] }) {
+export function Measurements({
+  rows,
+  compact,
+}: {
+  rows: readonly (readonly [string, string])[];
+  compact?: boolean;
+}) {
+  const layout = compact ? `${surface} grid gap-x-6 px-3 text-sm sm:grid-cols-2 sm:px-4` : panel;
+  const row = compact
+    ? "flex flex-wrap justify-between gap-x-2 py-1.5 sm:flex-col sm:justify-start"
+    : "flex flex-col gap-x-4 gap-y-1 py-2.5 sm:flex-row sm:flex-wrap sm:justify-between";
   return (
-    <dl className={panel}>
+    <dl className={layout}>
       {rows.map(([stage, value]) => (
-        <div
-          key={stage}
-          className="flex flex-col gap-x-4 gap-y-1 py-2.5 sm:flex-row sm:flex-wrap sm:justify-between"
-        >
+        <div key={stage} className={row}>
           <dt>{stage}</dt>
           <dd className={`font-semibold tabular-nums ${emphasis}`}>{value}</dd>
         </div>
@@ -91,9 +108,13 @@ export function Measurements({ rows }: { rows: readonly (readonly [string, strin
   );
 }
 
-export function Actions({ children }: Content) {
+export function Actions({ children, align = "start" }: Content & { align?: "start" | "end" }) {
+  const placement = align === "end" ? "sm:justify-end" : "sm:justify-start";
   return (
-    <div data-slot="actions" className="flex flex-col gap-4 pt-1 sm:flex-row sm:flex-wrap sm:items-center">
+    <div
+      data-slot="actions"
+      className={`flex flex-col gap-4 pt-1 sm:flex-row sm:flex-wrap sm:items-center ${placement}`}
+    >
       {children}
     </div>
   );
@@ -129,6 +150,7 @@ const variants = {
 
 type ButtonProps = Pick<ComponentPropsWithRef<"button">, "ref" | "disabled" | "onClick" | "children"> & {
   variant?: keyof typeof variants;
+  "aria-describedby"?: string;
 };
 
 export function Button({ variant = "primary", ...props }: ButtonProps) {

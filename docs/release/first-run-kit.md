@@ -87,8 +87,14 @@ owner-only NTFS storage, supported graphics and Media Foundation components,
 and Evergreen WebView2 on both devices. Follow [First Run](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md)
 for the temporary network scope and how to cancel.
 
-1. Open `stream-io-first-run.exe` on the gaming PC and choose **Gaming PC → Show code**.
-2. On the laptop, choose **Laptop → Enter code** and type the six digits.
+Open `stream-io-first-run.exe` in the verified folder on each machine.
+The launcher checks the setup window and local codec against the embedded
+hashes, then opens Stream I/O. Stop if the displayed role is wrong.
+For these kits, the pairing and motion program is `stream-io-setup-window.exe`.
+
+1. On the gaming PC, choose **Pair devices → Show code**.
+2. On the laptop, choose **Pair devices → Enter code**, type the six digits
+   and choose **Find PC**.
 3. Check both addresses and compare the separate eight digits side by side.
    Approve on both screens only if everything matches. Check **Paired here** on both.
 
@@ -97,9 +103,8 @@ Both owners can optionally choose **Bluetooth** to discover the PC
 instead of using LAN announcements. Nearby devices may then see the
 gaming PC’s private IP address. Both methods need the same private LAN.
 
-For **Motion test**, enter the approved local adapter index on each PC
-and choose **Verify files**. First Run checks the setup window and local
-codec against the embedded hashes. Both owners must explicitly approve the same
+Paired devices open directly to the test presets. Check **Adapter** on
+each PC and select the approved local index. Both owners must explicitly approve the same
 [generated test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md#optional-setup-window).
 Check visible motion, both results and cleanup. Removing a kit does not
 revoke pairing.

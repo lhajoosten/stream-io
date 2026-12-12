@@ -80,11 +80,11 @@ struct GpuPresenterProbe {
         // initial zero-time poll checks the event alone before any MsgWait.
         require(SetEvent(gpu.ready_) != 0, "signal-priority-poll");
         using Clock = std::chrono::steady_clock;
-        const bool ready = wait_for_gpu(Clock::now() + 500ms, [&](auto timeout) {
+        const auto ready = wait_for_gpu(Clock::now() + 500ms, [&](auto timeout) {
             require(timeout == 0ms, "priority-poll-only");
             return gpu.wait_for_slot(timeout);
         }, [] { return false; }, [] { return Clock::now(); });
-        require(ready, "priority-poll-ready");
+        require(ready.result == SlotResult::ready && !ready.elapsed_us, "priority-poll-ready");
         require(gpu.permit_, "priority-poll-permit");
         require(gpu.wait_for_slot(0ms) == GpuSlot::ready, "permit-retained");
         require(PeekMessageW(&msg, nullptr, WM_APP, WM_APP, PM_REMOVE) != 0, "input-preserved");
@@ -115,7 +115,7 @@ struct GpuPresenterProbe {
 
     static void check_closed(const GpuPresenter& gpu) {
         require(gpu.closed_ && !gpu.ready_ && !gpu.surface_ && !gpu.chain_ &&
-                !gpu.context_ && !gpu.device_ && !gpu.picture_, "release");
+                !gpu.context_ && !gpu.device_ && !gpu.picture_ && !gpu.statistics.pending(), "release");
     }
 };
 
@@ -179,6 +179,7 @@ void check_chain(ID3D11Device* device) {
                         [](HDC) { return false; }, false) == PresentOutcome::accepted;
     });
     GpuPresenterProbe::inspect(gpu, 2);
+    require(!gpu.statistics.pending() && !gpu.statistics.observed, "redraw-credit");
     until_ready(hwnd, gpu, [&] {
         require(gpu.draw(hwnd, {0, 0, 801, 451}, player::fit_picture(801, 451), false,
                           [](HDC) { return false; }) != PresentOutcome::accepted, "bad-overlay-submitted");
@@ -235,6 +236,7 @@ void check_video(ID3D11Device* device) {
     gpu.stage(*source.Get(), 1);
     source.Reset();
     ShowWindow(window.hwnd, SW_SHOWNOACTIVATE);
+    std::uint32_t id = 0;
     until_ready(window.hwnd, gpu, [&] {
         return gpu.draw(window.hwnd, client, fit, true, [](HDC dc) {
             for (std::size_t i = 0; i < ref::bars.size(); ++i) {
@@ -246,10 +248,13 @@ void check_video(ID3D11Device* device) {
                 }
             }
             return true;
-        }) == PresentOutcome::accepted;
+        }, true, []() noexcept { return true; }, &id) == PresentOutcome::accepted;
     });
     GpuPresenterProbe::inspect(gpu, 1);
+    gpu.statistics.accepted_video(id);
+    require(gpu.statistics.pending() == (id != 0), "matched-present-id");
     gpu.close();
+    require(gpu.statistics.observed <= 1 && !gpu.statistics.refresh_gaps.count, "single-video");
     GpuPresenterProbe::check_closed(gpu);
     std::puts("WARP NV12 array slice, crop, BT.709 and centered 1440x810 passed");
 }

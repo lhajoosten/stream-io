@@ -50,8 +50,9 @@ and inventory hash match on both PCs.
 
 Double-click the verified installer. In **Stream-IO Installer**, check
 the role and the per-user folder before proceeding.
-Installation does not start the app, install prerequisites, change trust
-or firewall settings, or enable automatic updates. In PowerShell, set the
+Installation does not pair devices, install prerequisites, change trust
+or firewall settings, or enable automatic updates. At **Finish**, leave
+**Open Stream I/O** unchecked until you verify the files. In PowerShell, set the
 folder for **your role only**. Keep this console for later steps.
 
 ```powershell
@@ -78,6 +79,17 @@ THIRD-PARTY-NOTICES.txt and `Stream-IO Uninstaller.exe`. A clean install
 also has the inventory and the Inno Setup removal files (unins000.exe
 and unins000.dat). Stop on unexpected files.
 
+After verifying the files, you can check **Open Stream I/O** for your role
+and choose **Finish**. The option appears only on interactive, non-elevated
+installs. To open the app later, choose **Stream-IO Host** or **Stream-IO
+Laptop** in the Start menu. This replaces the old First Run shortcut.
+
+Check the role. The app verifies the local window and codec against
+embedded hashes before showing the controls. Stop on any failure. Opening
+the app grants no permission. If both PCs show a current pairing, compare
+the saved pairing on both devices via **Review pairing**, choose **Keep
+pairing** and continue to step 3.
+
 ## 2. Pair with a six-digit code
 
 Start with the gaming PC. Keep both screens in view. You don’t need
@@ -92,30 +104,31 @@ private.
 subnet on UDP 49017. Other devices can see the invitation and its source
 address. The code stays private.
 
-**For Bluetooth discovery**, choose **Bluetooth** after selecting the role
+**For Bluetooth discovery**, choose **Bluetooth** after **Pair devices**
 on each PC. Read the notice before choosing **Show code** or **Enter code**.
 Both PCs need Bluetooth Low Energy. Nearby receivers may see the gaming
 PC’s local IP. Pairing still uses the same private LAN.
 
 Either way, the gaming PC waits on TCP 49018. If needed, have the network
-owner limit temporary inbound rules to First Run on the Private profile,
-the selected addresses, TCP 49018 on the gaming PC and, for LAN discovery
-only, UDP 49017 on the laptop. Never forward a port or accept a broad prompt.
+owner limit temporary inbound rules to `stream-io-setup-window.exe` on the
+Private profile, the selected addresses, TCP 49018 on the gaming PC and,
+for LAN discovery only, UDP 49017 on the laptop. Never forward a port or
+accept a broad prompt.
 
-1. Open **First Run** from the gaming PC’s Start menu folder. Choose
-   **Gaming PC**. Check the home network and choose **Show code**.
+1. In **Stream-IO Host**, choose **Pair devices**. Check the home network
+   and choose **Show code**.
    If several networks appear, use **Next network** to find yours and
    confirm. Wait for the six digits to appear once the PC is listening
    and announcing. Keep them private. You have up to three minutes.
-2. On the laptop, open **First Run** and choose **Laptop → Enter code**.
+2. In **Stream-IO Laptop**, choose **Pair devices** and **Enter code**.
    Check the network, enter all six digits and choose **Find PC**.
    The laptop looks for a single invitation for up to six seconds.
 3. On both screens check the PC address and port and laptop address.
    Compare **all eight digits** of the separate **Safety number** side by
    side. Cancel both attempts if anything differs or seems unexpected.
-4. Choose **Approve pairing** on each device. Require **Paired here** on
-   both. Each result confirms only that device’s approval. Remove any
-   temporary pairing rules. You can choose **Home** and stop here.
+4. Choose **Approve pairing** on each device. Check that both apps show
+   **Paired here** and the presets. Each result confirms only that device’s
+   approval. Remove any temporary pairing rules. You can stop here.
    Pairing grants no access to the display, sound or controls.
 
 ### If pairing stops
@@ -129,7 +142,7 @@ both radios are on. You can try LAN discovery on both with a fresh code.
 one LAN connection attempt lasting up to ten seconds. Check that the PC
 address the laptop found matches the gaming PC’s selected IPv4 address.
 A running timer can’t confirm the laptop can reach it. Ask the network owner
-to check for guest Wi-Fi or device isolation and review the First Run
+to check for guest Wi-Fi or device isolation and review the pairing
 firewall rules above. Leave the firewall on.
 
 With permission, run this read-only PowerShell check on the **gaming PC**
@@ -144,15 +157,16 @@ for a local listener. If there’s no match, stop and recheck the selected
 network. Never probe the port with `Test-NetConnection` or another client.
 A connection can consume the single attempt.
 
-On failure, cancel on both devices, wait for cleanup and reopen First Run
+On failure, cancel on both devices, wait for cleanup and reopen the app
 on each PC. An interruption can leave only one side paired. Revoke any
 uncertain or one-sided approvals before trying a fresh code.
 
-If already paired, choose **Review pairing**. Choose **No** to keep
-the approval. If you started setup on an earlier build, close both old
-guides. Revoke any one-sided approval
-and use a fresh code on both devices. Keep old files private. Stop for
-local recovery if a profile is incomplete. Never delete policy or lock files.
+If already paired, choose **Review pairing**. Choose **Keep pairing** to
+retain a known approval or **Revoke pairing** for a one-sided approval.
+If the app reports **Pairing status unavailable**, finish any open pairing
+steps and choose **Check again**. Close any older guides before using a new
+code on both devices. Keep old files private. Stop for local recovery if a
+profile is incomplete. Never delete policy or lock files.
 
 ## 3. Identify the graphics adapters for video
 
@@ -181,39 +195,53 @@ host program, Private profile, gaming PC address and port, and paired
 laptop address. Remove it when finished. Do not accept broad prompts or
 expose a public port. Use one test at a time with fresh approval.
 
-In First Run, choose **Motion test** on both sides. Enter the local
-**Adapter index** from step 3 and choose **Verify files**. First Run
-checks the setup window and your local codec against hashes built into
-the kit. There are no hashes to type. Stop if verification fails.
+In each app, check **Adapter** against the approved local index from step 3.
+Leave it at 0 only if that is the right adapter. If the correct index is
+outside the offered range (0–15), stop. The gaming PC’s listener for
+this test runs in `stream-io-setup-window.exe`.
 
-Confirm opening the controls. Both choose **Balanced** then **Review test**.
+Both choose **Balanced** then **Review test**.
 On the laptop, leave **Player for this test only** set to **GDI (reference)**
 for the first run. **D3D11 (experimental)** is optional for generated motion.
 
-Confirm on both sides. Choose **Start live test** and approve
-on the gaming PC first, then on the laptop within 60 seconds. Look for
-steady color bars, a moving box and a changing counter. Compare both
-results. **Stop test** cancels. Close the setup windows before another test.
+Choose **Start live test** only after completing the checks and obtaining
+permission on both sides. This choice confirms both. At each local prompt
+check the preset, adapter and full codec SHA-256 against the approved build.
+Choose **Send test once** on the gaming PC first. Start on the laptop and
+choose **View test once** within 60 seconds.
+
+Look for steady color bars, a moving box and a changing counter. Compare
+both results. **Stop test** cancels. Before another test verify that both
+codecs, the player and listener have closed. **Start retry** requires the
+same checks and fresh approvals.
 
 After a successful test, check the [connection results](../measurement/d3d11-player.md#check-the-connection)
-on both PCs. **Picture exchange latency p95** includes waiting for the
-laptop’s reply. **Arrival jitter p95** measures how much the time between
-pictures changes during transfer. At least 95% of samples fall at or below
-the p95 value. Neither timing measures delay to the screen. Each PC reports
-how many bytes it resent over TCP when available. Packet loss percentage
-remains unknown even if that count is zero.
+on both PCs. Compare **Send gap p95** with **Arrival gap p95**. A long
+**Decoder handoff p95** can point to delays feeding the laptop decoder.
+**Arrival jitter p95** measures changes in spacing for consecutive pictures.
+**Picture exchange latency p95** includes waiting for the reply. None of
+these isolates LAN delay. The local TCP round-trip estimate is a snapshot
+at the end. Packet loss remains unknown even with zero retransmitted bytes.
+At least 95% of samples fall at or below the p95 value.
 
-To [compare players](../measurement/d3d11-player.md) in RC.5, repeat step 4
+Record active GPU video engine samples out of valid samples on both PCs.
+Look for encode activity on the gaming PC and decode activity on the laptop.
+Unavailable counters leave acceleration unknown. Even positive samples
+cannot prove hardware processing for every picture.
+
+To [compare players](../measurement/d3d11-player.md) in RC.6, repeat step 4
 with **High Quality** on both PCs for two fresh tests. Use GDI first, then
-D3D11. Keep the player visible at the same size. Note any stutter, the
-laptop’s full test and active rates, and the **D3D11 misses** breakdown
-where available. Active rates cover the time between the first and last
-paint or accepted submission. Neither rate measures screen FPS.
+D3D11. Keep the player visible at the same size. Note stutter, full test
+and active rates, and gaps between paints or accepted submissions. For
+D3D11, record slot waits, the **D3D11 misses** breakdown and matched video
+presents out of accepted pictures. Include valid gaps with the refresh gap
+p95. A missing match needn’t mean a dropped picture. Neither player’s rate
+measures screen FPS.
 For detailed timings, follow the console steps in the comparison guide.
 
 ### Console settings for the optional tests
 
-Skip this section if you’re stopping after the First Run motion test.
+Skip this section if you’re stopping after the app’s motion test.
 For the separate [console test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md)
 or steps 5 and 6, set these values in the PowerShell window from step 1.
 Use the approved adapter from step 3 and all 64 hexadecimal digits
@@ -428,10 +456,8 @@ A clean video close alone cannot prove sound or input worked.
   both offline. Follow the [share recovery instructions](../../prototypes/lan-video-contract/native-session/SHARE.md)
   before a fresh attempt. Never delete policy or lock files.
 - For lost devices, changed addresses, expired seven-day certificates
-  or retirement, revoke locally on each available machine. In First
-  Run, choose your role. If you see **Paired here**, choose
-  **Review pairing**. An expired profile may take you directly to
-  revocation. Confirm locally and check the result.
+  or retirement, revoke locally on each available machine. In the app,
+  choose **Review pairing**, then **Revoke pairing**. Check the result.
   Replacing a pair needs fresh keys on both PCs.
 - Close all windows. Choose **Stream-IO Uninstaller** in your role’s Start
   menu or remove **Stream-IO Host** or **Stream-IO Laptop** in

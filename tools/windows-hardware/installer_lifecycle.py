@@ -18,6 +18,7 @@ from packages import require
 OLD = "v0.0.1"
 NEW = "hardware-preview-0123456789ab"
 FIRST_RUN = "stream-io-first-run.exe"
+WINDOW = "stream-io-setup-window.exe"
 GUIDE = "Start-Here.txt"
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
 
@@ -36,6 +37,7 @@ def payload(work, role, tag):
     # A non-executable marker exercises replacement without staging an app.
     files = {FIRST_RUN: f"fixture {role} {tag}".encode(), GUIDE: (HERE / GUIDE).read_bytes()}
     if tag == NEW:
+        files[WINDOW] = b"inert icon target"
         files[build.LAUNCHER] = (work / "uninstall.exe").read_bytes()
     return files
 
@@ -108,14 +110,27 @@ class Installation:
             require((self.app / name).read_bytes() == data, f"Wrong installed {name}")
         require(self.marker.read_bytes() == b"keep", "Changed unmanaged file")
         removal = f"Uninstall Stream IO {self.role}.lnk" if tag == OLD else "Stream-IO Uninstaller.lnk"
-        require({p.name for p in self.menu.iterdir()} == {"First Run.lnk", "Start Here.lnk", removal},
+        app_link = "First Run.lnk" if tag == OLD else f"Stream-IO {self.role}.lnk"
+        require({p.name for p in self.menu.iterdir()} == {app_link, "Start Here.lnk", removal},
                 f"Unexpected {self.role} shortcuts")
         target = self.app / "unins000.exe" if tag == OLD else self.launcher
+        self.check_link(removal, target)
+        self.check_link(app_link, self.app / FIRST_RUN, icon=self.app / WINDOW if tag == NEW else None)
+
+    def check_link(self, name, target, icon=None):
+        # Read the saved shortcut through WSH without executing or resolving its target.
         subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                         "$ErrorActionPreference = 'Stop'\n"
                         "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK_PATH)\n"
-                        "if ($link.TargetPath -ne $env:LINK_TARGET) { throw 'Wrong shortcut target' }"],
-                       env=dict(os.environ, LINK_PATH=str(self.menu / removal), LINK_TARGET=str(target)),
+                        "if ($link.TargetPath -ne $env:LINK_TARGET -or $link.Arguments) "
+                        "{ throw 'Wrong shortcut target or arguments' }\n"
+                        "if ($env:LINK_ICON) {\n"
+                        "  $icon = [Environment]::ExpandEnvironmentVariables($link.IconLocation)\n"
+                        "  if ($icon.Replace(', ', ',') -ne ($env:LINK_ICON + ',0') -or "
+                        "$link.WorkingDirectory -ne $env:LINK_DIR) { throw 'Wrong app icon or folder' }\n"
+                        "}"],
+                       env=dict(os.environ, LINK_PATH=str(self.menu / name), LINK_TARGET=str(target),
+                                LINK_DIR=str(self.app), LINK_ICON=str(icon) if icon else ""),
                        check=True, timeout=20)
 
     def probe(self, action):

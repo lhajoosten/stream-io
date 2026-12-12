@@ -2,7 +2,7 @@
 //! TLS but cannot launch, save or retry independently after cancellation.
 use super::{
     Approved, Failure, IO_TIMEOUT, LISTEN, Presenter, Profile, Report, Result, Role, Stage, Step,
-    diagnostics::Progress, pending,
+    diagnostics::Progress, engine::Monitor, pending,
 };
 use crate::{DeadlineSocket, host::Control};
 use std::{
@@ -117,6 +117,8 @@ pub(super) fn run(
         .map_err(|_| Failure::At(Stage::Setup))?;
 
     let mut child: Option<Child> = None;
+    let mut monitor: Option<Monitor> = None;
+    let mut activity = None;
     let mut socket = None;
     let mut waiting: Option<Sender<()>> = None;
     let mut progress = Progress::new(limit);
@@ -129,14 +131,18 @@ pub(super) fn run(
             break Err(progress.failure(Some(limit)));
         }
         if let Some(process) = child.as_mut() {
+            // Read first, then confirm the supervised process was still alive
+            // after collection. Discard a racing exit, including any PID reuse.
+            let snapshot = monitor.as_ref().and_then(Monitor::snapshot);
             match process.try_wait() {
                 Ok(Some(status)) if status.success() => {
+                    monitor = None;
                     if let Some(reply) = waiting.take() {
                         let _ = reply.send(());
                         child = None;
                     }
                 }
-                Ok(None) => (),
+                Ok(None) => activity = snapshot.or(activity),
                 Ok(Some(exit)) if host && channels.is_some() && exit.code() == Some(5) => {
                     break Err(Failure::Cancelled);
                 }
@@ -180,6 +186,9 @@ pub(super) fn run(
                 let Some(output) = process.stdout.take() else {
                     break Err(Failure::At(Stage::Setup));
                 };
+                if !display {
+                    monitor = Monitor::start(process.id(), host);
+                }
                 let _ = reply.send(Pipes {
                     input: process.stdin.take(),
                     output,
@@ -190,6 +199,7 @@ pub(super) fn run(
             Err(RecvTimeoutError::Disconnected) => break Ok(()),
         }
     };
+    drop(monitor);
     // Stop input and audio before waiting on any child or I/O cleanup.
     // Normal Session drop ends the channels without requesting cancellation.
     if let Some(owner) = &channels {
@@ -306,5 +316,6 @@ pub(super) fn run(
         super::approval::save(&profile, report.preset).map_err(|_| Failure::At(Stage::Save))?;
         report.saved = true;
     }
+    report.engine_activity = activity;
     Ok(report)
 }

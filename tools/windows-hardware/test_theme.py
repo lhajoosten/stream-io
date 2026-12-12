@@ -29,6 +29,9 @@ class InstallerTheme(unittest.TestCase):
         self.assertIn("SetupIconFile=icon.ico", SCRIPT.splitlines())
         self.assertIn('ICON "icon.ico"', (HERE / "uninstall.rc").read_text(encoding="ascii"))
         data = (HERE / "icon.ico").read_bytes()
+        # The role shortcut uses the embedded setup-window icon at index zero.
+        app_icon = HERE.parents[1] / "prototypes/laptop-client-ui/src-tauri/icons/icon.ico"
+        self.assertEqual(app_icon.read_bytes(), data)
         reserved, kind, count = struct.unpack_from("<HHH", data)
         self.assertEqual((reserved, kind), (0, 1))
         sizes = set()

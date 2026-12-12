@@ -304,6 +304,9 @@ fn report() -> stream_io_native_session::live::Report {
     Report {
         presenter: stream_io_native_session::live::Presenter::Reference,
         gpu_misses: None,
+        presentation_stats: None,
+        engine_activity: None,
+        tcp_rtt_us: None,
         retransmitted_bytes: None,
         preset: Preset::Balanced,
         saved: false,
