@@ -65,7 +65,7 @@ fn exact_identity(label: &str, hwnd: isize, expected_main: isize) -> bool {
 }
 
 fn eligible(label: &str, hwnd: isize, expected_main: isize, url: &Url) -> bool {
-    exact_identity(label, hwnd, expected_main) && offline_navigation::allow_demo_navigation(url)
+    exact_identity(label, hwnd, expected_main) && offline_navigation::allow_embedded_navigation(url)
 }
 
 /// Read only a live COM Source allocation (or a known test buffer).
@@ -191,7 +191,7 @@ fn verify_audit_assets(index: &[u8], script: &[u8]) -> Trial<()> {
     if !html.contains("<h1>Fixed preview status audit</h1>")
         || !html.contains("Fixed preview audit listener ready")
         || !html.contains("src=\"./audit.js\"")
-        || html.contains("Connect to a host")
+        || html.contains("Connect to your gaming PC")
         || script != include_bytes!("../../../hosted-status-assets/audit.js")
     {
         return Err("compiled hosted audit assets do not match the fixed fixture".into());
@@ -241,12 +241,12 @@ fn main() -> Trial<()> {
             let loaded = Arc::new(AtomicBool::new(false));
             let finished = Arc::clone(&loaded);
             let main = WebviewWindowBuilder::from_config(app, config)?
-                .on_navigation(offline_navigation::allow_demo_navigation)
+                .on_navigation(offline_navigation::allow_embedded_navigation)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false)
                 .on_page_load(move |_, payload| {
                     if matches!(payload.event(), PageLoadEvent::Finished)
-                        && offline_navigation::allow_demo_navigation(payload.url())
+                        && offline_navigation::allow_embedded_navigation(payload.url())
                     {
                         finished.store(true, Ordering::Release);
                     }
@@ -263,7 +263,7 @@ fn main() -> Trial<()> {
             decoy.label = "status-decoy".into();
             decoy.visible = false;
             let decoy = WebviewWindowBuilder::from_config(app, &decoy)?
-                .on_navigation(offline_navigation::allow_demo_navigation)
+                .on_navigation(offline_navigation::allow_embedded_navigation)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false)
                 .build()?;

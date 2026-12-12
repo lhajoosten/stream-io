@@ -1,14 +1,14 @@
 {
-  "productName": "Stream I/O Laptop Demo",
+  "productName": "Stream I/O Laptop",
   "version": "0.1.0",
   "identifier": "nl.lucjoosten.stream-io.laptop-demo",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../dist-native"
   },
   "app": {
     "windows": [{
       "label": "main",
-      "title": "Stream I/O Laptop Demo",
+      "title": "Stream I/O Laptop",
       "url": "index.html",
       "create": false,
       "width": 1280,

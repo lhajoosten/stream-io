@@ -144,9 +144,7 @@ impl Role {
     pub(crate) fn prerequisites(self) -> String {
         let instructions = match self {
             Self::Host => "Gaming PC · Choose Wait for laptop only after both devices are paired.",
-            Self::Laptop => {
-                "Laptop · Choose Connect only after both devices are paired. For practice, open the separate offline demo."
-            }
+            Self::Laptop => "Laptop · Choose Connect only after both devices are paired.",
         };
         format!(
             "{instructions}\n\nFor a new pairing, open First Run (stream-io-first-run.exe) on both Windows devices on the same private LAN. Choose Gaming PC → Show code, then Laptop → Enter code. Compare the safety number and addresses before approving on each device.\n\nScreen sharing, audio and input stay off."
@@ -323,12 +321,18 @@ mod tests {
     #[test]
     fn both_roles_explain_the_local_requirements_and_where_to_continue() {
         for (role, next) in [
-            (Role::Host, "Wait for laptop"),
-            (Role::Laptop, "Choose Connect"),
+            (
+                Role::Host,
+                "Gaming PC · Choose Wait for laptop only after both devices are paired.",
+            ),
+            (
+                Role::Laptop,
+                "Laptop · Choose Connect only after both devices are paired.",
+            ),
         ] {
             let guide = role.prerequisites();
+            assert_eq!(guide.lines().next(), Some(next));
             for step in [
-                next,
                 "Windows",
                 "private LAN",
                 "First Run",
@@ -339,7 +343,6 @@ mod tests {
             ] {
                 assert!(guide.contains(step));
             }
-            assert_eq!(guide.contains("offline demo"), role == Role::Laptop);
             #[cfg(not(feature = "loopback-fixture"))]
             assert!(
                 role.progress(None)

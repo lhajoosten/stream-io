@@ -153,61 +153,47 @@ async function expectClear(input: Locator) {
   await expect(input.page().locator("form [aria-live]")).toBeEmpty();
 }
 
-test("Continue locally, both roles and all preferences work offline, including enlarged keyboard navigation", async ({
+test("signed-out account settings stay available offline with keyboard and narrow layouts", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto("/");
-  await expect(button(page, "Continue locally")).toBeInViewport({ ratio: 1 });
+  await expect(button(page, "Account settings")).toBeInViewport({ ratio: 1 });
   const widths = await page
     .locator(".account-page > *")
     .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
   expect(Math.abs(widths[0]! - widths[1]!)).toBeLessThanOrEqual(1);
   await page.context().setOffline(true);
-  await button(page, "Continue locally").press("Enter");
-  await go(
-    page,
-    "Pair a PC",
-    "Continue on gaming PC",
-    "Compare on laptop",
-    "Confirm PC",
-    "Switch to gaming PC",
-    "Confirm laptop",
-    "Return home",
-    "Preferences",
-  );
-  await expect(page.getByText("Local profile")).toBeVisible();
-  await expect(page.getByRole("tab")).toHaveCount(9);
+  await button(page, "Account settings").press("Enter");
+  await expect(page.getByRole("heading", { name: "Account settings" })).toBeFocused();
+  await expect(page.getByText("Signed out", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tab")).toHaveCount(2);
   await page.evaluate(() => {
     document.documentElement.style.zoom = "200%";
   });
-  await tab(page, "General").click();
-  await tab(page, "General").press("ArrowDown");
-  await expect(tab(page, "Streaming")).toBeFocused();
-  await expect(tab(page, "Streaming")).toBeInViewport({ ratio: 1 });
+  await tab(page, "Account").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(tab(page, "Security")).toBeFocused();
+  await expect(tab(page, "Security")).toBeInViewport({ ratio: 1 });
+  await expect(tab(page, "Security")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Home");
+  await expect(tab(page, "Account")).toBeFocused();
   await page.evaluate(() => {
     document.documentElement.style.zoom = "100%";
   });
-  await go(page, "Back", "Host center", "Preferences");
   await page.setViewportSize({ width: 320, height: 640 });
-  for (const label of [
-    "Security",
-    "Devices",
-    "General",
-    "Streaming",
-    "Audio",
-    "Input",
-    "Appearance",
-    "Diagnostics",
-    "Account",
-  ]) {
-    await field(page, "Preferences section").selectOption(label);
-    await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
+  for (const label of ["Security", "Account"]) {
+    await field(page, "Account settings section").selectOption(label);
+    await expect(page.getByRole("tabpanel", { name: label, exact: true })).toBeVisible();
     await noOverflow(page);
   }
+  await expect(button(page, "Resume a session")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Pair a PC|Approve sharing|Connect to demo|Everyday play/ }),
+  ).toHaveCount(0);
 });
 
-test("narrow registration validates input, supports resend and cancellation, and keeps sign-in optional during an outage", async ({
+test("narrow registration validates input, supports resend and cancellation, and keeps account settings available during an outage", async ({
   page,
   mock,
 }) => {
@@ -237,8 +223,8 @@ test("narrow registration validates input, supports resend and cancellation, and
   await go(page, "Sign in");
   await expect(page.getByRole("alert")).toContainText("service unavailable");
   await noOverflow(page);
-  await go(page, "Continue locally");
-  await expect(button(page, "Pair a PC")).toBeVisible();
+  await go(page, "Account settings");
+  await expect(button(page, "Resume a session")).toBeVisible();
 });
 
 test("mail tokens are cleared before confirmation, expired links can be re-requested and reset requires matching passwords", async ({
@@ -274,7 +260,7 @@ test("mail tokens are cleared before confirmation, expired links can be re-reque
   await expect(field(page, "Password")).toBeEmpty();
 });
 
-test("expired authenticator and used recovery codes stay retryable, loss of both methods offers only local play", async ({
+test("expired authenticator and used recovery codes stay retryable, loss of both methods keeps sign-in blocked", async ({
   page,
   mock,
 }) => {
@@ -319,8 +305,8 @@ test("expired authenticator and used recovery codes stay retryable, loss of both
   await expect(page.getByText(invalidBackup)).toHaveCount(0);
   await go(page, "Use a recovery code", "I don’t have either method");
   await expect(page.getByRole("heading")).toHaveText("Sign-in is blocked");
-  await go(page, "Continue locally", "Preferences");
-  await expect(page.getByText("Local profile")).toBeVisible();
+  await go(page, "Account settings");
+  await expect(page.getByText("Signed out", { exact: true })).toBeVisible();
 });
 
 test("code entry distinguishes a service outage from a rejected code and allows another attempt", async ({
@@ -354,28 +340,18 @@ test("code entry distinguishes a service outage from a rejected code and allows 
   await page.keyboard.press("Tab");
   await expect(button(page, "Verify and sign in")).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(button(page, "Pair a PC")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Account settings" })).toBeVisible();
 });
 
-test("host profile failures and cancellation keep the previous name, sign-out leaves local pairing and preferences intact", async ({
+test("profile failures and cancellation keep the previous name, and sign-out preserves browser appearance", async ({
   page,
   mock,
 }) => {
   await page.goto("/");
-  await go(
-    page,
-    "Continue locally",
-    "Pair a PC",
-    "Continue on gaming PC",
-    "Compare on laptop",
-    "Confirm PC",
-    "Switch to gaming PC",
-    "Confirm laptop",
-    "Return home",
-    "Host center",
-    "Preferences",
-    "Sign in",
-  );
+  await page.getByRole("button", { name: /^Theme:/ }).click();
+  await field(page, "Mint Breeze").press("Space");
+  await page.keyboard.press("Escape");
+  await go(page, "Account settings", "Sign in");
   await credentials(page);
   mock({ path: "sign-in/email", fields: login, response: signedIn });
   await go(page, "Sign in", "Edit name");
@@ -392,13 +368,11 @@ test("host profile failures and cancellation keep the previous name, sign-out le
   const before = await page.evaluate(() => JSON.stringify(localStorage));
   mock({ path: "sign-out", fields: { userId } });
   await go(page, "Sign out", "Sign out");
-  await expect(page.getByText("Local profile")).toBeVisible();
+  await expect(page.getByText("Signed out", { exact: true })).toBeVisible();
   await expect(page.getByText(email)).toHaveCount(0);
   expect(await page.evaluate(() => JSON.stringify(localStorage))).toBe(before);
-  await go(page, "Back");
-  await expect(page.getByRole("heading", { name: "Gaming PC control center" })).toBeVisible();
-  await go(page, "Laptop");
-  await expect(button(page, "Connect")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Theme: Mint Breeze" })).toBeVisible();
+  await expect(button(page, "Resume a session")).toBeVisible();
 });
 
 test("two-factor setup, cancellation and sensitive changes require verification and one-time code acknowledgement", async ({
@@ -408,7 +382,7 @@ test("two-factor setup, cancellation and sensitive changes require verification 
   await page.goto("/");
   await credentials(page);
   mock({ path: "sign-in/email", fields: login, response: signedIn });
-  await go(page, "Sign in", "Preferences", "Manage");
+  await go(page, "Sign in", "Manage");
   const secret = randomUUID().replaceAll("-", "");
   const backupCodes = Array.from({ length: 10 }, () => randomUUID().slice(0, 11));
   const setup = { totpURI: "otpauth://totp/local?secret=" + secret, backupCodes };
@@ -475,19 +449,19 @@ test("explicit session resume and cross-tab sign-out discard the profile and unf
 }) => {
   await page.goto("/");
   mock({ path: "get-session", response: signedIn });
-  await go(page, "Continue locally", "Preferences", "Resume a session", "Check session", "Edit name");
+  await go(page, "Account settings", "Resume a session", "Check session", "Edit name");
   await field(page, "Display name").fill("Changed");
   await page.evaluate(() => {
     const channel = new BroadcastChannel("stream-io.account");
     channel.postMessage("changed");
     channel.close();
   });
-  await expect(page.getByText("Local profile")).toBeVisible();
+  await expect(page.getByText("Signed out", { exact: true })).toBeVisible();
   await expect(page.getByText(email)).toHaveCount(0);
   await expect(page.getByRole("status")).toContainText("expired");
 });
 
-test("keyboard focus and local entry remain visible across themes, enlarged layouts and forced colors", async ({
+test("keyboard focus and account settings entry remain visible across themes, enlarged layouts and forced colors", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
@@ -510,6 +484,6 @@ test("keyboard focus and local entry remain visible across themes, enlarged layo
   await expect(page.locator(".account-art strong")).toBeHidden();
   await noOverflow(page);
   await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
-  await button(page, "Continue locally").press("Enter");
-  await expect(button(page, "Pair a PC")).toBeVisible();
+  await button(page, "Account settings").press("Enter");
+  await expect(page.getByRole("heading", { name: "Account settings" })).toBeVisible();
 });

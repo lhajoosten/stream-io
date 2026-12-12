@@ -7,15 +7,14 @@ function Pines({ trees }: { trees: [number, number, number][] }) {
 }
 
 type LandscapeProps = {
-  active: boolean;
   portrait?: boolean;
   className?: string;
 };
 
-export function Landscape({ active, portrait = false, className = "absolute inset-0 -z-1" }: LandscapeProps) {
+export function Landscape({ portrait = false, className = "" }: LandscapeProps) {
   return (
     <svg
-      className={`size-full ${active ? "artwork forced-color-adjust-none" : "backdrop forced-colors:hidden"} ${className}`}
+      className={`size-full forced-color-adjust-none ${className}`}
       aria-hidden="true"
       viewBox={portrait ? "455 0 395 500" : "0 0 1000 500"}
       preserveAspectRatio={portrait ? "xMidYMid slice" : "xMaxYMid slice"}
@@ -175,31 +174,30 @@ export function Landscape({ active, portrait = false, className = "absolute inse
           ]}
         />
       </g>
-      {active &&
-        (portrait ? (
-          <g fill="var(--forest)">
-            <path d="M383 303 511 353 574 336 609 330 646 332 660 351 698 360 652 366 690 389 617 411 587 500H383Z" />
-            <Pines
-              trees={[
-                [458, 350, 0.92],
-                [474, 346, 0.68],
-                [497, 354, 0.42],
-                [513, 355, 0.55],
-                [534, 350, 0.29],
-                [548, 349, 0.57],
-                [559, 344, 0.38],
-                [579, 338, 0.43],
-                [651, 349, 0.41],
-                [669, 356, 0.27],
-              ]}
-            />
-            <g transform="translate(908 42) scale(-.8 .8)">
-              <Beacon />
-            </g>
+      {portrait ? (
+        <g fill="var(--forest)">
+          <path d="M383 303 511 353 574 336 609 330 646 332 660 351 698 360 652 366 690 389 617 411 587 500H383Z" />
+          <Pines
+            trees={[
+              [458, 350, 0.92],
+              [474, 346, 0.68],
+              [497, 354, 0.42],
+              [513, 355, 0.55],
+              [534, 350, 0.29],
+              [548, 349, 0.57],
+              [559, 344, 0.38],
+              [579, 338, 0.43],
+              [651, 349, 0.41],
+              [669, 356, 0.27],
+            ]}
+          />
+          <g transform="translate(908 42) scale(-.8 .8)">
+            <Beacon />
           </g>
-        ) : (
-          <Beacon />
-        ))}
+        </g>
+      ) : (
+        <Beacon />
+      )}
       <g fill="var(--forest)">
         <path d="M0 326 91 348 158 344 182 369 252 384 289 402 409 423 443 442 485 445 501 457 559 471 614 500H0ZM1000 345 967 368 932 378 902 397 864 401 831 417 800 425 726 471 626 500H1000Z" />
         <Pines
@@ -233,7 +231,7 @@ export function Landscape({ active, portrait = false, className = "absolute inse
   );
 }
 
-// The synthetic preview and optional profile screens share this lighthouse.
+// The account artwork uses a fixed lighthouse silhouette.
 function Beacon() {
   return (
     <>

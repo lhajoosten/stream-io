@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/actions/native-cache/**"
       - "apps/laptop/**"
+      - "crates/session/**"
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"
@@ -16,6 +17,7 @@ on:
     paths:
       - ".github/actions/native-cache/**"
       - "apps/laptop/**"
+      - "crates/session/**"
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"
@@ -128,14 +130,15 @@ jobs:
           node-version-file: apps/laptop/.nvmrc
           cache: npm
           cache-dependency-path: apps/laptop/package-lock.json
-      - name: Build the unchanged offline demo from the npm lock
+      - name: Build the native connection page from the npm lock
         shell: pwsh
         run: |
           if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
           if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
           npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build
+          npm run build:native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: ./.github/actions/native-cache
         with:
           scope: shell-release-1.100.1-x86_64-pc-windows-msvc
@@ -179,6 +182,7 @@ jobs:
           if exist "%out%\x86_64-pc-windows-msvc\release\stream-io-layout-probe.exe" exit /b 1
           if exist "%out%\x86_64-pc-windows-msvc\release\stream-io-media-probe.exe" exit /b 1
           if exist "%out%\x86_64-pc-windows-msvc\release\stream-io-status-proof.exe" exit /b 1
+          if exist "%out%\x86_64-pc-windows-msvc\release\stream-io-setup-window.exe" exit /b 1
           git diff --exit-code -- Cargo.lock || exit /b 1
           dumpbin /headers "%out%\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe"
       - name: Verify the default run target and explicit probe feature
@@ -189,16 +193,20 @@ jobs:
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $app = $metadata.packages | Where-Object name -eq 'stream-io-laptop-shell'
+          $shell = $app.targets | Where-Object name -eq 'stream-io-laptop-shell'
           $probe = $app.targets | Where-Object name -eq 'stream-io-layout-probe'
           $media = $app.targets | Where-Object name -eq 'stream-io-media-probe'
           $status = $app.targets | Where-Object name -eq 'stream-io-status-proof'
+          $setup = $app.targets | Where-Object name -eq 'stream-io-setup-window'
           if ($app.default_run -cne 'stream-io-laptop-shell' -or
+              ($shell.'required-features' -join ',') -cne 'native-session' -or
               ($probe.'required-features' -join ',') -cne 'hosted-layout-probe' -or
               ($media.'required-features' -join ',') -cne 'hosted-media-probe' -or
               ($status.'required-features' -join ',') -cne 'hosted-status-proof' -or
-              ($app.features.'private-fixed-preview' -join ',') -cne 'tauri/unstable' -or
-              $app.features.PSObject.Properties.Name -contains 'default') {
-            throw 'Unexpected default run target or implicit geometry feature.'
+              ($setup.'required-features' -join ',') -cne 'setup-window' -or
+              ($app.features.'private-fixed-preview' -join ',') -cne 'native-session,tauri/unstable' -or
+              ($app.features.default -join ',') -cne 'native-session') {
+            throw 'Unexpected default connection target or implicit setup or probe feature.'
           }
       - name: Verify the GUI subsystem and record the PE hash
         if: matrix.variant == 'default'
@@ -222,22 +230,27 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
           Write-Output "SHA-256 $hash"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "sha=$hash"
-      - name: Optional WebView2 startup, bundled content, and close
+      - name: Verify native connection startup, bundled content, and close
         if: matrix.variant == 'default'
-        id: smoke
-        continue-on-error: true
         shell: pwsh
         env:
           EXPECTED_SHELL_SHA: ${{ steps.pe.outputs.sha }}
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe'
           .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $env:EXPECTED_SHELL_SHA
-      - name: Surface an optional smoke failure explicitly
-        if: always() && steps.smoke.outcome == 'failure'
-        shell: pwsh
+      - name: Link the shell with the connection preview release flags
+        if: matrix.variant == 'default'
+        working-directory: apps/laptop/src-tauri
+        shell: cmd
         run: |
-          Write-Warning 'Windows shell startup/content/close smoke failed. This does not invalidate build-only evidence.'
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'FAIL: optional Windows shell startup/content/close smoke. See the smoke step.'
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-tauri"
+          set "CARGO_TARGET_DIR=%out%"
+          set "TAURI_CONFIG="
+          call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
+          cargo build --frozen --release --target x86_64-pc-windows-msvc --no-default-features --features native-session --bin stream-io-laptop-shell || exit /b 1
+          git diff --exit-code -- Cargo.lock || exit /b 1
 
       - name: Build the opt-in geometry experiment, not part of the default binary
         if: matrix.variant == 'default'
@@ -250,7 +263,7 @@ jobs:
           set "CARGO_TARGET_DIR=%out%"
           set "TAURI_CONFIG="
           call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
-          cargo build --frozen --release --target x86_64-pc-windows-msvc --features hosted-layout-probe --bin stream-io-layout-probe || exit /b 1
+          cargo build --frozen --release --target x86_64-pc-windows-msvc --no-default-features --features hosted-layout-probe --bin stream-io-layout-probe || exit /b 1
           git diff --exit-code -- Cargo.lock || exit /b 1
       - name: Verify the opt-in AMD64 GUI geometry experiment
         if: matrix.variant == 'default'
@@ -305,9 +318,9 @@ jobs:
           set "_CL_="
           set "LINK="
           set "_LINK_="
-          cargo rustc --frozen --release --target x86_64-pc-windows-msvc --features hosted-media-probe --bin stream-io-media-probe -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib || exit /b 1
+          cargo rustc --frozen --release --target x86_64-pc-windows-msvc --no-default-features --features hosted-media-probe --bin stream-io-media-probe -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib || exit /b 1
           git diff --exit-code -- Cargo.lock || exit /b 1
-      - name: Verify native fixed clip start, stop, and restart beside embedded controls
+      - name: Verify native fixed clip start, stop, and restart beside the bundled page
         if: matrix.variant == 'default'
         shell: pwsh
         run: |
@@ -337,7 +350,7 @@ jobs:
           set "TAURI_CONFIG="
           call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
           if not exist "%out%\verified_clip.lib" exit /b 1
-          cargo rustc --frozen --release --target x86_64-pc-windows-msvc --features private-fixed-preview --bin stream-io-laptop-shell -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib || exit /b 1
+          cargo rustc --frozen --release --target x86_64-pc-windows-msvc --no-default-features --features private-fixed-preview --bin stream-io-laptop-shell -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib || exit /b 1
           git diff --exit-code -- Cargo.lock || exit /b 1
       - name: Verify the private normal application plays the fixed native preview
         if: matrix.variant == 'private-preview'

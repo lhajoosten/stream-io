@@ -1,15 +1,12 @@
-import { useEffect, useRef, useState, type PropsWithChildren } from "react";
-import { AccountSections, type AccountTab } from "../preferences";
+import { useEffect, useRef, useState } from "react";
 import { Flow, type Entry } from "./Flow";
-import { Settings } from "./Settings";
+import { Settings, type AccountTab } from "./Settings";
 import type { Session } from "./api";
 
-type Route = { start: Entry; from: AccountTab | null };
-
-export function Accounts({ children }: PropsWithChildren) {
+export function Accounts() {
   const [session, setSession] = useState<Session | null>(null);
-  const [route, setRoute] = useState<Route | null>({ start: { kind: "landing" }, from: null });
-  const [initial, setInitial] = useState<AccountTab>("Account");
+  const [route, setRoute] = useState<Entry | null>({ kind: "landing" });
+  const [tab, setTab] = useState<AccountTab>("Account");
   const [notice, setNotice] = useState("");
   const channel = useRef<BroadcastChannel | null>(null);
 
@@ -43,6 +40,7 @@ export function Accounts({ children }: PropsWithChildren) {
     function expire() {
       setSession(null);
       setRoute(null);
+      setTab("Account");
       setNotice("Your session changed or expired. Sign in again.");
     }
     active?.addEventListener("message", expire);
@@ -58,38 +56,20 @@ export function Accounts({ children }: PropsWithChildren) {
     channel.current?.postMessage("changed");
   }
 
-  const flow = route && (
-    <Flow
-      start={route.start}
-      session={session}
-      changed={changed}
-      done={(next, message = "") => {
-        if (next !== session) changed(next);
-        setNotice(message);
-        setRoute(null);
-      }}
-    />
-  );
-  if (route?.from === null) return flow;
+  if (route) {
+    return (
+      <Flow
+        start={route}
+        session={session}
+        changed={changed}
+        done={(next, message = "") => {
+          if (next !== session) changed(next);
+          setNotice(message);
+          setRoute(null);
+        }}
+      />
+    );
+  }
 
-  return (
-    <AccountSections.Provider
-      value={{
-        flow,
-        initial,
-        settings: (
-          <Settings
-            session={session}
-            notice={notice}
-            onOpen={(start, tab) => {
-              setInitial(tab);
-              setRoute({ start, from: tab });
-            }}
-          />
-        ),
-      }}
-    >
-      {children}
-    </AccountSections.Provider>
-  );
+  return <Settings session={session} notice={notice} tab={tab} onTab={setTab} onOpen={setRoute} />;
 }

@@ -1,15 +1,9 @@
-# Stream I/O laptop client demo
+# Stream I/O Windows laptop client
 
-A repository-local React/TypeScript control-surface prototype. Select a demo
-host, cancel the short simulated connect, or open the local scene. Use
-**Connection actions** to reconnect to the same fictional host or return to
-the picker before selecting and connecting to another; **Disconnect** remains
-visible. The unavailable example remains selectable without enabling Connect. Device names, availability and the SVG scene are fixtures:
-there is no discovery, real pairing, video playback, telemetry, network back
-end or deployment. The Windows shell is a separate check.
-
-See the [laptop client style guide](STYLE_GUIDE.md) for components, states,
-colors, spacing, responsive behavior, and conventions for new controls.
+The hardware kit opens the Stream I/O setup window for the installed role.
+The standalone Windows shell tests the encrypted connection between an
+approved gaming PC and laptop. The optional profile and security screens
+use a separate browser build. See the [account guide](ACCOUNTS.md).
 
 ## Test an approved Windows pair
 
@@ -83,8 +77,7 @@ The same setup window also supports direct launches for the
 [pinned laptop replay](../../prototypes/lan-video-contract/setup-test/README.md#optional-laptop-setup-window)
 or the [live synthetic test](../../crates/session/LIVE-TEST.md#optional-setup-window)
 on a gaming PC or laptop. Only the native launch selects the mode and trusted
-programs. The default demo, connection app and private preview have no trial
-controls.
+programs. Run generated motion from the setup window or its dedicated console launcher.
 
 For live motion, choose the same preset on both devices, review the checks,
 then explicitly start and approve on the gaming PC first. The laptop can
@@ -172,190 +165,34 @@ installed. The last command serves only the setup bundle at
 available, run `cargo test --frozen --features setup-window --bin stream-io-setup-window`
 in `src-tauri`. The headless tests exercise command selection, cancellation,
 worker teardown and reporting. Windows also checks the assets and IPC
-boundary. Neither suite establishes device or playback behavior.
-
-## Rehearse everyday play
-
-**Everyday play** and **Host center** in the demo header open a separate
-local simulation. Both Windows roles run in this one page. No device,
-network, audio, remote input, certificate, display or native session API is
-involved in rehearsal. Return to **Offline demo** from either idle role.
-The default launch always shows the original demo picker.
-
-1. Choose **Everyday play** → **Pair a PC**. Pick fictional labels on the
-   laptop and gaming PC. Compare each complete example fingerprint and the
-   sample endpoint. **Confirm PC** leaves the laptop waiting. Choose
-   **Switch to gaming PC** to compare and confirm the laptop.
-   **Cancel setup** on either side keeps confirmed names and progress. After a reload, choose
-   **Everyday play** → **Resume setup**. The two comparisons share a two-minute
-   window. Try **Simulate mismatch** or **Expire confirmation** under
-   **Simulation controls**. Either clears the attempt.
-2. **Test your setup** opens a time-limited generated scene. The LAN stages
-   remain unverified. **Return home** goes to the saved PC with availability
-   **Not checked**. Only **Connect** begins a simulated 750 ms attempt.
-   The laptop waits for approval. **Cancel** works during the check and while waiting.
-3. Choose **Review on gaming PC**. Check the requesting laptop, then
-   **Decline** or select one fictional display. Audio and input start
-   off for each request. **Approve sharing** applies only to this session.
-   **View on laptop** opens the local scene. Try fullscreen, playback settings,
-   diagnostics and a simulated interruption. After cleanup, open **Last session**
-   directly. For a loss or timeout, **Check PC** offers one cancellable check
-   of the pairing. Use **Connect** and get fresh PC approval to play again.
-   The in-memory summary clears on **Clear**, a new test or play session,
-   reload or exit from the rehearsal.
-4. Use **Stop sharing** to end the session while keeping the pair.
-   In the host center, try **Delay cleanup confirmation** and
-   **Remove selected display**. The normal simulated close takes 750 ms.
-   Unconfirmed cleanup blocks the next connection until **Retry cleanup**
-   succeeds or the rehearsal is exited. Display loss requires a fresh
-   selection. There is no live desktop or thumbnail.
-5. On the laptop, **Forget this PC** ends an active session before removing
-   its association and quality choice. On the host, **Revoke laptop access**
-   blocks the practice pairing immediately. Both require confirmation.
-   **Change PC address** on the laptop also requires fresh pairing.
-   Use **Preferences** in each idle role to review or reset local choices.
-
-### Play across the laptop window
-
-The local scene fills the available window at 16∶9. Black bars keep the
-entire picture visible on other screens. Controls float over the scene in
-both windowed and fullscreen play. They fade after five seconds of
-inactivity. **Simulated play** stays visible.
-
-Move the pointer, tap the picture or press Tab to reveal the controls.
-When the bars are hidden, the first tap only reveals them. Tap again
-to use a control or place the practice ring.
-From the idle picture, Shift+Tab goes straight to **Disconnect**.
-Keyboard focus and an open menu keep the controls visible. Press Esc to
-leave practice or close a menu first, then to leave fullscreen or hide
-the controls. **Simulate host stop** ends sharing from the gaming PC.
-**Disconnect** ends the session from the laptop and leaves the game open.
-
-**Session settings** holds the simulated output and quality options. With
-host audio approved, use the speaker icon for local mute. On narrow screens
-the volume slider moves to Session settings. **Simulate** opens the
-interruption choices. No video, sound or input travels between devices.
-
-Choose **Session settings** → **Preview reset** to review the same laptop
-defaults as in **Preferences** → **General**. Press Esc or choose **Cancel**
-to return without changes. **Restore defaults** switches to Ocean Depths,
-mutes local playback at 70% volume and clears the saved preset immediately.
-Play continues with the same output, quality request, pairing and host
-permissions. If the current request differs from Balanced, the panel shows
-both choices. Try Balanced in the next session before using **Save as working**.
-
-### Mark a rough moment during play
-
-Tab to **Mark a stutter** and press Enter or Space, or click it while
-practicing. Focus and motion stay as they were. Mark again to replace the
-previous reading. **Diagnostics** shows the marked session time and up to
-five recent local animation samples. A mark before the first sample shows
-unknown data. Video health and the cause of the stutter remain unknown.
-
-Close Diagnostics with Escape to keep the mark, or choose **Return to now**
-to clear it and resume current readings. Selecting a scripted example also
-clears the mark. The reading stays in memory only until its oldest sample
-(or an empty mark) reaches ten minutes or the session ends, whichever comes
-first. No picture, sound, input or mark goes into the session summary.
-
-### Practice input in the illustration
-
-At the simulated gaming PC, check **Allow input** before **Approve sharing**.
-Choose **View on laptop**, then **Start practice**. A ring appears in the
-local picture. Each plain arrow press moves it one step. A primary click
-places it in the picture. The black borders and player controls are outside
-the practice area. Holding a key or dragging never starts continuous motion.
-
-Press **Esc** in the picture or select **Stop practice**. Leaving the picture
-with Tab, opening a menu, switching windows or ending the session clears the
-ring. Starting again centers it. Reconnecting requires fresh approval.
-Practice is unavailable in **Test your setup**. No input is recorded or sent
-to a host, game or other window.
-
-### Local data and boundaries
-
-The optional browser bookmark `stream-io.rehearsal.v1` contains only preset
-labels, a fictional endpoint letter, the step, a timestamp and a random rehearsal number. It is editable
-tutorial progress. It has no authority over access, authentication, sessions
-or devices. Expiry and comparison examples are scripted. Genuine checks
-belong to [native enrollment](../../docs/spec/005-lan-device-enrollment.md).
-Never use this flow with real identifiers. Reload drops every active action
-and permission. A forget interrupted during cleanup must be finished before
-pairing again.
-
-The rehearsal keeps separate role themes, local laptop volume and mute, and
-a quality request scoped to the current practice pair. Forgetting the PC
-leaves volume, mute and themes untouched. With unavailable browser storage,
-changes may last only in this page. If deletion fails, a previous rehearsal
-bookmark may return after reload. For a disposable run, use a fresh browser
-profile and discard that profile when finished.
-
-## Choose a theme
-
-Open the gradient swatch next to **Offline demo**. **Ocean Depths** is the
-default dark theme. Try **Arctic Bloom** for a cool light theme, **Sunset
-Drift** for warm dusk colors or **Mint Breeze** for a light green palette.
-**System** follows changes to the OS color scheme, using Ocean Depths in dark
-mode and Arctic Bloom in light mode.
-
-Click an option or use the arrow keys to apply it immediately. Escape returns
-to the theme button. The client remembers the theme locally when browser
-storage is available. If storage is blocked, the choice lasts until reload.
-The original demo’s host selection and sessions stay in memory only. The theme button pauses
-during a pending connection so Cancel stays next to Home in the tab order.
-
-The landscape behind **Standby** is decoration. Connecting opens the local
-lighthouse scene and labels it **Synthetic scene**. No live media is shown.
-
-## Try recovery offline
-
-The usual **Connect to demo** opens the illustration after 650 ms. Choose
-either simulation to explore a failure with the selected fictional device.
-
-- **Simulate timeout** starts a separate two-second attempt. **Retry** tries
-  the same host once. It times out again after two seconds, leaving only
-  **Back to host picker** in the controls.
-- During a preview, open **Connection actions** and choose **Simulate
-  interruption**. The scene clears immediately. **Retry** restores the same
-  host's illustration after 650 ms.
-
-Both errors offer **Back to host picker** without requiring a retry. The
-previous row stays selected and receives focus. **Cancel** stops any pending
-attempt, including a retry. Nothing retries or switches hosts automatically.
-All timings are local demo fixtures.
+boundary. Hardware and playback checks use the separate Windows procedures above.
 
 ## Run and test locally
 
-Use Node and npm versions from `.nvmrc` and `package.json`, then from this
-directory run:
+Use the Node and npm versions pinned in `.nvmrc` and `package.json`.
+From this directory run these checks.
 
 ```sh
-npm ci
-npm run dev
-```
-
-Open the loopback address printed by Vite. Verify the production build and
-browser interaction with:
-
-```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm run lint
+npm run fmt:check
+npm run test:unit
 npm run build
-npx playwright install chromium
-npm test
+npx --no-install playwright install --only-shell chromium
+npm run test:setup
 ```
 
-When deliberately testing with a locally maintained Chromium build, set
-`PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its absolute executable path. CI uses the
-Playwright-pinned browser. No screenshots or bundles are uploaded by CI.
-
-Future native composition can replace the preview with a renderer surface.
-This prototype does not move frames through the React UI, and establishes no
-Windows, RTX, network latency or playback quality claim.
+`npm run build` generates `dist-native/` for the connection shell and
+`dist-setup/` for the setup window. The Playwright setup suite uses a
+mocked native bridge with the built setup assets. To use a local Chromium
+build, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its absolute path.
 
 ## Windows shell checks
 
-From this directory, build the existing UI as above, then use an x64 Visual
-Studio developer prompt with MSVC 14.44, SDK 10.0.26100.0 and the Rust version
-pinned in `src-tauri/rust-toolchain.toml`:
+Build the native page from this directory with `npm run build:native`.
+Use an x64 Visual Studio developer prompt with MSVC 14.44,
+SDK 10.0.26100.0 and the Rust version pinned in
+`src-tauri/rust-toolchain.toml`.
 
 ```bat
 cd src-tauri
@@ -363,12 +200,12 @@ cargo test --locked --release --target x86_64-pc-windows-msvc
 cargo build --locked --release --target x86_64-pc-windows-msvc
 ```
 
-The tests inspect the production assets and shell policy without creating a
-window or starting WebView2. Windows CI links and inspects a GUI executable,
-and can also run the [optional startup smoke](https://github.com/lhajoosten/stream-io/pull/69)
-when hosted prerequisites are available; it publishes no installer or artifact.
-The shell still contains only the offline
-demo, with no native commands exposed to the UI and no renderer integration.
+The default `stream-io-laptop-shell.exe` opens the actual no-media
+connection controls. On approved Windows devices, follow the
+[connection and revocation guide](../../crates/session/WINDOWS-LAB.md).
+The [Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml)
+also builds the connection preview with `--no-default-features --features native-session`
+and checks the default executable in an owned WebView2 window.
 
 ## Hosted split-layout experiment
 
@@ -379,8 +216,7 @@ Tauri calls that API unstable, so the default laptop shell neither enables it
 nor builds the probe. No choice of production composition API is made here.
 
 The probe creates a bounded initial split once in startup setup, never in a
-synchronous command or window/menu event. The existing embedded demo page
-keeps its same exact-origin navigation, no-download and no-new-window rules,
+synchronous command or window/menu event. The embedded native connection page uses the same exact-origin navigation, no-download and no-new-window rules,
 config and CSP. A fixed Win32 black rectangle has no paint callback or media
 data. The hosted runner verifies Tauri-reported WebView bounds, obtains the
 sibling rectangle from Win32 in parent coordinates, sees the bundled controls
@@ -438,14 +274,13 @@ real hardware qualification.
 `private-fixed-preview` is an explicit Windows feature for the normal
 `stream-io-laptop-shell` entry point, not the hosted fault-test executable.
 It opts into the pinned Tauri split-window API and links the same pinned
-local software decoder ABI as the fixture. The no-feature `cargo run` and
-the bundled **Connect to demo** flow are unchanged. The
+local software decoder ABI as the fixture. The
 [Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml)
 compiles the private feature to its own target directory with the
 Windows SDK/MSVC pins; nothing is distributed or added to installer packaging.
 
-For a private local build, use the workflow's pinned Node/npm to rebuild
-the embedded assets, then use an x64 MSVC 14.44 developer prompt with
+For a private local build, use the workflow's pinned Node/npm and
+`npm run build:native` to rebuild the embedded assets. Use an x64 MSVC 14.44 developer prompt with
 Windows SDK 10.0.26100.0 and the pinned Rust toolchain from `src-tauri/`.
 Follow the workflow's **Compile verified_clip.lib for fixed media and
 private preview** step to build the library from the repository sources. From
@@ -453,12 +288,11 @@ private preview** step to build the library from the repository sources. From
 preview using the normal app entry point** command (substitute your own
 private temporary library/target directories). Launch the resulting
 `stream-io-laptop-shell.exe` manually when you are ready; never override
-the default no-feature target with this experimental executable.
+the target directory used for the ordinary connection-shell build.
 
 When selected at build time, the native **Fixed offline preview** menu has
-two no-argument Play/Stop actions alongside the same embedded controls.
-Play is always explicit; the ordinary demo never connects to a host. The
-window title shows finite native status. The WebView receives no preview
+two no-argument Play/Stop actions alongside the static native page.
+Play starts only from the native menu. The window title shows the fixture status. The WebView receives no preview
 events, commands, paths, or buffers and acquires no capabilities; WebView
 preview status is deliberately not implemented. The four verified native
 test frames play in fixed slow motion, not at a claimed streaming rate.

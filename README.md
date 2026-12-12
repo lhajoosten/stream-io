@@ -6,44 +6,29 @@ playing on your laptop over your home network.
 
 [![Leave the desk. Keep the game. Open the Stream I/O concept trailer.](docs/media/stream-io-wide.png)](docs/media/stream-io-wide.mp4?raw=true)
 
-**[Watch the concept trailer (22 seconds, MP4)](docs/media/stream-io-wide.mp4?raw=true)** · [Try the offline demo](#try-the-offline-demo) · [Explore the Windows prototypes](#windows-prototypes)
+**[Watch the concept trailer (22 seconds, MP4)](docs/media/stream-io-wide.mp4?raw=true)** · [Try Windows desktop sharing](#try-windows-desktop-sharing) · [Explore the Windows prototypes](#windows-prototypes)
 
-**Live gameplay is still in development.** You can try the interface in a
-browser on one computer. On Windows, a separate native build tests an
-encrypted connection between two paired devices. It carries no video,
-audio or remote input.
+**Live gameplay is still in development.** The Windows hardware test kit
+supports paired, view-only desktop sharing on a private LAN. Audio, remote
+input, sustained frame rate and physical latency remain part of the
+[playable LAN milestone](#first-playable-milestone).
 
-## Try the offline demo
+## Try Windows desktop sharing
 
-You’ll need [Node.js 24.22.3](apps/laptop/.nvmrc) and
-[npm 11.19.1](apps/laptop/package.json). From the repository
-root, install the dependencies and start the local server.
+Use two approved Windows x64 devices on the same private LAN. Follow the
+[hardware test guide](docs/release/hardware-test-guide.md) to verify and
+install the same reviewed build as **Host** on the gaming PC and **Laptop**
+on the viewer.
 
-```sh
-cd apps/laptop
-npm ci
-npm run dev
-```
-
-Open the local address Vite prints. The demo uses fictional PCs and a
-local illustration. You don’t need an account, a gaming PC or a second device.
-
-1. Select **Windows desktop** and choose **Connect to demo**. Look for the lighthouse.
-2. Open **Connection actions** → **Simulate interruption**. Choose **Retry**
-   to bring the picture back, then **Disconnect**.
-3. Choose **Everyday play** → **Pair a PC** to [rehearse both sides of
-   pairing and screen sharing](apps/laptop/README.md#rehearse-everyday-play)
-   in the same tab.
-
-Stop the server with Ctrl+C. To check the interface, stay in the same directory.
-
-```sh
-npm run build
-npm run test:unit
-```
-
-The [client guide](apps/laptop/README.md#run-and-test-locally)
-also covers browser tests and the default Windows shell.
+1. Open Stream I/O on both devices. Start on the gaming PC and follow
+   [First Run](crates/session/FIRST-RUN.md) to pair with a six-digit code.
+   Compare the separate safety number on both screens before approving.
+2. Follow the [desktop sharing procedure](docs/release/hardware-test-guide.md#share-your-desktop-from-the-app).
+   Select the exact display on the gaming PC. Match resolution, frame rate
+   and bitrate on both devices, and use the 15-second session for the first attempt.
+3. Choose **Share desktop** on the PC and **Watch desktop** on the laptop.
+   Approve the prompts on each device. To cancel, use **Stop** and verify
+   on both screens that the session ended.
 
 ## Windows prototypes
 
@@ -70,12 +55,13 @@ player require separate builds.
 [Rust](docs/adr/0001-rust-engine-cpp-reference.md) runs the host and
 session logic and [starts the synthetic setup test](prototypes/lan-video-contract/setup-test/README.md#one-attempt).
 The [reference video player](prototypes/windows-video/decode/README.md)
-uses C++. We build the [demo interface](apps/laptop/)
-with React and TypeScript for the browser and Tauri shell. Developers
+uses C++. The [laptop app](apps/laptop/) uses Tauri for the Windows
+connection and React with TypeScript for the setup controls. Developers
 use Python to [analyze latency](tools/latency-score/README.md).
 
 The [optional account service](prototypes/account-service/README.md)
-provides browser profiles. Signing in grants no access to a gaming PC.
+provides browser profiles. Device pairing and sharing approval happen in
+the Windows app.
 
 ## First playable milestone
 

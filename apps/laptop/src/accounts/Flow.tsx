@@ -1,5 +1,4 @@
 import { useLayoutEffect, useState } from "react";
-import { Icon } from "../Icon";
 import { Landscape } from "../Landscape";
 import { ThemePicker } from "../ThemePicker";
 import { Button } from "../ui/Button";
@@ -51,9 +50,9 @@ export function Flow({ start, session, done, changed }: Props) {
   const close = () => done(session);
   const back = <AccountLink onClick={() => go({ kind: "signin" })}>Back to sign in</AccountLink>;
   const cancel = <AccountLink onClick={close}>Cancel</AccountLink>;
-  const local = (
-    <Button size="account" variant="secondary" leading={<Icon name="laptop" />} onClick={close}>
-      Continue locally
+  const settings = (
+    <Button size="account" variant="secondary" onClick={close}>
+      Account settings
     </Button>
   );
 
@@ -93,7 +92,7 @@ export function Flow({ start, session, done, changed }: Props) {
             setResent={setResent}
             back={back}
             cancel={cancel}
-            local={local}
+            settings={settings}
           />
         );
       case "forgot":
@@ -141,7 +140,7 @@ export function Flow({ start, session, done, changed }: Props) {
         @min-[781px]/entry:rounded-[22px] @min-[781px]/entry:border @min-[781px]/entry:bg-forest
         @min-[781px]/entry:p-[clamp(28px,4cqw,80px)] @min-[781px]/entry:text-white"
       >
-        <Landscape active portrait className="absolute inset-0 -z-2 @max-[781px]/entry:hidden" />
+        <Landscape portrait className="absolute inset-0 -z-2 @max-[781px]/entry:hidden" />
         <div
           aria-hidden="true"
           className="absolute inset-0 -z-1 bg-[linear-gradient(#031221ad,transparent_27%,transparent_53%,#031221df_75%,#031221f2)] @max-[781px]/entry:hidden forced-colors:bg-none forced-colors:bg-[Canvas]"
@@ -149,12 +148,10 @@ export function Flow({ start, session, done, changed }: Props) {
         <Brand variant="hero" />
         <div className="@max-[781px]/entry:hidden">
           <strong className="block text-[clamp(32px,min(4.2cqw,7.5dvh),78px)] leading-[1.08] tracking-[-.055em]">
-            Leave the desk.
-            <br />
-            <span className="text-[color-mix(in_srgb,var(--glow)_72%,white)]">Keep the game.</span>
+            Stream I/O account
           </strong>
           <p className="mt-5 text-[clamp(15px,1.1cqw,21px)] text-[#e1ecf5]">
-            Local game streaming for Windows
+            Manage your profile and sign-in security.
           </p>
         </div>
       </aside>
@@ -164,7 +161,7 @@ export function Flow({ start, session, done, changed }: Props) {
         @max-[781px]/entry:grid-rows-[auto_auto_1fr] @max-[781px]/entry:px-[clamp(16px,6cqw,26px)]"
       >
         <header className="flex items-start justify-end pt-2.5 pb-6 @max-[781px]/entry:pt-4 @max-[781px]/entry:pb-10">
-          <ThemePicker disabled={false} />
+          <ThemePicker />
         </header>
         <div key={kind} className="mx-auto w-full max-w-[440px]">
           {content()}
@@ -174,7 +171,7 @@ export function Flow({ start, session, done, changed }: Props) {
           [@media(max-height:800px)]:py-5 [@media(height>800px)]:@max-[781px]/entry:py-9
           [@media(height>800px)]:@min-[781px]/entry:pt-6.5 [@media(height>800px)]:@min-[781px]/entry:pb-3"
         >
-          <SymbolIcon name="shield" /> Signing in never grants access to your PC.
+          <SymbolIcon name="shield" /> Your Windows sessions use separate device pairing.
         </footer>
       </div>
     </Screen>

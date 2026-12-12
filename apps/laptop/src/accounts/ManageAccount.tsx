@@ -75,11 +75,7 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
   switch (page.kind) {
     case "name":
       return (
-        <Frame
-          icon="person"
-          title="Edit display name"
-          text="Change how your name appears on this account. Your device name stays the same."
-        >
+        <Frame icon="person" title="Edit display name" text="Change how your name appears on this account.">
           <Form
             action="Save changes"
             fail={fail}
@@ -96,17 +92,13 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
       );
     case "signout":
       return (
-        <Frame
-          icon="exit"
-          title="Sign out?"
-          text="Remove this account from the current browser session. Your paired devices, theme and local preferences stay here."
-        >
+        <Frame icon="exit" title="Sign out?" text="End the current browser session.">
           <Form
             action="Sign out"
             fail={fail}
             send={async (_, signal) => {
               await submit("sign-out", signal, { userId });
-              done(null, "Signed out. Your local settings are unchanged.");
+              done(null, "Signed out.");
             }}
           />
           {cancel}

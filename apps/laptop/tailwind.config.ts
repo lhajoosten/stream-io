@@ -1,9 +1,8 @@
 import type { Config } from "tailwindcss";
 
 // Complete class names live with the components, including the palette utilities
-// in ThemePicker. Offline and accounts use the same local build-time scan.
+// in ThemePicker. The account build scans its own source at build time.
 export default {
-  content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
       fontFamily: { sans: ['"Segoe UI"', "system-ui", "sans-serif"] },
@@ -17,7 +16,6 @@ export default {
         accent: "var(--accent)",
         "on-accent": "var(--on-accent)",
         focus: "var(--focus)",
-        available: "var(--available)",
         rim: "var(--rim)",
         hover: "var(--hover)",
         selected: "var(--selected)",

@@ -54,18 +54,15 @@ jobs:
         run: |
           npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
           npm test
-      - name: Build both browser entry points
+      - name: Build the standalone account interface
         run: |
           npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
-          npm run build
           npm run build:accounts
       # Hosted Ubuntu includes Chrome's libraries. Let Playwright validate them
       # without refreshing unrelated apt feeds on the runner.
       - name: Install the pinned Chromium headless shell
         run: npx --no-install playwright install --only-shell chromium
-      - name: Verify the offline build and account screens
-        run: |
-          node account-tests/journey.js --offline
-          npm run test:accounts
+      - name: Verify account controls with mocked service responses
+        run: npm run test:accounts
       - name: Exercise signup, two-factor sign-in and reset through local SMTP
         run: node account-tests/journey.js

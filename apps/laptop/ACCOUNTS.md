@@ -1,12 +1,10 @@
 # Optional account screens
 
-The browser build offers a personal profile and two-factor sign-in on an
-owner-operated server. The same account can be used on multiple devices.
-Pairings, theme, audio and quality choices stay local. Playback and device
-approval are still a rehearsal. Signing in never starts a connection or
-authorizes sharing.
+The standalone browser build offers a personal profile and two-factor
+sign-in on an owner-operated server. Windows device pairing and sharing
+approval happen in the Windows app.
 
-Use Node and npm versions from `package.json`. From this directory run
+Use Node and npm versions from `package.json`. From this directory run:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -14,23 +12,22 @@ npm run build:accounts
 npm run test:accounts
 ```
 
-The account build writes only `dist-accounts/`. The Playwright suite uses
+The account build writes `dist-accounts/`. The Playwright suite uses
 mock responses on 127.0.0.1 port 4186. Install Playwright Chromium or point
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` at a local Chromium executable.
 For the actual API and mail delivery, follow the
-[account service guide](../../prototypes/account-service/README.md). Serve the account
-build through that service on the same origin. Use disposable test data for
-reviews. The ordinary `npm run build` still produces the offline `dist/`
-used by the desktop demo. Run `npm test` against that build.
+[account service guide](../../prototypes/account-service/README.md). Serve
+the build through that service on the same origin. Use disposable test data
+for reviews.
 
 ## Browser behavior
 
-- **Continue locally** goes directly to Everyday play without checking for
-  an account. Open **Preferences** from either role to reach Account,
-  Security and all seven local tabs. Reloading starts locally signed out
-  of the UI. **Resume a session** explicitly checks the browser's session
-  cookie. Use **Sign out** before leaving a shared device. Closing a tab
-  or choosing local play leaves an existing server session intact.
+- Sign in to open **Account settings**. Use **Account** to manage your
+  profile and **Security** to manage your password and second factor.
+- Open **Account settings** from the sign-in screen and choose **Resume a
+  session** to explicitly check the browser’s session cookie after a reload.
+  Use **Sign out** before leaving a shared device. Closing a tab leaves
+  the server session active until its configured expiration.
 - Registration requires email verification. Email links carry a fragment
   that the app clears on entry. Verification and password reset require a
   form submission. Reset preserves the two-factor requirement.
@@ -43,5 +40,6 @@ used by the desktop demo. Run `npm test` against that build.
   of local and session storage. The server owns the HttpOnly cookie.
   Copying codes is explicit. Clear the clipboard after saving. Tabs signal
   session changes without sending profile data.
-- The account-only bundle uses `qrcode.react` 4.2.0 (ISC, React 19 peer, bundled MIT QR Code generator)
-  to draw an SVG locally. No remote renderer receives the setup key.
+- The account build uses `qrcode.react` 4.2.0 (ISC, React 19 peer, bundled
+  MIT QR Code generator) to draw an SVG locally. No remote renderer
+  receives the setup key.

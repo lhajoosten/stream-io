@@ -16,7 +16,7 @@ type SignInProps = FlowActions & {
   setResent: (value: boolean) => void;
   back: ReactNode;
   cancel: ReactNode;
-  local: ReactNode;
+  settings: ReactNode;
 };
 
 export function SignIn({
@@ -27,7 +27,7 @@ export function SignIn({
   setResent,
   back,
   cancel,
-  local,
+  settings,
   go,
   fail,
   done,
@@ -37,7 +37,7 @@ export function SignIn({
   switch (page.kind) {
     case "signin":
       return (
-        <Frame title="Welcome back" text="Sign in to Stream I/O or play locally without an account.">
+        <Frame title="Welcome back" text="Sign in to manage your Stream I/O account.">
           <Form
             action="Sign in"
             fail={fail}
@@ -65,7 +65,7 @@ export function SignIn({
           <div className="flex items-center gap-4.25 text-sm/normal text-muted before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line forced-colors:before:bg-[ButtonText] forced-colors:after:bg-[ButtonText]">
             or
           </div>
-          {local}
+          {settings}
           <p className="text-center text-[15px] leading-[1.56] text-muted">
             New to Stream I/O?{" "}
             <AccountLink onClick={() => go({ kind: "signup" })}>Create an account</AccountLink>
@@ -88,7 +88,7 @@ export function SignIn({
       return (
         <Frame
           title="Create an account"
-          text="The server owner stores your name, email and sign-in details. Verify your email to use your profile across devices. Pairing stays local."
+          text="The server owner stores your name, email and sign-in details. Verify your email to use your profile across devices. Your profile is separate from Windows device pairing."
         >
           <Form
             action="Create account"
@@ -217,9 +217,9 @@ export function SignIn({
         <Frame
           icon="lock"
           title="Sign-in is blocked"
-          text="You need your authenticator or an unused recovery code. A password reset won’t remove this step. You can still play locally with your existing pairings and approvals."
+          text="You need your authenticator or an unused recovery code. A password reset won’t remove this step. You can return to account settings or try signing in again."
         >
-          {local}
+          {settings}
           {back}
         </Frame>
       );

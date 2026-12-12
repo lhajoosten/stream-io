@@ -39,7 +39,8 @@ jobs:
         (github.head_ref == 'o001/windows-hardware' ||
          ((github.head_ref == 'o001/panel120' ||
            github.head_ref == 'refactor/move-laptop-app' ||
-           github.head_ref == 'refactor/session-layout') && github.base_ref == 'main'))) ||
+           github.head_ref == 'refactor/session-layout' ||
+           github.head_ref == 'refactor/retire-offline-demo') && github.base_ref == 'main'))) ||
        (github.ref == 'refs/heads/main' && github.ref_protected &&
         github.event.repository.default_branch == 'main' &&
         (github.event_name == 'workflow_dispatch' ||
@@ -140,7 +141,9 @@ jobs:
         if: >-
           (github.event_name != 'workflow_dispatch' || inputs.publish) &&
           !(github.event_name == 'pull_request' &&
-            (github.head_ref == 'refactor/move-laptop-app' || github.head_ref == 'refactor/session-layout'))
+            (github.head_ref == 'refactor/move-laptop-app' ||
+             github.head_ref == 'refactor/session-layout' ||
+             github.head_ref == 'refactor/retire-offline-demo'))
         with:
           name: windows-hardware-${{ needs.check.outputs.source }}
           path: ${{ runner.temp }}/windows-hardware/

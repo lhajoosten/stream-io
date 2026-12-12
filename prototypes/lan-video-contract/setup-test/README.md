@@ -10,7 +10,7 @@ at a nominal 1080p60. The first second is the same as the last.
 Use the Rust launcher on the laptop. Once the binaries and fixture are
 ready, neither device needs Python to run this trial. Choose either the console launcher or the
 [optional laptop setup window](#optional-laptop-setup-window). They share the
-same Rust supervisor. Neither is accessible from the connection apps or offline demo.
+same Rust supervisor. The Windows connection shell provides a separate no-media test.
 
 The host reads a pre-encoded fixture. This test exercises no capture, live
 encoder, audio, input, account service or default app mode. Native decode

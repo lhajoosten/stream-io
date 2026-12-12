@@ -20,8 +20,8 @@ if (@($LayoutProbe, $MediaProbe, $PrivatePreview, $StatusProof).Where({ $_.IsPre
 }
 $ownedProbe = $LayoutProbe -or $MediaProbe -or $PrivatePreview -or $StatusProof
 $sources = @(Join-Path $PSScriptRoot 'DesktopSmokeNative.cs')
-if ($LayoutProbe) { $sources += Join-Path $PSScriptRoot 'GeometryMenuSmokeNative.cs' }
-if ($MediaProbe -or $PrivatePreview) { $sources += Join-Path $PSScriptRoot 'FixedMediaSmokeNative.cs' }
+if (!$Hwnd -and $LayoutProbe) { $sources += Join-Path $PSScriptRoot 'GeometryMenuSmokeNative.cs' }
+if (!$Hwnd -and ($MediaProbe -or $PrivatePreview)) { $sources += Join-Path $PSScriptRoot 'FixedMediaSmokeNative.cs' }
 Add-Type -Path $sources
 
 if ($Hwnd -ne 0) {
@@ -34,6 +34,18 @@ if ($Hwnd -ne 0) {
     $documentCondition = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ControlTypeProperty,
         [Windows.Automation.ControlType]::Document)
+    $expectedText = if ($StatusProof) {
+        @('Fixed preview status audit', 'Fixed preview audit listener ready',
+            'Received fixed preview ready', 'Received fixed preview playing')
+    } else {
+        'Connect to your gaming PC'
+        'Confirm both devices'
+        'Stop or try again'
+        if (!$ownedProbe) {
+            # The native menu publishes this exact status after reading the empty profile.
+            'Open First Run on both devices. Enter the code on the laptop, then refresh pairing here.'
+        }
+    }
     $hasDocument = $false
     $statusMask = 0
     $deadline = [Diagnostics.Stopwatch]::StartNew()
@@ -43,23 +55,11 @@ if ($Hwnd -ne 0) {
         if ($document) {
             $hasDocument = $true
             $present = $true
-            $expectedText = if ($StatusProof) {
-                @('Fixed preview status audit', 'Fixed preview audit listener ready',
-                    'Received fixed preview ready', 'Received fixed preview playing')
-            } else {
-                @('Connect to a host', 'Demo hosts', 'Connect to demo')
-            }
             $statusMask = 0
             for ($index = 0; $index -lt $expectedText.Count; $index++) {
                 $text = $expectedText[$index]
                 $condition = [Windows.Automation.PropertyCondition]::new(
                     [Windows.Automation.AutomationElement]::NameProperty, $text)
-                if ($text -eq 'Connect to demo') {
-                    $button = [Windows.Automation.PropertyCondition]::new(
-                        [Windows.Automation.AutomationElement]::ControlTypeProperty,
-                        [Windows.Automation.ControlType]::Button)
-                    $condition = [Windows.Automation.AndCondition]::new($condition, $button)
-                }
                 if (!$document.FindFirst($scope, $condition)) {
                     $present = $false
                 } elseif ($StatusProof) {
@@ -148,13 +148,23 @@ foreach ($override in 'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', 'WEBVIEW2_USER_DATA_
 
 $temp = Join-Path $env:RUNNER_TEMP ('stream-io-shell-smoke-' + [Guid]::NewGuid().ToString('N'))
 $profile = Join-Path $temp 'profile'
+$pairingRoot = Join-Path $temp 'local-app-data'
 $childJob = [DesktopSmokeNative]::new()
 $ax = $null
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null
-    $env:WEBVIEW2_USER_DATA_FOLDER = $profile
-    $childJob.Start($resolved, $temp)
-    Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER
+    $localAppData = $env:LOCALAPPDATA
+    try {
+        $env:WEBVIEW2_USER_DATA_FOLDER = $profile
+        if (!$ownedProbe) {
+            New-Item -ItemType Directory -Path $pairingRoot | Out-Null
+            $env:LOCALAPPDATA = $pairingRoot
+        }
+        $childJob.Start($resolved, $temp)
+    } finally {
+        Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER
+        if (!$ownedProbe) { $env:LOCALAPPDATA = $localAppData }
+    }
 
     $child = $childJob.Child
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -200,8 +210,12 @@ try {
 
     $worker = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $self = '"' + $PSCommandPath + '"'
-    $statusArgument = if ($StatusProof) { ' -StatusProof' } else { '' }
-    $ax = Start-Process -FilePath $worker -ArgumentList "-NoLogo -NoProfile -NonInteractive -File $self -Hwnd $window -OwnedPid $($child.Id)$statusArgument" -WindowStyle Hidden -PassThru
+    $probeArgument = if ($StatusProof) { ' -StatusProof' }
+        elseif ($LayoutProbe) { ' -LayoutProbe' }
+        elseif ($MediaProbe) { ' -MediaProbe' }
+        elseif ($PrivatePreview) { ' -PrivatePreview' }
+        else { '' }
+    $ax = Start-Process -FilePath $worker -ArgumentList "-NoLogo -NoProfile -NonInteractive -File $self -Hwnd $window -OwnedPid $($child.Id)$probeArgument" -WindowStyle Hidden -PassThru
     $code = 20
     if ($ax.WaitForExit(17000)) {
         $code = $ax.ExitCode
@@ -213,10 +227,20 @@ try {
         Write-Output 'Scoped accessibility worker timed out before the close request.'
     }
 
+    if (!$ownedProbe) {
+        $child.Refresh()
+        if ($child.MainWindowTitle -cne 'Stream I/O — Connection test (no media)') {
+            throw 'The default shell did not start native connection mode.'
+        }
+        if (Test-Path -LiteralPath (Join-Path $pairingRoot 'StreamIO')) {
+            throw 'Launching the shell created local pairing data.'
+        }
+    }
+
     if ($LayoutProbe) {
         # The Job owner sends only the IDs of this exact owned Win32 menu.
         # Do not drive JavaScript, synthetic keyboard input, or other windows.
-        if ($code -ne 0) { throw 'Hosted native intent probe requires verified bundled controls.' }
+        if ($code -ne 0) { throw 'Hosted native intent probe requires the bundled connection instructions.' }
         [GeometryMenuSmokeNative]::Run($childJob, $window)
         $intentPath = Join-Path $temp 'tauri-native-intent-receipt'
         $intents = [Diagnostics.Stopwatch]::StartNew()
@@ -230,7 +254,7 @@ try {
     }
 
     if ($MediaProbe) {
-        if ($code -ne 0) { throw 'Hosted media probe requires verified bundled controls.' }
+        if ($code -ne 0) { throw 'Hosted media probe requires the bundled connection instructions.' }
         $mediaReceipts = [ordered]@{
             'media-worker-pending' = 'synthetic_worker_pending=1 paints=0'
             'media-pending-stopped' = 'worker_pending_during_stop=1 paints=0'
@@ -315,19 +339,19 @@ try {
                 throw "Unexpected retained fixed software markers during $Phase."
             }
         }
-        if ($code -ne 0) { throw 'Private preview requires verified bundled controls.' }
-        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview ready'
+        if ($code -ne 0) { throw 'Private preview requires the bundled connection instructions.' }
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop | Fixed preview ready'
         Assert-OwnedDiagnostics 'Idle'
         [FixedMediaSmokeNative]::SendPrivate($childJob, $window, $true)
-        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Playing fixed clip (slow motion)'
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop | Playing fixed clip (slow motion)'
         [FixedMediaSmokeNative]::SendPrivate($childJob, $window, $false)
-        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview stopped'
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop | Fixed preview stopped'
         Assert-OwnedDiagnostics 'Stopped'
         [FixedMediaSmokeNative]::SendPrivate($childJob, $window, $true)
-        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Fixed preview complete'
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop | Fixed preview complete'
         Assert-OwnedDiagnostics 'Complete'
         [FixedMediaSmokeNative]::SendPrivate($childJob, $window, $true)
-        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop Demo | Playing fixed clip (slow motion)'
+        Wait-OwnedPreviewTitle $child $window 'Stream I/O Laptop | Playing fixed clip (slow motion)'
         Assert-OwnedDiagnostics 'Playing'
     }
 
@@ -369,7 +393,7 @@ try {
             $receipt.Length -ne $marker.Length -or
             (Get-Content -LiteralPath $receipt.FullName -Raw -Encoding ascii) -cne $marker -or
             $code -ne 0) {
-            throw 'Geometry probe lacked the fixed native receipt or bundled controls.'
+            throw 'Geometry probe lacked the fixed native receipt or bundled connection instructions.'
         }
         $intent = Get-Item -LiteralPath (Join-Path $temp 'tauri-native-intent-receipt')
         $intentMarker = 'PASS native menu intent start-busy-stop-idle-start-stop'
@@ -378,13 +402,13 @@ try {
             (Get-Content -LiteralPath $intent.FullName -Raw -Encoding ascii) -cne $intentMarker) {
             throw 'Unexpected owned native intent receipt.'
         }
-        $result = "$marker with bundled controls, verified native menu intents, natural close, and drained owned Job (Evergreen $runtime)."
+        $result = "$marker with bundled connection instructions, verified native menu intents, natural close, and drained owned Job (Evergreen $runtime)."
     } elseif ($code -eq 20) {
         $result = "NOT RUN: owned shell closed, but WebView2 document accessibility was unavailable (Evergreen $runtime)."
     } elseif ($code -eq 0) {
-        $result = "PASS: exact release PE opened its bundled demo controls and closed normally (Evergreen $runtime)."
+        $result = "PASS: exact release PE opened the bundled connection instructions, reported missing local pairing and closed normally (Evergreen $runtime)."
     } else {
-        throw 'Scoped accessibility probe failed or did not match the offline demo.'
+        throw 'Scoped accessibility probe failed or did not match the native connection page.'
     }
 } finally {
     if (Test-Path Env:WEBVIEW2_USER_DATA_FOLDER) { Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER }
