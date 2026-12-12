@@ -60,6 +60,13 @@ manifest as a release input.
 cargo test --manifest-path tests/Cargo.toml --workspace --frozen
 ```
 
+Run the conventional title workflow regression tests from the worktree root
+with Node.js 24 and Git.
+
+```bash
+node --test .github/scripts/test-conventional-titles.mjs
+```
+
 Then run the smallest check that exercises the changed entry point. The
 [offline fixture guide](prototypes/windows-video/fixture-gen/README.md) has a
 software-decode and reproducibility recipe. The
