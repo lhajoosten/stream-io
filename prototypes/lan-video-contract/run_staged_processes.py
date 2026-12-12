@@ -17,7 +17,7 @@ import media_replay_test_harness as media
 import pre_eof_test_harness as pre_eof
 import replay_contract as replay
 import staged_replay_test_harness as staged
-from test_identities import issue_identity, test_ca
+from test_identities import ReplayIdentities, prepare_identities
 
 WORKER_SECONDS = 20.0
 MAX_RECORD = 1024
@@ -85,11 +85,11 @@ def _emit(event, **fields):
 
 def _child(role, root, folder, port):
     fixture = _pinned_payload(folder)
-    ca = root / "ca.pem"
-    own = root / (role + ".pem")
-    peer = root / ("receiver.pem" if role == "sender" else "sender.pem")
+    identities = ReplayIdentities(root)
     sending = role == "sender"
-    context = replay.tls_context(sending, ca, own, root / (role + ".key"))
+    own = identities.host if sending else identities.laptop
+    peer = identities.laptop if sending else identities.host
+    context = replay.tls_context(sending, identities.ca, *own)
     if sending:
         with replay.loopback_listener() as listener:
             _emit("ready", port=listener.getsockname()[1])
@@ -101,7 +101,7 @@ def _child(role, root, folder, port):
                 if os.read(sys.stdin.fileno(), len(GATE) + 1) != GATE:
                     raise replay.ContractError("invalid local test gate")
 
-            with replay.accept_enrolled(listener, context, replay.fingerprint(peer)) as tls:
+            with replay.accept_enrolled(listener, context, replay.fingerprint(peer.cert)) as tls:
                 staged.send_fixture(tls, fixture, wait_for_gate)
         _emit("sent", tls="1.3")
         return
@@ -116,7 +116,7 @@ def _child(role, root, folder, port):
     def decode_prefix(authenticated, finish):
         return pre_eof.check_verified_prefix(authenticated, reference, finish)
 
-    with replay.connect_enrolled(port, context, replay.fingerprint(peer)) as tls:
+    with replay.connect_enrolled(port, context, replay.fingerprint(peer.cert)) as tls:
         early = staged.receive_fixture(tls, prefix_digest, decode_prefix, signal_first_frame)
     _emit("verified", frames=len(reference), early_frames=early, tls="1.3")
 
@@ -124,10 +124,7 @@ def _child(role, root, folder, port):
 def run(folder):
     _pinned_payload(folder)
     with tempfile.TemporaryDirectory(prefix="stream-io-process-replay-") as directory:
-        root = Path(directory)
-        ca = test_ca(root)
-        issue_identity(root, ca, "sender", 1, server=True)
-        issue_identity(root, ca, "receiver", 2)
+        root = prepare_identities(Path(directory)).folder
         command = [sys.executable, "-B", str(Path(__file__).resolve()), "--_worker"]
         deadline = time.monotonic() + WORKER_SECONDS
         with ExitStack() as stack:

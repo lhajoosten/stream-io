@@ -1,62 +1,80 @@
-# Pair two Windows devices and test generated motion
+# Pair two Windows PCs
 
-Start with the **laptop**. Open `stream-io-first-run.exe` from the reviewed local build on each machine. No developer shell is needed to use it. The separate offline demo can run without credentials.
+Start on the **gaming PC**. Keep the laptop beside you. First Run creates the keys on each device. Pairing with a code requires no extra software, hash entry or file transfer. Pairing alone never starts a stream or grants screen, sound or input access.
 
-First run prepares one local approval per device. It cannot grant desktop sharing, audio or remote input. Pairing never opens a listener. The motion test requires a **separate, one-time approval on both devices**.
+## Pair with a six-digit code
 
-## Before opening First run
+Use the same reviewed build on both PCs. Follow the [owner-operated handoff](../../../docs/operations/physical-test-handoff.md) and check the [network scope](#network-and-storage) before starting. Open **First Run** (`stream-io-first-run.exe`) on each device.
 
-- Follow the [owner-operated handoff](../../../docs/operations/physical-test-handoff.md). Obtain approval for the devices and actions, verify the private route first, and agree on the two private IPv4 addresses and an unused PC port. Only the motion test needs a temporary, narrowly scoped firewall rule. This guide makes no firewall, network or system trust changes.
-- Use an unsynchronized local NTFS profile and the same reviewed application revision on both devices. Keep executable folders, dependencies and their parent directories protected from replacement. Verify First run itself independently.
-- For new keys, have a reviewed native OpenSSL 3 installation and its executable SHA-256. The guide checks `C:\Program Files\OpenSSL\bin\openssl.exe` first, then `C:\Program Files\OpenSSL-Win64\bin\openssl.exe`. It shows the selected path. If both exist, only the first is used. It neither downloads software nor searches the command path.
-- For motion, place `stream-io-setup-window.exe` beside First run, along with `video-encode.exe` on the gaming PC or `video-decode.exe` on the laptop. Obtain the approved adapter index and each executable’s **64 hexadecimal SHA-256 digits** from independent records. Do not approve a file based on a hash supplied by that file or its enclosing folder. A pin covers only that executable.
+1. **Gaming PC** — choose **Gaming PC**. Check the home network and choose **Show code** to invite one laptop for up to three minutes. If several networks appear, use **Next network** to find yours and confirm.
+2. **Laptop** — choose **Laptop → Enter code**. Check the network, type all six digits from the PC, including any leading zero, and choose **Find PC**. Keep the code private.
+3. **Both screens** — check the gaming PC address and port and the laptop address. Compare **all eight digits** of the **Safety number** side by side. These are separate from the six digits you typed. If any detail differs or a prompt is unexpected, cancel on both devices.
+4. **Both owners** — choose **Approve pairing** on each device only after the checks match. Look for **Paired here** on both. This confirms only the local approval. Choose **Home** to finish or continue to the optional [motion test](#run-one-motion-test).
 
-## Create and compare
+### Find the PC with Bluetooth instead
 
-1. On the laptop, choose **Laptop → Create or resume**. Enter the PC’s IPv4 address and port together, such as `192.168.10.1:34951`, then the laptop’s IPv4 address. Use the actual approved values. Check the OpenSSL location, enter its independent hash and choose **Create keys**. Leave the public request fingerprint visible.
-2. On the PC, choose **Gaming PC → Create or resume**. Leave the address form open. On each device, paste `%LOCALAPPDATA%\StreamIO\Exchange` into File Explorer’s address bar. Copy **only `laptop.csr`** from the laptop’s Exchange folder to the PC’s Exchange folder through the owner’s private channel. Copy files into the folder so they inherit its permissions. Never copy a folder, a private key or the contents of `Pair`.
-3. On the PC enter the same endpoints and the approved hash of its own OpenSSL installation. Before signing, compare **all eight SHA-256 groups** for the public request against the laptop’s screen in person or over a separately authenticated channel. Decline any difference.
-4. Copy only `pair-root.der`, `gaming-pc.der` and `laptop.der` from the PC’s Exchange folder back to the laptop’s Exchange folder. Continue to certificate review on **both** devices. Compare the PC address and port, the laptop address, and every fingerprint group for **both leaves and the private CA**. Choose **No** on any mismatch. Approve on each device only after both displays agree.
-5. **Paired here** means the local credentials and approval passed verification. Remote approval and availability are unchecked. **Review pairing** shows the saved fingerprints again, including when one side has already approved. **Home** closes the guide without connecting.
+For this option, both devices need Bluetooth Low Energy (BLE) available. Select **Bluetooth** after choosing the role on **both** devices. Check the notice, then choose **Show code** on the gaming PC and **Enter code** on the laptop. Follow the same six-digit and approval steps above. Nearby receivers may see the PC’s private IPv4 address. The code stays on your screens. Both PCs still need a direct connection over the same private LAN. First Run doesn’t change your radio settings or pair the devices in Windows. Bluetooth carries no pairing credentials or video.
 
-If a complete dedicated profile was already prepared under `%LOCALAPPDATA%\StreamIO\Pair` using [the Windows lab procedure](WINDOWS-LAB.md), choose **Use local profile** for its role. This route uses the existing local review and requires no key generation. Never transfer profiles between machines.
+### If the laptop can’t find the PC
+
+Make sure both devices chose the same method and network, the code is still visible and no other gaming PC is inviting a laptop. **Find PC** looks for a single invitation for up to six seconds. If Bluetooth is unavailable, you can start a fresh attempt using LAN discovery on both devices. An expired, rejected or exposed code needs a [fresh attempt](#stop-check-or-replace-a-pairing). Nothing retries automatically.
+
+### Network and storage
+
+- Use two distinct private IPv4 addresses on the same approved Wi-Fi or Ethernet subnet. Check the route, network and clocks with both owners. Use a fixed local NTFS profile outside synced folders. Protect the program, dependencies and parent folders from replacement. Verify the build independently.
+- With LAN discovery, **Show code** temporarily announces an invitation to the selected subnet (UDP 49017). Others on that network can see the invitation and source address. With either method the gaming PC waits on its selected address (TCP 49018). The announcement contains no code or device name. The laptop looks for invitations only when asked. Opening First Run alone starts no listener.
+- First Run changes neither the firewall nor Windows trust. If necessary, have the network owner limit temporary inbound rules to First Run on the Private profile, the two selected addresses, TCP 49018 on the gaming PC and, for LAN discovery only, UDP 49017 on the laptop. Remove them when pairing ends. Never forward a port or accept a broad firewall exception. Later tests need their own authorization for the program in use.
+
+## Stop, check or replace a pairing
+
+Cancel on both devices and decline any outstanding prompts. Wait for both attempts to stop. A code is good for one connection only. A mistyped code, timeout or someone connecting first can use up the attempt.
+
+**Interrupted after approval?** Reopen First Run on each PC and choose its role. One PC may have saved the pairing even if the other reported a failure. Use **Review pairing** to compare the saved fingerprints. Choose **No** at the revocation prompt to keep an existing approval. If either side is missing, unexpected or uncertain, keep both offline, revoke any saved approval and start with a fresh code. Stop for local recovery if a profile is incomplete or unreadable. Never delete policy or lock files, copy a profile or approve leftover files to force a retry.
+
+**Lost device, changed address or expired certificate?** Close all sessions and setup windows. On each available device choose **Review pairing** and confirm local revocation. An expired profile may take you directly to revocation. Verify each local result. **Forget this PC** revokes only the laptop’s approval. Revoke a lost laptop on the gaming PC. See [local recovery](WINDOWS-LAB.md#revoke-recover-and-replace) for failed writes. Replacement requires fresh keys on both devices. Code pairing creates seven-day certificates. It cannot replace an active approval.
+
+**Started setup in an earlier build?** If you already have a valid pairing, check **Paired here** on both. For an unfinished setup, close both old guides, revoke any one-sided approval and reopen the same new build on each PC. Pair with a fresh code. First Run leaves old draft and exchange files alone. Keep them private. Stop for recovery if unapproved credentials or interrupted writes block setup.
 
 ## Run one motion test
 
-1. After both approvals and the separate motion-test authorization, choose **Motion test** on each device. Enter the approved local adapter index and independent setup-window and codec hashes. Verify the files and explicitly open the controls. This alone starts no connection.
+This optional test sends generated motion only. Use a reviewed kit and keep the installed files together. First Run checks `stream-io-setup-window.exe` and the local codec (`video-encode.exe` on the gaming PC or `video-decode.exe` on the laptop) against the hashes built into the kit. There are no hashes to type. Stop on any discrepancy.
+
+1. After both approvals and the separate motion-test authorization, choose **Motion test** on each device. Enter the approved local **Adapter index**, choose **Verify files** and confirm opening the controls. This alone starts no connection.
 2. In [the setup window](LIVE-TEST.md#optional-setup-window), choose the same preset on both sides. Review and approve the PC first. Start and approve on the laptop within 60 seconds. Look for moving bars and a changing counter. Compare both final results. A successful software receipt alone cannot establish visible motion.
 3. For an approved comparison, repeat with **Balanced**, **Low Latency** and **High Quality**. These request the same generated 1080p60 workload at 8, 5 and 12 Mbps respectively. Each test starts new processes and rechecks the chosen adapter and codec. No 1440p mode or automatic fallback is offered. A missing saved preset leaves all explicit choices available.
 4. On the laptop optionally save a choice on success. A failure preserves the prior good choice. **Saved** requires a valid record for this exact pair, and still needs approval. A retry or saved fallback requires another reviewed attempt. Use the one offered retry only after confirmed cleanup.
 5. Use **Stop test** to cancel. Decline any pending consent prompt. Stop on the other device and verify that the viewer, children and listener have closed. Keep both sides stopped if cleanup is uncertain. Check the reported stage on timeout or failure. Never infer the remote result from the local one.
 
-## Resume, revoke or replace
-
-Before approval, cancellation can leave a private draft and public exchange files. Reopen **Create or resume** on that device. Resume only if the addresses match. The guide checks draft integrity and prior policy, then validates certificate roles, IPs, time, local key and peer identity again before approval. A stale public response, interrupted draft or changed peer cannot grant access. If the draft cannot be used, agree on fresh keys on both sides and repeat the exchange.
-
-A changed address, expired certificate or lost device requires a new review. Close all setup windows before changing a pairing. The setup controls read the current local approval again at Start. To replace credentials, revoke the existing approvals first. Use **Review pairing** or the [local revocation procedure](WINDOWS-LAB.md#revoke-recover-and-replace). **Forget this PC** revokes only the laptop’s approval. The PC must independently revoke a lost laptop. Reopen First run after revocation and create new keys on each side. Reusing the prior peer key is blocked. Never remove lock or policy files to bypass a failed write.
-
-The guide creates new private directories with an owner-only access list and never repairs existing permissions. It generates per-device P-256 keys locally using ring. The gaming PC issues two seven-day role-specific leaves with a fresh private CA using the pinned OpenSSL 3 executable. The issuer workspace is removed after normal completion or failure. An abrupt process or power interruption can leave private scratch files. Keep them private and stop for local recovery if a profile is incomplete. Only public exchange files belong in `Exchange`. No Windows roots are installed.
-
 ## Engineering checks
 
-Build First run with the [native Windows toolchain](WINDOWS-LAB.md#windows-builds) from this directory. Use the [setup window and codec builds](LIVE-TEST.md#optional-setup-window) from the same revision. The companion private kit recipe in `docs/release/first-run-kit.md` stages the role-specific files when included in that revision.
+Build First Run with the [native Windows toolchain](WINDOWS-LAB.md#windows-builds) from this directory. This standalone build supports pairing. Without embedded hashes, it cannot launch the motion test. Use the [private kit recipe](../../../docs/release/first-run-kit.md) or [hardware installer build](../../../docs/release/windows-hardware.md) to include the verified setup window and codec hashes.
 
 ```powershell
 cargo build --frozen --release --features live-test --bin stream-io-first-run --target x86_64-pc-windows-msvc
 ```
 
-With the locked toolchain, Python 3 and native OpenSSL 3 at a supported Windows path or `/usr/bin/openssl` on Linux, run the disposable checks. Use `python3` on Linux.
+Use the locked toolchain for the code pairing and other library checks. The loopback fixture allows only synthetic peers on 127.0.0.1.
 
 ```sh
 cargo fmt --check
 cargo clippy --frozen --features live-test --all-targets -- -D warnings
 cargo test --frozen --features live-test --lib
-cargo test --frozen --lib --features live-test first_run::tests -- --ignored
+cargo test --frozen --lib --features live-test,loopback-fixture first_run::
+```
+
+Run the First Run fixture with Python 3 (`python3` on Linux).
+
+```sh
 python -B tests/run_owned_pair.py --first-run
+```
+
+The harness substitutes owner decisions and codec processes. It exercises code pairing, credential generation, the policy, pinned mutual TLS on loopback, all three presets and both supervisor reports. The setup launch check inspects the exact command without starting a GUI. Windows unit tests also instantiate a hidden native form. These checks do not qualify visible behavior, physical LAN or Bluetooth service or hardware acceleration.
+
+The [other loopback fixtures](WINDOWS-LAB.md#disposable-verification) generate disposable certificates with the locked Rust dependencies.
+
+```sh
 python -B tests/run_owned_pair.py --live-test
 python -B tests/run_owned_pair.py
 ```
 
-The first-run harness substitutes owner decisions, manual copies and codec processes. It exercises real credential generation, the policy, pinned mutual TLS on loopback, all three presets and both supervisor reports. The setup launch check inspects the exact command without starting a GUI. Windows unit tests also instantiate a hidden native form. These checks do not qualify visible behavior, physical LAN service or hardware acceleration.
-
-On an independently authorized pair, record the exact revision and sanitized Windows environment. Repeat with empty profiles, cancellation on either side, changed endpoints, expiry, replacement, Forget and missing preferences. Verify keyboard usability, both displayed fingerprints, no listener before explicit Start, visible motion, both results, timeout, Stop, stage failures, a single approved retry and teardown. Keep addresses, fingerprints, certificates, keys, identifiers and session data out of reports.
+On a separately authorized Windows pair, check both roles with empty profiles, multiple adapters, LAN and Bluetooth invitations, unavailable radios, missed or ambiguous invitations, wrong code, timeout, cancellation, mismatch, interruption during approval, revocation and replacement. Verify keyboard use, listener scope, teardown, local status on restart and review of existing approvals. Check motion, preset handling, Stop, failures, one approved retry and cleanup under separate authorization. Record the revision, sanitized environment and coarse results only. Omit codes, check digits, addresses, fingerprints, certificates, keys, identifiers and session data.

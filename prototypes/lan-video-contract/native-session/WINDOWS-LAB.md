@@ -1,10 +1,12 @@
 # Owner-approved native connection test
 
-This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks a single gaming PC and laptop. No capture, media, input, discovery, network enrollment or firewall changes. It implements the [local enrollment policy](../../../docs/spec/003-lan-device-enrollment.md) in a separate opt-in shell mode. The default shell still runs the offline demo. The private fixed preview is a separate build and takes precedence if enabled.
+For a new pair use [First Run](FIRST-RUN.md). Choose LAN discovery or explicitly opt into Bluetooth discovery on both devices. Enter the gaming PC’s six-digit code on the laptop, compare both screens and approve on each. Either method requires a private LAN.
+
+This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks a single gaming PC and laptop after pairing. The separate no-media test does not discover peers, enroll devices over the network, change the firewall, capture the desktop or send media or input. It implements the [local enrollment policy](../../../docs/spec/003-lan-device-enrollment.md) in an opt-in shell mode. The default shell still runs the offline demo. The private fixed preview is a separate build and takes precedence if enabled.
 
 ## Disposable verification
 
-Run from this directory with Rust 1.100.1, a native compiler, Python 3.10+ and OpenSSL 3. The [dedicated Windows workflow](../../../.github/workflows/native-session.yml) uses the pinned x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Choose the local Rust host target for the fetch. The example uses native Windows.
+Run from this directory with Rust 1.100.1, a native compiler and Python 3.10+. The [dedicated Windows workflow](../../../.github/workflows/native-session.yml) uses the pinned x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Choose the local Rust host target for the fetch. The example uses native Windows.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = '1.100.1'
@@ -16,11 +18,11 @@ cargo test --frozen
 python -E -B tests/run_owned_pair.py
 ```
 
-The Python entry point runs the otherwise ignored tests with fresh short-lived synthetic certificates under a disposable private directory. It starts only the test host executable and Rust client on 127.0.0.1. The fixture build rejects LAN addresses and scripts the two owner choices in place of Windows dialogs. It checks read-only progress on both roles, cancellation at either step, missing credentials, unreadable records and a replacement saved while progress is open. The standard build rejects loopback, and neither build installs trust. The fixture exercises full TLS 1.3, both exact pins, missing credentials, mismatched profiles, disconnect, reconnect, revocation from either side, failed persistence, stale approval and key rotation. It checks listener expiry and process cleanup. Delete no user profiles. Keep only the test revision and coarse outcomes.
+The Python entry point runs a test-only Rust helper that creates fresh short-lived certificates in a private temporary directory. The helper uses the locked `rcgen` dependency with the `live-test` and `loopback-fixture` features. The runner then runs the otherwise ignored tests. It starts only the test host executable and Rust client on 127.0.0.1. The fixture build rejects LAN addresses and scripts the two owner choices in place of Windows dialogs. It checks read-only progress on both roles, cancellation at either step, missing credentials, unreadable records and a replacement saved while progress is open. The standard build rejects loopback, and neither build installs trust. The fixture exercises full TLS 1.3, both exact pins, missing credentials, mismatched profiles, disconnect, reconnect, revocation from either side, failed persistence, stale approval and key rotation. It checks listener expiry and process cleanup. Delete no user profiles. Keep only the test revision and coarse outcomes.
 
 ### Optional synthetic video on loopback
 
-The [#144](https://github.com/lhajoosten/stream-io/issues/144) experiment is separate from the Windows device test. From the repository root, follow the [1080p60 fixture recipe](../../windows-video/fixture-gen/README.md#build-generate-and-verify) through generation and verification of `$build/first`. Use the same Bash session, with local FFmpeg and FFprobe 7.1.5, OpenSSL 3 and the frozen Cargo dependencies available for your local target. The runner refuses a different compressed stream or v1 index, even if a different encoder build produced a valid clip.
+The [#144](https://github.com/lhajoosten/stream-io/issues/144) experiment is separate from the Windows device test. From the repository root, follow the [1080p60 fixture recipe](../../windows-video/fixture-gen/README.md#build-generate-and-verify) through generation and verification of `$build/first`. Use the same Bash session, with local FFmpeg and FFprobe 7.1.5 and the frozen Cargo dependencies available for your local target. The runner refuses a different compressed stream or v1 index, even if a different encoder build produced a valid clip.
 
 ```sh
 cd prototypes/lan-video-contract/native-session
@@ -87,64 +89,13 @@ The session library pins rustls and webpki with the ring provider. They supply T
 
 ## Owner-managed enrollment
 
-Provision the fixed owner-only NTFS folder once per device outside the checkout. For an existing profile, see revocation below. Never clear a profile to repair a failed update. The following is a concrete OpenSSL example; run in PowerShell with a locally approved `openssl` available. Set variables to the **confirmed actual** host and laptop private IPv4 addresses and a coordinated unused port on both devices. These addresses must match certificates and routing. Each device's private key is generated and remains there. The host generates and retains the short-lived CA signing key. Transfer only the indicated public files over a trusted out-of-band channel; check the hashes verbally or through the owner's already-authenticated channel before use. Do not send certificate material or private addresses to the coordination records.
+For a new pairing or replacement, build and run [First Run](FIRST-RUN.md#engineering-checks) from the same reviewed revision. The no-media build above omits that binary. Follow the [pairing steps](FIRST-RUN.md#pair-with-a-six-digit-code) and confirm **Paired here** on both devices. Pairing needs no hash entry or file transfer. The developer fixtures above use disposable test credentials that must never be copied into an owner profile.
 
-On **both** machines, separately:
+For the optional host console command below, set the path in the gaming PC’s PowerShell session.
 
 ```powershell
-$hostIP = 'REPLACE_HOST_IPV4'
-$clientIP = 'REPLACE_LAPTOP_IPV4'
-$port = 34951 # choose an owner-approved unused port
 $pair = Join-Path $env:LOCALAPPDATA 'StreamIO\Pair'
-New-Item -ItemType Directory -Path $pair -ErrorAction Stop | Out-Null
-# Only the current owner is authorized. Review the resulting ACL before generating keys.
-icacls $pair /inheritance:r /grant:r "$($env:USERDOMAIN)\$($env:USERNAME):(OI)(CI)F"
-if ($LASTEXITCODE -ne 0) { throw "Cannot restrict profile access" }
-icacls $pair
-Set-Location $pair
-"${hostIP}:$port" | Set-Content -Encoding ascii host-address.txt
-$clientIP | Set-Content -Encoding ascii client-ip.txt
 ```
-
-Verify the directory has no unexpected inherited or explicit read/write principals, including service accounts, and is not shared or synchronized. Stop and use an owner-managed secure directory if it does. Generate the laptop key and public CSR **on the laptop**:
-
-```powershell
-openssl req -new -newkey rsa:3072 -nodes -subj '/CN=Stream IO laptop' -keyout laptop-key.pem -out laptop.csr
-openssl pkcs8 -topk8 -nocrypt -in laptop-key.pem -outform DER -out identity-key.der
-if ($LASTEXITCODE -ne 0 -or !(Test-Path identity-key.der)) { throw "Key conversion failed; stop" }
-Remove-Item laptop-key.pem
-Get-FileHash laptop.csr -Algorithm SHA256
-```
-
-Transfer only `laptop.csr` to the gaming PC and verify its SHA-256 out of band. On **the gaming PC**, generate the CA and host identity and sign both public CSRs. Replace the extension IP variables above with actual values; OpenSSL commands must succeed. The host's CA key must remain protected in this directory and never be transferred.
-
-```powershell
-openssl req -x509 -newkey rsa:3072 -nodes -days 7 -subj '/CN=Stream IO pair CA' -keyout ca-key.pem -out ca.pem
-openssl req -new -newkey rsa:3072 -nodes -subj '/CN=Stream IO gaming PC' -keyout host-key.pem -out host.csr
-@("basicConstraints=critical,CA:FALSE", "keyUsage=critical,digitalSignature", "extendedKeyUsage=serverAuth", "subjectAltName=IP:$hostIP") | Set-Content -Encoding ascii host.ext
-@("basicConstraints=critical,CA:FALSE", "keyUsage=critical,digitalSignature", "extendedKeyUsage=clientAuth", "subjectAltName=IP:$clientIP") | Set-Content -Encoding ascii laptop.ext
-openssl x509 -req -in host.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 7 -extfile host.ext -out host.pem
-openssl x509 -req -in laptop.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 7 -extfile laptop.ext -out laptop.pem
-openssl x509 -in ca.pem -outform DER -out root.der
-openssl x509 -in host.pem -outform DER -out identity.der
-openssl x509 -in laptop.pem -outform DER -out peer.der
-openssl pkcs8 -topk8 -nocrypt -in host-key.pem -outform DER -out identity-key.der
-if ($LASTEXITCODE -ne 0 -or !(Test-Path identity-key.der)) { throw "Key conversion failed; stop" }
-Remove-Item host-key.pem
-Get-FileHash root.der,identity.der,peer.der -Algorithm SHA256
-```
-
-Transfer **only** `root.der`, host `identity.der`, and `laptop.pem` to laptop through the trusted channel; on the laptop save host `identity.der` as `peer.der`, convert `laptop.pem` to `identity.der`, and compare all three hashes with the host's corresponding public certificates:
-
-```powershell
-# With public files received in an owner-protected transfer folder:
-Copy-Item 'REPLACE_TRANSFER_FOLDER\root.der' .\root.der
-Copy-Item 'REPLACE_TRANSFER_FOLDER\identity.der' .\peer.der
-openssl x509 -in 'REPLACE_TRANSFER_FOLDER\laptop.pem' -outform DER -out identity.der
-Get-FileHash root.der,peer.der,identity.der -Algorithm SHA256
-```
-
-Both machines must independently compare host `root.der` to laptop `root.der`, host `identity.der` to laptop `peer.der`, and host `peer.der` to laptop `identity.der`. Verify the SAN IP, EKU and validity as well with `openssl x509 -inform DER -in identity.der -text -noout` and likewise `peer.der`. Confirm the owner-only ACLs and contents before use. This process trusts only these exact enrolled public certificates and the private CA, not system roots. Expiry requires a new owner-managed enrollment. No remote rotation or revocation mechanism exists.
 
 ## Check local progress
 
@@ -152,16 +103,16 @@ Open **Native session (no media)** on the laptop. The first menu row shows the l
 
 Only **Saved here — PC availability unchecked** allows a connection attempt while idle. This checks the saved policy and permit on this laptop. Choose **Test setup (no media)** to check local credentials. On the gaming PC choose **Recheck** in **Stream I/O Host**. The PC may still be offline or have revoked access. Connect rechecks local approval, validates the profile and requires fresh mutual authentication. A missing pairing, revocation or unreadable state keeps Connect disabled. If a change is in progress, refresh after it finishes. If the status remains unreadable, keep both apps offline and follow the recovery instructions below.
 
-On the gaming PC open **Stream I/O Pair** (`stream-io-pair.exe`). On the laptop open `stream-io-laptop-shell.exe` and choose **Native session (no media) → Approve or recover pairing · Pair a PC** when no usable approval is shown. The first window shows the role and saved local policy only. It never writes the profile, opens a listener or contacts the other device. The separate **Test setup** step checks local credentials and approval. Neither step confirms reachability or approval on the other device.
+On the gaming PC open **Stream I/O Pair** (`stream-io-pair.exe`). On the laptop open `stream-io-laptop-shell.exe` and open the pairing controls in **Native session (no media)**. A missing or revoked pair needs First Run on both machines. The first window shows the role and saved local policy only. It never writes the profile, opens a listener or contacts the other device. The separate **Test setup** step checks local credentials and approval. Neither step confirms reachability or approval on the other device.
 
 | Local status | Next step |
 | --- | --- |
-| No approval saved | Prepare both profiles and review approval below. |
+| No approval saved | Use First Run on both PCs. |
 | Approval saved | Check the other device separately. Choose **No** here to keep this approval. |
-| Pairing revoked | Prepare a replacement with a new peer key before reviewing a fresh approval. |
+| Pairing revoked | Use First Run for a replacement with fresh keys on both PCs. |
 | Cannot read local pairing status | Keep both apps offline. Check the owner-only profile and follow the recovery instructions below. No change is offered. |
 
-**No** is the default at both steps. **Yes** on the first window only continues to review. If the policy changes while the window is open, close it and start again. A saved approval can still appear after an interrupted write, even if admission is blocked. Always follow the recovery instructions after a failed change.
+Continuing to review an existing approval does not revoke it. Confirm revocation separately. If the policy changes while the window is open, close it and start again. A saved approval can still appear after an interrupted write, even if admission is blocked. Always follow the recovery instructions after a failed change.
 
 ## Recognize the saved PC
 
@@ -171,7 +122,7 @@ The optional local `pc.name` file contains a format version, the current approva
 
 ## Approve, connect and stop
 
-1. On each device needing approval, continue from local progress to the separate approval question. Compare the exact two addresses, port and every group of all three SHA-256 fingerprints through the authorized channel. If one device already approved, compare against that device’s original verified addresses and public certificate hashes as above. Stop if you cannot verify them. Select **No** on any discrepancy. Only **Yes** on the approval question saves this pair locally. Check both local approvals before continuing.
+1. Check both local approvals before continuing. Use **Review pairing** in First Run to check saved endpoints and fingerprints if needed. Stop on any discrepancy. If one side is missing, revoke any partial approval and pair again through First Run.
 2. With the approved private route and temporary firewall scope confirmed, open `stream-io-host.exe` on the PC. It opens idle. Choose **Wait for laptop** to start the 60-second wait. The console alternative is `& $hostExe $pair 60` with an explicit 1–300 second window. The listener drops after one accepted socket, including a rejected peer. A wrong source, expired wait or failed authentication ends the attempt. The host checks both the source IP and the approved laptop certificate.
 3. On the laptop choose **Connect to paired gaming PC** within that wait. Require **Connected (no media)** below the laptop heading and a TLS 1.3 connected indication on the host. Hold idle at least two seconds. Select **Disconnect**. Require Disconnected on both sides. Close and reopen the host, choose **Wait for laptop** again and explicitly reconnect. Choose **Stop** on the PC and check the laptop result below. Test closing the laptop window both while connecting and during a session. The session expires after two minutes. Stop all owned processes, check listener cleanup, and remove temporary rules by the agreed expiry.
 4. Record only coarse outcomes, including whether the states matched. Never export private addresses, peer names, fingerprints, session identifiers, credentials or application traffic. Hardware and Windows GUI evidence must be collected independently. The hosted no-media test cannot establish either.
@@ -199,7 +150,7 @@ On an authorized Windows test pair, interrupt an established test with **Stop** 
 
 ## Revoke, recover and replace
 
-On the laptop, choose **Disconnect** first and wait for all laptop windows to finish connecting or disconnecting. Choose **Forget this PC** while idle. The default **No** keeps the approval. **Yes** revokes approval on this laptop and clears the local name, including any interrupted name write. It preserves the key history, local credentials and the other device’s approval. The existing PC key can no longer be approved here. Use **Approve or recover pairing · Pair a PC** for a fresh enrollment or to retry an interrupted revocation. A separate local `laptop.lock` protects the native menu’s connection attempt through teardown across laptop windows. No policy lock is held over an owner dialog.
+On the laptop, choose **Disconnect** first and wait for all laptop windows to finish connecting or disconnecting. Choose **Forget this PC** while idle. The default **No** keeps the approval. **Yes** revokes approval on this laptop and clears the local name, including any interrupted name write. It preserves the key history, local credentials and the other device’s approval. The existing PC key can no longer be approved here. Open the native pairing controls to retry an interrupted revocation. Use First Run for fresh enrollment. A separate local `laptop.lock` protects the native menu’s connection attempt through teardown across laptop windows. No policy lock is held over an owner dialog.
 
 On the gaming PC reopen **Stream I/O Pair** to revoke a lost laptop. From **Approval saved**, continue to the separate revocation question. Confirm locally even if certificates have expired or credentials are missing. Disconnect alone preserves pairing. Revoking on the PC can interrupt an active test without a clean disconnect result.
 
@@ -207,4 +158,4 @@ The directory must remain local, unsynchronized and restricted to the owner. The
 
 On any failed change, stop both apps and avoid reconnecting. Do not claim durable revocation. Check free space and owner permissions. Retry revocation after resolving the storage fault. If a staged `pair.next` remains after a crash or the committed records are unreadable, keep the pair offline for supervised recovery. Removing a failed write's staging file requires separate owner authorization and stopped processes. There is no automatic rollback, recovery from lost policy files, or guarantee against power loss or a hostile local owner. An interrupted or damaged record fails closed. A failure before the permit can be invalidated may leave the previous authorization intact.
 
-For replacement, retain the policy and revoke first. Provision a new peer key and corresponding certificate, update both owner-managed profiles as required, then repeat the full confirmation flow. Reusing an old key under another certificate is denied. The prototype retains up to 128 distinct peer keys as hashes and refuses more rotations. No grant survives into a different pair. A changed address or certificate also requires explicit replacement. No installer, background service or media authorization is included.
+For replacement, retain the policy and revoke first. Use [First Run](FIRST-RUN.md) on both devices to generate fresh keys and confirm the new pair. Reusing an old key under another certificate is denied. The prototype retains up to 128 distinct peer keys as hashes and refuses more rotations. No grant survives into a different pair. A changed address or certificate also requires explicit replacement. No installer, background service or media authorization is included.

@@ -4,7 +4,7 @@
 
 ## Verify locally without a GPU
 
-Run in this directory with the [native lab toolchain](WINDOWS-LAB.md), locked dependencies already fetched, Python 3 and OpenSSL.
+Run in this directory with the [native lab toolchain](WINDOWS-LAB.md), Python 3 and the locked dependencies already fetched.
 
 ```sh
 cargo fmt --check

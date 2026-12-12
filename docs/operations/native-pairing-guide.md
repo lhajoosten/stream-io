@@ -1,13 +1,16 @@
 # Pair one laptop and check the connection
 
-Use the [physical test handoff](physical-test-handoff.md) before touching either Windows device. This guide assumes a private LAN, approved local builds and the two owner-only profiles from the [Windows lab](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md). Keep the keys on their respective devices. The apps do not discover peers, provision certificates or change network settings. For practice without profiles, open the separate offline demo.
+Use the [physical test handoff](physical-test-handoff.md) before touching either Windows device. Use a private LAN and the same reviewed build on both machines. For practice without profiles, open the separate offline demo.
+
+- **New pair with First Run** — [show a six-digit code on the gaming PC](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md), enter it on the laptop, compare both screens and approve on each. LAN discovery is the default. To use Bluetooth discovery, select **Bluetooth** on both. Both choices require a private LAN. Once both show **Paired here**, go to [Check the gaming PC](#check-the-gaming-pc) for a separately approved connection test. There’s no need to make another profile.
+- **Existing local profiles** — the steps below recheck saved approvals as described in the [Windows lab](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md). Keep the keys on their respective devices. The standalone Pair utility and native laptop pairing controls let you review or revoke local approvals. For a missing or revoked pair they direct you to First Run.
 
 ## Confirm on both devices
 
-1. On the gaming PC, open **Stream I/O Pair**. On the laptop, use **Alt+N** in the native client and choose **Approve or recover pairing · Pair a PC**.
-2. Review the saved step on each device. For a new approval, continue to the comparison. Verify both addresses and every group of all three fingerprints against the other screen. Choose **No** on any mismatch. Cancelling leaves the last confirmed decision intact.
+1. On the gaming PC, open **Stream I/O Pair**. On the laptop, use **Alt+N** in the native client and open the pairing controls.
+2. Review the saved status on each device. For a new pair, close the local controls and use First Run on both machines. Never approve leftover credentials from an incomplete attempt.
 3. Reopen the same controls to resume. On an already approved laptop, use **Refresh local pairing** to read the saved decision and **Resume · Test setup** to check local credentials. On an approved PC, **Stream I/O Pair** rechecks local approval and credentials. At **Review revocation?**, **Cancel** returns home by default, **No** keeps approval and resumes setup and **Yes** opens a separate revocation confirmation. You can also use **Recheck** in **Stream I/O Host**. A saved decision says nothing about reachability or the other device’s decision. If approval is incomplete, a credential expired or an address changed, stop and follow [recovery and replacement](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md#revoke-recover-and-replace). Keep the policy and lock files.
-4. After local approval, choose **Yes** to see **Test setup** or **No** to return home. The PC pairing utility closes after the choice. Neither choice opens a connection. Setup checks local credentials and approval before and after the prompts. The separate [synthetic video trial](../../prototypes/lan-video-contract/native-session/SETUP-TEST.md) requires its own trusted files and owner approval.
+4. When offered, choose **Yes** to see **Test setup** or **No** to return home. The PC pairing utility closes after the choice. Neither choice opens a connection. Setup checks local credentials and approval before and after the prompts. The separate [synthetic video trial](../../prototypes/lan-video-contract/native-session/SETUP-TEST.md) requires its own trusted files and owner approval.
 
 ## Check the gaming PC
 

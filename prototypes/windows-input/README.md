@@ -100,7 +100,7 @@ gate remain unverified without separate owner evidence.
 
 ### Disposable checks
 
-Use Rust 1.100.1, Python and OpenSSL. Run from
+Use Rust 1.100.1 and Python 3. Run from
 `prototypes/lan-video-contract/native-session` with dependencies cached.
 Run these commands sequentially because Cargo feature variants can replace
 the host executable in a shared target directory.

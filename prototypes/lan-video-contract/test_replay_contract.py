@@ -19,8 +19,7 @@ import pre_eof_test_harness as pre_eof
 import replay_contract as replay
 import staged_replay_test_harness as staged
 from run_staged_processes import EventReader, MAX_RECORD, run, worker
-from unittest.mock import patch
-from test_identities import issue_identity, test_ca
+from test_identities import prepare_identities
 
 
 class LoopbackReplay(unittest.TestCase):
@@ -28,17 +27,13 @@ class LoopbackReplay(unittest.TestCase):
     def setUpClass(cls):
         temporary = tempfile.TemporaryDirectory(prefix="stream-io-loopback-test-")
         cls.addClassCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        ca = test_ca(root)
-        server = issue_identity(root, ca, "fixture-host", 1, server=True)
-        client = issue_identity(root, ca, "fixture-laptop", 2)
-        other = issue_identity(root, ca, "not-enrolled", 3)
-        cls.ca = ca[1]
-        cls.server = replay.tls_context(True, cls.ca, *server)
-        cls.client = replay.tls_context(False, cls.ca, *client)
-        cls.other = replay.tls_context(False, cls.ca, *other)
-        cls.server_pin = replay.fingerprint(server[0])
-        cls.client_pin = replay.fingerprint(client[0])
+        identities = prepare_identities(Path(temporary.name))
+        cls.ca = identities.ca
+        cls.server = replay.tls_context(True, cls.ca, *identities.host)
+        cls.client = replay.tls_context(False, cls.ca, *identities.laptop)
+        cls.other = replay.tls_context(False, cls.ca, *identities.alternate)
+        cls.server_pin = replay.fingerprint(identities.host.cert)
+        cls.client_pin = replay.fingerprint(identities.laptop.cert)
 
     @contextmanager
     def host(self, callback):
@@ -457,11 +452,11 @@ class SeparateProcesses(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             (folder / media.FIXTURE_NAME).write_bytes(b"not the pinned fixture")
-            with (patch("run_staged_processes.test_ca") as ca,
+            with (patch("run_staged_processes.prepare_identities") as prepare,
                   patch("run_staged_processes.worker") as process):
                 with self.assertRaisesRegex(replay.ContractError, "size or digest mismatch"):
                     run(folder)
-                ca.assert_not_called()
+                prepare.assert_not_called()
                 process.assert_not_called()
 
     @unittest.skipUnless(environ.get("STREAM_IO_TEST_SYNTHETIC_60_DIR"),

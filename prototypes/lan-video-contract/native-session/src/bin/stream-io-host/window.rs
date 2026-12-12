@@ -219,10 +219,10 @@ impl Window {
         let verified = explicit && desktop::directory().is_ok_and(|dir| pairing.checked_here(&dir));
         let text = match pairing.status() {
             LaptopPairing::Missing => {
-                "No laptop paired. Open Stream I/O Pair here and Pair a PC on the laptop, then Recheck."
+                "No laptop paired. Open First Run on both devices. Pair with a code, then Recheck."
             }
             LaptopPairing::Revoked => {
-                "Approval revoked here. Prepare a new laptop key and certificate before pairing again."
+                "Revoked here. Open First Run on both devices to pair with a new code, then Recheck."
             }
             LaptopPairing::Unreadable => {
                 "Pairing busy or incomplete. Keep both apps offline and check Stream I/O Pair here."

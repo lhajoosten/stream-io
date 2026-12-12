@@ -20,7 +20,7 @@ INVENTORY = "INVENTORY.txt"
 COMMON = {
     "stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-live-test.exe",
     "stream-io-share.exe", "stream-io-audio-output.exe", "stream-io-input-fixture.exe",
-    "windows_preflight.exe",
+    "windows_preflight.exe", "Stream-IO Uninstaller.exe",
     "LICENSE.md", "THIRD-PARTY-NOTICES.txt", "Start-Here.txt", "Hardware-Test-Guide.txt",
 }
 PAYLOAD = {
@@ -49,8 +49,10 @@ def select(env, event, publishing):
     if kind == "pull_request":
         pr = event["pull_request"]
         require(not publishing and pr["head"]["repo"]["full_name"] == REPOSITORY
-                and pr["head"]["ref"] == "o001/windows-hardware"
-                and pr["base"]["ref"] in ("main", "o001/game-audio"), "Unexpected rehearsal")
+                and (pr["head"]["ref"], pr["base"]["ref"]) in {
+                    ("o001/windows-hardware", "main"), ("o001/windows-hardware", "o001/game-audio"),
+                    ("o001/code-pairing", "main"),
+                }, "Unexpected rehearsal")
         sha = revision(pr["head"]["sha"])
         require(git(".", "rev-parse", "HEAD").decode().strip() == sha, "Expected exact PR head")
         return f"hardware-preview-{sha[:12]}", sha
@@ -90,7 +92,7 @@ def verify(folder, tag, sha):
     revision(sha)
     if tag != f"hardware-preview-{sha[:12]}":
         release_tag(tag)
-    names = [f"Stream-IO-{role.title()}-{tag}-windows-x64.exe" for role in PAYLOAD]
+    names = [f"Stream-IO-Installer-{role.title()}-{tag}-windows-x64.exe" for role in PAYLOAD]
     require({path.name for path in folder.iterdir()} == {*names, INVENTORY, CHECKSUMS},
             "Unexpected hardware downloads")
     for path in folder.iterdir():

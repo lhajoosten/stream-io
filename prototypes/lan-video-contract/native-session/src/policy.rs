@@ -99,21 +99,36 @@ pub(super) fn replace(dir: &Path, stage: &str, record: &str, bytes: &[u8]) -> Re
     Ok(result?)
 }
 
-fn lock(dir: &Path, create: bool) -> Result<File> {
+// Pairing has a cancellable deadline. Do not leave its worker waiting on
+// another process after the invitation closes. Existing sessions and
+// blocking revocations retain their normal ordering.
+pub(super) enum LockMode {
+    Wait,
+    Try,
+}
+
+fn lock(dir: &Path, create: bool, mode: LockMode) -> Result<File> {
     let file = File::options()
         .read(true)
         .write(true)
         .create_new(create)
         .open(dir.join(LOCK))?;
-    file.lock()?;
+    match mode {
+        LockMode::Wait => file.lock()?,
+        LockMode::Try => file.try_lock()?,
+    }
     Ok(file)
 }
 
 pub(super) fn snapshot(dir: &Path, role: Role) -> Result<Option<Policy>> {
+    snapshot_with(dir, role, LockMode::Wait)
+}
+
+pub(super) fn snapshot_with(dir: &Path, role: Role, mode: LockMode) -> Result<Option<Policy>> {
     if !dir.join(LOCK).try_exists()? && !dir.join(RECORD).try_exists()? {
         return Ok(None);
     }
-    let _guard = lock(dir, false)?;
+    let _guard = lock(dir, false, mode)?;
     Ok(Some(Policy::load(dir, role)?))
 }
 
@@ -123,7 +138,7 @@ pub(super) fn commit(
     before: Option<Policy>,
     proposed: Option<&Profile>,
 ) -> Result<()> {
-    commit_with(dir, role, before, proposed, || Ok(()))
+    commit_with(dir, role, before, proposed, LockMode::Wait, || Ok(()))
 }
 
 // A newly prepared credential set may be installed only under the policy
@@ -134,6 +149,7 @@ pub(super) fn commit_with(
     role: Role,
     before: Option<Policy>,
     proposed: Option<&Profile>,
+    mode: LockMode,
     install: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     // Re-read under lock after the modal prompt. Never let a delayed approval
@@ -145,7 +161,7 @@ pub(super) fn commit_with(
     } else {
         None
     };
-    let mut guard = lock(dir, before.is_none())?;
+    let mut guard = lock(dir, before.is_none(), mode)?;
     if let Some(expected) = &before {
         if &Policy::load(dir, role)? != expected {
             return Err("pairing changed".into());
@@ -194,16 +210,11 @@ fn revoke(dir: &Path, guard: &File, mut current: Policy) -> Result<()> {
 
 impl Profile {
     pub(super) fn authorized<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.with_permit(lock(&self.dir, false)?, action)
+        self.with_permit(lock(&self.dir, false, LockMode::Wait)?, action)
     }
 
     pub(super) fn try_authorized<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
-        let guard = File::options()
-            .read(true)
-            .write(true)
-            .open(self.dir.join(LOCK))?;
-        guard.try_lock()?;
-        self.with_permit(guard, action)
+        self.with_permit(lock(&self.dir, false, LockMode::Try)?, action)
     }
 
     fn with_permit<T>(&self, guard: File, action: impl FnOnce() -> Result<T>) -> Result<T> {

@@ -16,7 +16,10 @@ both roles from the offline build inputs. Ship it with the source revision’s
   [ring 0.17.14](https://crates.io/crates/ring/0.17.14) and
   [rustls-webpki 0.103.17](https://crates.io/crates/rustls-webpki/0.103.17).
   The latter file collects distinct dated copyright lines from the two
-  published crates, including support code.
+  published crates, including support code. The built-in pairing path adds
+  rcgen and spake2. The crate-root notices include curve25519-dalek's BSD
+  terms and the embedded Go attribution. [Additional copyright lines](curve25519-dalek-copyrights.txt)
+  come from `src/` in [curve25519-dalek 4.1.3](https://crates.io/crates/curve25519-dalek/4.1.3).
 - The five MPL-2.0 packages are unmodified. The notices give direct
   crates.io source download links for cssparser 0.38.0, cssparser-macros
   0.7.1, dtoa-short 0.3.5, option-ext 0.2.0 and selectors 0.41.0.

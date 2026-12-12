@@ -23,6 +23,10 @@ SUPPLEMENTS = {
     ("selectors", "0.41.0", "MPL-2.0"): (
         "MPL-2.0.txt", "Source code: https://crates.io/api/v1/crates/selectors/0.41.0/download",
     ),
+    ("asn1-rs-impl", "0.2.0", "MIT/Apache-2.0"): (
+        "asn1-rs-MIT.txt",
+        "https://github.com/rusticata/asn1-rs/blob/a20e5f7319c896737ad0f2557037817b91ad854f/LICENSE-MIT",
+    ),
 }
 
 

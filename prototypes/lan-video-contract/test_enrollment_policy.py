@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from enrollment_policy_fixture import EnrollmentPolicy, PolicyDenied, PolicyWriteError
 import replay_contract as replay
-from test_identities import issue_identity, test_ca
+from test_identities import prepare_identities
 
 
 _RECEIPT = b"fixture-approved\n"
@@ -87,13 +87,11 @@ class EnrollmentPolicyTests(unittest.TestCase):
         self.assertEqual(listener.fileno(), -1)
 
     def test_tls_rejects_wrong_role_and_expected_host_address(self) -> None:
-        ca = test_ca(self.root)
-        host = issue_identity(self.root, ca, "fixture-host", 1, server=True)
-        client = issue_identity(self.root, ca, "fixture-client", 2)
-        self.server = replay.tls_context(True, ca[1], *host)
-        laptop = replay.tls_context(False, ca[1], *client)
-        wrong_role = replay.tls_context(False, ca[1], *host)
-        host_pin = replay.fingerprint(host[0])
+        identities = prepare_identities(self.root)
+        self.server = replay.tls_context(True, identities.ca, *identities.host)
+        laptop = replay.tls_context(False, identities.ca, *identities.laptop)
+        wrong_role = replay.tls_context(False, identities.ca, *identities.host)
+        host_pin = replay.fingerprint(identities.host.cert)
         policy = EnrollmentPolicy(self.path)
 
         def control(tls: ssl.SSLSocket, pin: bytes) -> None:
@@ -113,7 +111,7 @@ class EnrollmentPolicyTests(unittest.TestCase):
             self.assertEqual(denied.exception.verify_code, 26)  # INVALID_PURPOSE
 
         policy.revoke()
-        policy.approve(replay.fingerprint(client[0]))
+        policy.approve(replay.fingerprint(identities.laptop.cert))
         with self.host(control) as (port, future):
             # Connect only to the same owned 127.0.0.1 listener. Change the
             # expected peer identity, not the address used for the connection.
@@ -125,16 +123,13 @@ class EnrollmentPolicyTests(unittest.TestCase):
                 future.result(timeout=replay.TIMEOUT)
 
     def test_revoke_held_session_reopen_and_rotate_over_loopback(self) -> None:
-        ca = test_ca(self.root)
-        host = issue_identity(self.root, ca, "fixture-host", 1, server=True)
-        client = issue_identity(self.root, ca, "fixture-client", 2)
-        replacement = issue_identity(self.root, ca, "fixture-replacement", 3)
-        self.server = replay.tls_context(True, ca[1], *host)
-        laptop = replay.tls_context(False, ca[1], *client)
-        next_laptop = replay.tls_context(False, ca[1], *replacement)
-        host_pin = replay.fingerprint(host[0])
-        client_pin = replay.fingerprint(client[0])
-        next_pin = replay.fingerprint(replacement[0])
+        identities = prepare_identities(self.root)
+        self.server = replay.tls_context(True, identities.ca, *identities.host)
+        laptop = replay.tls_context(False, identities.ca, *identities.laptop)
+        next_laptop = replay.tls_context(False, identities.ca, *identities.alternate)
+        host_pin = replay.fingerprint(identities.host.cert)
+        client_pin = replay.fingerprint(identities.laptop.cert)
+        next_pin = replay.fingerprint(identities.alternate.cert)
         policy = EnrollmentPolicy(self.path)
 
         def connect(

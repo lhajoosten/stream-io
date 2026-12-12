@@ -1,7 +1,7 @@
 //! No arguments, device profiles, hardware or network beyond the optional
-//! loopback-only feature. Replace only the UI choices and manual public copy.
+//! loopback-only feature. Simulate the local owner decisions.
 use super::*;
-use crate::{Change, review};
+use crate::{Change, enrollment::fingerprint, review};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::fs;
 
@@ -16,14 +16,14 @@ fn isolate_forks() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-struct Lab {
+pub(super) struct Lab {
     base: PathBuf,
     #[cfg(unix)]
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Lab {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut bytes = [0; 16];
         SystemRandom::new().fill(&mut bytes).unwrap();
         let base =
@@ -40,7 +40,7 @@ impl Lab {
         lab
     }
 
-    fn begin(&self, role: Role) -> Preparation {
+    pub(super) fn begin(&self, role: Role) -> Preparation {
         let name = match role {
             Role::Host => "host",
             Role::Laptop => "laptop",
@@ -55,231 +55,37 @@ impl Drop for Lab {
     }
 }
 
-fn openssl() -> Pinned {
-    #[cfg(windows)]
-    let path = credentials::installation().expect("native OpenSSL 3 install required");
-    #[cfg(unix)]
-    let path = PathBuf::from("/usr/bin/openssl");
-    // Disposable tests only. The desktop path always requires independent pins.
-    let pin = fingerprint(&fs::read(&path).unwrap()).replace(' ', "");
-    let name = path.file_name().unwrap().to_str().unwrap();
-    assert!(Pinned::open(path.clone(), name, &"0".repeat(64)).is_err());
-    assert!(Pinned::open(path.clone(), name, &pin[..63]).is_err());
-    assert!(Pinned::open(path.clone(), "other.exe", &pin).is_err());
-    Pinned::open(path.clone(), name, &pin).unwrap()
-}
-
-fn addresses() -> Endpoints {
+pub(super) fn addresses() -> Endpoints {
     #[cfg(feature = "loopback-fixture")]
     {
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        Endpoints::parse(&socket.local_addr().unwrap().to_string(), "127.0.0.1").unwrap()
+        Endpoints {
+            host: socket.local_addr().unwrap(),
+            client: Ipv4Addr::LOCALHOST,
+        }
     }
     #[cfg(not(feature = "loopback-fixture"))]
-    Endpoints::parse("192.168.10.1:34951", "192.168.10.2").unwrap()
-}
-
-fn exchange(host: &Preparation, laptop: &Preparation, endpoints: Endpoints) {
-    let tool = openssl();
-    assert!(laptop.prepare(&tool, endpoints, |_| panic!()).unwrap());
-    let digest = laptop.export().unwrap().unwrap();
-    assert_eq!(digest.split_whitespace().count(), 8);
-    assert_eq!(fs::read_dir(&laptop.exchange).unwrap().count(), 1);
-    let csr = read(&laptop.exchange, REQUEST).unwrap();
-    fs::write(host.exchange.join(REQUEST), &csr).unwrap();
-    assert!(!host.prepare(&tool, endpoints, |_| false).unwrap());
-    assert!(host.resume().is_err());
-    assert!(
-        host.prepare(&tool, endpoints, |display| display == digest)
-            .unwrap()
-    );
-    assert_eq!(host.export().unwrap(), None);
-    assert_eq!(fs::read_dir(&host.exchange).unwrap().count(), 4);
-    for name in [HOST, ROOT, LAPTOP] {
-        fs::write(
-            laptop.exchange.join(name),
-            read(&host.exchange, name).unwrap(),
-        )
-        .unwrap();
-    }
-    for device in [host, laptop] {
-        assert!(!device.exchange.join(KEY).exists());
-        assert!(!device.dir.join(KEY).exists());
-        assert!(fs::read_dir(&device.dir).unwrap().all(|item| {
-            !item
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("issuer-")
-        }));
+    Endpoints {
+        host: "192.168.10.1:34951".parse().unwrap(),
+        client: Ipv4Addr::new(192, 168, 10, 2),
     }
 }
 
-#[test]
-#[ignore = "requires a native OpenSSL 3 installation"]
-fn cancel_resume_both_roles_confirm_matching_full_fingerprints_and_forget() {
-    let lab = Lab::new();
+pub(super) fn candidates(host: &Preparation, laptop: &Preparation) -> (Profile, Profile) {
     let endpoints = addresses();
-    {
-        let host = lab.begin(Role::Host);
-        let laptop = lab.begin(Role::Laptop);
-        assert!(Preparation::begin(&host.dir, Role::Host).is_err());
-        exchange(&host, &laptop, endpoints);
-        for device in [&host, &laptop] {
-            assert!(!device.review(|_| false).unwrap());
-            assert!(
-                policy::snapshot(&device.dir, device.role)
-                    .unwrap()
-                    .is_none()
-            );
-        }
-    }
-    let host = lab.begin(Role::Host);
-    let laptop = lab.begin(Role::Laptop);
-    let mut comparison = String::new();
-    for device in [&host, &laptop] {
-        assert!(
-            device
-                .review(|prompt| {
-                    let public = prompt.split_once("Gaming PC (server)").unwrap().1;
-                    assert!(public.contains(&endpoints.host.to_string()));
-                    assert!(public.contains(&endpoints.client.to_string()));
-                    assert_eq!(
-                        public
-                            .lines()
-                            .filter(|line| line.split_whitespace().count() == 8)
-                            .count(),
-                        3
-                    );
-                    if comparison.is_empty() {
-                        comparison = public.to_owned();
-                    }
-                    public == comparison
-                })
-                .unwrap()
-        );
-        let approved = SavedPc::for_role(&device.dir, device.role);
-        assert!(approved.checked_here(&device.dir));
-        assert!(approved.saved_playback(&device.dir).is_none());
-        assert!(!device.dir.join("laptop.lock").exists());
-        assert!(!device.pending.join(KEY).exists());
-    }
-    #[cfg(feature = "loopback-fixture")]
-    handshake(&host.dir, &laptop.dir);
-    let saved = SavedPc::load(&laptop.dir);
-    assert!(saved.forget(&laptop.dir, |_| true).unwrap());
-    assert!(!saved.checked_here(&laptop.dir));
-    assert!(host.resume().is_err());
-    assert!(laptop.resume().is_err());
-    assert!(review(&laptop.dir, Role::Laptop, |_| true).is_err());
-    assert_eq!(SavedPc::load(&laptop.dir).status(), LaptopPairing::Revoked);
-    assert!(SavedPc::for_role(&host.dir, Role::Host).checked_here(&host.dir));
-}
-
-#[test]
-#[ignore = "requires a native OpenSSL 3 installation"]
-fn altered_requests_roles_addresses_and_changed_files_fail_closed() {
-    let lab = Lab::new();
-    let host = lab.begin(Role::Host);
-    let laptop = lab.begin(Role::Laptop);
-    let endpoints = addresses();
-    let tool = openssl();
-    fs::write(host.exchange.join(REQUEST), b"malformed").unwrap();
-    assert!(host.prepare(&tool, endpoints, |_| true).is_err());
-    assert!(host.resume().is_err());
-    exchange(&host, &laptop, endpoints);
-    let leaf = read(&laptop.exchange, LAPTOP).unwrap();
-    fs::write(
-        laptop.exchange.join(LAPTOP),
-        read(&laptop.exchange, HOST).unwrap(),
-    )
-    .unwrap();
-    assert!(laptop.review(|_| panic!()).is_err());
-    fs::write(laptop.exchange.join(LAPTOP), &leaf).unwrap();
-    assert!(
-        laptop
-            .review(|_| {
-                fs::write(laptop.exchange.join(LAPTOP), b"changed").unwrap();
-                true
-            })
-            .is_err()
-    );
-    assert!(!laptop.dir.join(KEY).exists());
-    assert!(
-        host.review(|_| {
-            fs::write(host.pending.join("client-ip.txt"), b"198.51.100.10").unwrap();
-            true
-        })
-        .is_err()
-    );
-    assert!(!host.dir.join(KEY).exists());
-    assert!(Endpoints::parse("192.168.10.2:1", "192.168.10.2").is_err());
-    assert!(Endpoints::parse("192.168.10.1:0", "192.168.10.2").is_err());
-    assert!(Endpoints::parse("192.168.10.1:1", "203.0.113.1").is_err());
-}
-
-#[test]
-#[ignore = "requires a native OpenSSL 3 installation"]
-fn revoked_history_survives_rotation_and_changed_approval_blocks_install() {
-    let lab = Lab::new();
-    let endpoints = addresses();
-    {
-        let host = lab.begin(Role::Host);
-        let laptop = lab.begin(Role::Laptop);
-        exchange(&host, &laptop, endpoints);
-        for device in [&host, &laptop] {
-            assert!(device.review(|_| true).unwrap());
-            let saved = SavedPc::for_role(&device.dir, device.role);
-            fs::write(device.dir.join("host-address.txt"), b"invalid").unwrap();
-            assert!(!saved.checked_here(&device.dir));
-            assert_eq!(
-                review(&device.dir, device.role, |_| true).unwrap(),
-                Change::Revoked
-            );
-        }
-    }
-    let host = lab.begin(Role::Host);
-    let laptop = lab.begin(Role::Laptop);
-    assert!(host.resume().is_err());
-    assert!(laptop.resume().is_err());
-    let old = read(&laptop.dir, KEY).unwrap();
-    // A replacement may reuse neither the old peer's key nor the old draft.
-    let old_csr = read(&host.exchange, REQUEST).unwrap();
-    let tool = openssl();
-    assert!(
-        host.prepare(&tool, endpoints, |s| s == fingerprint(&old_csr))
-            .unwrap()
-    );
-    assert!(host.review(|_| true).is_err());
-    assert_eq!(
-        SavedPc::for_role(&host.dir, Role::Host).status(),
-        LaptopPairing::Revoked
-    );
-    assert!(laptop.prepare(&tool, endpoints, |_| panic!()).unwrap());
-    laptop.export().unwrap();
-    fs::write(
-        host.exchange.join(REQUEST),
-        read(&laptop.exchange, REQUEST).unwrap(),
-    )
-    .unwrap();
-    assert!(host.prepare(&tool, endpoints, |_| true).unwrap());
-    host.export().unwrap();
-    for name in [ROOT, HOST, LAPTOP] {
-        fs::write(
-            laptop.exchange.join(name),
-            read(&host.exchange, name).unwrap(),
-        )
-        .unwrap();
-    }
-    assert!(host.review(|_| true).unwrap());
-    assert!(laptop.review(|_| true).unwrap());
-    assert!(old != read(&laptop.dir, KEY).unwrap());
-    assert!(laptop.review(|_| true).is_err());
-    assert!(SavedPc::load(&laptop.dir).checked_here(&laptop.dir));
+    let laptop_key = identity::Laptop::new().unwrap();
+    let request = laptop_key.request().unwrap();
+    let (server, bundle) = identity::issue(&host.dir, endpoints, &request).unwrap();
+    let client = laptop_key.finish(&laptop.dir, endpoints, &bundle).unwrap();
+    assert!(server.root == client.root);
+    assert!(server.identity == client.peer);
+    assert!(server.peer == client.identity);
+    assert!(server.key != client.key);
+    (server, client)
 }
 
 #[cfg(feature = "loopback-fixture")]
-fn handshake(host: &Path, laptop: &Path) {
+pub(super) fn handshake(host: &Path, laptop: &Path) {
     use std::{
         io::{self, Write},
         sync::{atomic::AtomicBool, mpsc},
@@ -315,17 +121,19 @@ fn handshake(host: &Path, laptop: &Path) {
 }
 
 #[test]
-#[ignore = "requires a native OpenSSL 3 installation"]
 fn setup_only_opens_pinned_local_controls_for_the_reviewed_pair() {
     let lab = Lab::new();
     let host = lab.begin(Role::Host);
     let laptop = lab.begin(Role::Laptop);
-    exchange(&host, &laptop, addresses());
+    let (server, client) = candidates(&host, &laptop);
     let controls = b"mocked controls";
     let media = b"mocked synthetic codec";
     let digest = |bytes| fingerprint(bytes).replace(' ', "");
-    fs::write(lab.base.join(WINDOW), controls).unwrap();
-    for device in [&host, &laptop] {
+    let window = lab.base.join(WINDOW);
+    fs::write(&window, controls).unwrap();
+    assert!(Pinned::open(window.clone(), WINDOW, &digest(controls)[..63]).is_err());
+    assert!(Pinned::open(window, "other.exe", &digest(controls)).is_err());
+    for (device, profile) in [(&host, &server), (&laptop, &client)] {
         let dir = &device.dir;
         let role = device.role;
         let program = lab.base.join(codec(role));
@@ -338,7 +146,7 @@ fn setup_only_opens_pinned_local_controls_for_the_reviewed_pair() {
                 .dispatch::<()>(dir, role, &peer, |_| panic!())
                 .is_err()
         );
-        assert!(device.review(|_| true).unwrap());
+        identity::install(device, profile).unwrap();
         let approved = SavedPc::for_role(dir, role);
         setup()
             .dispatch(dir, role, &approved, |cmd| {
@@ -389,39 +197,85 @@ fn guided_live_fixture() {
     };
     let host = prepare("host", Role::Host);
     let laptop = prepare("laptop", Role::Laptop);
-    exchange(&host, &laptop, addresses());
-    for device in [&host, &laptop] {
-        assert!(device.review(|_| true).unwrap());
-    }
+    let pin = code::generate().unwrap();
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    drop(listener);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    std::thread::scope(|scope| {
+        let pc = scope.spawn(|| code::pair(&host, server, &pin, end, &cancel, |_| true));
+        code::pair(&laptop, client, &pin, end, &cancel, |_| true).unwrap();
+        pc.join().unwrap().unwrap();
+    });
 }
 
 #[test]
-#[ignore = "requires a native OpenSSL 3 installation"]
-fn incomplete_write_and_concurrent_approval_never_overwrite_an_active_profile() {
+fn concurrent_approval_never_overwrites_an_active_profile() {
     let lab = Lab::new();
     let host = lab.begin(Role::Host);
     let laptop = lab.begin(Role::Laptop);
-    exchange(&host, &laptop, addresses());
-    let stage = host.dir.join("identity.der.new");
-    fs::write(&stage, b"interrupted").unwrap();
-    assert!(host.review(|_| true).is_err());
-    assert_eq!(fs::read(&stage).unwrap(), b"interrupted");
-    assert!(!host.dir.join("pair.lock").exists());
-    // Simulate another approval from the existing desktop flow while this
-    // guide is waiting for its final fingerprint decision.
-    let other = laptop.candidate().unwrap();
-    assert!(
-        laptop
-            .review(|_| {
-                write_profile(&laptop.dir, &other, None).unwrap();
-                assert_eq!(
-                    review(&laptop.dir, Role::Laptop, |_| true).unwrap(),
-                    Change::Approved
-                );
-                true
-            })
-            .is_err()
-    );
+    assert!(Preparation::begin(&host.dir, Role::Host).is_err());
+    let (_, proposed) = candidates(&host, &laptop);
+    let (_, other) = candidates(&host, &laptop);
+    // Simulate an earlier approval winning while the owner compares
+    // safety numbers. The stale attempt must leave it untouched.
+    identity::install(&laptop, &other).unwrap();
+    assert!(identity::install(&laptop, &proposed).is_err());
     assert!(SavedPc::load(&laptop.dir).checked_here(&laptop.dir));
-    assert!(laptop.pending.join(KEY).exists());
+    other.try_authorized(|| Ok(())).unwrap();
+    assert!(proposed.try_authorized(|| Ok(())).is_err());
+}
+
+#[test]
+fn busy_policy_rejects_pairing_without_waiting_or_changing_revocation() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let lab = Lab::new();
+    let laptop = lab.begin(Role::Laptop);
+    let host = lab.begin(Role::Host);
+    let (old, _) = candidates(&host, &laptop);
+    identity::install(&host, &old).unwrap();
+    assert_eq!(
+        review(&host.dir, Role::Host, |_| true).unwrap(),
+        Change::Revoked
+    );
+    drop(host);
+    let fresh = lab.begin(Role::Host);
+    let (replacement, _) = candidates(&fresh, &laptop);
+
+    let guard = File::options()
+        .read(true)
+        .write(true)
+        .open(fresh.dir.join("pair.lock"))
+        .unwrap();
+    guard.try_lock().unwrap();
+    let (send, receive) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(identity::install(&fresh, &replacement).is_err());
+            // Also cover contention appearing *after* the wizard's preflight.
+            assert!(policy::snapshot_with(&fresh.dir, Role::Host, policy::LockMode::Try).is_err());
+            assert!(
+                policy::commit_with(
+                    &fresh.dir,
+                    Role::Host,
+                    fresh.before.clone(),
+                    Some(&replacement),
+                    policy::LockMode::Try,
+                    || panic!("busy policy entered installer"),
+                )
+                .is_err()
+            );
+            send.send(()).unwrap();
+        });
+        let result = receive.recv_timeout(Duration::from_secs(2));
+        drop(guard); // Release even if a regression blocked the worker.
+        result.unwrap();
+    });
+    let saved = SavedPc::for_role(&fresh.dir, Role::Host);
+    assert_eq!(saved.status(), LaptopPairing::Revoked);
+    assert!(Profile::load(&fresh.dir, Role::Host).unwrap().binding() == old.binding());
+    identity::install(&fresh, &replacement).unwrap();
 }

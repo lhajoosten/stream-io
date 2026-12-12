@@ -41,6 +41,8 @@ The [builder](../../tools/first-run-kit/stage.py) extracts tracked source at
 that commit into temporary storage. It builds the native and setup pages,
 uses frozen Cargo builds with explicit binaries and features, and builds the
 synthetic encoder and decoder with the [native video toolchain](../../.github/workflows/hosted-msvc-synthetic-video.yml).
+The builder embeds the setup window, encoder and decoder SHA-256 values
+in First Run so motion checks need no hash entry.
 It requests `STREAM_IO_SYNTHETIC_KIT=1` to omit display modes from decoders
 that support them. There is no loopback build, desktop capture program,
 audio or input session, offline demo, profile, key or certificate in either kit.
@@ -82,15 +84,22 @@ as its own approval. Discard incomplete outputs from consideration.
 Follow the [physical handoff](../operations/physical-test-handoff.md) for
 each device and operation. Require a private LAN, approved adapter indices,
 owner-only NTFS storage, supported graphics and Media Foundation components,
-and Evergreen WebView2 on both devices. Creating credentials also requires a
-separately approved native OpenSSL 3 installation and its independent
-executable SHA-256. Keep this installation and its review separate from the kits.
+and Evergreen WebView2 on both devices. Follow [First Run](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md)
+for the temporary network scope and how to cancel.
 
-No developer shell is needed to play the test. Start on the laptop. Open
-`stream-io-first-run.exe` on each device and follow the first-run guide.
-Exchange only the requested public files and verify both devices. For
-**Motion test**, enter the reviewed 64-digit SHA-256 values for the setup
-window and that device’s codec. Both owners must explicitly approve the same
+1. Open `stream-io-first-run.exe` on the gaming PC and choose **Gaming PC → Show code**.
+2. On the laptop, choose **Laptop → Enter code** and type the six digits.
+3. Check both addresses and compare the separate eight digits side by side.
+   Approve on both screens only if everything matches. Check **Paired here** on both.
+
+Code pairing needs no developer shell, OpenSSL, hash entry or manual transfer.
+Both owners can optionally choose **Bluetooth** to discover the PC
+instead of using LAN announcements. Nearby devices may then see the
+gaming PC’s private IP address. Both methods need the same private LAN.
+
+For **Motion test**, enter the approved local adapter index on each PC
+and choose **Verify files**. First Run checks the setup window and local
+codec against the embedded hashes. Both owners must explicitly approve the same
 [generated test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md#optional-setup-window).
 Check visible motion, both results and cleanup. Removing a kit does not
 revoke pairing.

@@ -40,6 +40,18 @@ pub(super) fn review_here(role: Role) -> Option<(PathBuf, SavedPc)> {
     let prerequisites = role.prerequisites();
     let mut resume = None;
     let dir = directory().ok();
+    // A brand-new installation may have no Pair directory. Give the
+    // pairing instructions without opening a policy file or creating one.
+    if dir
+        .as_ref()
+        .is_some_and(|path| SavedPc::for_role(path, role).status() == LaptopPairing::Missing)
+    {
+        dialog(
+            &format!("No approval saved here.\n\n{prerequisites}"),
+            MB_ICONINFORMATION | MB_OK,
+        );
+        return None;
+    }
     let result = dir.as_ref().ok_or(ReviewError::Unreadable).and_then(|dir| {
         let introduction = |message: &str| {
             // The policy may still say active after an interrupted revocation.
@@ -66,7 +78,8 @@ pub(super) fn review_here(role: Role) -> Option<(PathBuf, SavedPc)> {
                 }
                 "Local credentials or approval could not be verified. Do not connect. Continue to review revocation? Choose No to close."
             } else {
-                message
+                dialog(&format!("{prerequisites}\n\n{message}"), MB_ICONINFORMATION | MB_OK);
+                return false;
             };
             proceed(&format!("{prerequisites}\n\n{progress}"))
         };
@@ -74,11 +87,6 @@ pub(super) fn review_here(role: Role) -> Option<(PathBuf, SavedPc)> {
     });
     match result {
         Ok(Change::Declined) => return Some((dir?, resume?)),
-        Ok(Change::Approved) => {
-            let dir = dir?;
-            let peer = SavedPc::for_role(&dir, role);
-            return Some((dir, peer));
-        }
         Ok(change) => {
             if let Some(message) = change.guidance(role) {
                 dialog(&message, MB_ICONINFORMATION | MB_OK);
@@ -172,7 +180,7 @@ pub fn forget_pc(pc: &super::SavedPc, dir: &std::path::Path, still_idle: impl Fn
         Ok(false) => (),
         Ok(true) => {
             dialog(
-                "PC forgotten here. To pair again, prepare a new PC key and certificate and review approval.",
+                "PC forgotten here. Open First Run on both devices to pair with a fresh code.",
                 MB_ICONINFORMATION | MB_OK,
             );
         }

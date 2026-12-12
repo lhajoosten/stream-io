@@ -21,26 +21,28 @@ AUDIO = "prototypes/windows-audio"
 INPUT = "prototypes/windows-input"
 PROBE = "prototypes/windows-api-probe/windows_preflight.cpp"
 ROUTING = "prototypes/windows-dxgi-capture/main.cpp"
-SCRIPT = f"{TOOLS}/installer.iss"
+SETUP_INPUTS = ("installer.iss", "icon.ico", "wizard.png", "mark.png")
+LAUNCHER = "Stream-IO Uninstaller.exe"
 DOCS = {
     "Start-Here.txt": f"{TOOLS}/Start-Here.txt",
     "Hardware-Test-Guide.txt": "docs/release/hardware-test-guide.md",
     "LICENSE.md": "LICENSE.md",
 }
 SOURCES = (CRATES["host"], stage.UI, stage.VIDEO, AUDIO, INPUT, PROBE, ROUTING,
-           "prototypes/windows-dxgi-capture/host_routing.hpp", SCRIPT, *DOCS.values())
+           "prototypes/windows-dxgi-capture/host_routing.hpp", *DOCS.values(),
+           *(f"{TOOLS}/{name}" for name in (*SETUP_INPUTS, "uninstall.cpp", "uninstall.rc")))
 NOTICES = "THIRD-PARTY-NOTICES.txt"
 INVENTORY = "INVENTORY.txt"
 
 COMMON = ("stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-live-test.exe",
           "stream-io-share.exe", "stream-io-audio-output.exe", "stream-io-input-fixture.exe",
-          "windows_preflight.exe")
+          "windows_preflight.exe", LAUNCHER)
 PROGRAMS = {
     "host": (*COMMON, "stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe",
              "video-share.exe", "dxgi-routing.exe"),
     "laptop": (*COMMON, "stream-io-laptop-shell.exe", "video-decode.exe"),
 }
-GUI = {"stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-pair.exe",
+GUI = {LAUNCHER, "stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-pair.exe",
        "stream-io-laptop-shell.exe"}
 
 
@@ -57,6 +59,12 @@ def build(work):
         "--bin", "stream-io-live-test", "--bin", "stream-io-share")
     run(work / AUDIO / "output", *cargo, "--bin", "stream-io-audio-output")
     run(work / INPUT, *cargo, "--bin", "stream-io-input-fixture")
+
+    run(work / TOOLS, "rc.exe", "/nologo", "/fo", "uninstall.res", "uninstall.rc")
+    run(work / TOOLS, "cl.exe", "/nologo", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
+        "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/D_WIN32_WINNT=0x0A00", "/Feuninstall.exe",
+        "uninstall.cpp", "uninstall.res", "/link", "/SUBSYSTEM:WINDOWS", "/MACHINE:X64",
+        "/MANIFESTUAC:level='asInvoker' uiAccess='false'", "advapi32.lib", "user32.lib")
 
     src = work / stage.VIDEO
     run(work, "cl.exe", "/nologo", "/Bv", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
@@ -79,7 +87,7 @@ def read(path):
 
 
 def filename(role, tag):
-    return f"Stream-IO-{role.title()}-{tag}-windows-x64.exe"
+    return f"Stream-IO-Installer-{role.title()}-{tag}-windows-x64.exe"
 
 
 def inventory(revision, tag, hashes):
@@ -99,9 +107,8 @@ def assemble(work, revision, tag):
     docs[NOTICES] = notices(work)
     require(docs[NOTICES].startswith(b"Third-party notices\n") and b"rustls " in docs[NOTICES],
             "Missing third-party notices")
-    rust = work / "target" / TARGET / "release"
-    native = {"video-decode.exe": work / "decode", "video-encode.exe": work,
-              "video-share.exe": work, "windows_preflight.exe": work, "dxgi-routing.exe": work}
+    native = {name: work / name for name in ("video-share.exe", "windows_preflight.exe", "dxgi-routing.exe")}
+    native[LAUNCHER] = work / TOOLS / "uninstall.exe"
     hashes = {}
     for role, programs in PROGRAMS.items():
         folder = work / role
@@ -109,7 +116,7 @@ def assemble(work, revision, tag):
         hashes[role] = {}
         for name in (*programs, *docs):
             if name in programs:
-                data = read(native.get(name, rust) / name)
+                data = read(native.get(name, stage.program_path(work, name)))
                 check_executable(name, data, console=name not in GUI)
                 if name == "video-decode.exe":
                     # The private kit also has a file with this name. Check
@@ -125,6 +132,7 @@ def assemble(work, revision, tag):
                 data = docs[name]
             (folder / name).write_bytes(data)
             hashes[role][name] = digest(data)
+        stage.verify_motion_pins(folder, role, hashes[role])
 
     output = work / "installers"
     output.mkdir()
@@ -140,7 +148,8 @@ def assemble(work, revision, tag):
             require(digest(read(folder / name)) == expected, f"Staging mismatch in {name}")
             entries.append(f'Source: "{name}"; DestDir: "{{app}}"; Flags: ignoreversion\n')
         (folder / "payload.iss").write_bytes("".join(entries).encode("ascii"))
-        (folder / "installer.iss").write_bytes(read(work / SCRIPT))
+        for name in SETUP_INPUTS:
+            (folder / name).write_bytes(read(work / TOOLS / name))
         subprocess.run([iscc(), f"/DKitRole={role.title()}", f"/DKitTag={tag}",
                         f"/O{output}", "installer.iss"], cwd=folder, check=True)
         name = filename(role, tag)

@@ -22,25 +22,12 @@ drivers, Direct3D 11, Media Foundation with H.264 support and Microsoft
 Edge WebView2 Runtime (Evergreen). Keep the install and dependency paths
 protected from replacement, without links or junctions.
 
-For new keys, separately provision a trusted native OpenSSL 3 on **each**
-PC. First Run uses the first existing executable below. Check its path
-and SHA-256 against an independent record for that installation.
+Use only a reviewed build with this guide. If a matching
+[release](https://github.com/lhajoosten/stream-io/releases) is available,
+download SHA256SUMS.txt, INVENTORY.txt and your installer into a fresh folder.
 
-- `C:\Program Files\OpenSSL\bin\openssl.exe`
-- `C:\Program Files\OpenSSL-Win64\bin\openssl.exe`
-
-To check the first path in PowerShell, use the following command.
-Substitute the second path only when the first is absent.
-
-```powershell
-(Get-FileHash -LiteralPath 'C:\Program Files\OpenSSL\bin\openssl.exe' -Algorithm SHA256).Hash
-```
-
-From the same [release](https://github.com/lhajoosten/stream-io/releases),
-get SHA256SUMS.txt, INVENTORY.txt and your installer in a fresh folder.
-
-- Gaming PC uses `Stream-IO-Host-<tag>-windows-x64.exe`.
-- Laptop uses `Stream-IO-Laptop-<tag>-windows-x64.exe`.
+- Gaming PC uses `Stream-IO-Installer-Host-<tag>-windows-x64.exe`.
+- Laptop uses `Stream-IO-Installer-Laptop-<tag>-windows-x64.exe`.
 
 Use the actual release tag in place of `<tag>`. Open ordinary interactive
 PowerShell in the download folder. Run one step at a time and stop on
@@ -60,7 +47,8 @@ source commit, installer and inventory hashes with the trusted build
 record. Files from the same download alone cannot authenticate a publisher.
 Both owners must agree on the same revision.
 
-Double-click the verified installer. Check the per-user folder shown.
+Double-click the verified installer. In **Stream-IO Installer**, check
+the role and the per-user folder before proceeding.
 Installation does not start the app, install prerequisites, change trust
 or firewall settings, or enable automatic updates. In PowerShell, set the
 folder for **your role only**. Keep this console for later steps.
@@ -84,14 +72,64 @@ Get-ChildItem -File | Get-FileHash -Algorithm SHA256 | Format-List Path,Hash
 ```
 
 Check INVENTORY.txt against the verified download. Match every file in
-your `host/` or `laptop/` list, including the guides, LICENSE.md and
-THIRD-PARTY-NOTICES.txt. A clean install also has the inventory and
-Inno Setup removal files (unins000.exe and unins000.dat). Stop on
-unexpected files. For all prompts below, use the **64 hex digits** from
-the independently checked records. Never approve a program based solely
-on its own local hash.
+your `host/` or `laptop/` list, including the guides, LICENSE.md,
+THIRD-PARTY-NOTICES.txt and `Stream-IO Uninstaller.exe`. A clean install
+also has the inventory and the Inno Setup removal files (unins000.exe
+and unins000.dat). Stop on unexpected files.
 
-## 2. Identify the graphics adapters
+## 2. Pair with a six-digit code
+
+Start with the gaming PC. Keep both screens in view. You don’t need
+OpenSSL, a hash or a file transfer for code pairing.
+
+Use the same approved Wi-Fi or Ethernet subnet. Check the private route
+first. To check the addresses, get permission to run `ipconfig` on each
+PC. Read the IPv4 address for the selected adapter and keep the output
+private.
+
+**By default**, the gaming PC announces an invitation to the selected
+subnet on UDP 49017. Other devices can see the invitation and its source
+address. The code stays private.
+
+**For Bluetooth discovery**, choose **Bluetooth** after selecting the role
+on each PC. Read the notice before choosing **Show code** or **Enter code**.
+Both PCs need Bluetooth Low Energy. Nearby receivers may see the gaming
+PC’s local IP. Pairing still uses the same private LAN.
+
+Either way, the gaming PC waits on TCP 49018. If needed, have the network
+owner limit temporary inbound rules to First Run on the Private profile,
+the selected addresses, TCP 49018 on the gaming PC and, for LAN discovery
+only, UDP 49017 on the laptop. Never forward a port or accept a broad prompt.
+
+1. Open **First Run** from the gaming PC’s Start menu folder. Choose
+   **Gaming PC**. Check the home network and choose **Show code**.
+   If several networks appear, use **Next network** to find yours and
+   confirm. Keep the six digits private. You have up to three minutes.
+2. On the laptop, open **First Run** and choose **Laptop → Enter code**.
+   Check the network, enter all six digits and choose **Find PC**.
+   The laptop looks for a single invitation for up to six seconds.
+3. On both screens check the PC address and port and laptop address.
+   Compare **all eight digits** of the separate **Safety number** side by
+   side. Cancel both attempts if anything differs or seems unexpected.
+4. Choose **Approve pairing** on each device. Require **Paired here** on
+   both. Each result confirms only that device’s approval. Remove any
+   temporary pairing rules. You can choose **Home** and stop here.
+   Pairing grants no access to the display, sound or controls.
+
+Each code works once. On failure, cancel on both devices, wait for
+cleanup and reopen First Run on each PC. An interruption can leave
+only one side paired. Revoke any uncertain or one-sided approvals
+before trying a fresh code. If the laptop can’t find exactly one PC,
+check the network and method on both devices. Close other invitations.
+If Bluetooth is unavailable, use LAN discovery for the next attempt.
+
+If already paired, choose **Review pairing**. Choose **No** to keep
+the approval. If you started setup on an earlier build, close both old
+guides. Revoke any one-sided approval
+and use a fresh code on both devices. Keep old files private. Stop for
+local recovery if a profile is incomplete. Never delete policy or lock files.
+
+## 3. Identify the graphics adapters for video
 
 After approval for local inventory, run on both machines.
 
@@ -105,6 +143,38 @@ to the local GPU inventory, desktop arrangement and Windows Advanced
 display settings. Keep the results private. Use decimal indices without
 leading zeros. Never guess or substitute the Settings screen number.
 Stop if ambiguous. Repeat after any reboot or display change.
+
+The laptop panel may use a different GPU. Choose the approved decoder.
+On the host, verify the intended GPU model independently of vendor
+`0x10DE`. Keep its adapter and attached output rows handy for step 5.
+
+## 4. Test generated motion
+
+Before a video test, confirm the approved private route. Have the
+network owner limit any temporary inbound exception to the specific
+host program, Private profile, gaming PC address and port, and paired
+laptop address. Remove it when finished. Do not accept broad prompts or
+expose a public port. Use one test at a time with fresh approval.
+
+In First Run, choose **Motion test** on both sides. Enter the local
+**Adapter index** from step 3 and choose **Verify files**. First Run
+checks the setup window and your local codec against hashes built into
+the kit. There are no hashes to type. Stop if verification fails.
+
+Confirm opening the controls. Both choose **Balanced**
+then **Review test** and confirm. Choose **Start live test** and approve
+on the gaming PC first, then on the laptop within 60 seconds. Look for
+moving bars and a changing counter. Compare both results. **Stop test**
+cancels. Close the setup windows before another test.
+
+### Console settings for the optional tests
+
+Skip this section if you’re stopping after the First Run motion test.
+For the separate [console test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md)
+or steps 5 and 6, set these values in the PowerShell window from step 1.
+Use the approved adapter from step 3 and all 64 hexadecimal digits
+from the independent build records for each hash. Never approve a
+program based solely on its own local hash.
 
 ```powershell
 # Gaming PC only
@@ -120,65 +190,8 @@ $decoder = Join-Path $app 'video-decode.exe'
 $decoderPin = Read-Host 'Approved laptop/video-decode.exe SHA-256'
 ```
 
-The laptop panel may use a different GPU. Choose the approved decoder.
-On the host, verify the intended GPU model independently of vendor
-`0x10DE`. Keep its adapter and attached output rows handy for step 5.
-
-## 3. Pair offline, laptop first
-
-Agree on two distinct private IPv4 addresses and one unused gaming PC
-TCP port. With permission to check local network settings, use
-`ipconfig` on each machine and read the IPv4 address of the approved
-LAN adapter. Keep this output private.
-
-Open **First Run** from the role's Start menu folder or use
-the following command, first on the laptop and then when prompted on
-the gaming PC.
-
-```powershell
-& .\stream-io-first-run.exe
-```
-
-1. **Laptop**. Choose **Laptop** then **Create or resume**. Enter the
-   gaming PC's `IPv4:port` and the laptop's IPv4. Verify the OpenSSL
-   path, enter its approved hash and choose **Create keys**. Leave the
-   request fingerprint visible.
-2. **Gaming PC**. Choose **Gaming PC** then **Create or resume**. Leave
-   the address form open. On each PC open `%LOCALAPPDATA%\StreamIO\Exchange`
-   in Explorer. Copy only `laptop.csr` from the laptop into the PC's
-   Exchange folder using a private transfer. Never copy folders, private
-   keys or anything from Pair. Never install a certificate in Windows.
-3. **Gaming PC**. Enter the same endpoints and this PC's OpenSSL hash.
-   Compare all eight request fingerprint groups with the laptop before
-   signing. Copy only `pair-root.der`, `gaming-pc.der` and `laptop.der`
-   back to the laptop's Exchange folder.
-4. **Both**. Review the addresses, port and every group of all three
-   certificate fingerprints side by side. Decline any difference. Each
-   owner approves separately. Confirm **Paired here** on both machines.
-
-Pairing opens no listener. An existing pair can use **Review pairing**.
-For interrupted setup, resume only the same endpoints and verified draft.
-See [First Run](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md).
-
-## 4. Test generated motion
-
-Before any connection, confirm the approved private route. Have the
-network owner limit any temporary inbound exception to the specific
-host program, Private profile, gaming PC address and port, and paired
-laptop address. Remove it when finished. Do not accept broad prompts or
-expose a public port. Use one test at a time with fresh approval.
-
-Choose **Motion test** on both sides. Enter the local adapter index,
-the approved hash for `stream-io-setup-window.exe` and the local codec
-hash from step 2. Verify and open the controls. Both choose **Balanced**
-then **Review test** and confirm. Choose **Start live test** and approve
-on the gaming PC first, then on the laptop within 60 seconds. Look for
-moving bars and a changing counter. Compare both results. **Stop test**
-cancels. Close the setup windows before another test.
-
-For an approved [console test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md)
-instead, run the matching commands in that same order. No desktop,
-audio or input is shared.
+Only for a separately approved console motion test, run the matching
+commands below, gaming PC first. No desktop, audio or input is shared.
 
 ```powershell
 # Gaming PC
@@ -212,7 +225,7 @@ Stop here if any evidence is missing.
 
 Use one active physical path on the selected NVIDIA adapter,
 HDMI, external DisplayPort or DVI, upright
-8-bit SDR 1920 x 1080. From step 2 take `device` and `luid` from the
+8-bit SDR 1920 x 1080. From step 3 take `device` and `luid` from the
 adapter row and `index` and `display` from its intended output row.
 For `\\.\DISPLAY1`, enter only `DISPLAY1`.
 
@@ -238,7 +251,7 @@ $LASTEXITCODE
 
 Require exit 0 and `ok scope=routing-only`. Match the adapter, output,
 device, LUID and desktop bounds to the intended display. Keep the results
-private. Repeat step 2 and this check after any reboot or display change.
+private. Repeat step 3 and this check after any reboot or display change.
 
 For video in **steps 5 and 6**, launch on the gaming PC first. Check each
 prompt's mode, duration, addresses, full peer certificate fingerprint
@@ -371,16 +384,21 @@ A clean video close alone cannot prove sound or input worked.
   both offline. Follow the [share recovery instructions](../../prototypes/lan-video-contract/native-session/SHARE.md)
   before a fresh attempt. Never delete policy or lock files.
 - For lost devices, changed addresses, expired seven-day certificates
-  or retirement, revoke locally on each available machine. Open First
-  Run, choose the role, then **Review pairing**, continue to manage
-  and confirm revocation. Verify each result. Replacing a pair needs
-  fresh keys on both PCs.
-- Close all windows. In **Settings > Apps**, uninstall **Stream IO Host**
-  or **Stream IO Laptop**. Uninstall leaves the separate
+  or retirement, revoke locally on each available machine. In First
+  Run, choose your role. If you see **Paired here**, choose
+  **Review pairing**. An expired profile may take you directly to
+  revocation. Confirm locally and check the result.
+  Replacing a pair needs fresh keys on both PCs.
+- Close all windows. Choose **Stream-IO Uninstaller** in your role’s Start
+  menu or remove **Stream-IO Host** or **Stream-IO Laptop** in
+  **Settings > Apps**. The Start menu opens `Stream-IO Uninstaller.exe`,
+  which uses the registered Inno Setup uninstaller. Check the role
+  in **Stream-IO Uninstaller** before confirming. Removal leaves the
   `%LOCALAPPDATA%\StreamIO` profile, keys and approvals in place.
   Reinstallation cannot revoke them. Protect remaining data.
 
 Record installation and removal separately from each physical test.
 Report only the revision, role, Windows and driver versions, approved
-operation, result and coarse observations. Keep addresses, fingerprints,
-identifiers, private paths, commands, logs, images and sound out of reports.
+operation, result and coarse observations. Keep codes, check digits, addresses,
+fingerprints, identifiers, private paths, commands, logs, images and
+sound out of reports.

@@ -95,6 +95,7 @@ impl Profile {
 
     // Only local owner dialogs get the two endpoints and the full public
     // fingerprints. Never include these in titles, logs, or diagnostics.
+    #[cfg(any(feature = "loopback-fixture", all(windows, feature = "live-test")))]
     pub(super) fn fingerprints(&self) -> String {
         let (host, laptop) = self.ordered();
         format!(
@@ -107,7 +108,8 @@ impl Profile {
         )
     }
 
-    pub(super) fn prompt(&self) -> String {
+    #[cfg(feature = "loopback-fixture")]
+    fn prompt(&self) -> String {
         format!(
             "Approve this {} for a connection test? No media or input.\n\n\
             Verify both addresses and compare EVERY SHA-256 group on both devices. \
@@ -118,6 +120,10 @@ impl Profile {
     }
 }
 
+#[cfg(any(
+    feature = "loopback-fixture",
+    all(feature = "live-test", any(windows, test))
+))]
 pub(super) fn fingerprint(bytes: &[u8]) -> String {
     sha256(bytes)
         .chunks(4)
@@ -137,20 +143,13 @@ impl Role {
     #[cfg(any(test, all(windows, not(feature = "loopback-fixture"))))]
     pub(crate) fn prerequisites(self) -> String {
         let instructions = match self {
-            Self::Host => {
-                "Gaming PC · This PC waits for the laptop only when you choose Wait for laptop.\n\n\
-                On the laptop, open Native session (Alt+N) and choose Pair a PC or Test setup."
-            }
+            Self::Host => "Gaming PC · Choose Wait for laptop only after both devices are paired.",
             Self::Laptop => {
-                "Laptop · This device starts the connection when you choose Connect.\n\n\
-                On the gaming PC, open Stream I/O Pair. For practice without profiles, open the separate Stream I/O offline demo on this laptop."
+                "Laptop · Choose Connect only after both devices are paired. For practice, open the separate offline demo."
             }
         };
         format!(
-            "{instructions}\n\n\
-            For new credentials or a generated motion test, open stream-io-first-run.exe on both devices.\n\n\
-            Have both Windows devices on the same private LAN. Each needs its own owner-only profile with current certificates, a local private key and matching addresses. Keep each key on its device.\n\n\
-            Pairing permits a connection test. Screen sharing, audio and input stay off."
+            "{instructions}\n\nFor a new pairing, open First Run (stream-io-first-run.exe) on both Windows devices on the same private LAN. Choose Gaming PC → Show code, then Laptop → Enter code. Compare the safety number and addresses before approving on each device.\n\nScreen sharing, audio and input stay off."
         )
     }
 
@@ -187,7 +186,7 @@ impl Role {
 
     fn revoked(self) -> String {
         self.status(&format!(
-            "Pairing revoked here.\n\nTo pair again, prepare a new {} key and certificate first.",
+            "Pairing revoked here.\n\nOpen First Run on both devices to pair with a fresh code. It creates a new {} key.",
             self.peer()
         ))
     }
@@ -195,7 +194,13 @@ impl Role {
     fn progress(self, saved: Option<&policy::Policy>) -> String {
         let (status, action) = match saved {
             Some(p) if p.active => (self.approval_saved(), "revocation"),
+            #[cfg(not(feature = "loopback-fixture"))]
+            Some(_) => return self.revoked(),
+            #[cfg(not(feature = "loopback-fixture"))]
+            None => return self.status("No approval saved here. Open First Run on both devices and pair with a code."),
+            #[cfg(feature = "loopback-fixture")]
             Some(_) => (self.revoked(), "a new approval"),
+            #[cfg(feature = "loopback-fixture")]
             None => (
                 self.status(&format!(
                     "No approval saved here.\n\nHave the {} ready to compare addresses and fingerprints.",
@@ -252,7 +257,8 @@ fn checked_snapshot(dir: &Path, role: Role) -> Result<Option<policy::Policy>> {
 }
 
 /// Entry point for the local owner dialogs. Progress only reads saved policy.
-/// No credentials are loaded until approval review. Neither dialog holds a lock.
+/// Only an active approval can be revoked. Neither dialog holds a lock.
+/// Disposable profile approval is available only in the loopback fixture.
 pub fn guided_review(
     dir: &Path,
     role: Role,
@@ -291,15 +297,22 @@ fn confirm_change(
         policy::commit(dir, role, before, None)?;
         Ok(Change::Revoked)
     } else {
-        let proposed = Profile::load(dir, role)?;
-        if !confirm(&proposed.prompt()) {
-            return Ok(Change::Declined);
+        // Only the isolated loopback harness may pre-load a disposable
+        // profile. Installed apps can establish trust only in First Run.
+        #[cfg(not(feature = "loopback-fixture"))]
+        return Err("new pairings require First Run".into());
+        #[cfg(feature = "loopback-fixture")]
+        {
+            let proposed = Profile::load(dir, role)?;
+            if !confirm(&proposed.prompt()) {
+                return Ok(Change::Declined);
+            }
+            if Profile::load(dir, role)?.binding() != proposed.binding() {
+                return Err("candidate changed during review".into());
+            }
+            policy::commit(dir, role, before, Some(&proposed))?;
+            Ok(Change::Approved)
         }
-        if Profile::load(dir, role)?.binding() != proposed.binding() {
-            return Err("candidate changed during review".into());
-        }
-        policy::commit(dir, role, before, Some(&proposed))?;
-        Ok(Change::Approved)
     }
 }
 
@@ -310,23 +323,40 @@ mod tests {
     #[test]
     fn both_roles_explain_the_local_requirements_and_where_to_continue() {
         for (role, next) in [
-            (Role::Host, "On the laptop, open Native session"),
-            (Role::Laptop, "On the gaming PC, open Stream I/O Pair"),
+            (Role::Host, "Wait for laptop"),
+            (Role::Laptop, "Choose Connect"),
         ] {
             let guide = role.prerequisites();
             for step in [
                 next,
                 "Windows",
                 "private LAN",
-                "owner-only profile",
-                "current certificates",
-                "Keep each key on its device",
+                "First Run",
+                "Show code",
+                "Enter code",
+                "safety number",
                 "Screen sharing, audio and input stay off",
             ] {
                 assert!(guide.contains(step));
             }
             assert_eq!(guide.contains("offline demo"), role == Role::Laptop);
-            assert!(role.progress(None).contains("Reopen pairing to resume"));
+            #[cfg(not(feature = "loopback-fixture"))]
+            assert!(
+                role.progress(None)
+                    .contains("Open First Run on both devices")
+            );
+        }
+    }
+
+    #[cfg(not(feature = "loopback-fixture"))]
+    #[test]
+    fn production_review_cannot_grant_trust_from_an_unapproved_profile() {
+        for role in [Role::Host, Role::Laptop] {
+            let error = confirm_change(Path::new("unused"), role, None, |_| {
+                panic!("unexpected approval prompt")
+            })
+            .unwrap_err();
+            assert_eq!(error.to_string(), "new pairings require First Run");
         }
     }
 }

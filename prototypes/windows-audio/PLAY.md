@@ -174,8 +174,8 @@ paths and raw logs out of the handoff. Hardware results remain unverified.
 
 ## Device-free reproduction
 
-From [output](output/) on Linux with Python 3, OpenSSL and locked Rust
-dependencies cached, run
+On Linux with Python 3, cache the locked Rust dependencies for [output](output/)
+and [native session](../lan-video-contract/native-session/). From `output`, run
 
 ```sh
 cargo fmt --check
