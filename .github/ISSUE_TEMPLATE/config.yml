@@ -1,0 +1,4 @@
+contact_links:
+  - name: Security reporting
+    url: https://github.com/lhajoosten/stream-io/blob/main/SECURITY.md
+    about: Read the security policy before sharing details. Keep suspected vulnerabilities out of public issues.

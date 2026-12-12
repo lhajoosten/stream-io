@@ -1,0 +1,61 @@
+name: Bug report
+description: Describe a problem and how to reproduce it.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. For suspected vulnerabilities, follow the
+        [security policy](https://github.com/lhajoosten/stream-io/blob/main/SECURITY.md) instead.
+        Omit credentials, pairing material, private addresses and unredacted logs or captures.
+  - type: input
+    id: component
+    attributes:
+      label: Affected component
+      placeholder: Laptop player, host, pairing, account service…
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: Commit or release
+      description: Give the commit SHA or the release version you tested.
+    validations:
+      required: true
+  - type: dropdown
+    id: session
+    attributes:
+      label: Where did this happen?
+      options:
+        - Offline demo
+        - Native Windows session
+        - Both
+        - Other or before a session started
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      description: Include both host and laptop if relevant. Enter N/A if you did not use Windows.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with the setup and list the actions in order. Use synthetic data.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened instead?
+      description: Include a short, sanitized error message if one appeared.
+    validations:
+      required: true

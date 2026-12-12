@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest an improvement for players.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. For suspected vulnerabilities, follow the
+        [security policy](https://github.com/lhajoosten/stream-io/blob/main/SECURITY.md) instead.
+        Omit credentials, pairing material, private addresses and unredacted logs or captures.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What is the player trying to do?
+      description: Describe the situation and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: How should Stream I/O behave?
+      description: Walk through the proposed change from the player’s point of view.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How could we verify the improvement?
+      description: Give an example with steps and an observable result.
+    validations:
+      required: true

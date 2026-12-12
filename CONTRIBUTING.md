@@ -1,5 +1,12 @@
 # Contributing to Stream I/O
 
+For a suspected vulnerability, follow the [security policy](SECURITY.md).
+Keep details out of public issues, comments and pull requests.
+
+For other bugs and feature requests, use the [issue forms](https://github.com/lhajoosten/stream-io/issues/new/choose).
+Omit credentials, pairing material, private addresses and unredacted logs
+or captures.
+
 Use one issue and one focused pull request for a change that can be reviewed
 and reproduced on its own. The first product objective and its acceptance
 criteria are in the [playable LAN spec](docs/spec/001-playable-lan.md).
