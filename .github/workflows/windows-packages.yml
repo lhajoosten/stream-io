@@ -1,0 +1,154 @@
+name: Windows connection preview
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-packages.yml'
+      - '.github/scripts/stream-io-msvc.cmd'
+      - 'tools/windows-packages/**'
+      - 'docs/release/windows-packaging.md'
+      - 'prototypes/lan-video-contract/native-session/Cargo.toml'
+      - 'prototypes/lan-video-contract/native-session/Cargo.lock'
+      - 'prototypes/laptop-client-ui/src-tauri/Cargo.toml'
+      - 'prototypes/laptop-client-ui/src-tauri/Cargo.lock'
+      - 'prototypes/laptop-client-ui/src-tauri/rust-toolchain.toml'
+      - 'prototypes/laptop-client-ui/src-tauri/tauri.conf.json'
+      - 'LICENSE.md'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Rolling Release tag (vX.Y.Z)
+        required: true
+        type: string
+      revision:
+        description: Independently reviewed release landing (full lowercase commit SHA)
+        required: true
+        type: string
+      publish:
+        description: Authorized to upload both unsigned no-media previews publicly
+        required: true
+        type: boolean
+        default: false
+
+concurrency:
+  group: windows-packages-${{ github.event.pull_request.number || inputs.tag }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || 'rehearsal' }}
+  SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.sha || inputs.revision }}
+  PUBLISH: ${{ inputs.publish && 'yes' || 'no' }}
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+  OPT_IN: ${{ vars.WINDOWS_PREVIEW_UPLOAD_ENABLED }}
+
+jobs:
+  check:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.ref == 'refs/heads/main' && github.ref_protected &&
+       github.event.repository.default_branch == 'main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release_id: ${{ steps.validate.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tools/windows-packages -v -b
+      - name: Require a matching release on protected main
+        id: validate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/windows-packages/release.py check
+
+  build:
+    needs: check
+    runs-on: windows-2022
+    timeout-minutes: 40
+    outputs:
+      checksum: ${{ steps.pack.outputs.checksum }}
+      artifact: ${{ steps.pack.outputs.artifact }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    steps:
+      - name: Check out packaging tools at the workflow revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: tools-revision
+          persist-credentials: false
+      - name: Check out only the validated source revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: source
+          persist-credentials: false
+      - name: Build, inspect and verify both portable previews
+        id: pack
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          set "TAURI_CONFIG="
+          call "%GITHUB_WORKSPACE%\tools-revision\.github\scripts\stream-io-msvc.cmd" || exit /b 1
+          rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
+          rustc -vV || exit /b 1
+          cargo --version || exit /b 1
+          python.exe -E -B tools-revision\tools\windows-packages\build.py || exit /b 1
+      - name: Require unsigned preview status
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'windows-packages'
+          foreach ($item in 'host/stream-io-pair.exe', 'host/stream-io-host.exe', 'client/stream-io-laptop-shell.exe') {
+            $role, $name = $item.Split('/')
+            $file = Join-Path $base "$role/x86_64-pc-windows-msvc/release/$name"
+            $status = (Get-AuthenticodeSignature -LiteralPath $file).Status
+            Write-Output "$name signing status $status"
+            if ($status -ne 'NotSigned') { throw 'Unexpected signature status' }
+          }
+      - name: Stage verified files for this authorized publication only
+        if: >-
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && inputs.publish && vars.WINDOWS_PREVIEW_UPLOAD_ENABLED == 'true' &&
+          needs.check.outputs.release_id != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: downloads/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [check, build]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.event.repository.default_branch == 'main' &&
+      inputs.publish && vars.WINDOWS_PREVIEW_UPLOAD_ENABLED == 'true' &&
+      needs.check.outputs.release_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Use only reviewed main tools
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: downloads
+      - name: Recheck release, provenance and bytes before attaching missing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.check.outputs.release_id }}
+          CHECKSUM_SHA256: ${{ needs.build.outputs.checksum }}
+        run: python3 -B tools/windows-packages/release.py publish
