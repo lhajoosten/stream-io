@@ -6,7 +6,7 @@ Start on the **gaming PC**. Keep the laptop beside you. First Run creates the ke
 
 Use the same reviewed build on both PCs. Follow the [owner-operated handoff](../../../docs/operations/physical-test-handoff.md) and check the [network scope](#network-and-storage) before starting. Open **First Run** (`stream-io-first-run.exe`) on each device.
 
-1. **Gaming PC** — choose **Gaming PC**. Check the home network and choose **Show code** to invite one laptop for up to three minutes. If several networks appear, use **Next network** to find yours and confirm.
+1. **Gaming PC** — choose **Gaming PC**. Check the home network and choose **Show code** to invite one laptop for up to three minutes. If several networks appear, use **Next network** to find yours and confirm. Wait for the code to appear once the PC is listening and announcing.
 2. **Laptop** — choose **Laptop → Enter code**. Check the network, type all six digits from the PC, including any leading zero, and choose **Find PC**. Keep the code private.
 3. **Both screens** — check the gaming PC address and port and the laptop address. Compare **all eight digits** of the **Safety number** side by side. These are separate from the six digits you typed. If any detail differs or a prompt is unexpected, cancel on both devices.
 4. **Both owners** — choose **Approve pairing** on each device only after the checks match. Look for **Paired here** on both. This confirms only the local approval. Choose **Home** to finish or continue to the optional [motion test](#run-one-motion-test).
@@ -17,7 +17,19 @@ For this option, both devices need Bluetooth Low Energy (BLE) available. Select 
 
 ### If the laptop can’t find the PC
 
-Make sure both devices chose the same method and network, the code is still visible and no other gaming PC is inviting a laptop. **Find PC** looks for a single invitation for up to six seconds. If Bluetooth is unavailable, you can start a fresh attempt using LAN discovery on both devices. An expired, rejected or exposed code needs a [fresh attempt](#stop-check-or-replace-a-pairing). Nothing retries automatically.
+**Find PC** looks for a single invitation for up to six seconds. Check that both PCs chose the same method and private subnet and only one gaming PC has a code open. If Bluetooth is unavailable, check that both PCs support Bluetooth LE, both radios are on and the PCs are close together. You can use LAN discovery on both for a [fresh attempt](#stop-check-or-replace-a-pairing).
+
+### If the laptop finds the PC but can’t connect on TCP 49018
+
+With either method, the laptop tries to connect once over the LAN for up to ten seconds. Check that the PC address the laptop found matches the gaming PC’s selected IPv4 address. Ask the network owner to check for guest Wi-Fi or device isolation and review the [First Run firewall rules](#network-and-storage). Leave the firewall on.
+
+With permission, run this read-only PowerShell check on the **gaming PC** while the code is open and **before** choosing **Find PC**.
+
+```powershell
+Get-NetTCPConnection -LocalPort 49018 -State Listen
+```
+
+Look for the selected address under `LocalAddress`. If it’s missing, stop and recheck the network selection. Neither a local listener nor the countdown confirms the laptop can reach the PC. Never probe the port with `Test-NetConnection` or another client. A connection can use up the attempt.
 
 ### Network and storage
 
@@ -27,7 +39,7 @@ Make sure both devices chose the same method and network, the code is still visi
 
 ## Stop, check or replace a pairing
 
-Cancel on both devices and decline any outstanding prompts. Wait for both attempts to stop. A code is good for one connection only. A mistyped code, timeout or someone connecting first can use up the attempt.
+Cancel on both devices and decline any outstanding prompts. Wait for both attempts to stop. A code is good for one connection only. A mistyped code, timeout or someone connecting first can use up the attempt. Start fresh if the code expired, was rejected or was exposed. Nothing retries automatically.
 
 **Interrupted after approval?** Reopen First Run on each PC and choose its role. One PC may have saved the pairing even if the other reported a failure. Use **Review pairing** to compare the saved fingerprints. Choose **No** at the revocation prompt to keep an existing approval. If either side is missing, unexpected or uncertain, keep both offline, revoke any saved approval and start with a fresh code. Stop for local recovery if a profile is incomplete or unreadable. Never delete policy or lock files, copy a profile or approve leftover files to force a retry.
 

@@ -83,7 +83,7 @@ mod loopback {
     fn attempt(
         host: &Preparation,
         laptop: &Preparation,
-        laptop_pin: &str,
+        [host_pin, laptop_pin]: [&str; 2],
         approve_host: impl FnOnce(&str) -> bool + Send,
         approve_laptop: impl FnOnce(&str) -> bool,
     ) -> (Outcome<()>, Outcome<()>) {
@@ -91,7 +91,7 @@ mod loopback {
         let end = deadline();
         let cancel = AtomicBool::new(false);
         thread::scope(|scope| {
-            let server = scope.spawn(|| pair(host, a, "012345", end, &cancel, approve_host));
+            let server = scope.spawn(|| pair(host, a, host_pin, end, &cancel, approve_host));
             let client = pair(laptop, b, laptop_pin, end, &cancel, approve_laptop);
             (server.join().unwrap(), client)
         })
@@ -116,7 +116,7 @@ mod loopback {
         let results = attempt(
             &host,
             &laptop,
-            "012345",
+            ["012345"; 2],
             |p| {
                 assert_empty(&host);
                 assert_empty(&laptop);
@@ -165,16 +165,87 @@ mod loopback {
         let lab = Lab::new();
         let host = lab.begin(Role::Host);
         let laptop = lab.begin(Role::Laptop);
-        let wrong = attempt(&host, &laptop, "012346", |_| panic!(), |_| panic!());
+        let wrong = attempt(
+            &host,
+            &laptop,
+            ["012345", "012346"],
+            |_| panic!(),
+            |_| panic!(),
+        );
         assert_eq!(wrong.0, Err(AUTH));
         assert!(wrong.1.is_err());
         for approved in [true, false] {
-            let result = attempt(&host, &laptop, "012345", |_| approved, |_| !approved);
+            let result = attempt(&host, &laptop, ["012345"; 2], |_| approved, |_| !approved);
             assert!(result.0.is_err() && result.1.is_err());
             assert!(result.0 == Err(CANCELLED) || result.1 == Err(CANCELLED));
             assert_empty(&host);
             assert_empty(&laptop);
         }
+    }
+
+    #[test]
+    fn retry_after_decline_then_revoke_and_pair_again_in_place() {
+        let lab = Lab::new();
+        {
+            let host = lab.begin(Role::Host);
+            let laptop = lab.begin(Role::Laptop);
+            let declined = attempt(&host, &laptop, ["123456"; 2], |_| false, |_| true);
+            assert_eq!(declined.0, Err(CANCELLED));
+            assert!(declined.1.is_err());
+            assert_empty(&host);
+            assert_empty(&laptop);
+        }
+
+        let approve = |pin: &str| {
+            let host = lab.begin(Role::Host);
+            let laptop = lab.begin(Role::Laptop);
+            let mut host_approved = false;
+            let mut laptop_approved = false;
+            let result = attempt(
+                &host,
+                &laptop,
+                [pin; 2],
+                |_| {
+                    host_approved = true;
+                    true
+                },
+                |_| {
+                    laptop_approved = true;
+                    true
+                },
+            );
+            assert_eq!(result, (Ok(()), Ok(())));
+            assert!(host_approved && laptop_approved);
+            [host, laptop]
+        };
+        let [host, laptop] =
+            approve("234567").map(|draft| Profile::load(&draft.dir, draft.role).unwrap());
+        handshake(&host.dir, &laptop.dir);
+        for old in [&host, &laptop] {
+            assert!(Preparation::begin(&old.dir, old.role).is_err());
+            assert_eq!(
+                crate::review(&old.dir, old.role, |_| true).unwrap(),
+                crate::Change::Revoked
+            );
+            assert_eq!(
+                SavedPc::for_role(&old.dir, old.role).status(),
+                LaptopPairing::Revoked
+            );
+            assert!(old.try_authorized(|| Ok(())).is_err());
+        }
+
+        let [pc, client] = approve("345678");
+        // Even a valid fresh proposal from the same setup window is stale now.
+        let (other_pc, other_client) = crate::first_run::tests::candidates(&pc, &client);
+        for (draft, old, other) in [(&pc, &host, other_pc), (&client, &laptop, other_client)] {
+            let current = Profile::load(&old.dir, old.role).unwrap();
+            assert!(identity::install(draft, &other).is_err());
+            assert!(current.key != old.key && current.identity != old.identity);
+            assert!(current.root != old.root);
+            assert!(old.try_authorized(|| Ok(())).is_err());
+            current.try_authorized(|| Ok(())).unwrap();
+        }
+        handshake(&host.dir, &laptop.dir);
     }
 
     #[test]

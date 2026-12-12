@@ -173,10 +173,21 @@ class HardwareTests(unittest.TestCase):
         for entries in self.entries.values():
             self.assertEqual(entries["INVENTORY.txt"], inventory)
 
+    def test_pairing_candidate_builds_and_verifies_both_roles(self):
+        sha = self.checkout()
+        tag = "v0.4.0-rc"
+        self.package(tag)
+        release = import_module("windows-hardware.release")
+        assets = release.verify(self.destination, tag, sha)
+        self.assertEqual(self.entries.keys(), EXPECTED.keys())
+        for role, files in self.entries.items():
+            self.assertEqual(assets[hardware.filename(role, tag)], b"MZ" + role.encode())
+            self.assertEqual(files["INVENTORY.txt"], assets["INVENTORY.txt"])
+
     def test_reject_bad_tags_dirty_source_and_existing_output(self):
         self.checkout()
         for tag in ("v1.0", "v1.0.0-rc", "v01.0.0", "v1.2.3\n", "hardware-preview-xxxxxxxxxxxx",
-                    "../unsafe", "v1.0.0/dir"):
+                    "v0.4.0-rc1", "v0.4.0-RC", "v0.4.0-rc\n", "../unsafe", "v1.0.0/dir"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "tag"):
                 hardware.package(self.destination, tag)
         (hardware.ROOT / "untracked").touch()

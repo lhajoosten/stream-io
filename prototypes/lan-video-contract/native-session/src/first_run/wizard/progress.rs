@@ -1,6 +1,6 @@
 //! The UI thread exclusively owns the modeless dialog. The scoped worker
-//! owns the sockets. The only paths back to the worker are Cancel and a
-//! single explicit approval after the authenticated review is displayed.
+//! owns the sockets. Status acknowledgments are separate from the single
+//! explicit approval after the authenticated review is displayed.
 use super::{Step, invitation::EXPIRED};
 use crate::first_run::form;
 use std::{
@@ -8,7 +8,7 @@ use std::{
     panic::catch_unwind,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, SyncSender, sync_channel},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ const FAILED: &str = "Could not finish the pairing window. Check both devices be
 const POLL: Duration = Duration::from_millis(20);
 
 enum Update {
-    Checking,
+    Status(Zeroizing<String>, SyncSender<()>),
     Review(String),
 }
 
@@ -36,8 +36,26 @@ pub(super) struct Controls {
 }
 
 impl Controls {
-    pub fn checking(&self) -> Step<()> {
-        self.updates.try_send(Update::Checking).map_err(|_| FAILED)
+    // Acknowledge each phase before advancing. In particular a fast TCP
+    // failure must not close the dialog with "Finding" still on screen.
+    // Leaving drive drops the receiver and any pending acknowledgment.
+    pub fn status(&self, text: String) -> Step<()> {
+        let text = Zeroizing::new(text);
+        if self.cancel.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+            return Err(EXPIRED);
+        }
+        let (shown, ack) = sync_channel(1);
+        self.updates
+            .try_send(Update::Status(text, shown))
+            .map_err(|_| FAILED)?;
+        while Instant::now() < self.deadline && !self.cancel.load(Ordering::Acquire) {
+            match ack.recv_timeout(POLL) {
+                Ok(()) => return Ok(()),
+                Err(RecvTimeoutError::Disconnected) => return Err(FAILED),
+                Err(RecvTimeoutError::Timeout) => continue,
+            }
+        }
+        Err(EXPIRED)
     }
 
     pub fn approve(&self, review: &str) -> bool {
@@ -181,7 +199,10 @@ impl Window {
                 controls.approved.store(true, Ordering::Release);
             }
             match updates.try_recv() {
-                Ok(Update::Checking) => self.set(form::STATUS, "Checking the code and device credentials…\n\nKeep this window open on both devices. Compare the next number before approving.")?,
+                Ok(Update::Status(text, shown)) => {
+                    self.set(form::STATUS, &text)?;
+                    shown.try_send(()).map_err(|_| FAILED)?;
+                }
                 Ok(Update::Review(text)) => {
                     self.set(form::STATUS, &text)?;
                     reviewing = true;
@@ -207,9 +228,9 @@ pub(super) fn run<T: Send>(
     let window = Window::create(prompt)?;
     // SAFETY: this thread owns the live modeless dialog through worker join.
     unsafe { ShowWindow(window.0, SW_SHOW) };
-    // At most one connection update and one review. Never block a sender
-    // during teardown or accept an approval if a prompt cannot be delivered.
-    let (updates, receiver) = sync_channel(2);
+    // The worker waits for each status or review before sending another.
+    // No queued updates can outlive drive or block the worker during join.
+    let (updates, receiver) = sync_channel(1);
     let controls = Controls {
         cancel: AtomicBool::new(false),
         approved: AtomicBool::new(false),
@@ -253,9 +274,44 @@ fn hidden_progress_defaults_to_cancel_and_closes_without_approval() {
 }
 
 #[test]
+fn hidden_dialog_acknowledges_status_without_approval() {
+    let window = Window::create("Finding").unwrap();
+    let (updates, receiver) = sync_channel(1);
+    let controls = Controls {
+        cancel: AtomicBool::new(false),
+        approved: AtomicBool::new(false),
+        deadline: Instant::now() + Duration::from_secs(3),
+        updates,
+    };
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            controls.status("Connecting".into())?;
+            controls.status("Checking".into())
+        });
+        assert_eq!(
+            window.drive(&controls, receiver, || worker.is_finished()),
+            Ok(true)
+        );
+        assert_eq!(worker.join().unwrap(), Ok(()));
+    });
+    let mut label = [0; 32];
+    // SAFETY: this UI thread owns the live control and entire output buffer.
+    let len = unsafe {
+        GetDlgItemTextW(
+            window.0,
+            form::STATUS,
+            label.as_mut_ptr(),
+            label.len() as i32,
+        )
+    };
+    assert_eq!(String::from_utf16_lossy(&label[..len as usize]), "Checking");
+    assert!(!controls.approved.load(Ordering::Acquire));
+}
+
+#[test]
 fn hidden_dialog_rejects_early_approval_and_processes_cancel() {
     let window = Window::create("Synthetic waiting state").unwrap();
-    let (updates, receiver) = sync_channel(2);
+    let (updates, receiver) = sync_channel(1);
     let controls = Controls {
         cancel: AtomicBool::new(false),
         approved: AtomicBool::new(false),
