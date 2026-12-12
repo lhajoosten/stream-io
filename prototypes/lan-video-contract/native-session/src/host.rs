@@ -207,6 +207,10 @@ impl Events<'_> {
         Ok(socket.tcp.set_nonblocking(socket.poll_control.is_some())?)
     }
 
+    pub(super) fn stop_requested(&self) -> bool {
+        matches!(self, Self::Window(control) if control.lock().cancelled)
+    }
+
     pub(super) fn stopping(&self) -> Result<()> {
         if let Self::Window(control) = self {
             control.update(Phase::Stopping)?;

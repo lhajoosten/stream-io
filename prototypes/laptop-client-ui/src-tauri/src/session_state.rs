@@ -52,6 +52,7 @@ impl<P> Default for SessionState<P> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Clean,
+    HostStopped,
     TimedOut,
     Failed,
 }
@@ -73,6 +74,7 @@ pub enum Completion {
     Cancelled,
     Disconnected,
     CloseFailed,
+    HostStopped,
     PairingChanged,
     TimedOut,
     Lost,
@@ -190,6 +192,9 @@ impl<P: Eq> SessionState<P> {
         }
         if outcome == Outcome::Clean {
             return Completion::Disconnected;
+        }
+        if outcome == Outcome::HostStopped {
+            return Completion::HostStopped;
         }
         if active.action == Action::Connect {
             self.retry = active.pc;
@@ -341,9 +346,41 @@ mod tests {
     }
 
     #[test]
+    fn authenticated_stop_consumes_the_attempt_even_before_the_connected_callback() {
+        for action in [Connect, Retry] {
+            let mut state = SessionState::default();
+            if action == Retry {
+                let first = state.start(Connect, Some(PC)).unwrap();
+                assert_eq!(state.complete(&first, Outcome::Failed, &PC), Failed);
+            }
+            let token = state.start(action, Some(PC)).unwrap();
+            if action == Connect {
+                assert!(state.connected(&token));
+            }
+            assert_eq!(
+                state.complete(&token, Outcome::HostStopped, &PC),
+                HostStopped
+            );
+            assert!(!state.can_start(Retry, Some(&PC)));
+            let next = state.start(Connect, Some(PC)).unwrap();
+            assert!(!state.connected(&token));
+            assert_eq!(state.complete(&token, Outcome::HostStopped, &PC), Ignore);
+            assert!(state.connected(&next));
+            // An observed local revocation takes priority over a peer notice.
+            assert_eq!(
+                state.complete(&next, Outcome::HostStopped, &OTHER),
+                PairingChanged
+            );
+            assert!(!state.can_start(Retry, Some(&PC)));
+            assert!(!state.can_start(Connect, None));
+        }
+    }
+
+    #[test]
     fn deliberate_stops_never_offer_retry_or_assume_a_successful_close() {
         for (outcome, expected) in [
             (Outcome::Failed, CloseFailed),
+            (Outcome::HostStopped, CloseFailed),
             (Outcome::Clean, Disconnected),
         ] {
             let mut state = SessionState::default();

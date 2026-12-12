@@ -9,6 +9,7 @@ use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
 };
+use stream_io_native_session::HostStopped;
 use stream_io_native_session::host::{HostSession, Outcome, Phase, Status};
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -180,16 +181,20 @@ fn stop_while_waiting_for_peer_close() {
 
 #[test]
 #[ignore = "disposable loopback runner only"]
-fn stop_connected_interrupts_laptop_without_clean_close() {
+fn stop_connected_proves_host_end_and_releases_the_laptop_reservation() {
     let (dir, client) = pair("host-stop");
     let mut host = listen(&dir);
     let mut admitted = false;
-    let result = connect(&client, &AtomicBool::new(false), || {
+    let pc = stream_io_native_session::SavedPc::load(&client);
+    let attempt = pc.begin_connection(&client).unwrap();
+    let result = attempt.connect(&AtomicBool::new(false), || {
         expect(&mut host, Status::Running(Phase::Connected));
         admitted = true;
         stop(&mut host);
+        assert!(pc.begin_connection(&client).is_err());
     });
-    assert!(admitted && result.is_err());
+    assert!(admitted && result.unwrap_err().is::<HostStopped>());
+    assert!(pc.begin_connection(&client).is_ok());
     assert_eq!(host.poll(), Status::Finished(Outcome::Stopped));
 }
 
@@ -257,7 +262,7 @@ fn revocation_and_lock_contention_fail_closed() {
         expect(&mut host, Status::Running(Phase::Connected));
         revoked = matches!(review(&dir, Role::Host, |_| true), Ok(Change::Revoked));
     });
-    assert!(revoked && result.is_err());
+    assert!(revoked && !result.unwrap_err().is::<HostStopped>());
     expect(&mut host, Status::Finished(Outcome::Interrupted));
 }
 
@@ -275,5 +280,118 @@ fn invalid_window_and_immediate_stop_leave_no_listener() {
         host.start(dir.clone(), WAIT);
         stop(&mut host);
         assert!(TcpListener::bind(endpoint(&dir)).is_ok());
+    }
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn abrupt_host_exit_cannot_prove_stop() {
+    let (dir, client) = pair("host-exit");
+    let server = Host::start(&dir);
+    let mut admitted = false;
+    let result = connect(&client, &AtomicBool::new(false), || {
+        admitted = true;
+        drop(server); // Kill the disposable host without a protocol close.
+    });
+    assert!(admitted && !result.unwrap_err().is::<HostStopped>());
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn stop_cannot_wait_for_or_bypass_a_busy_enrollment_lock() {
+    let (dir, client) = pair("host-stop-lock");
+    let mut host = listen(&dir);
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(dir.join("pair.lock"))
+        .unwrap();
+    let mut admitted = false;
+    let result = connect(&client, &AtomicBool::new(false), || {
+        expect(&mut host, Status::Running(Phase::Connected));
+        admitted = true;
+        lock.lock().unwrap();
+        host.stop();
+        // Contention can also end the session just before Stop takes effect.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !matches!(
+            host.poll(),
+            Status::Finished(Outcome::Stopped | Outcome::Interrupted)
+        ) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+    assert!(admitted && !result.unwrap_err().is::<HostStopped>());
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn only_a_complete_current_stop_record_proves_the_reason() {
+    use rustls::{ServerConfig, ServerConnection, server::WebPkiClientVerifier};
+    // A disposable, pinned TLS host with scripted terminal records.
+    for case in ["wrong-tag", "wrong-id", "short", "extra", "fragmented"] {
+        let (dir, client) = pair(&format!("host-marker-{case}"));
+        let read = |file| fs::read(dir.join(file)).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(read("root.der").into()).unwrap();
+        let verifier = WebPkiClientVerifier::builder(roots.into()).build().unwrap();
+        let config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![read("identity.der").into()],
+                PrivateKeyDer::try_from(read("identity-key.der")).unwrap(),
+            )
+            .unwrap();
+        let listener = TcpListener::bind(endpoint(&dir)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = thread::spawn(move || {
+            let timeout = Duration::from_secs(3);
+            let deadline = Instant::now() + timeout;
+            let tcp = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline);
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => panic!("fixture accept failed"),
+                }
+            };
+            tcp.set_nonblocking(false).unwrap();
+            tcp.set_read_timeout(Some(timeout)).unwrap();
+            tcp.set_write_timeout(Some(timeout)).unwrap();
+            let conn = ServerConnection::new(config.into()).unwrap();
+            let mut tls = StreamOwned::new(conn, tcp);
+            let mut message = [0; 21];
+            tls.read_exact(&mut message[..20]).unwrap();
+            assert_eq!(&message[..4], b"OPEN");
+            message[..4].copy_from_slice(b"ACK!");
+            tls.write_all(&message[..20]).unwrap();
+            message[..4].copy_from_slice(b"STOP");
+            let mut ending = &mut message[..20];
+            match case {
+                "wrong-tag" => ending[0] ^= 1,
+                "wrong-id" => ending[19] ^= 1,
+                "short" => ending = &mut ending[..19],
+                "extra" => ending = &mut message[..],
+                "fragmented" => {
+                    tls.write_all(&ending[..7]).unwrap();
+                    ending = &mut ending[7..];
+                }
+                _ => unreachable!(),
+            }
+            tls.write_all(ending).unwrap();
+            tls.flush().unwrap();
+        });
+        let mut admitted = false;
+        let result = connect(&client, &AtomicBool::new(false), || admitted = true);
+        server.join().unwrap();
+        assert!(admitted);
+        assert_eq!(
+            result.unwrap_err().is::<HostStopped>(),
+            case == "fragmented",
+            "{case}"
+        );
     }
 }
