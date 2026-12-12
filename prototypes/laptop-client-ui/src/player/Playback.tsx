@@ -24,7 +24,7 @@ export function Playback({
   notices,
   stop,
 }: PlayerProps & { stop: (reason: Reason) => void }) {
-  const { player, fullscreenButton, fullscreen, denied, toggleFullscreen } = useFullscreen();
+  const { player, fullscreen, denied, toggleFullscreen } = useFullscreen();
   const motion = useMotion(insights.record);
   const { audioStatus, settings, warnings } = usePlaybackOptions(prefs, audioAllowed);
   const readings = useDiagnostics(insights.inspect);
@@ -33,8 +33,11 @@ export function Playback({
   const practiceButton = useRef<HTMLButtonElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const simulateButton = useRef<HTMLButtonElement>(null);
+  const fullscreenButton = useRef<HTMLButtonElement>(null);
   const disconnectButton = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const touchStartedIdle = useRef(false);
+  const revealedByTap = useRef(false);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [practice, setPractice] = useState(false);
   const stopPractice = useCallback(() => setPractice(false), []);
@@ -66,15 +69,39 @@ export function Playback({
       ref={player}
       aria-labelledby="sp-title"
       data-idle={!visible || undefined}
-      onPointerMove={reveal}
+      onPointerMove={(event) => {
+        if (visible || event.pointerType !== "touch") reveal();
+      }}
       onPointerDown={(event) => {
+        if (event.pointerType === "touch") {
+          // Keyboard navigation might reveal the bars before this finger lifts.
+          if (event.isPrimary) touchStartedIdle.current = !visible;
+          if (touchStartedIdle.current) return;
+        }
         reveal();
         if (event.target instanceof Element && !event.target.closest(".sp-controls, .sp-practice, dialog")) {
           setMenu(null);
           screen.current?.focus();
         }
       }}
-      onClickCapture={guardDoubleClick}
+      onTouchEnd={(event) => {
+        if (visible && !touchStartedIdle.current) return;
+        // Consume an idle tap before the browser can synthesize a click on
+        // a newly revealed button or move the practice ring.
+        event.preventDefault();
+        if (event.touches.length) return;
+        revealedByTap.current = true;
+        reveal();
+      }}
+      onClickCapture={(event) => {
+        // Chromium counts the consumed tap in the next touch click's detail.
+        const firstAction =
+          revealedByTap.current &&
+          event.nativeEvent instanceof PointerEvent &&
+          event.nativeEvent.pointerType === "touch";
+        revealedByTap.current = false;
+        if (!firstAction) guardDoubleClick(event);
+      }}
       onKeyDownCapture={(event) => {
         if (event.key === "Tab" && (!visible || event.target === screen.current)) {
           event.preventDefault();
@@ -89,7 +116,8 @@ export function Playback({
         event.preventDefault();
         if (menu) closeMenu();
         else if (fullscreen) {
-          reveal();
+          // A delayed fullscreenchange must not override the next focus choice.
+          focusOnReveal(fullscreenButton.current);
           void toggleFullscreen();
         } else {
           screen.current?.focus();

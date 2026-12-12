@@ -31,14 +31,10 @@ export function useMotion(record: Insights["record"]) {
 
 export function useFullscreen() {
   const player = useRef<HTMLElement>(null);
-  const fullscreenButton = useRef<HTMLButtonElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [denied, setDenied] = useState(false);
   useEffect(() => {
-    const changed = () => {
-      setFullscreen(document.fullscreenElement === player.current);
-      fullscreenButton.current?.focus();
-    };
+    const changed = () => setFullscreen(document.fullscreenElement === player.current);
     document.addEventListener("fullscreenchange", changed);
     return () => document.removeEventListener("fullscreenchange", changed);
   }, []);
@@ -53,7 +49,7 @@ export function useFullscreen() {
     }
   }
 
-  return { player, fullscreenButton, fullscreen, denied, toggleFullscreen };
+  return { player, fullscreen, denied, toggleFullscreen };
 }
 
 export function useControlBar(screen: RefObject<HTMLElement | null>, pinned: boolean) {

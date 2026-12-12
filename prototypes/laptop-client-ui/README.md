@@ -60,6 +60,8 @@ both windowed and fullscreen play. They fade after five seconds of
 inactivity. **Simulated play** stays visible.
 
 Move the pointer, tap the picture or press Tab to reveal the controls.
+When the bars are hidden, the first tap only reveals them. Tap again
+to use a control or place the practice ring.
 From the idle picture, Shift+Tab goes straight to **Disconnect**.
 Keyboard focus and an open menu keep the controls visible. Press Esc to
 leave practice or close a menu first, then to leave fullscreen or hide
