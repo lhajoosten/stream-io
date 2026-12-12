@@ -1,0 +1,23 @@
+{
+  "manifest": {
+    "host_hz": 1000, "client_hz": 1000,
+    "host_origin": 0, "client_origin": 0,
+    "start": 1010, "end": 1018, "drain_ns": 50000000, "cutoff": 1074,
+    "cadence_ns": 10000000, "max_gap_ns": 100000000, "max_width_ns": 3000000,
+    "b_ns": 0, "e_ns": 0, "rho_ppb": 0, "holdout_every": 3
+  },
+  "evidence": {
+    "manifest_approved": true, "measurement_qualified": true,
+    "completeness_limits_met": true, "clocks_continuous": true,
+    "errors_justified": true, "rate_justified": true
+  },
+  "probes": [
+    [1, "ok", 1000, 1006, 1007, 1004],
+    [2, "timeout", 1008, null, null, null],
+    [3, "ok", 1012, 1018, 1019, 1016],
+    [4, "ok", 1020, 1026, 1027, 1024],
+    [5, "ok", 1080, 1086, 1087, 1084]
+  ],
+  "cohort_size": 1,
+  "frames": [[0, 0, 1010, "matched", 1064]]
+}

@@ -52,6 +52,41 @@ The `conditional_latency_disposition` uses the caller's attestations. With an ap
 
 The scorer's scope starts after ledger reconciliation, trace qualification, clock calibration and bound calculation. The report covers the supplied latency cohort. Hardware acceptance requires independent evidence from the target Windows run and separate evaluation of the cadence, loss and stall criteria. The CLI tests exercise synthetic cohorts, including the three published 100-frame examples, the cutoff and threshold, absent cohorts, invalid input and evidence gating.
 
+## Offline clock calibration
+
+Use `calibrate.py` before scoring when you have numbered probes and a reconciled ledger in raw QPC ticks. It implements [C2](../../docs/measurement/001-capture-to-presentation.md#c2--clock-mapping-and-latency-decision) and calls the existing scorer. It performs no device access or network probing. Qualify the markers, prove the frame joins and retain the original evidence separately.
+
+Run the included [synthetic example](calibration-example.json) from the repository root. The first probe constrains the offset to 3–6 ms. Capture at 1010 ms and first display at 1064 ms give **48–51 ms**, so the conditional verdict is `unverified` even with the example's simulated attestations. The extra probes provide coverage and an independent holdout. The zero errors and constant offset are assumptions for this arithmetic example only.
+
+```sh
+python3 -B tools/latency-score/calibrate.py tools/latency-score/calibration-example.json --audit
+python3 -B tools/latency-score/calibrate.py tools/latency-score/calibration-example.json --cohort > cohort.json
+python3 -B tools/latency-score/score.py cohort.json
+python3 -B tools/latency-score/test_calibrate.py -v
+```
+
+Write the redirected file in UTF-8. Use a fresh destination for each run. As with the scorer, exit 0 delivers a result even when unverified. Invalid input exits 2 with no report.
+
+### Calibration file
+
+Use the example's exact object keys. All numbers are unsigned 64-bit JSON integers. Redact the source data to run-local numeric keys before processing. Include no machine, process, user or network identifiers.
+
+- **Clocks and window.** Supply the actual `host_hz` and `client_hz`, plus separate QPC origins at or before all used stamps on each machine. Use absolute host ticks for `start` and `end` of the fixed half-open window. Supply the positive `drain_ns` and the predeclared absolute client `cutoff` tick. The cutoff must cover the latest mapped end plus drain and frame error.
+- **Manifest.** Freeze the planned `cadence_ns`, the maximum distance `max_gap_ns` to an anchor and the maximum usable offset width `max_width_ns` before collecting data. The gap governs actual coverage, allowing jitter and rejected probes. Set `b_ns` to cover probe stamp and ordering error including host rate conversion. Set `e_ns` to cover remaining frame, display, cutoff and elapsed-time scale uncertainty across the whole run. Use conservative uniform upper bounds. Set `rho_ppb` to a justified integer relative rate bound in parts per billion, rounded up and below 10⁹, or `null` for monotonic mapping alone.
+- **Evidence.** Include all three scorer booleans and `clocks_continuous`, `errors_justified`, `rate_justified`. Affirm these only with independent records covering the whole run. Retain the derivations, source tolerances or calibrated reference evidence with the manifest. Set unavailable attestations to false. With a null rate the rate attestation is unused. Observed probe residuals alone cannot justify a rate bound.
+- **Probes.** Supply rows in send order as `[id,status,h1,c2,c3,h4]`. Use increasing IDs. Only `ok` asserts a proven association and ordered local stamps surrounding the four message operations. Retain `timeout`, `ambiguous` and `invalid` rows, using null for absent ticks. All rows sharing an ID are excluded. Every ID divisible by the predeclared `holdout_every` (at least 2) is reserved. Include at least one usable holdout sent in the window and enough lead and tail anchors to bracket both endpoints of every usable holdout.
+- **Captures.** Set `cohort_size` as for the scorer. Give every eligible capture in acquisition order as `[stream_epoch,frame_id,host_start,outcome,client_display]`. Require nondecreasing start ticks in the window and increasing IDs within each epoch. Use the scorer's four outcome names. Only `matched` supplies a unique first-display tick at or before the cutoff. Use null otherwise. Require proven permanent loss for `dropped` and continuous trace coverage through cutoff for `censored`. Use `unknown` when the join or disposition is ambiguous.
+
+### Mapping and diagnostics
+
+The mapper keeps both tick scales exact in a common integer unit. At each host time it intersects all local causal rate intervals when enabled and the strongest monotonic bounds. Both host endpoints of a local probe must be within the gap. A strictly earlier finish and later start must survive padding by twice `b_ns`. These anchors must cover the entire window through the drain, including gaps between frames. Require a later anchor received by the client at or beyond the padded cutoff and finished on the host within one gap of the drain end. The mapper tests withheld endpoints against the fit and checks all probes for mutual clock contradictions. Bounds round outward only at output.
+
+The default report gives probe statuses in input order, counts, holdout checks, window mappings, faults and the conditional `score`. `--audit` adds mappings in frame order. Each mapping gives offset endpoints, width, nearest padded-eligible anchor distances and the zero-based probe rows determining the two bounds, or a reason for missing bounds. `apparent_rate_ppb` and `apparent_midpoint_ppb` describe offset change per elapsed host time from the two window intervals. `nominal_rtt_p95_ns` encloses the nearest-rank p95 of `(h4-h1)-(c3-c2)` over usable probes. These diagnostics never supply one-way delays.
+
+Any clock fault, insufficient coverage, failed holdout, excessive width, unsupported error or rate assumption, short drain or entirely negative latency invalidates timing for this run. The report clears `client_start_ns`, forces measurement qualification false and preserves all timed rows as unknown. Other mapping diagnostics remain available for investigation. `--cohort` emits only the scorer input, preserving the supplied run-local frame keys. Keep the report and original ledger to audit exclusions. No output certifies hardware.
+
+Use one regular UTF-8 file up to 32 MiB, 250,000 captures and 50,000 probe rows. The parser caps commas at 1.6 million and opening containers at 310,000. A binary search restricts each mapping to at most 128 anchor starts within ± one gap. Denser neighborhoods are rejected. The synthetic hour test exercises 216,000 images with probes at 10 Hz.
+
 ## Delivery scorer
 
 `delivery.py` implements the separate delivery calculations in [C3, execution step 3](../../docs/measurement/001-capture-to-presentation.md#execute-and-archive). Run once per reconciled window. The same JSON and exit conventions apply as for `score.py`.
