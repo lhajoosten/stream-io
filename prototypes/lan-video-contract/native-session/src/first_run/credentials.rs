@@ -72,6 +72,45 @@ impl Pinned {
     }
 }
 
+// Do not inherit caller-controlled PATH or OpenSSL provider/configuration
+// variables. A cleared Windows environment still needs SystemRoot for the
+// side-by-side loader. Ask Windows directly, never trust inherited paths.
+#[cfg(windows)]
+fn windows_environment(command: &mut Command, bin: &Path) -> Result<()> {
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, process::CommandExt},
+    };
+    use windows_sys::Win32::System::{
+        SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW},
+        Threading::CREATE_NO_WINDOW,
+    };
+
+    let directory = |query: unsafe extern "system" fn(*mut u16, u32) -> u32| -> Result<PathBuf> {
+        let mut buffer = [0; 261];
+        // SAFETY: both kernel32 queries synchronously fill at most the
+        // supplied number of UTF-16 units. Neither retains this pointer.
+        // On success the length excludes the NUL. Reject insufficient space.
+        let len = unsafe { query(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+        if len == 0 || len >= buffer.len() {
+            return Err("unavailable system directory".into());
+        }
+        let path = PathBuf::from(OsString::from_wide(&buffer[..len]));
+        if !path.is_absolute() || !crate::local::local(&path) {
+            return Err("invalid system directory".into());
+        }
+        Ok(path)
+    };
+    let root = directory(GetSystemWindowsDirectoryW)?;
+    let system = directory(GetSystemDirectoryW)?;
+    command
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("SystemRoot", &root)
+        .env("WINDIR", &root)
+        .env("PATH", std::env::join_paths([bin, &system])?);
+    Ok(())
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -108,28 +147,42 @@ impl Scratch {
         Ok(())
     }
 
-    fn run(&self, tool: &Pinned, args: &[&str], output: Stdio) -> Result<()> {
+    fn command(&self, tool: &Pinned) -> Result<Command> {
         let mut command = Command::new(&tool.path);
         command
             .current_dir(&self.0)
             .env_clear()
-            .env("OPENSSL_CONF", "stream.cnf")
-            .args(args)
+            .env("OPENSSL_CONF", self.0.join("stream.cnf"))
+            .env("TEMP", &self.0)
+            .env("TMP", &self.0)
             .stdin(Stdio::null())
-            .stdout(output)
             .stderr(Stdio::null());
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command.spawn()?;
+        windows_environment(
+            &mut command,
+            tool.path.parent().ok_or("missing installation")?,
+        )?;
+        Ok(command)
+    }
+
+    fn run(&self, tool: &Pinned, args: &[&str], output: Stdio) -> Result<()> {
+        let mut child = self.command(tool)?.args(args).stdout(output).spawn()?;
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(_)) => return Err("credential operation failed".into()),
+                Ok(Some(status)) => {
+                    // Report only a fixed operation label and OS exit status.
+                    // Never include arguments, paths or child diagnostics.
+                    let stage = match args {
+                        ["version"] => "version",
+                        ["req", "-new", "-x509", ..] => "issuer",
+                        ["req", ..] => "request",
+                        ["x509", "-req", ..] => "signing",
+                        _ => "public certificate",
+                    };
+                    return Err(format!("OpenSSL {stage} failed ({status})").into());
+                }
                 Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(15)),
                 _ => {
                     let _ = child.kill();
@@ -143,7 +196,7 @@ impl Scratch {
     fn request(&self, tool: &Pinned, role: Role) -> Result<()> {
         fs::write(
             self.0.join("stream.cnf"),
-            b"[req]\ndistinguished_name=names\n[names]\n",
+            b"[req]\nprompt=no\ndistinguished_name=names\n[names]\ncommonName=Stream IO\n",
         )?;
         let version = File::create_new(self.0.join("version"))?;
         self.run(tool, &["version"], version.into())?;
@@ -161,6 +214,8 @@ impl Scratch {
                 "req",
                 "-new",
                 "-sha256",
+                "-config",
+                "stream.cnf",
                 "-key",
                 "identity-key.der",
                 "-keyform",
@@ -184,6 +239,8 @@ impl Scratch {
                 "req",
                 "-new",
                 "-x509",
+                "-config",
+                "stream.cnf",
                 "-sha256",
                 "-days",
                 "7",
@@ -309,4 +366,44 @@ pub(super) fn host(
     scratch.finish()?;
     profile.validate()?;
     Ok(profile)
+}
+
+#[test]
+fn isolated_child_uses_only_private_configuration_and_required_platform_paths() {
+    // Inspect the exact command without starting a process or requiring
+    // OpenSSL. Use the running test executable only as a stand-in handle.
+    let path = std::env::current_exe().unwrap();
+    let tool = Pinned {
+        _guard: File::open(&path).unwrap(),
+        path,
+    };
+    let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+    let command = scratch.command(&tool).unwrap();
+    let env = |name: &str| {
+        command
+            .get_envs()
+            .find(|(key, _)| key.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))
+            .and_then(|(_, value)| value)
+            .map(Path::new)
+            .unwrap()
+    };
+    assert!(command.get_current_dir() == Some(&scratch.0));
+    assert!(env("OPENSSL_CONF") == scratch.0.join("stream.cnf"));
+    assert!(env("TEMP") == scratch.0 && env("TMP") == scratch.0);
+    #[cfg(windows)]
+    {
+        assert_eq!(command.get_envs().count(), 6);
+        let root = env("SystemRoot");
+        assert!(root.is_absolute() && root == env("WINDIR"));
+        let paths = std::env::split_paths(env("PATH")).collect::<Vec<_>>();
+        assert_eq!(paths.len(), 2);
+        assert!(Some(paths[0].as_path()) == tool.path.parent());
+        assert!(
+            paths[1]
+                .parent()
+                .is_some_and(|parent| parent.as_os_str().eq_ignore_ascii_case(root.as_os_str()))
+        );
+    }
+    #[cfg(unix)]
+    assert_eq!(command.get_envs().count(), 3);
 }

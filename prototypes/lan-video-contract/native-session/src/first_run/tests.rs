@@ -5,7 +5,22 @@ use crate::{Change, review};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::fs;
 
-struct Lab(PathBuf);
+// On Unix, fork can briefly share every open file description until exec,
+// keeping a different test's editor or policy lock alive after it closes.
+// Isolate only Unix fixtures from one another. Keep Windows tests parallel
+// and exercise actual lock contention and concurrent changes inside each case.
+#[cfg(unix)]
+fn isolate_forks() -> std::sync::MutexGuard<'static, ()> {
+    static LAB: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LAB.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct Lab {
+    base: PathBuf,
+    #[cfg(unix)]
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
 
 impl Lab {
     fn new() -> Self {
@@ -14,9 +29,13 @@ impl Lab {
         let base =
             std::env::temp_dir().join(format!("sio-owner-{:032x}", u128::from_be_bytes(bytes)));
         create_private(&base).unwrap();
-        let lab = Self(base);
+        let lab = Self {
+            base,
+            #[cfg(unix)]
+            _guard: isolate_forks(),
+        };
         for name in ["host", "laptop"] {
-            create_private(&lab.0.join(name)).unwrap();
+            create_private(&lab.base.join(name)).unwrap();
         }
         lab
     }
@@ -26,13 +45,13 @@ impl Lab {
             Role::Host => "host",
             Role::Laptop => "laptop",
         };
-        Preparation::begin(&self.0.join(name).join("Pair"), role).unwrap()
+        Preparation::begin(&self.base.join(name).join("Pair"), role).unwrap()
     }
 }
 
 impl Drop for Lab {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        fs::remove_dir_all(&self.base).unwrap();
     }
 }
 
@@ -305,14 +324,14 @@ fn setup_only_opens_pinned_local_controls_for_the_reviewed_pair() {
     let controls = b"mocked controls";
     let media = b"mocked synthetic codec";
     let digest = |bytes| fingerprint(bytes).replace(' ', "");
-    fs::write(lab.0.join(WINDOW), controls).unwrap();
+    fs::write(lab.base.join(WINDOW), controls).unwrap();
     for device in [&host, &laptop] {
         let dir = &device.dir;
         let role = device.role;
-        let program = lab.0.join(codec(role));
+        let program = lab.base.join(codec(role));
         fs::write(&program, media).unwrap();
         let fields = ["0".to_owned(), digest(controls), digest(media)];
-        let setup = || Setup::new(&lab.0, role, fields.clone()).unwrap();
+        let setup = || Setup::new(&lab.base, role, fields.clone()).unwrap();
         let peer = SavedPc::for_role(dir, role);
         assert!(
             setup()
@@ -323,7 +342,7 @@ fn setup_only_opens_pinned_local_controls_for_the_reviewed_pair() {
         let approved = SavedPc::for_role(dir, role);
         setup()
             .dispatch(dir, role, &approved, |cmd| {
-                assert_eq!(cmd.get_program(), lab.0.join(WINDOW));
+                assert_eq!(cmd.get_program(), lab.base.join(WINDOW));
                 let args = cmd.get_args().collect::<Vec<_>>();
                 assert_eq!(args.len(), 5);
                 assert_eq!(args[0], "--live");
@@ -348,7 +367,7 @@ fn setup_only_opens_pinned_local_controls_for_the_reviewed_pair() {
             } else {
                 "f".repeat(64)
             };
-            assert!(Setup::new(&lab.0, role, bad).is_err());
+            assert!(Setup::new(&lab.base, role, bad).is_err());
         }
     }
 }
@@ -359,6 +378,8 @@ fn setup_only_opens_pinned_local_controls_for_the_reviewed_pair() {
 #[test]
 #[ignore = "run only via tests/run_owned_pair.py --first-run"]
 fn guided_live_fixture() {
+    #[cfg(unix)]
+    let _guard = isolate_forks();
     let dir = PathBuf::from(std::env::var_os("STREAM_IO_FIXTURE_ROOT").unwrap()).join("guided");
     create_private(&dir).unwrap();
     let prepare = |name, role| {
