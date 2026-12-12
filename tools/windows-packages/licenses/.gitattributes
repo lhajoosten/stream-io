@@ -1,0 +1,3 @@
+# Keep the original text, including the space at the end of MPL section 1.7 line 1.
+MPL-2.0.txt eol=lf whitespace=-blank-at-eol
+webview2-rs-MIT.txt eol=lf

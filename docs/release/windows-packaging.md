@@ -1,14 +1,62 @@
-# Windows native packaging and private delivery
+# Windows connection preview packages
 
-## Status and scope
+[Windows connection preview](../../.github/workflows/windows-packages.yml) builds two **unsigned, portable Windows x64 ZIPs**. They exercise one owner-approved, mutually authenticated connection. No video, audio, input, discovery, automatic enrollment, installer, updater or background service is included. Physical acceptance remains open under the [Playable LAN spec](../spec/001-playable-lan.md#acceptance).
 
-Stream I/O does **not** ship a Windows host/client package, installer, or updater today. The current native app artifact is the **x64 laptop demo executable**, with React built locally into the Tauri shell. It has no live video, host discovery, pairing, or remote control. The [Tauri configuration](../../prototypes/laptop-client-ui/src-tauri/tauri.conf.json) explicitly disables bundling. Windows host, encoder and decoder feasibility binaries are **probes**; none is a redistributable host app.
+[Rolling Release](rolling-release.md) owns the changelog, tag and GitHub Release. This workflow can attach files to an existing release only. **Keep uploads disabled.** Merging an ordinary PR, creating a tag or publishing a GitHub Release grants no authority to distribute desktop binaries.
 
-The [Windows workflow](../../.github/workflows/laptop-client-windows-shell.yml) builds and hashes an AMD64 GUI PE without packaging or uploading it. Its optional [startup smoke](https://github.com/lhajoosten/stream-io/pull/69) is a separate check on an eligible hosted desktop and may report **NOT RUN**. Neither successful build nor launch is evidence of real Windows-to-Windows streaming. Use the [Playable LAN spec](../spec/001-playable-lan.md#acceptance) for device and product acceptance.
+| Download | Executables |
+| --- | --- |
+| `stream-io-host-preview-<tag>-windows-x64.zip` | `stream-io-host.exe` and `stream-io-pair.exe` for the gaming PC |
+| `stream-io-client-preview-<tag>-windows-x64.zip` | `stream-io-laptop-shell.exe` for the laptop, with the native session menu |
+| `SHA256SUMS.txt` | SHA-256 of both ZIPs |
 
-Ordinary PR merges do not authorize packaging, signing, distribution, a release-proposal merge, or publication. The [Rolling Release runbook](rolling-release.md) governs that separate release workflow; this guide does not change it.
+Each ZIP also contains exactly `README.txt`, `LICENSE.md`, `THIRD-PARTY-NOTICES.txt` and `BUILD.json`. The latter records role, tag, source and workflow commits, run URL, build settings, Cargo lock digest and SHA-256 of each executable and the notices. The version comes from the release tag. The embedded prototype version may differ.
+
+## Rehearse without uploading
+
+1. Package-related PRs targeting `main` run offline tests and build the PR merge revision. To rehearse a **released** revision after this workflow lands, open **Actions → Windows connection preview → Run workflow** on protected default `main`. Enter the exact `vX.Y.Z` tag and independently reviewed 40-character lowercase landing SHA. Leave **publish** unchecked. For example, `v0.2.0` corresponds to `b64709c4cccd48824e863baf29d590e621617610`. Verify current metadata before use.
+2. Require a green **check** job. Manual runs check the release record and first parent against the history of the workflow commit on main. The published release name, tag, target SHA and lightweight tag reference must agree. Drafts and prereleases fail. A skipped job does not count.
+3. Require a green **build** on GitHub-hosted `windows-2022`. Packaging tools come from the workflow commit. A separate checkout at the validated SHA supplies both Cargo projects. The builder uses Rust 1.100.1, [MSVC 14.44 and SDK 10.0.26100.0](../../.github/scripts/stream-io-msvc.cmd), a locked fetch and frozen release builds with default features disabled. Only the client enables `native-session`, which embeds its own HTML and CSS. No npm build is needed. No fixture, setup test, probe, private profile or debug file is staged.
+4. Review the dependency imports, unsigned status, SHA-256 values and the generated notice inventory. The builder checks PE32+ AMD64 and console or GUI identity, then rereads the ZIPs and checks canonical bytes, exact file lists, provenance and hashes. Both rehearsal paths skip artifact upload and **publish**. No downloadable file is retained.
+
+Reproduce the offline checks from the repository root with Git, Python 3.11+ and actionlint. These use synthetic PE headers, two disposable Git revisions and an in-memory GitHub API. They never run a packaged program or use a token.
+
+```sh
+python3 -B -m unittest discover -s tools/windows-packages -v -b
+actionlint .github/workflows/windows-packages.yml
+```
+
+## Public uploads require separate authorization
+
+Before enabling anything, review the exact workflow and release commits, tag protections, current assets, runner evidence, clean Windows tests and owner authorization for public unsigned previews. Keep the main branch protected. Confirm only authorized maintainers can dispatch the workflow or change repository variables. Confirm Actions allows the pinned checkout and artifact actions and the publisher's scoped contents write permission.
+
+**Rights review is outstanding.** Preserve the [project notice](../../LICENSE.md). The builder inventories Windows Cargo metadata, including build tools, and copies crate-root license, copyright and notice texts where supplied. For `v0.2.0`, [pinned supplements](../../tools/windows-packages/licenses/README.md) include the missing license texts for `selectors` 0.41.0 and three `webview2-com` crates. Other missing crate-root texts stop packaging. Verify all corresponding source and notice obligations before distribution. Review nested licenses, Rust runtime, WebView2 loader, app assets and any VC runtime requirements separately. Add required supplements through a reviewed change and repeat rehearsal. Automated collection does not establish redistribution rights.
+
+Only after approval for a specific tag and SHA may a maintainer set the repository variable `WINDOWS_PREVIEW_UPLOAD_ENABLED` to exactly `true` and repeat the manual dispatch with **publish** checked. Leave the variable absent or false otherwise. This also authorizes an Actions artifact readable by repository readers, retained for one day. Immutable releases are refused. Per-tag concurrency serializes runs.
+
+The Windows job stays read-only and receives no publication credential. A separate Ubuntu job gets `contents: write` via the workflow token. It checks out the original main workflow commit, downloads only the named artifact from this run and validates the build's checksum-file digest, ZIP bytes and source provenance. It never executes the downloads. It checks the release ID, metadata and tag again before each upload, compares existing assets by exact name, state, size and SHA-256, adds missing ZIPs then checksums, and verifies the final inventory. It cannot atomically lock the tag and all three assets. Inspect the result on GitHub and restore the variable to false after the approved operation.
+
+### Recovery
+
+- Stop on a missing or moved tag, changed release, unexpected digest, incomplete upload, policy block or missing rights. Disable future uploads and check any running jobs separately. Preserve the run URL, revision, release ID and expected digests. Never delete or overwrite a conflicting asset, move a tag or change release immutability to force a retry.
+- A network failure can leave a public partial set. With authorization still valid and the original artifact available, **rerun only the failed publish job in the same workflow run**. It skips byte-identical assets. A fresh dispatch changes the run recorded in each ZIP. Rebuilding can also change the executables. If the artifact expired, different bytes exist, or the release is inconsistent, stop for owner review and plan a new release if needed. Rolling Release retries do not repair desktop assets.
+- Verify all three downloads against the successful build log before using them. A digest checks byte identity. It provides no publisher authentication. Check the ZIPs before extraction, use new separate folders, then compare every executable against `BUILD.json` and the trusted run. Expect `NotSigned`. Stop on any discrepancy or endpoint warning.
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\SHA256SUMS.txt
+Get-Content -LiteralPath .\SHA256SUMS.txt
+Get-FileHash -Algorithm SHA256 -Path .\stream-io-*-preview-*-windows-x64.zip
+# After verifying and extracting one ZIP, run inside its new folder
+Get-Content .\BUILD.json
+Get-FileHash -Algorithm SHA256 -Path .\*.exe
+Get-AuthenticodeSignature -FilePath .\*.exe | Select-Object Path, Status
+```
+
+Device use requires [physical preflight](../operations/physical-test-handoff.md) and [owner-managed enrollment](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md) on an approved private LAN. Use matching builds, ordinary users, owner-only NTFS profiles, separately provisioned credentials and Evergreen WebView2 on the laptop. Never bypass Windows trust warnings. Disconnecting or removing a ZIP does not revoke a pairing.
 
 ## Build the existing laptop demo locally
+
+The [ordinary laptop workflow](../../.github/workflows/laptop-client-windows-shell.yml) builds the separate offline React demo without the native session menu. Its [Tauri configuration](../../prototypes/laptop-client-ui/src-tauri/tauri.conf.json) disables bundling. Its optional [startup smoke](https://github.com/lhajoosten/stream-io/pull/69) requires an eligible hosted desktop and may report **NOT RUN**.
 
 Start from an exact reviewed commit in a clean, restricted checkout. Use Windows x64, the versions in [`.nvmrc`](../../prototypes/laptop-client-ui/.nvmrc) and [`package.json`](../../prototypes/laptop-client-ui/package.json), an x64 Visual Studio 2022 developer prompt with MSVC **14.44** and Windows SDK **10.0.26100.0**, and the Rust toolchain pinned in [`rust-toolchain.toml`](../../prototypes/laptop-client-ui/src-tauri/rust-toolchain.toml). The current pins are Node **24.22.3**, npm **11.19.1**, and Rust **1.100.1**. Confirm that the toolchain outputs are the expected native x64 ones before building. Use already provisioned, approved tooling rather than installing into a recipient’s machine.
 
@@ -40,14 +88,14 @@ powershell -NoProfile -Command "Get-FileHash -LiteralPath (Join-Path $env:CARGO_
 
 Record the exact revision and tool versions, the executable’s AMD64 / PE32+ / GUI identity, any non-system dependencies, and its SHA-256. These inputs make the build procedure repeatable; do not claim independent byte-identical builds without comparing them. This procedure only builds and inspects the shell. Launch it only in a separately approved test environment. It builds no installer and does not run capture or modify Windows settings.
 
-## Proposed stage 1: private portable x64 preview
+## Private handoff
 
-Start with a **client-only** portable demo if approved. Add a **separate** host package only once there is a real reviewed host entry point and matching client protocol; label both as previews until the physical acceptance gates pass. Keep direct build outputs distinct from packaging. Example names: `stream-io-client-preview-<version>-windows-x64.zip` and, later, `stream-io-host-preview-<version>-windows-x64.zip`. Do not replace an already approved asset under the same name and version.
+For separately authorized private testing, use the approved access-controlled channel. Keep the public upload variable disabled.
 
 | Area | Acceptance before private handoff |
 | --- | --- |
 | Package contents | Stage from an empty directory with an exact allowlist: intended executable, necessary redistributable app-local files if any, a quick-start/known-limits file, and required third-party notices. Verify third-party redistribution rights and inspect executable dependencies; never copy DLLs from an arbitrary machine. Do not copy a full checkout, source/cache/debug output, machine-local config, identity/certificate private keys or credentials, existing profiles, device lists, logs, or captured media. |
-| Safe defaults | Launch as an ordinary user. The client demo stays offline. A future host must not start capture, register a service or startup task, open inbound firewall rules, require administrator rights, or change Windows trust policy by default. Pairing, listening on the approved LAN, capture, input, and machine changes require their own explicit scope. Never make a missing prerequisite a reason to bypass endpoint policy. |
+| Safe defaults | Launch as an ordinary user. The client demo stays offline. The host must not start capture, register a service or startup task, open inbound firewall rules, require administrator rights, or change Windows trust policy by default. Pairing, listening on the approved LAN, capture, input, and machine changes require their own explicit scope. Never make a missing prerequisite a reason to bypass endpoint policy. |
 | Runtime | Test the client with an existing **Evergreen WebView2 Runtime** and record the actual runtime version separately from Edge or the OS version. Test the missing/blocked-runtime path on a disposable VM; it should stop with clear remediation and no hidden download. A separately approved offline setup can use Microsoft’s official x64 Evergreen Standalone Installer. Keep OS, GPU/driver, Media Foundation and any VC runtime requirements evidence-led; do not claim broad Windows compatibility based on hosted CI. [WebView2 distribution](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) |
 | Provenance and checksums | Record role, version, architecture, approved commit, build run, toolchain and lockfiles, allowed inventory, and actual test outcomes. Hash the final archive **and** payload executables, after any signing and before upload. Compare the delivered bytes against a trusted digest obtained through the approved private channel. SHA-256 checks identity, not who produced the file; verify publisher separately for signed assets. An unsigned build is a test preview only and must be allowed by the recipient’s policy. |
 | Delivery | Use an owner-approved, access-controlled location for explicitly named testers. Check access as an intended recipient and with a nonauthorized identity before sharing. Publish no public release, artifact link, updater feed, or permanent anonymous URL. Record recipients, digest, expiration/revocation and last-known-good version in the private handoff. |
@@ -66,12 +114,12 @@ For a signed build, require a valid signature and the expected publisher identit
 ## Clean Windows test and recovery
 
 1. **Baseline.** Prepare an approved clean x64 test PC or disposable Windows VM, ordinary-user test account and a non-synced test directory. Record OS build, role, tested app/runtime versions, package digest, and whether the test is offline. Snapshot the VM before runtime/installer tests. Do not use the owner’s daily profile or connect to a real host for the offline shell test.
-2. **Fresh install or extract.** Verify the digest and signature status before using the package. Extract to a new versioned folder or, for a future installer, run the approved signed installer. Launch and verify actual controls, close and relaunch, and check that no unexpected service, startup item, firewall rule, persistent background process or machine-wide configuration was introduced. A host later requires distinct approved device tests; opening the client is not a host test.
+2. **Fresh install or extract.** Verify the digest and signature status before using the package. Extract to a new versioned folder or, for a future installer, run the approved signed installer. Launch and verify actual controls, close and relaunch, and check that no unexpected service, startup item, firewall rule, persistent background process or machine-wide configuration was introduced. Test each role separately on approved devices.
 3. **Upgrade and rollback.** Keep the previous approved download/digest and documented application-owned data location. For portable versions, test side by side before replacing anything. For an installer, prove a clean previous-to-new upgrade with test state and a recovery path from an interrupted or failed upgrade. Close the app, restore the previous approved version and any compatible backup for a rollback test; if downgrade would be unsafe after a schema change, record that and use the separately tested restore path. Revalidate startup, clean close and the role-specific baseline.
 4. **Uninstall.** Remove only the test version’s portable folder or use the signed installer’s documented uninstall route. Verify declared app files, shortcuts and owned processes are gone. Verify the policy for preserving or explicitly purging the app’s data separately; never delete existing user profiles, keys or shared runtimes, including Evergreen WebView2. Check that rollback still works after uninstall when that route is supported.
 5. **Record and contain.** Keep test summaries private and do not attach full device diagnostics, paths, local addresses, secrets, or media. If distribution must stop, revoke access to the bad package and identify its version/digest privately, keep copies for approved diagnosis, and redeploy only a separately verified last-known-good build.
 
-## Proposed stage 2: signed installers
+## Proposed signed installers
 
 Choose **one** client installer format after the portable preview is validated: Tauri’s NSIS setup executable for a straightforward interactive installer, or its WiX MSI when managed deployment is a demonstrated requirement. Neither is configured today. A future host may need a different installer/build system; do not assume the Tauri bundler packages a host. Review install scope (prefer per-user where appropriate), app identity and versioning, upgrade/uninstall semantics, redistributable licensing, and the WebView2 engine policy. Evaluate offline dependency installation separately from ordinary program startup. Do not introduce a fixed runtime until its security-update ownership and size tradeoff are accepted. [Tauri Windows installer guidance](https://v2.tauri.app/distribute/windows-installer/)
 
@@ -82,7 +130,7 @@ Before approval to deliver, verify Authenticode on the final executable(s) and i
 | Symptom | First safe check |
 | --- | --- |
 | Windows refuses to start the file | Check expected role, x64 target, exact digest, approved signer/status and endpoint policy. Stop if blocked. Record the loader error; never disable Defender or SmartScreen. |
-| Window opens blank or closes early | Verify the actual Evergreen Runtime version and fresh test profile, then confirm the executable was built after `npm run build` from the exact checkout. A headless or inaccessible desktop can make an optional smoke report **NOT RUN** rather than a runtime pass. Do not reset a real user’s profile to diagnose a hosted fixture. |
+| Window opens blank or closes early | Verify the actual Evergreen Runtime version and fresh test profile, then confirm the build revision and mode. Only the offline demo needs `npm run build`. A headless or inaccessible desktop can make an optional smoke report **NOT RUN** rather than a runtime pass. Do not reset a real user’s profile to diagnose a hosted fixture. |
 | Works on a builder, fails on clean Windows | Check PE architecture and dependency imports, SDK versus target OS assumptions, and actual WebView2/VC runtime availability. If an app prerequisite is confirmed, use its approved official installer or package policy; never grab an arbitrary missing DLL. |
 | Local build succeeded but there is no installer | Expected: bundling is disabled. The executable is under `%CARGO_TARGET_DIR%\x86_64-pc-windows-msvc\release`; this workflow does not emit a setup file or upload it. |
 | App starts but there is no host/stream | Expected for the current offline demo. Verify the candidate’s role and feature scope; do not open a port or start a probe to make the demo connect. |
