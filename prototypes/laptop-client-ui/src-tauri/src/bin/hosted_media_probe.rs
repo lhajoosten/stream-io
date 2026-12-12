@@ -31,7 +31,7 @@ mod offline_navigation;
 // Preserve the existing shared reference byte-for-byte; the shell formatter
 // owns this probe, not the standalone native fixture's source.
 #[rustfmt::skip]
-#[path = "../../../../windows-video/native-pane-four/pane_support.rs"]
+#[path = "../../../../../tests/fixtures/windows-pane/pane_support.rs"]
 mod pane;
 
 type Trial<T> = Result<T, Box<dyn Error>>;

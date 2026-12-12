@@ -22,7 +22,7 @@ use crate::offline_navigation::allow_demo_navigation;
 
 // Keep the standalone painter identical to the validated reference.
 #[rustfmt::skip]
-#[path = "../../../windows-video/native-pane-four/pane_support.rs"]
+#[path = "../../../../tests/fixtures/windows-pane/pane_support.rs"]
 mod pane;
 
 type Trial<T> = Result<T, Box<dyn Error>>;
