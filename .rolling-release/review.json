@@ -4,244 +4,64 @@
   "publishImage": false,
   "repository": "lhajoosten/stream-io",
   "branch": "main",
-  "baseline": "880846cf06d0a06a90c735d7516fcb1d5305d534",
-  "source": "cb8bc244451be216bdf2355cc098a7c92d907ddb",
-  "previousVersion": "0.1.0",
+  "baseline": "b64709c4cccd48824e863baf29d590e621617610",
+  "source": "e7c48ad61b423c1d5da0c595e053cd9803c30b4f",
+  "previousVersion": "0.2.0",
   "changes": [
     {
-      "number": 102,
-      "title": "feat(client): add native preview lifecycle policy",
+      "number": 214,
+      "title": "feat(player): fit the authenticated setup stream to the laptop window",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 115,
-      "title": "test(client): prove one-way WebView status on the owned main window",
+      "number": 215,
+      "title": "feat(player): fill the window and reveal controls on demand",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 123,
-      "title": "ci(runners): add a self-hosted Windows Rust policy test",
+      "number": 219,
+      "title": "feat(host): show the native session and let the owner stop it",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 125,
-      "title": "fix(ci): stage preview lifecycle in Windows Rust pilot",
+      "number": 220,
+      "title": "fix(accounts): return focus to rejected two-factor codes",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 126,
-      "title": "ci: route workflows to self-hosted runners",
+      "number": 221,
+      "title": "ci(release): package separate Windows host and laptop previews",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 129,
-      "title": "ci: run automatic checks on GitHub-hosted images and trim repeated work",
+      "number": 224,
+      "title": "fix(player): reveal hidden controls safely on the first tap",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 132,
-      "title": "perf(ci): build independent Windows shell variants in parallel",
+      "number": 225,
+      "title": "docs: license original Stream I/O code and documentation under MIT",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 133,
-      "title": "feat(client): recover from demo timeouts and interrupted previews",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 137,
-      "title": "ci: use hosted manual checks and adopt Rolling Release v0.10.2",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 139,
-      "title": "feat(client): add four themes and a responsive illustrated preview",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 140,
-      "title": "test(windows): separate cold WebView2 timing from fixture checks",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 160,
-      "title": "fix(ci): explain skipped Rolling Release pushes",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 164,
-      "title": "fix(ci): wait for WebView startup before the isolated status audit",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 165,
-      "title": "feat(session): connect approved Windows peers without media",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 166,
-      "title": "feat(diagnostics): show native fixed-clip playback measurements",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 168,
-      "title": "feat(client): rehearse everyday play with equal responsive panels",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 169,
-      "title": "feat(video): measure sustained synthetic H.264 encoding",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 170,
-      "title": "feat(video): pace and measure continuous native decoder replay",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 171,
-      "title": "docs(readme): introduce Stream I/O with the concept trailer",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 172,
-      "title": "fix(release): reconcile overlapping PRs in the release preview",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 173,
-      "title": "feat(measurement): score frame delivery across uncertain clock boundaries",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 175,
-      "title": "fix(measurement): reject contradictory delivery ledgers",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 176,
-      "title": "fix(ci): exclude verified target history from PR title checks",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 178,
-      "title": "feat(audio): exercise a bounded synthetic playback clock",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 185,
-      "title": "feat(session): deliver a pinned H.264 fixture over native mutual TLS",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 186,
-      "title": "feat(client): practice controls inside an approved simulated session",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 187,
-      "title": "test(ci): run offline audio, encoder and title regressions",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 188,
-      "title": "fix(release): verify stable evidence after timestamp-only changes",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 189,
-      "title": "feat(accounts): add optional profiles, email verification and authenticator recovery",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 195,
-      "title": "feat(audio): add an opt-in Windows playback trial",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 196,
-      "title": "test(measurement): reconcile gameplay attempts and independent repeats",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 197,
-      "title": "feat(setup): connect authenticated synthetic video to a native presentation trial",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 198,
-      "title": "feat(ui): make pairing handoffs and session recovery explicit",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 201,
-      "title": "feat(encode): measure synthetic output across playback presets",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 203,
-      "title": "refactor(ui): compose React screens with Tailwind, Oxc and Vitest",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 205,
-      "title": "feat(setup): explain synthetic playback observations on the laptop",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 206,
-      "title": "feat(player): fit the pinned motion fixture to a window or fullscreen",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 210,
-      "title": "feat(pairing): show local progress before changing Windows trust",
+      "number": 226,
+      "title": "feat(laptop): show local pairing and require approval before connecting",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "5e653a3c8d095ecb9f6f6d3e6f6cda9e8ed3c301653a194aed3817309d06bfc9"
+      "sha256": "d402739a7f400c91d3a8a5759a16ae926111f4d86c5991a5d9ad2ef471ec0e68"
     }
   ]
 }
