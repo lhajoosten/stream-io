@@ -1,0 +1,4 @@
+*.txt eol=lf
+# Preserve the original spacing in upstream licenses.
+WebView2-LICENSE.txt whitespace=-blank-at-eol
+MSVC-STL.txt whitespace=-blank-at-eol
