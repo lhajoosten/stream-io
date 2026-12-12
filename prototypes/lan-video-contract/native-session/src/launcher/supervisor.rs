@@ -179,14 +179,42 @@ pub fn run(
     } else {
         attempt.err().unwrap_or(Reason::Complete)
     };
-    match (decoder.receipt, receiver.receipt) {
-        (Some(player), Some(laptop)) => Report {
-            reason,
-            windowed,
-            laptop,
-            summary: player.summary,
-        },
-        _ => Report::empty(windowed, reason),
+    reconcile(windowed, reason, decoder.receipt, receiver.receipt)
+}
+
+// A declined receiver closes the media pipe without writing a header. The
+// decoder can exit first on EOF. Reconcile only after both readers finish,
+// so polling order cannot hide a valid failure marker or invalid receipt.
+fn reconcile(
+    windowed: bool,
+    mut reason: Reason,
+    player: Option<Decoder>,
+    laptop: Option<Receiver>,
+) -> Report {
+    let child_failure = matches!(reason, Reason::Decoder | Reason::Receiver | Reason::Missing);
+    let withheld = || {
+        let outcome = if child_failure || reason == Reason::Complete {
+            Reason::Invalid
+        } else {
+            reason
+        };
+        Report::empty(windowed, outcome)
+    };
+    let (Some(player), Some(laptop)) = (player, laptop) else {
+        return withheld();
+    };
+    let early_failure = laptop.failed_before_connection();
+    if reason == Reason::Invalid || (early_failure && player.summary.is_some()) {
+        return withheld();
+    }
+    if child_failure && early_failure {
+        reason = Reason::Receiver;
+    }
+    Report {
+        reason,
+        windowed,
+        laptop,
+        summary: player.summary,
     }
 }
 
@@ -222,4 +250,55 @@ fn blocked_reader_never_confirms_cleanup() {
     let text = report.text();
     assert!(text.contains("Cleanup unconfirmed"));
     assert!(!text.contains("synthetic_setup=") && !text.contains("received="));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pre_authentication_failure_beats_secondary_eof_but_not_invalid_or_interrupted_runs() {
+        let decline = || {
+            let mut receiver = Receiver::default();
+            receiver.line(b"setup test failed or declined").unwrap();
+            Some(receiver)
+        };
+        let empty = || Some(Decoder::default());
+        for first in [Reason::Decoder, Reason::Receiver, Reason::Missing] {
+            assert_eq!(
+                reconcile(false, first, empty(), decline()).reason,
+                Reason::Receiver
+            );
+            assert_eq!(
+                reconcile(false, first, None, decline()).reason,
+                Reason::Invalid
+            );
+            assert_eq!(
+                reconcile(false, first, empty(), None).reason,
+                Reason::Invalid
+            );
+        }
+        for first in [Reason::Invalid, Reason::Cancelled, Reason::Timeout] {
+            assert_eq!(reconcile(false, first, empty(), decline()).reason, first);
+        }
+        let mut contradictory = Decoder::new(false);
+        contradictory.summary = Some(super::super::diagnostics::Summary {
+            elapsed: 10_000_000,
+            verified: 60,
+            blits: 60,
+            drops: 0,
+            stalls: 0,
+            within: true,
+        });
+        let invalid = reconcile(false, Reason::Decoder, Some(contradictory), decline());
+        assert_eq!(invalid.reason, Reason::Invalid);
+        assert!(invalid.summary.is_none());
+        let mut connected = Receiver::default();
+        connected.line(b"setup test connected").unwrap();
+        connected.line(b"setup test failed or declined").unwrap();
+        assert_eq!(
+            reconcile(false, Reason::Decoder, empty(), Some(connected)).reason,
+            Reason::Decoder
+        );
+    }
 }

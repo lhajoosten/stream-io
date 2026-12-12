@@ -63,3 +63,20 @@ describe("setup evidence", () => {
     for (const reply of invalid) expect(() => readSession(reply)).toThrow();
   });
 });
+
+it("keeps receiver declines separate from ambiguous player exits", () => {
+  const receiver = report("receiver", null, false, false);
+  expect(outcome(receiver)[0]).toBe("Receiver failed or approval declined");
+  expect(outcome(receiver)[1]).toContain("pairing");
+  expect(measurements(receiver)).toContainEqual(["Authentication", "Receiver failed or declined"]);
+  const interruptedTransfer = report("receiver", null, true, false);
+  expect(outcome(interruptedTransfer)[0]).toBe("Receiver stopped");
+  expect(measurements(interruptedTransfer)).toContainEqual(["Transfer", "Receiver stopped"]);
+  for (const connected of [false, true]) {
+    const interrupted = report("decoder", null, connected, false);
+    expect(outcome(interrupted)[0]).toBe("Setup interrupted");
+    expect(outcome(interrupted)[1]).not.toContain("adapter");
+    expect(measurements(interrupted)).toContainEqual(["Verified native outputs", "Missing"]);
+  }
+  expect(outcome(report("decoder", null))[1]).toContain("adapter");
+});

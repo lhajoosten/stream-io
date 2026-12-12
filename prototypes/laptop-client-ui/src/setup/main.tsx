@@ -84,30 +84,28 @@ function Summary({ report }: { report: Report }) {
 function App() {
   const [session, setSession] = useState<Session>({ kind: "idle" });
   const [view, setView] = useState<"home" | "result" | "summary">("home");
-  const pending = useRef(false);
-  const stop = useRef(false);
+  const pending = useRef<{ action: Action } | null>(null);
   const main = useRef<HTMLElement>(null);
 
-  // One outstanding request. A Stop clicked during a poll runs immediately
-  // after its reply, so a delayed status can never supersede cancellation.
+  // Stop supersedes a pending start or status request without waiting for
+  // its reply. Ignore both stale responses and errors, even on a later run.
   const request = useCallback(async (action: Action) => {
-    if (pending.current) {
-      if (action === "setup_stop") stop.current = true;
-      return;
-    }
-    pending.current = true;
+    if (pending.current && (action !== "setup_stop" || pending.current.action === "setup_stop")) return;
+    const ticket = { action };
+    pending.current = ticket;
     if (action === "setup_start") setSession({ kind: "active", stage: "checking" });
+    if (action === "setup_stop") setSession({ kind: "active", stage: "stopping" });
     try {
       if (!bridge) throw new Error();
-      let next = readSession(await bridge.invoke(action));
-      if (stop.current && next.kind === "active") next = readSession(await bridge.invoke("setup_stop"));
+      const reply = await bridge.invoke(action);
+      if (pending.current !== ticket) return;
+      const next = readSession(reply);
       setView(next.kind === "ended" ? "result" : "home");
       setSession(next);
     } catch {
-      setSession({ kind: "unknown" });
+      if (pending.current === ticket) setSession({ kind: "unknown" });
     } finally {
-      stop.current = false;
-      pending.current = false;
+      if (pending.current === ticket) pending.current = null;
     }
   }, []);
 
@@ -166,6 +164,15 @@ function App() {
                 Check status
               </button>
             </div>
+          </>
+        )}
+        {session.kind === "halted" && (
+          <>
+            <h1>Start cancelled</h1>
+            <p>
+              Stop arrived before the laptop test began. Stop the waiting host and close this window. A fresh
+              attempt requires a new window and approval on both devices.
+            </p>
           </>
         )}
         {session.kind === "blocked" && (

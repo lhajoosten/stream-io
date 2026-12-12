@@ -75,6 +75,11 @@ impl Report {
                 "Launch failed",
                 "Verify the approved executable paths locally.",
             ),
+            Reason::Decoder if !self.laptop.received => (
+                "decoder_failed",
+                "Player stopped before transfer was confirmed",
+                "Cause unverified. Check approvals, pairing, the host and both fixture copies.",
+            ),
             Reason::Decoder => ("decoder_failed", "Decoder stopped", adapter),
             Reason::Invalid => ("invalid_diagnostics", "Invalid diagnostics", binaries),
             Reason::Receiver | Reason::Missing => {

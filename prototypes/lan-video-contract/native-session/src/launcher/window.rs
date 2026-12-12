@@ -141,7 +141,9 @@ impl Window {
                 self.last = Some(snapshot);
             }
         }
-        self.last.unwrap_or(if self.blocked {
+        self.last.unwrap_or(if self.closed {
+            ("halted", None)
+        } else if self.blocked {
             ("blocked", None)
         } else {
             ("idle", None)
@@ -151,6 +153,12 @@ impl Window {
     pub fn command(&mut self, name: &str) -> Option<Snapshot> {
         match name {
             "setup_start" => self.begin(approved),
+            // IPC may deliver Stop before the in-flight Start reaches this
+            // lock. Fence this window so no delayed Start can launch later,
+            // even after Clear. Normal cancellation remains repeatable.
+            "setup_stop" if self.worker.is_none() && self.last.is_none() && !self.blocked => {
+                self.closed = true;
+            }
             "setup_stop" => self.stop(),
             "setup_clear" => self.last = None,
             "setup_status" => (),
@@ -193,7 +201,7 @@ mod tests {
     #[test]
     fn only_explicit_start_and_no_overlap_even_during_stop() {
         let mut window = Window::default();
-        for action in ["setup_status", "setup_stop", "setup_clear"] {
+        for action in ["setup_status", "setup_clear"] {
             assert_eq!(window.command(action), Some(("idle", None)));
         }
         assert_eq!(window.command("start --laptop private"), None);
@@ -230,7 +238,23 @@ mod tests {
             assert_eq!(window.command("setup_clear"), Some(("idle", None)));
         }
         assert!(window.allow_close());
-        assert_eq!(window.command("setup_start"), Some(("idle", None)));
+        assert_eq!(window.command("setup_start"), Some(("halted", None)));
+    }
+
+    #[test]
+    fn stop_arriving_before_start_prevents_a_delayed_launch() {
+        let mut window = Window::default();
+        for action in [
+            "setup_stop",
+            "setup_stop",
+            "setup_clear",
+            "setup_start",
+            "setup_status",
+        ] {
+            assert_eq!(window.command(action), Some(("halted", None)));
+            assert!(window.worker.is_none());
+        }
+        assert!(window.allow_close());
     }
 
     #[test]

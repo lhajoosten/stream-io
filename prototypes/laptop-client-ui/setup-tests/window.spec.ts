@@ -78,6 +78,7 @@ test("stop waits for teardown and preserves a partial interval", async ({ page }
   await start(page);
   await expect.poll(() => calls).toEqual([["setup_start"], ["setup_status"]]);
   await button(page, "Stop test").click();
+  await expect.poll(() => calls[2]).toEqual(["setup_stop"]);
   delayed.resolve(["connected", null]);
   await expect(page.getByRole("heading")).toHaveText("Test cancelled");
   await button(page, "Last session").click();
@@ -111,4 +112,55 @@ test("an unreadable reply never renders its contents or offers a retry", async (
   await expect(page.locator("body")).not.toContainText("private diagnostic");
   await expect(button(page, "Start setup test")).toHaveCount(0);
   await expect(button(page, "Stop test")).toBeVisible();
+});
+
+for (const mode of ["reject", "malformed", "hung", "late completion"] as const) {
+  test(`Stop supersedes a status request even on ${mode}`, async ({ page }) => {
+    const poll = Promise.withResolvers<Reply>();
+    const calls = await load(page, [
+      ["connected", null],
+      poll.promise,
+      ["cancelled", [false, true, false, null]],
+      idle,
+      ["receiver", [false, false, false, null]],
+    ]);
+    await start(page);
+    await expect.poll(() => calls).toEqual([["setup_start"], ["setup_status"]]);
+    await button(page, "Stop test").click();
+    // Require a direct stop and terminal acknowledgement before allowing
+    // the poll to settle. Its result must not replace the next attempt.
+    await expect(page.getByRole("heading")).toHaveText("Test cancelled");
+    expect(calls).toEqual([["setup_start"], ["setup_status"], ["setup_stop"]]);
+    await button(page, "Clear result").click();
+    await expect(button(page, "Start setup test")).toBeDisabled();
+    await start(page);
+    await expect(page.getByRole("heading")).toHaveText("Receiver failed or approval declined");
+    if (mode === "reject") poll.reject(new Error("private diagnostic"));
+    if (mode === "malformed") poll.resolve(["private diagnostic", null]);
+    if (mode === "late completion") poll.resolve(complete);
+    await button(page, "Last session").click();
+    await expect(page.locator("dl")).toContainText("Receiver failed or declined");
+    await expect(page.locator("main")).toContainText("Check approval on both devices");
+    await expect(page.locator("main")).not.toContainText("private diagnostic");
+    expect(calls).toEqual([
+      ["setup_start"],
+      ["setup_status"],
+      ["setup_stop"],
+      ["setup_clear"],
+      ["setup_start"],
+    ]);
+  });
+}
+
+test("Stop during Start fences late launch and ignores a stale start reply", async ({ page }) => {
+  const opening = Promise.withResolvers<Reply>();
+  const calls = await load(page, [opening.promise, ["halted", null]]);
+  await start(page);
+  await expect.poll(() => calls).toEqual([["setup_start"]]);
+  await button(page, "Stop test").click();
+  await expect(page.getByRole("heading")).toHaveText("Start cancelled");
+  opening.resolve(["approval", null]);
+  await expect(button(page, "Start setup test")).toHaveCount(0);
+  await expect(page.getByRole("heading")).toHaveText("Start cancelled");
+  expect(calls).toEqual([["setup_start"], ["setup_stop"]]);
 });

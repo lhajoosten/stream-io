@@ -116,7 +116,9 @@ controls starts neither child and makes no connection.
    playback separately in the native player. **Stop test** cancels the
    attempt. Closing the controls during a run requests cancellation and
    keeps the window open through cleanup. Wait for the end result, then
-   close again. Always check both PCs and stop any waiting host.
+   close again. If Stop arrives before Start, the window refuses a late
+   launch. Close it before preparing another approved test. Always check
+   both PCs and stop any waiting host.
 3. Choose **Back to home** or **Last session**. The optional report
    distinguishes playback completion from timing failure. Verified picture
    size refers to the fixed visible dimensions checked by the decoder,

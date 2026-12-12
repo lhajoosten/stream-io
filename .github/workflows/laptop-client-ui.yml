@@ -8,6 +8,8 @@ on:
       - "!prototypes/laptop-client-ui/hosted-status-assets/**"
       - "!prototypes/laptop-client-ui/README.md"
       - "!prototypes/laptop-client-ui/STYLE_GUIDE.md"
+      - "prototypes/laptop-client-ui/src-tauri/src/bin/setup_window.rs"
+      - "prototypes/lan-video-contract/native-session/src/launcher/window.rs"
       - ".github/workflows/laptop-client-ui.yml"
   push:
     branches: [main]
@@ -18,6 +20,8 @@ on:
       - "!prototypes/laptop-client-ui/hosted-status-assets/**"
       - "!prototypes/laptop-client-ui/README.md"
       - "!prototypes/laptop-client-ui/STYLE_GUIDE.md"
+      - "prototypes/laptop-client-ui/src-tauri/src/bin/setup_window.rs"
+      - "prototypes/lan-video-contract/native-session/src/launcher/window.rs"
       - ".github/workflows/laptop-client-ui.yml"
 
 concurrency:
@@ -52,9 +56,12 @@ jobs:
           npm run fmt:check
           npm run test:unit
           npm run build
+          npm run build:setup
       # Hosted Ubuntu includes Chrome's libraries. Let Playwright validate them
       # without refreshing unrelated apt feeds on the runner.
       - name: Install the pinned Chromium headless shell
         run: npx --no-install playwright install --only-shell chromium
       - name: Verify keyboard flow and responsive preview in Chromium
         run: npm test
+      - name: Verify setup controls with a mocked native bridge
+        run: npm run test:setup

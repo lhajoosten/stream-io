@@ -67,7 +67,7 @@ type Observations = {
 
 export type Report = { reason: keyof typeof outcomes; observations?: Observations };
 export type Session =
-  | { kind: "idle" | "blocked" | "unknown" }
+  | { kind: "idle" | "blocked" | "halted" | "unknown" }
   | { kind: "active"; stage: keyof typeof progress }
   | { kind: "ended"; report: Report };
 
@@ -100,7 +100,7 @@ export function readSession(reply: unknown): Session {
   if (Array.isArray(reply) && reply.length === 2 && typeof reply[0] === "string") {
     const [label, data] = reply;
     if (data === null) {
-      if (label === "idle" || label === "blocked") return { kind: label };
+      if (label === "idle" || label === "blocked" || label === "halted") return { kind: label };
       if (Object.hasOwn(progress, label)) return { kind: "active", stage: label as keyof typeof progress };
       if (["configuration", "unavailable", "launch", "cleanup", "invalid"].includes(label)) {
         return { kind: "ended", report: { reason: label as keyof typeof outcomes } };
@@ -134,6 +134,18 @@ export function readSession(reply: unknown): Session {
 }
 
 export function outcome(report: Report) {
+  if (report.reason === "receiver" && report.observations?.connected) {
+    return [
+      "Receiver stopped",
+      "Authentication was confirmed. Check the host result and both copies of the test files. The cause is unverified.",
+    ] as const;
+  }
+  if (report.reason === "decoder" && !report.observations?.received) {
+    return [
+      "Setup interrupted",
+      "The player stopped before transfer was confirmed. Check approval, pairing, the host and both copies of the test files. The cause is unverified.",
+    ] as const;
+  }
   if (report.reason === "complete" && report.observations?.playback?.within === false) {
     return [
       "Timing failed",
@@ -155,11 +167,12 @@ export function measurements({ reason, observations }: Report) {
   const requested = observations?.windowed ? "Windowed" : "Fixed";
   const measured = playback && seconds > 0;
   const failed = reason === "receiver" ? "Receiver failed or declined" : absent;
-  const player = reason === "decoder" ? "Player stopped or failed" : absent;
+  const transfer = reason === "receiver" && observations?.connected ? "Receiver stopped" : absent;
+  const player = reason === "decoder" && observations?.received ? "Player stopped or failed" : absent;
   return [
     ["Requested view", observations ? requested : absent],
     ["Authentication", observations?.connected ? "Confirmed" : failed],
-    ["Transfer", observations?.received ? "600 / 600" : observations?.connected ? failed : absent],
+    ["Transfer", observations?.received ? "600 / 600" : transfer],
     ["Verified native outputs", playback ? `${playback.verified} / 600` : player],
     ["Verified picture size", playback?.verified ? "1920 × 1080" : absent],
     ["Distinct GDI paints", playback ? `${playback.paints} / 600` : player],

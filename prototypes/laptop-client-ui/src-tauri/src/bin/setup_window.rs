@@ -83,12 +83,20 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(move |invoke| {
             let view = invoke.message.webview_ref();
-            if view
+            // Drop the state lock before responding. A delayed poll
+            // reply must not keep Stop from reaching the worker.
+            let reply = if view
                 .url()
                 .is_ok_and(|url| allowed(view.label(), &url, invoke.message.payload()))
-                && let Ok(mut window) = handler.lock()
-                && let Some(reply) = window.command(invoke.message.command())
             {
+                handler
+                    .lock()
+                    .ok()
+                    .and_then(|mut window| window.command(invoke.message.command()))
+            } else {
+                None
+            };
+            if let Some(reply) = reply {
                 invoke.resolver.resolve(reply);
             } else {
                 invoke.resolver.reject("Setup action unavailable");
