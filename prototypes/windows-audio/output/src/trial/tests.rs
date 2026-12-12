@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::Cell;
 
 #[test]
 fn explicit_selection_and_local_gain_are_required() {
@@ -40,6 +41,7 @@ enum Fault {
     LostStop,
     LostReset,
     OpenLost,
+    Missing,
     Cancel,
     Starve,
     InvalidPadding,
@@ -58,6 +60,7 @@ struct Trace {
 
 struct Mock<'a> {
     trace: &'a mut Trace,
+    ms: &'a Cell<u64>,
     fault: Fault,
 }
 
@@ -84,6 +87,7 @@ impl Output for Mock<'_> {
 
     fn pending(&mut self) -> Result<u32> {
         assert!(self.trace.started);
+        self.ms.set(self.ms.get() + 10);
         match self.fault {
             Fault::Lost | Fault::LostStop | Fault::LostReset if self.trace.packets.len() >= 20 => {
                 return Err(Error::OutputLost);
@@ -130,19 +134,21 @@ fn simulate(input: &str, fault: Fault, cancel_check: Option<u64>) -> (Result, Tr
 fn render(choice: Choice, fault: Fault, cancel_check: Option<u64>) -> (Finished, Trace) {
     let mut trace = Trace::default();
     let mut checks = 0;
+    let ms = Cell::new(0);
     let result = play(
         Mock {
             trace: &mut trace,
+            ms: &ms,
             fault,
         },
         choice,
         || {
             checks += 1;
-            assert!(checks <= 200);
+            assert!(checks <= 300);
             if Some(checks) == cancel_check {
                 return Err(Error::Cancelled);
             }
-            Ok(Duration::from_millis(checks * 10))
+            Ok(Duration::from_millis(ms.get()))
         },
         || {},
     );
@@ -171,10 +177,10 @@ fn muted_guards_and_capped_stereo_pcm_reach_the_sink_then_drain() {
 
 #[test]
 fn cancellation_before_start_and_during_playback_always_releases() {
-    for check in [1, 6, 50] {
+    for check in [1, 6, 11, 50] {
         let (result, trace) = simulate("1 level 1", Fault::None, Some(check));
         assert_eq!(result, Err(Error::Cancelled));
-        assert_eq!(trace.started, check > 6);
+        assert_eq!(trace.started, check > 11);
         assert!(trace.packets.len() < BLOCKS);
     }
 }
@@ -193,7 +199,7 @@ fn deadline_and_device_failures_are_terminal_including_shutdown_errors() {
         (Fault::Write, Error::Device),
         (Fault::Starve, Error::Starved),
         (Fault::InvalidPadding, Error::Device),
-        (Fault::Stuck, Error::Timeout),
+        (Fault::Stuck, Error::Timing),
         (Fault::Stop, Error::Device),
         (Fault::Reset, Error::Device),
     ] {
@@ -228,6 +234,7 @@ struct Script<'a> {
     traces: Vec<Trace>,
     cancel_after_read: Option<usize>,
     reads: usize,
+    paired: bool,
 }
 
 impl<'a> Script<'a> {
@@ -240,11 +247,23 @@ impl<'a> Script<'a> {
             traces: Vec::new(),
             cancel_after_read: None,
             reads: 0,
+            paired: false,
         }
     }
 
     fn recover(&mut self) -> Result {
         run(self, Mode::AllowReselection)
+    }
+
+    fn receive(&mut self, mode: Mode) -> Result {
+        self.paired = true;
+        crate::paired::receive(
+            self,
+            Source::Tone,
+            mode,
+            Preferences::default(),
+            |console, device, choice, _| console.render(device, choice)?.confirmed(),
+        )
     }
 }
 
@@ -258,6 +277,9 @@ impl Console for Script<'_> {
             2 => {
                 assert_eq!(self.reads, 2);
                 assert_eq!(self.traces[0].shutdown, ["stop", "reset", "drop"]);
+                if self.faults[1] == Fault::Missing {
+                    return Ok(Vec::new());
+                }
                 ['B', 'A']
             }
             _ => panic!("unexpected enumeration"),
@@ -271,7 +293,23 @@ impl Console for Script<'_> {
         let reply = reply.ok_or(Error::InvalidChoice)?;
         match prompt {
             Prompt::Select => assert_eq!(self.reads, 1),
-            Prompt::Reselect { lost } => {
+            Prompt::Receive {
+                code,
+                repeat,
+                settings,
+                source,
+            } => {
+                assert_eq!(source, Source::Tone);
+                assert_eq!(code.len(), 8);
+                assert_eq!(repeat, self.reads == 3);
+                if repeat {
+                    let level = if settings.muted { 0 } else { settings.level };
+                    assert_eq!(level, self.opens[0].1);
+                }
+                return Ok(reply.replace("{code}", code));
+            }
+            Prompt::Reselect { lost, paired } => {
+                assert_eq!(self.paired, paired);
                 assert_eq!(self.reads, 2);
                 assert_eq!(lost, self.faults[0] == Fault::Lost);
                 assert_eq!(self.traces[0].shutdown, ["stop", "reset", "drop"]);
@@ -397,7 +435,7 @@ fn cancellation_and_uncertain_release_block_new_streams() {
         (Fault::Stop, Error::CleanupUnconfirmed),
         (Fault::Reset, Error::CleanupUnconfirmed),
         (Fault::Starve, Error::Starved),
-        (Fault::Stuck, Error::Timeout),
+        (Fault::Stuck, Error::Timing),
         (Fault::Write, Error::Device),
     ] {
         let mut script = Script::new("1 mute\nreselect\n{code} 1 mute", fault);
@@ -435,19 +473,24 @@ fn single_mode_never_offers_reselection_and_second_loss_is_terminal() {
 fn received_samples_use_local_mute_and_abort_on_disconnect_before_reselection() {
     for gain in [0, 3] {
         let mut trace = Trace::default();
+        let ms = Cell::new(0);
         let result = play_from(
             Mock {
                 trace: &mut trace,
+                ms: &ms,
                 fault: Fault::None,
             },
             Choice { index: 0, gain },
-            || Ok(Duration::ZERO),
+            || Ok(Duration::from_millis(ms.get())),
             || {},
             |index| {
                 if index == 24 {
                     Err(Error::Session)
                 } else {
-                    Ok([10_000; SAMPLES])
+                    Ok(TimedBlock {
+                        pts: (index * SAMPLES) as u64,
+                        pcm: [10_000; SAMPLES],
+                    })
                 }
             },
         );
@@ -460,3 +503,148 @@ fn received_samples_use_local_mute_and_abort_on_disconnect_before_reselection() 
         }
     }
 }
+
+#[test]
+fn paired_change_preserves_mute_or_gain_only_on_a_fresh_snapshot() {
+    for fault in [Fault::None, Fault::Lost] {
+        for (first, next, gains) in [
+            ("mute", "keep", [0, 0]),
+            ("level 3", "keep", [3, 3]),
+            ("level 5", "mute", [5, 0]),
+        ] {
+            let input = format!("{{code}} 1 {first}\nreselect\n{{code}} 1 {next}");
+            let mut script = Script::new(&input, fault);
+            script.receive(Mode::AllowReselection).unwrap();
+            assert_eq!(script.opens, [('A', gains[0]), ('B', gains[1])]);
+            let trace = &script.traces[1];
+            assert_eq!(trace.packets.len(), BLOCKS);
+            assert!(
+                trace.packets[..CONTENT.start]
+                    .iter()
+                    .flatten()
+                    .all(|f| *f == [0, 0])
+            );
+            assert_eq!(
+                trace.packets.iter().flatten().flatten().copied().max(),
+                Some(i16::from(gains[1]) * 100)
+            );
+        }
+    }
+}
+
+#[test]
+fn paired_change_requires_opt_in_confirmation_and_clean_release() {
+    let input = "{code} 1 mute\nreselect\n{code} 1 keep";
+    for (fault, error) in [
+        (Fault::LostStop, Error::LostUnconfirmed),
+        (Fault::LostReset, Error::LostUnconfirmed),
+        (Fault::Write, Error::Device),
+        (Fault::Cancel, Error::Cancelled),
+        (Fault::Starve, Error::Starved),
+        (Fault::Stuck, Error::Timing),
+    ] {
+        let mut script = Script::new(input, fault);
+        assert_eq!(script.receive(Mode::AllowReselection), Err(error));
+        assert_eq!((script.lists, script.reads, script.opens.len()), (1, 1, 1));
+    }
+    let mut script = Script::new(input, Fault::Lost);
+    assert_eq!(script.receive(Mode::Single), Err(Error::OutputLost));
+    assert_eq!((script.lists, script.reads, script.opens.len()), (1, 1, 1));
+    for second in [
+        "1 saved",
+        "stale 1 mute",
+        "{code} 1 unmute",
+        "{code} 1 saved",
+        "{code} 1 level 2",
+        "{code} 3 keep",
+        "{code} 1 keep extra",
+    ] {
+        let input = format!("{{code}} 1 mute\nreselect\n{second}");
+        let mut script = Script::new(&input, Fault::Lost);
+        assert_eq!(
+            script.receive(Mode::AllowReselection),
+            Err(Error::InvalidChoice)
+        );
+        assert_eq!(script.opens, [('A', 0)]);
+    }
+    for read in 1..=3 {
+        let mut script = Script::new(input, Fault::Lost);
+        script.cancel_after_read = Some(read);
+        assert_eq!(
+            script.receive(Mode::AllowReselection),
+            Err(Error::Cancelled)
+        );
+        assert_eq!(script.opens.len(), usize::from(read > 1));
+    }
+    let mut script = Script::new(input, Fault::Lost);
+    script.faults[1] = Fault::Missing;
+    assert_eq!(script.receive(Mode::AllowReselection), Err(Error::NoOutput));
+    assert_eq!(script.opens.len(), 1);
+    let mut script = Script::new(input, Fault::Lost);
+    script.faults[1] = Fault::Lost;
+    assert_eq!(
+        script.receive(Mode::AllowReselection),
+        Err(Error::OutputLost)
+    );
+    assert_eq!(script.opens.len(), 2);
+}
+
+#[test]
+fn rejects_stale_and_future_pts_and_cancellation_during_a_pull_before_writing() {
+    for (offset, delay, cancel, error) in [
+        (-480, 0, false, Error::Timing),
+        (1, 0, false, Error::Timing),
+        (480, 0, false, Error::Timing),
+        (0, 40, false, Error::Starved),
+        (0, 2000, false, Error::Timeout),
+        (0, 0, true, Error::Cancelled),
+    ] {
+        let mut trace = Trace::default();
+        let ms = Cell::new(0);
+        let cancelled = Cell::new(false);
+        let result = play_from(
+            Mock {
+                trace: &mut trace,
+                ms: &ms,
+                fault: Fault::None,
+            },
+            Choice { index: 0, gain: 5 },
+            || {
+                if cancelled.get() {
+                    Err(Error::Cancelled)
+                } else {
+                    Ok(Duration::from_millis(ms.get()))
+                }
+            },
+            || {},
+            |index| {
+                let mut pts = (index * SAMPLES) as u64;
+                if index == 14 {
+                    pts = pts.checked_add_signed(offset).unwrap();
+                    ms.set(ms.get() + delay);
+                    cancelled.set(cancel);
+                }
+                Ok(TimedBlock {
+                    pts,
+                    pcm: tone(index),
+                })
+            },
+        );
+        assert_eq!(result.confirmed(), Err(error));
+        assert_eq!(trace.packets.len(), 14);
+        assert_eq!(trace.shutdown, ["stop", "reset", "drop"]);
+    }
+}
+
+#[test]
+fn consumption_clock_skew_is_bounded_even_when_the_queue_remains_nonempty() {
+    for (elapsed, ok) in [(0, false), (30, true), (50, true), (70, true), (71, false)] {
+        assert_eq!(
+            check_clock(Duration::from_millis(elapsed), 8, 3 * 480).is_ok(),
+            ok
+        );
+    }
+}
+
+#[cfg(unix)]
+mod continuity;

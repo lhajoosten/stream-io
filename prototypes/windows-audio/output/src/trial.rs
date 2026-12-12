@@ -3,28 +3,32 @@
 use std::ffi::OsString;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
-use stream_io_audio_clock::{Block, Playout, SAMPLES};
+use stream_io_audio_clock::{Block, Playout, SAMPLE_RATE, SAMPLES};
 
-use stream_io_native_session::audio_trial::{BLOCKS, CONTENT, Mono, tone};
+use stream_io_native_session::audio_trial::{
+    BLOCKS, CONTENT, Preferences, Receiver, Source, TimedBlock, tone,
+};
 
 pub type Packet = [[i16; 2]; SAMPLES];
 pub const QUEUE_FRAMES: u32 = 5 * SAMPLES as u32;
+const BLOCK_MS: u64 = SAMPLES as u64 * 1000 / SAMPLE_RATE;
 const LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidChoice,
-    #[cfg(windows)]
     NoOutput,
     Session,
     Capture,
     Cancelled,
     OutputLost,
     CleanupUnconfirmed,
+    LostUnconfirmed,
     Device,
     Playout,
     Starved,
     Timeout,
+    Timing,
 }
 
 pub type Result<T = ()> = std::result::Result<T, Error>;
@@ -50,8 +54,20 @@ pub fn mode(mut args: impl Iterator<Item = OsString>) -> Option<Mode> {
 
 pub enum Prompt<'a> {
     Select,
-    Confirm { gain: u8, code: &'a str },
-    Reselect { lost: bool },
+    Confirm {
+        gain: u8,
+        code: &'a str,
+    },
+    Reselect {
+        lost: bool,
+        paired: bool,
+    },
+    Receive {
+        source: Source,
+        settings: Preferences,
+        code: &'a str,
+        repeat: bool,
+    },
 }
 
 pub trait Console {
@@ -62,15 +78,18 @@ pub trait Console {
     fn render(&mut self, device: Self::Device, choice: Choice) -> Result<Finished>;
 }
 
+// A fresh prompt guards against queued commands, not hostile input.
+pub fn challenge() -> String {
+    format!("{:08x}", RandomState::new().hash_one(()) as u32)
+}
+
 // Only the gain and outcome cross the boundary between trials. Never reuse
 // a snapshot, endpoint index or selection command after returning.
 fn attempt(console: &mut impl Console, required_gain: Option<u8>) -> Result<(u8, Finished)> {
     console.check_cancelled()?;
     let (names, mut devices): (Vec<_>, Vec<_>) = console.enumerate()?.into_iter().unzip();
     let choice = if let Some(gain) = required_gain {
-        // Generate only after refresh and accept once for this snapshot.
-        // This guards against queued commands. It provides no authentication.
-        let code = format!("{:08x}", RandomState::new().hash_one(()) as u32);
+        let code = challenge();
         let line = console.read(Prompt::Confirm { gain, code: &code })?;
         if line.trim() == "q" {
             return Err(Error::Cancelled);
@@ -105,7 +124,13 @@ pub fn run(console: &mut impl Console, mode: Mode) -> Result {
         Err(error) => return Err(error),
     };
     console.check_cancelled()?;
-    match console.read(Prompt::Reselect { lost })?.trim() {
+    match console
+        .read(Prompt::Reselect {
+            lost,
+            paired: false,
+        })?
+        .trim()
+    {
         "q" => first.playback,
         "reselect" => attempt(console, Some(gain))?.1.result(),
         _ => Err(Error::InvalidChoice),
@@ -162,8 +187,13 @@ pub trait Output {
     fn reset(&mut self) -> Result;
 }
 
-fn packet(audio: &mut Playout, block: usize, gain: u8, pcm: Mono) -> Result<Packet> {
-    let pts = (block * SAMPLES) as u64;
+fn packet(audio: &mut Playout, block: usize, gain: u8, input: TimedBlock) -> Result<Packet> {
+    let TimedBlock { pts, pcm } = input;
+    // The strict one-block pull protocol permits no gaps or reorder. Never
+    // relabel a late or future sample with the current submission position.
+    if pts != (block * SAMPLES) as u64 {
+        return Err(Error::Timing);
+    }
     audio.push(Block { pts, pcm }).map_err(|_| Error::Playout)?;
     audio.set_muted(gain == 0 || !CONTENT.contains(&block));
     let mono = audio.render().map_err(|_| Error::Playout)?;
@@ -181,6 +211,17 @@ impl Finished {
     pub fn result(self) -> Result {
         self.playback.and(self.cleanup)
     }
+
+    pub fn confirmed(self) -> Result {
+        if self.cleanup.is_err() {
+            return Err(if self.playback == Err(Error::OutputLost) {
+                Error::LostUnconfirmed
+            } else {
+                Error::CleanupUnconfirmed
+            });
+        }
+        self.playback
+    }
 }
 
 pub fn play(
@@ -189,7 +230,40 @@ pub fn play(
     elapsed: impl FnMut() -> Result<Duration>,
     wait: impl FnMut(),
 ) -> Finished {
-    play_from(output, choice, elapsed, wait, |index| Ok(tone(index)))
+    play_from(output, choice, elapsed, wait, |index| {
+        Ok(TimedBlock {
+            pts: (index * SAMPLES) as u64,
+            pcm: tone(index),
+        })
+    })
+}
+
+// Compare device consumption (submitted minus padding) to a local media
+// clock. A shared buffer can advance in bursts. Allow 20 ms of skew.
+// This is a starvation/drift guard, not a physical A/V offset measurement.
+fn check_clock(elapsed: Duration, submitted: usize, pending: u32) -> Result {
+    let expected = elapsed.as_nanos() * u128::from(SAMPLE_RATE) / 1_000_000_000;
+    let consumed = (submitted * SAMPLES) as u128 - u128::from(pending);
+    if consumed.abs_diff(expected) > u128::from(SAMPLE_RATE / 50) {
+        return Err(Error::Timing);
+    }
+    Ok(())
+}
+
+// Consumes the single-use grant. On any failure release the connection
+// before control can return to a selection prompt.
+pub fn play_received(
+    mut receiver: Receiver<'_>,
+    output: impl Output,
+    choice: Choice,
+    elapsed: impl FnMut() -> Result<Duration>,
+    wait: impl FnMut(),
+) -> Result {
+    play_from(output, choice, elapsed, wait, |_| {
+        receiver.pull_timed().map_err(|_| Error::Session)
+    })
+    .confirmed()?;
+    receiver.finish().map_err(|_| Error::Session)
 }
 
 pub fn play_from(
@@ -197,14 +271,15 @@ pub fn play_from(
     choice: Choice,
     mut elapsed: impl FnMut() -> Result<Duration>,
     mut wait: impl FnMut(),
-    mut pull: impl FnMut(usize) -> Result<Mono>,
+    mut pull: impl FnMut(usize) -> Result<TimedBlock>,
 ) -> Finished {
     let mut audio = Playout::default();
     let mut check = || {
-        if elapsed()? >= LIMIT {
+        let now = elapsed()?;
+        if now >= LIMIT {
             return Err(Error::Timeout);
         }
-        Ok(())
+        Ok(now)
     };
     let run = (|| {
         audio.approve().map_err(|_| Error::Playout)?;
@@ -217,15 +292,16 @@ pub fn play_from(
         while submitted < QUEUE_FRAMES as usize / SAMPLES {
             check()?;
             let pcm = pull(submitted)?;
+            check()?;
             output.write(&packet(&mut audio, submitted, choice.gain, pcm)?)?;
             submitted += 1;
         }
-        check()?;
+        let started = check()?;
         output.start()?;
         loop {
             check()?;
             let pending = output.pending()?;
-            check()?;
+            let now = check()?;
             if pending > QUEUE_FRAMES {
                 return Err(Error::Device);
             }
@@ -236,11 +312,22 @@ pub fn play_from(
                     Err(Error::Starved)
                 };
             }
+            check_clock(
+                now.checked_sub(started).ok_or(Error::Timing)?,
+                submitted,
+                pending,
+            )?;
             if submitted == BLOCKS || QUEUE_FRAMES - pending < SAMPLES as u32 {
                 wait();
                 continue;
             }
             let pcm = pull(submitted)?;
+            // A network wait can cross the deadline or consume all padding.
+            // Check again before queueing, even on a muted stream.
+            let now = check()?;
+            if now >= started + Duration::from_millis(submitted as u64 * BLOCK_MS) {
+                return Err(Error::Starved);
+            }
             output.write(&packet(&mut audio, submitted, choice.gain, pcm)?)?;
             submitted += 1;
         }
