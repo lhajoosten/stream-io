@@ -26,7 +26,7 @@ fn saved_pairing() -> SavedPc {
 
 fn label(pc: &SavedPc) -> String {
     match pc.status() {
-        LaptopPairing::Missing => "No pairing saved · Pair a PC".into(),
+        LaptopPairing::Missing => "No pairing saved · Open First Run".into(),
         LaptopPairing::Approved => format!(
             "“{}” — Saved here — PC availability unchecked",
             pc.name().unwrap()
@@ -70,12 +70,12 @@ macro_rules! notice {
 fn pairing_notice(pc: &SavedPc) -> &'static str {
     match pc.status() {
         LaptopPairing::Missing => {
-            notice!("Choose Pair a PC in Native session. Check both devices before connecting.")
+            notice!(
+                "Open First Run on both devices. Enter the code on the laptop, then refresh pairing here."
+            )
         }
         LaptopPairing::Revoked => {
-            notice!(
-                "Approval revoked here. Prepare a new PC key and certificate, then choose Pair a PC."
-            )
+            notice!("Revoked here. Open First Run on both devices to pair with a fresh code.")
         }
         LaptopPairing::Unreadable => {
             notice!("Cannot check approval. Check local files and refresh pairing.")
@@ -363,7 +363,7 @@ pub fn attach<'a>(
     let manage = MenuItem::with_id(
         app,
         "manage-pair",
-        "Approve or recover pairing · Pair a PC…",
+        "Pairing instructions and recovery…",
         !approved,
         None::<&str>,
     )?;
@@ -492,13 +492,13 @@ mod tests {
         assert!(html.contains("Retry this PC once"));
         assert!(html.contains("Cancel connection"));
         for step in [
-            "Pair a PC",
+            "First Run",
             "Test setup",
             "return home",
             "offline demo",
             "private LAN",
-            "owner-only profiles",
-            "Reopen to resume",
+            "Show code",
+            "Enter code",
         ] {
             assert!(html.contains(step));
         }

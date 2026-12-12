@@ -75,20 +75,21 @@ Run as an ordinary user only where unsigned software is allowed. Stop on
 any mismatch or policy warning. The laptop requires Evergreen WebView2.
 
 Before launch, obtain owner approval for both devices and the private LAN.
-Follow the exact enrollment, access, recovery and revocation procedure at
+These ZIPs require an existing pair approved on both devices. They do not
+include First Run. For a new pair, use First Run from the same reviewed
+revision on both devices. Confirm "Paired here" on each before testing.
+Follow the access, recovery and revocation instructions for this build at
 https://github.com/{REPOSITORY}/blob/{self.revision}/{CRATES["host"]}/WINDOWS-LAB.md
-It requires owner-only NTFS profiles, separate credentials on each PC,
-OpenSSL and a trusted way to verify public certificate hashes. Never share
-keys or profiles. Stop if the instructions or credentials are unavailable.
+Keep each owner-only NTFS profile on its own device. Never share keys or
+profiles. Stop if the guide is unavailable or either approval is missing.
 
-1. On the gaming PC, open stream-io-pair.exe. On the laptop, open
-   stream-io-laptop-shell.exe. To approve a new pair, choose
-   Native session (no media) > Approve or recover pairing.
-   On each device verify all addresses and fingerprints before approving.
-   If your menus differ, follow the linked guide for this build.
-2. On the laptop, choose Refresh local pairing to check approval here.
+1. On the gaming PC, open stream-io-pair.exe. Check for "Approval saved
+   here". Choose No to keep the pairing and review local setup.
+2. On the laptop, open stream-io-laptop-shell.exe. Choose
+   Native session (no media) > Refresh local pairing.
    The menu shows "PC availability unchecked" even after local approval.
    Rename this PC changes only the local display name.
+   If approval is missing, stop and use Pairing instructions and recovery.
 3. On the gaming PC, open stream-io-host.exe. It starts idle. Choose
    Wait for laptop. Within 60 seconds choose Connect to paired gaming PC
    on the laptop. For another attempt, reopen the host and choose
@@ -100,9 +101,10 @@ keys or profiles. Stop if the instructions or credentials are unavailable.
 To remove the PC, disconnect first and wait for all laptop sessions to end.
 Choose Forget this PC in the laptop menu. No is the default and keeps the
 pairing. Yes revokes approval on this laptop only and clears the local name.
-To pair again, prepare a new PC key and certificate, then repeat approval.
-To revoke on the gaming PC, open stream-io-pair.exe there and review
-revocation separately. Never clear a profile for recovery.
+To revoke on the gaming PC, reopen stream-io-pair.exe. From "Approval saved
+here", choose Yes to review revocation and confirm separately. To pair again,
+revoke on both devices and use First Run with a fresh code on both.
+Never clear a profile for recovery.
 
 See LICENSE.md from the source revision for the original project code and
 documentation. These terms exclude Stream I/O brand assets (including logos,

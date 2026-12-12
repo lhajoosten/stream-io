@@ -5,8 +5,19 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::*,
 };
+use zeroize::Zeroizing;
 
 const FIRST: i32 = 100;
+pub(super) const STATUS: i32 = 110;
+pub(super) const COUNTDOWN: i32 = 111;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Prompt,
+    Code,
+    Progress,
+}
+
 thread_local! {
     static VALUES: Cell<Vec<String>> = const { Cell::new(Vec::new()) };
 }
@@ -17,6 +28,7 @@ thread_local! {
 struct Template([u16; 1024]);
 
 fn template(
+    layout: Layout,
     text: &str,
     labels: &[&str],
     primary: &str,
@@ -26,13 +38,14 @@ fn template(
     let count = u16::try_from(labels.len()).ok().filter(|n| *n <= 3)?;
     let style =
         WS_POPUP | WS_CAPTION | WS_SYSMENU | (DS_SETFONT | DS_MODALFRAME | DS_CENTER) as u32;
-    let buttons = 76 + 38 * count;
+    let progress = layout == Layout::Progress;
+    let buttons = if progress { 160 } else { 76 + 38 * count };
     let mut words = vec![
         style as u16,
         (style >> 16) as u16,
         0,
         0,
-        3 + count * 2 + u16::from(alternate.is_some()),
+        3 + count * 2 + u16::from(alternate.is_some()) + u16::from(progress),
         0,
         0,
         352,
@@ -52,14 +65,26 @@ fn template(
         words.extend([id as u16, 0xffff, class]);
         words.extend(caption.encode_utf16().chain([0, 0]));
     };
-    item(0x82, -1, 0, [12, 10, 328, 61], text);
+    if progress {
+        item(0x82, STATUS, 0, [12, 10, 328, 124], "");
+        item(0x82, COUNTDOWN, 0, [12, 138, 328, 16], "");
+    } else {
+        item(0x82, -1, 0, [12, 10, 328, 61], text);
+    }
     for (i, label) in labels.iter().enumerate() {
         let y = 73 + i as u16 * 38;
         item(0x82, -1, 0, [12, y, 328, 13], label);
         item(
             0x81,
             FIRST + i as i32,
-            WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+            WS_TABSTOP
+                | WS_BORDER
+                | ES_AUTOHSCROLL as u32
+                | if layout == Layout::Code {
+                    ES_PASSWORD as u32
+                } else {
+                    0
+                },
             [12, y + 13, 328, 17],
             "",
         );
@@ -86,7 +111,7 @@ fn read_fields(hwnd: HWND) -> Option<Vec<String>> {
     for id in FIRST..FIRST + 3 {
         // SAFETY: this live dialog and its controls belong to this UI thread.
         // The buffer has space for one excess unit and the NUL terminator.
-        let mut text = [0; 66];
+        let mut text = Zeroizing::new([0u16; 66]);
         let n = unsafe {
             if GetDlgItem(hwnd, id) == 0 {
                 break;
@@ -160,7 +185,14 @@ fn show(template: Option<Template>) -> Option<(i32, Vec<String>)> {
 }
 
 pub(super) fn choose(text: &str, primary: &str, alternate: &str, cancel: &str) -> Option<bool> {
-    let (choice, _) = show(template(text, &[], primary, Some(alternate), cancel))?;
+    let (choice, _) = show(template(
+        Layout::Prompt,
+        text,
+        &[],
+        primary,
+        Some(alternate),
+        cancel,
+    ))?;
     Some(choice == IDYES)
 }
 
@@ -169,16 +201,67 @@ pub(super) fn input<const N: usize>(
     labels: [&str; N],
     action: &str,
 ) -> Option<[String; N]> {
-    let (choice, fields) = show(template(text, &labels, action, None, "Cancel"))?;
+    let (choice, fields) = show(template(
+        Layout::Prompt,
+        text,
+        &labels,
+        action,
+        None,
+        "Cancel",
+    ))?;
     (choice == IDYES).then_some(fields)?.try_into().ok()
 }
 
-#[test]
-fn hidden_form_preserves_exact_pins_and_rejects_truncation() {
+pub(super) fn consent(text: &str, action: &str) -> bool {
+    matches!(
+        show(template(Layout::Prompt, text, &[], action, None, "Cancel")),
+        Some((IDYES, _))
+    )
+}
+
+pub(super) fn code(instructions: &str) -> Option<Zeroizing<String>> {
+    let (choice, mut fields) = show(template(
+        Layout::Code,
+        instructions,
+        &["&One-time code · 6 digits"],
+        "&Find PC",
+        None,
+        "Cancel",
+    ))?;
+    let pin = Zeroizing::new(fields.pop()?);
+    (choice == IDYES).then_some(pin)
+}
+
+pub(super) fn progress(callback: DLGPROC) -> Option<HWND> {
     let template = template(
+        Layout::Progress,
+        "",
+        &[],
+        "&Approve pairing",
+        None,
+        "Cancel",
+    )?;
+    // SAFETY: aligned template lives through synchronous creation. The
+    // callback is static. Caller owns the modeless dialog on this thread.
+    let hwnd = unsafe {
+        CreateDialogIndirectParamW(
+            GetModuleHandleW(ptr::null()),
+            template.0.as_ptr().cast(),
+            0,
+            callback,
+            0,
+        )
+    };
+    (hwnd != 0).then_some(hwnd)
+}
+
+#[test]
+fn hidden_code_form_masks_the_field_and_preserves_leading_zeros() {
+    let template = template(
+        Layout::Code,
         "Local review",
-        &["Adapter", "Window", "Codec"],
-        "Review",
+        &["One-time code"],
+        "Find PC",
         None,
         "Cancel",
     )
@@ -201,11 +284,12 @@ fn hidden_form_preserves_exact_pins_and_rejects_truncation() {
         // SAFETY: synchronous copy from a live NUL-terminated buffer.
         unsafe { SetDlgItemTextW(hwnd, id, text.as_ptr()) };
     };
-    set(FIRST, "0");
-    set(FIRST + 1, &"1".repeat(64));
-    set(FIRST + 2, &"2".repeat(64));
-    assert_eq!(read_fields(hwnd).unwrap()[2], "2".repeat(64));
-    set(FIRST + 2, &"2".repeat(65));
+    // SAFETY: style query on this thread's child control.
+    let style = unsafe { GetWindowLongW(GetDlgItem(hwnd, FIRST), GWL_STYLE) };
+    assert_ne!(style & ES_PASSWORD, 0);
+    set(FIRST, "000012");
+    assert_eq!(read_fields(hwnd).unwrap(), ["000012"]);
+    set(FIRST, &"2".repeat(65));
     assert!(read_fields(hwnd).is_none());
     // SAFETY: single owner of the modeless window on this thread.
     assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);

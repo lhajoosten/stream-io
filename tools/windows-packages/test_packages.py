@@ -83,9 +83,16 @@ class Packages(unittest.TestCase):
             archive_bytes = self.assets[self.preview.filename(role)]
             with self.subTest(role=role), ZipFile(BytesIO(archive_bytes)) as package:
                 guide = " ".join(package.read("README.txt").decode().split())
-                self.assertNotIn("Approve or revoke pairing", guide)
-                self.assertIn("Native session (no media) > Approve or recover pairing", guide)
-                self.assertIn("Refresh local pairing", guide)
+                for obsolete in ("Approve or revoke pairing", "Approve or recover pairing",
+                                 "OpenSSL", "certificate", "fingerprint"):
+                    self.assertNotIn(obsolete.lower(), guide.lower())
+                self.assertIn("require an existing pair approved on both devices", guide)
+                self.assertIn("do not include First Run", guide)
+                self.assertIn("use First Run from the same reviewed revision on both devices", guide)
+                self.assertIn(f"/blob/{self.preview.revision}/{CRATES['host']}/WINDOWS-LAB.md", guide)
+                self.assertIn("Choose No to keep the pairing", guide)
+                self.assertIn("Native session (no media) > Refresh local pairing", guide)
+                self.assertIn("Pairing instructions and recovery", guide)
                 self.assertIn("Rename this PC changes only the local display name", guide)
                 self.assertIn("PC availability unchecked", guide)
                 self.assertIn("starts idle", guide)
@@ -100,7 +107,8 @@ class Packages(unittest.TestCase):
                 self.assertIn("No is the default", guide)
                 self.assertIn("revokes approval on this laptop only", guide)
                 self.assertIn("clears the local name", guide)
-                self.assertIn("new PC key and certificate", guide)
+                self.assertIn('From "Approval saved here", choose Yes to review revocation', guide)
+                self.assertIn("revoke on both devices and use First Run with a fresh code", guide)
 
     def test_only_three_assets_identical_retry_and_resume(self):
         self.publish()
@@ -214,6 +222,8 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(text.count(b"Copyright (c) 2021 Bill Avery"), 3)
         self.assertIn(b"Mozilla Public License Version 2.0", text)
         self.assertIn(b"crates/selectors/0.41.0/download", text)
+        self.assertIn(b"asn1-rs-impl 0.2.0 | MIT/Apache-2.0", text)
+        self.assertIn(b"Copyright (c) 2017 Pierre Chifflier", text)
         for changes in [dict(version="99.0.0"), dict(license="unknown")]:
             with self.assertRaises(ValueError):
                 build.notices(dict(packages=[packages[0] | changes]))

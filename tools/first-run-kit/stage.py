@@ -23,11 +23,36 @@ KITS = {
     "host": (*COMMON, "stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe"),
     "laptop": (*COMMON, "stream-io-laptop-shell.exe", "video-decode.exe"),
 }
+MOTION_PINS = {
+    "STREAM_IO_WINDOW_SHA256": "stream-io-setup-window.exe",
+    "STREAM_IO_ENCODE_SHA256": "video-encode.exe",
+    "STREAM_IO_DECODE_SHA256": "video-decode.exe",
+}
+CODECS = {"video-encode.exe": Path("video-encode.exe"), "video-decode.exe": Path("decode/video-decode.exe")}
+
+
+def program_path(work, name):
+    return work / CODECS.get(name, Path("target") / TARGET / "release" / name)
+
+
+def read_program(path):
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= MAX_BYTES,
+            f"Expected a bounded regular file for {path.name}")
+    return path.read_bytes()
+
+
+def verify_motion_pins(folder, role, hashes):
+    """Check that the packaged First Run contains the pins for this role's actual payload."""
+    first_run = read_program(folder / "stream-io-first-run.exe")
+    for name in MOTION_PINS.values():
+        if name in KITS[role]:
+            require(hashes[name].encode("ascii") in first_run, f"Missing First Run pin for {name}")
 
 
 def build_environment(*, synthetic_kit):
     env = os.environ.copy()
-    for key in ("CL", "_CL_", "LINK", "_LINK_", "TAURI_CONFIG", "RUSTFLAGS", "STREAM_IO_SYNTHETIC_KIT"):
+    for key in ("CL", "_CL_", "LINK", "_LINK_", "TAURI_CONFIG", "RUSTFLAGS",
+                "STREAM_IO_SYNTHETIC_KIT", *MOTION_PINS):
         env.pop(key, None)
     env.update(RUSTUP_TOOLCHAIN="1.100.1-" + TARGET, RUSTUP_AUTO_INSTALL="0",
                CARGO_ENCODED_RUSTFLAGS="", NPM_CONFIG_OFFLINE="true")
@@ -43,8 +68,8 @@ def build(work):
 def build_programs(work, env):
     """Work contains only tracked sources extracted from the selected commit."""
 
-    def run(cwd, *args):
-        subprocess.run(args, cwd=cwd, env=env, check=True)
+    def run(cwd, *args, build_env=env):
+        subprocess.run(args, cwd=cwd, env=build_env, check=True)
 
     def version(*program):
         return subprocess.check_output([*program, "--version"], cwd=work, env=env).decode().strip()
@@ -61,12 +86,11 @@ def build_programs(work, env):
 
     target = work / "target"
 
-    def cargo(crate, *args):
+    def cargo(crate, *args, build_env=env):
         run(work / CRATES[crate], "cargo", "build", "--frozen", "--release", "--target", TARGET,
-            "--target-dir", target, "--no-default-features", *args)
+            "--target-dir", target, "--no-default-features", *args, build_env=build_env)
 
     cargo("host", "--bin", "stream-io-pair", "--bin", "stream-io-host")
-    cargo("host", "--features", "live-test", "--bin", "stream-io-first-run")
     cargo("client", "--features", "native-session", "--bin", "stream-io-laptop-shell")
     cargo("client", "--features", "setup-window", "--bin", "stream-io-setup-window")
 
@@ -79,23 +103,24 @@ def build_programs(work, env):
         "/link", "/MACHINE:X64", "d3d11.lib", "dxgi.lib", "dxguid.lib", "mfplat.lib",
         "mfuuid.lib", "ole32.lib")
 
+    # Pin only this build's helpers. The private and hardware decoder builds differ.
+    pins = {key: digest(read_program(program_path(work, name))) for key, name in MOTION_PINS.items()}
+    cargo("host", "--features", "live-test", "--bin", "stream-io-first-run", build_env=env | pins)
+
 
 def assemble(work, revision):
     """Copy by exact name and verify the final bytes before exposing either kit."""
     output = work / "kits"
     output.mkdir()
-    rust = work / "target" / TARGET / "release"
-    codecs = {"video-encode.exe": work, "video-decode.exe": work / "decode"}
     lines = [f"Source {revision}", f"Target {TARGET}", "SHA-256"]
     for role, names in KITS.items():
         folder = output / role
         folder.mkdir()
+        hashes = {}
         for name in names:
-            path = codecs.get(name, rust) / name
-            require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= MAX_BYTES,
-                    f"Expected a bounded regular file for {name}")
-            data = path.read_bytes()
-            if name in codecs:
+            path = program_path(work, name)
+            data = read_program(path)
+            if name in CODECS:
                 headers = subprocess.check_output(["dumpbin.exe", "/headers", path])
                 require(re.search(rb"(?im)^\s*8664 machine \(x64\)", headers)
                         and re.search(rb"(?im)^\s*3 subsystem \(Windows CUI\)", headers),
@@ -105,7 +130,9 @@ def assemble(work, revision):
             copy = folder / name
             copy.write_bytes(data)
             require(copy.read_bytes() == data, f"Copy failed for {name}")
-            lines.append(f"{digest(data)}  {role}/{name}")
+            hashes[name] = digest(data)
+            lines.append(f"{hashes[name]}  {role}/{name}")
+        verify_motion_pins(folder, role, hashes)
     inventory = ("\n".join(lines) + "\n").encode()
     (output / "INVENTORY.txt").write_bytes(inventory)
     return output, inventory

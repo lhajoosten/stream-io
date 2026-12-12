@@ -193,8 +193,8 @@ still requires independent approval, routing and timing work.
 
 ### Device-free checks
 
-On Linux with OpenSSL, Python 3 and Rust 1.100.1, from the output package
-run the following with the locked dependencies already fetched.
+On Linux with Python 3 and Rust 1.100.1, fetch the locked dependencies for
+both the output package and native session. Run these checks from the output package.
 
 ```sh
 cargo fmt --check

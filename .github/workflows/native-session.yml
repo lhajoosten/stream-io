@@ -7,7 +7,6 @@ on:
       - '.github/workflows/native-session.yml'
       - '.github/scripts/stream-io-msvc.cmd'
       - 'prototypes/lan-video-contract/native-session/**'
-      - 'prototypes/lan-video-contract/test_identities.py'
       - 'prototypes/laptop-client-ui/src-tauri/**'
       - 'prototypes/laptop-client-ui/src/setup/**'
       - 'prototypes/laptop-client-ui/vite.setup.config.ts'
@@ -20,7 +19,6 @@ on:
       - '.github/workflows/native-session.yml'
       - '.github/scripts/stream-io-msvc.cmd'
       - 'prototypes/lan-video-contract/native-session/**'
-      - 'prototypes/lan-video-contract/test_identities.py'
       - 'prototypes/laptop-client-ui/src-tauri/**'
       - 'prototypes/laptop-client-ui/src/setup/**'
       - 'prototypes/laptop-client-ui/vite.setup.config.ts'
@@ -52,16 +50,7 @@ jobs:
           rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal --component rustfmt --component clippy || exit /b 1
           rustc -vV || exit /b 1
           cargo --version || exit /b 1
-      - name: Verify native OpenSSL for disposable loopback certificates
-        shell: pwsh
-        run: |
-          $bin = @(
-            (Join-Path $env:ProgramFiles 'OpenSSL\bin'),
-            (Join-Path $env:ProgramFiles 'OpenSSL-Win64\bin')
-          ) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'openssl.exe') -PathType Leaf } | Select-Object -First 1
-          if (!$bin) { throw 'Native OpenSSL required.' }
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin
-      - name: Build host and pairing tools, then exercise the loopback-only variant
+      - name: Build native apps and test code pairing on loopback
         working-directory: prototypes/lan-video-contract/native-session
         shell: cmd
         run: |
@@ -77,7 +66,7 @@ jobs:
           cargo clippy --frozen --features live-test --all-targets -- -D warnings || exit /b 1
           cargo build --frozen --release --features live-test --bin stream-io-live-test --bin stream-io-first-run --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --features live-test --lib --bin stream-io-live-test || exit /b 1
-          cargo test --frozen --lib --features live-test first_run::tests -- --ignored || exit /b 1
+          cargo test --frozen --lib --features live-test,loopback-fixture first_run:: || exit /b 1
           cargo clippy --frozen --all-features --all-targets -- -D warnings || exit /b 1
           cargo build --frozen --release --features setup-test --bin stream-io-setup-test --bin stream-io-setup-launcher --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --features setup-test --lib || exit /b 1
@@ -86,7 +75,6 @@ jobs:
           cargo test --frozen --lib --features loopback-fixture || exit /b 1
           python.exe -E -B tests\run_owned_pair.py --first-run || exit /b 1
           python.exe -E -B tests\run_owned_pair.py --live-test || exit /b 1
-          openssl version || exit /b 1
           python.exe -E -B tests\run_owned_pair.py || exit /b 1
           python.exe -E -B tests\control_trial.py || exit /b 1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

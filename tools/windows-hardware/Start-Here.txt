@@ -15,22 +15,32 @@ a private LAN. Each test is optional and needs fresh approval on both PCs.
 
    After installation, paste your path in File Explorer. Open
    Hardware-Test-Guide.txt for the PowerShell commands. Verify the files
-   against the approved INVENTORY.txt and identify your graphics adapter
-   before launching First Run.
+   against the approved INVENTORY.txt before launching First Run.
 
    Both machines need Evergreen WebView2, Media Foundation and supported
-   graphics. New keys need a separately reviewed native OpenSSL 3 and
-   its executable hash. Installation sets up no pairing or firewall rule,
-   starts no listener or capture and provides no automatic updates.
+   graphics for streaming. Installation sets up no pairing or firewall
+   rule, starts no listener or capture and provides no automatic updates.
 
-2. Open First Run from the Start menu on the laptop, then the gaming PC.
+2. On the same private network, open First Run from each Start menu.
+   Choose your role. No file exchange or OpenSSL is needed.
 
-   Choose your role and Create or resume. Follow the guide to exchange
-   only the requested public files and compare every fingerprint group.
-   Keep private keys on their own machines. Check "Paired here" on both.
+   By default the gaming PC announces an invitation on your network.
+   For Bluetooth discovery, choose Bluetooth on both PCs first. Nearby
+   receivers may see the PC's local address. Pairing still uses the LAN.
 
-3. Choose Motion test, then Balanced on both. Approve on the gaming PC
-   first, then on the laptop within 60 seconds. Compare both results.
+   Gaming PC   Choose Show code. Keep the one-time code private.
+   Laptop      Choose Enter code, type the six digits shown on the gaming
+               PC and select Find PC.
+
+   Check the addresses and compare all eight digits of the separate
+   safety number in person. Cancel on any mismatch. Choose Approve
+   pairing on each PC and confirm "Paired here" on both. Pairing alone
+   does not start a stream. See the guide if only one PC reports success.
+
+3. Use the guide to identify each graphics adapter. Choose Motion test,
+   enter the local adapter index and choose Verify files. Stop if the
+   check fails. Select Balanced on both. Approve on the gaming PC first,
+   then on the laptop within 60 seconds. Compare both results.
 
    Stop test ends motion. Read the separate display and gameplay steps
    before sharing anything real. Sharing covers the whole chosen desktop.
@@ -39,5 +49,6 @@ a private LAN. Each test is optional and needs fresh approval on both PCs.
 
 Stop sharing or Disconnect ends a display test. Check both machines have
 stopped. Before retiring a device, revoke pairing on both via Review
-pairing. Uninstall the role from Windows Settings > Apps. Removing software
-leaves local credentials and approvals in place.
+pairing. Use Stream-IO Uninstaller in that role's Start menu folder or
+remove the role in Windows Settings > Apps. Removing software leaves
+local credentials and approvals in place.

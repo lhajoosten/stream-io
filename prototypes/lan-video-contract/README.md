@@ -8,23 +8,28 @@ endpoints are hard-coded to IPv4 `127.0.0.1`; the host's listening port and
 client's source port are assigned by the OS. There is no production server executable, runtime setting, public bind,
 firewall change, input channel, device call, or external network use.
 
-The tests create a new CA and host, enrolled-client and otherwise CA-valid
-but unenrolled-client identities per suite using OpenSSL. Temporary private
-keys stay in a private temporary directory and are removed after the suite.
-TLS verifies the certificate chain and the client verifies the host loopback
-IP SAN. Both endpoints additionally require their exact locally enrolled
-peer certificate SHA-256 pin before any application message. These are test
-credentials, not a pairing service or a production provisioning design.
-See [Python SSL](https://docs.python.org/3/library/ssl.html#security-considerations)
-and [OpenSSL request tooling](https://docs.openssl.org/3.0/man1/openssl-req/).
+The [native test generator](native-session/tests/certificates.rs) uses
+rcgen to create a fresh CA, host, enrolled laptop and unenrolled laptop
+for each suite. Python converts the disposable certificates and private
+keys to PEM in a private temporary directory and removes them after the
+suite. [Python SSL](https://docs.python.org/3/library/ssl.html#security-considerations)
+verifies the certificate chain and the host loopback IP SAN. Both endpoints
+also check the exact enrolled peer certificate SHA-256 pin before any
+application message.
 
 ## Run
 
-From the repository root with Python 3.10+ and an OpenSSL 1.1.1+ CLI and
-Python SSL built with TLS 1.3 support:
+Use Python 3.10+ with TLS 1.3 support, rustup and a native C toolchain. From the
+repository root, install the pinned toolchain and fetch the locked dependencies
+for your host once. Fixture generation then runs Cargo in frozen mode.
 
 ```sh
+export RUSTUP_TOOLCHAIN=1.100.1
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+cargo fetch --locked --manifest-path prototypes/lan-video-contract/native-session/Cargo.toml \
+  --target "$(rustc -vV | sed -n 's/^host: //p')"
 python3 -B prototypes/lan-video-contract/test_replay_contract.py
+python3 -B prototypes/lan-video-contract/test_enrollment_policy.py
 ```
 
 The positive test pauses the sender after its first unit, and confirms the

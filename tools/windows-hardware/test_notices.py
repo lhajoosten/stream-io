@@ -99,6 +99,7 @@ class NoticeTests(unittest.TestCase):
                          "Original tailwindcss text", "Project Nayuki", "Rust & contributors",
                          "Rust license LLVM-exception", "Inno Setup License", "Microsoft Corporation",
                          "Antlr3.Runtime", "webview2-rs-MIT.txt", "Microsoft C++ Standard Library",
+                         "curve25519-dalek-4.1.3", "Portions Copyright 2017 Brian Smith",
                          "Text of third_party/fiat/LICENSE", "Text of src/polyfill/once_cell/LICENSE-MIT",
                          "crates/selectors/0.41.0/download", "crates/option-ext/0.2.0/download"):
             self.assertIn(expected, text)

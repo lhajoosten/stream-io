@@ -38,7 +38,7 @@ NESTED = {
 }
 
 # The digests bind the complete reviewed dependency and notice sets. See notices/README.md.
-CARGO_SHA = "1a8547b418816c3fb42ae01aa29b74149ed4e02940dd2eeb433e4091988bffa2"
+CARGO_SHA = "dc5318da9be336537cff16f817279aa632f149126bae9c73554f3be0c871f9f2"
 WEB_SHA = "3fc76f0c71c30cda322d822fd50149c8001708c1ec08818ac36394c1833ed7c1"
 LOADER_SHA = "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8"
 
@@ -114,8 +114,9 @@ def cargo(work, env):
     library = loader / "x64/WebView2LoaderStatic.lib"
     require(not library.is_symlink() and digest(library.read_bytes()) == LOADER_SHA,
             "Review changed Microsoft WebView2 loader")
-    extra.extend(["Additional copyright notices from ring and rustls-webpki",
+    extra.extend(["Additional copyright notices from ring, rustls-webpki and curve25519-dalek",
                   read(SUPPLEMENTS / "ring-webpki-copyrights.txt"),
+                  read(SUPPLEMENTS / "curve25519-dalek-copyrights.txt"),
                   "Microsoft WebView2 SDK 1.0.3800.47 | x64 static loader",
                   "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47",
                   read(SUPPLEMENTS / "WebView2-LICENSE.txt"),

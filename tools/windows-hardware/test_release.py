@@ -86,7 +86,7 @@ class Rehearsal(unittest.TestCase):
         self.assets = self.stage(TAG, self.sha)
 
     def stage(self, tag, sha):
-        files = {f"Stream-IO-{role.title()}-{tag}-windows-x64.exe": b"MZ" + role.encode()
+        files = {f"Stream-IO-Installer-{role.title()}-{tag}-windows-x64.exe": b"MZ" + role.encode()
                  for role in release.PAYLOAD}
         lines = [f"Source {sha}", f"Tag {tag}", f"Target {TARGET}", "Unsigned hardware preview", "SHA-256"]
         for role, names in release.PAYLOAD.items():
@@ -145,7 +145,17 @@ class Rehearsal(unittest.TestCase):
         self.cli("inspect", TAG=tag, SOURCE_SHA=self.main)
         with self.assertRaises(ValueError):
             self.publish()
+        head["ref"] = "o001/code-pairing"
+        with self.assertRaises(ValueError):
+            self.cli("check")
+        pr["base"]["ref"] = "main"
+        self.outputs.unlink()
+        self.cli("check")
+        self.assertEqual(self.outputs.read_text(), f"tag={tag}\nsource={self.main}\nrelease_id=\n")
+        with self.assertRaises(ValueError):
+            self.publish()
         for change in (dict(repo={"full_name": "fork/repo"}), dict(ref="o001/windows-hardware2"),
+                       dict(ref="o001/code-pairing2"), dict(ref="o001/Code-pairing"),
                        dict(sha=self.sha), dict(sha="main")):
             with patch.dict(head, change), self.assertRaises(ValueError):
                 self.cli("check")
@@ -246,6 +256,7 @@ class Rehearsal(unittest.TestCase):
         host = next(iter(self.assets))
         inventory = self.assets[release.INVENTORY]
         for old, new in ((self.sha, self.main), (TAG, "v2.0.0"), ("stream-io-first-run.exe", "extra.exe"),
+                         ("Stream-IO Uninstaller.exe", "unins000.exe"),
                          ("host/dxgi-routing.exe", "host/dxgi-capture-probe.exe"),
                          ("host/stream-io-input-fixture.exe", "host/unexpected.exe"),
                          ("laptop/stream-io-input-fixture.exe", "laptop/unexpected.exe"),

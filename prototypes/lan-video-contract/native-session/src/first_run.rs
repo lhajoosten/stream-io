@@ -1,13 +1,9 @@
-//! Offline credential preparation for one local role. The only exchange is
-//! manual copying of the named public files. A draft is never a session profile.
+//! Owner-approved code pairing and local launch controls for one role.
 use crate::{
-    LaptopPairing, Profile, Result, Role, SavedPc, allowed_pair, check_storage,
-    enrollment::fingerprint,
-    policy,
-    policy::{Policy, sha256},
-    read,
+    LaptopPairing, Profile, Result, Role, SavedPc, check_storage,
+    policy::{self, Policy},
 };
-use credentials::Pinned;
+use pinned::Pinned;
 use std::{
     fs::File,
     io::ErrorKind,
@@ -15,9 +11,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-mod credentials;
+#[cfg(all(test, not(windows)))]
+#[path = "first_run/wizard/bluetooth.rs"]
+mod bluetooth;
+mod code;
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
 mod form;
+mod identity;
+#[cfg(all(test, not(windows)))]
+#[path = "first_run/wizard/invitation.rs"]
+mod invitation;
+mod pinned;
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
 mod wizard;
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
@@ -25,10 +29,6 @@ pub use wizard::start;
 #[cfg(test)]
 mod tests;
 
-const REQUEST: &str = "laptop.csr";
-const ROOT: &str = "pair-root.der";
-const HOST: &str = "gaming-pc.der";
-const LAPTOP: &str = "laptop.der";
 const KEY: &str = "identity-key.der";
 
 fn create_private(path: &Path) -> Result<()> {
@@ -66,12 +66,6 @@ fn existing_file(path: &Path) -> Result<bool> {
     }
 }
 
-fn checked_read(dir: &Path, name: &str) -> Result<Vec<u8>> {
-    check_storage(dir)?;
-    existing_file(&dir.join(name))?;
-    read(dir, name)
-}
-
 fn save(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
     existing_file(&dir.join(name))?;
     policy::replace(dir, &format!("{name}.new"), name, data)
@@ -83,40 +77,17 @@ struct Endpoints {
     client: Ipv4Addr,
 }
 
-impl Endpoints {
-    fn parse(host: &str, client: &str) -> Result<Self> {
-        let host = host.parse()?;
-        let client = client.parse()?;
-        if !allowed_pair(host, client) {
-            return Err("invalid private endpoints".into());
-        }
-        Ok(Self { host, client })
-    }
-
-    fn save(self, dir: &Path) -> Result<()> {
-        save(dir, "host-address.txt", self.host.to_string().as_bytes())?;
-        save(dir, "client-ip.txt", self.client.to_string().as_bytes())
-    }
-}
-
-fn write_profile(dir: &Path, profile: &Profile, prepared_key: Option<&Path>) -> Result<()> {
-    Endpoints {
-        host: profile.host,
-        client: profile.client_ip,
-    }
-    .save(dir)?;
+fn write_profile(dir: &Path, profile: &Profile) -> Result<()> {
+    save(dir, "host-address.txt", profile.host.to_string().as_bytes())?;
+    save(
+        dir,
+        "client-ip.txt",
+        profile.client_ip.to_string().as_bytes(),
+    )?;
     save(dir, "identity.der", &profile.identity)?;
     save(dir, "peer.der", &profile.peer)?;
     save(dir, "root.der", &profile.root)?;
-    if let Some(key) = prepared_key {
-        // Move the one pending private key inside the same private profile.
-        // Never keep a second key copy in the resumable draft after approval.
-        existing_file(key)?;
-        existing_file(&dir.join(KEY))?;
-        std::fs::rename(key, dir.join(KEY))?;
-    } else {
-        save(dir, KEY, &profile.key)?;
-    }
+    save(dir, KEY, &profile.key)?;
     if Profile::load(dir, profile.role)?.binding() != profile.binding() {
         return Err("installed credentials changed".into());
     }
@@ -127,9 +98,7 @@ struct Preparation {
     dir: PathBuf,
     role: Role,
     before: Option<Policy>,
-    pending: PathBuf,
-    exchange: PathBuf,
-    // Nonblocking exclusion between draft editors only. Neither sessions
+    // Nonblocking exclusion between pairing windows only. Neither sessions
     // nor revocation use this file. No policy lock is held during prompts.
     _editor: File,
 }
@@ -146,167 +115,26 @@ impl Preparation {
             .write(true)
             .open(lock)?;
         editor.try_lock()?;
+        Ok(Self {
+            dir: dir.to_owned(),
+            role,
+            before: Self::prior_approval(dir, role)?,
+            _editor: editor,
+        })
+    }
+
+    fn prior_approval(dir: &Path, role: Role) -> Result<Option<Policy>> {
         if !matches!(
             SavedPc::for_role(dir, role).status(),
             LaptopPairing::Missing | LaptopPairing::Revoked
         ) {
             return Err("profile unavailable for replacement".into());
         }
-        let before = policy::snapshot(dir, role)?;
+        let before = policy::snapshot_with(dir, role, policy::LockMode::Try)?;
         if before.as_ref().is_some_and(|p| p.active) {
             return Err("revoke first".into());
         }
-        let pending = dir.join("Pending");
-        let exchange = dir.with_file_name("Exchange");
-        private_directory(&pending)?;
-        private_directory(&exchange)?;
-        Ok(Self {
-            dir: dir.to_owned(),
-            role,
-            before,
-            pending,
-            exchange,
-            _editor: editor,
-        })
-    }
-
-    // Bind every resumable file to this role and the complete prior policy,
-    // including revocation history. A partial write cannot resume as a set.
-    fn stamp(&self) -> Result<[u8; 32]> {
-        let mut bytes = vec![self.role as u8];
-        if let Some(policy) = &self.before {
-            bytes.extend(sha256(&policy.encode()));
-        }
-        let files: &[&str] = match self.role {
-            Role::Host => &["identity.der", "peer.der", "root.der"],
-            Role::Laptop => &[REQUEST],
-        };
-        for name in [KEY, "host-address.txt", "client-ip.txt"]
-            .iter()
-            .chain(files)
-        {
-            bytes.extend(sha256(&checked_read(&self.pending, name)?));
-        }
-        Ok(sha256(&bytes))
-    }
-
-    fn resume(&self) -> Result<Endpoints> {
-        if checked_read(&self.pending, "prepared")? != self.stamp()?
-            || policy::snapshot(&self.dir, self.role)? != self.before
-        {
-            return Err("draft changed".into());
-        }
-        let text =
-            |name| -> Result<_> { Ok(String::from_utf8(checked_read(&self.pending, name)?)?) };
-        let endpoints = Endpoints::parse(&text("host-address.txt")?, &text("client-ip.txt")?)?;
-        if self.role == Role::Host {
-            Profile::load(&self.pending, self.role)?;
-        }
-        Ok(endpoints)
-    }
-
-    fn prepare(
-        &self,
-        tool: &Pinned,
-        endpoints: Endpoints,
-        confirm_request: impl FnOnce(&str) -> bool,
-    ) -> Result<bool> {
-        if policy::snapshot(&self.dir, self.role)? != self.before {
-            return Err("approval changed".into());
-        }
-        match self.role {
-            Role::Laptop => {
-                let (key, request) = credentials::laptop(&self.dir, tool)?;
-                endpoints.save(&self.pending)?;
-                save(&self.pending, KEY, &key)?;
-                save(&self.pending, REQUEST, &request)?;
-            }
-            Role::Host => {
-                let request = checked_read(&self.exchange, REQUEST)?;
-                if !confirm_request(&fingerprint(&request)) {
-                    return Ok(false);
-                }
-                let profile = credentials::host(&self.dir, tool, endpoints, &request)?;
-                write_profile(&self.pending, &profile, None)?;
-            }
-        }
-        save(&self.pending, "prepared", &self.stamp()?)?;
-        Ok(true)
-    }
-
-    fn export(&self) -> Result<Option<String>> {
-        self.resume()?;
-        check_storage(&self.exchange)?;
-        match self.role {
-            Role::Laptop => {
-                let request = checked_read(&self.pending, REQUEST)?;
-                save(&self.exchange, REQUEST, &request)?;
-                Ok(Some(fingerprint(&request)))
-            }
-            Role::Host => {
-                let profile = Profile::load(&self.pending, self.role)?;
-                save(&self.exchange, ROOT, &profile.root)?;
-                save(&self.exchange, HOST, &profile.identity)?;
-                save(&self.exchange, LAPTOP, &profile.peer)?;
-                Ok(None)
-            }
-        }
-    }
-
-    fn candidate(&self) -> Result<Profile> {
-        let endpoints = self.resume()?;
-        if self.role == Role::Host {
-            return Profile::load(&self.pending, self.role);
-        }
-        let profile = Profile {
-            dir: self.dir.clone(),
-            role: self.role,
-            host: endpoints.host,
-            client_ip: endpoints.client,
-            root: checked_read(&self.exchange, ROOT)?.into(),
-            identity: checked_read(&self.exchange, LAPTOP)?.into(),
-            peer: checked_read(&self.exchange, HOST)?.into(),
-            key: checked_read(&self.pending, KEY)?,
-        };
-        profile.validate()?;
-        Ok(profile)
-    }
-
-    fn review(&self, confirm: impl FnOnce(&str) -> bool) -> Result<bool> {
-        let proposed = self.candidate()?;
-        if !confirm(&format!(
-            "{}\n\nApproval replaces inactive credentials on this device. Previous revocations remain in force.",
-            proposed.prompt()
-        )) {
-            return Ok(false);
-        }
-        if self.candidate()?.binding() != proposed.binding() {
-            return Err("credentials changed during review".into());
-        }
-        check_storage(&self.dir)?;
-        // Refuse conflicting files before creating the permanent lock. Never
-        // discard a stage left by an interrupted write to force an approval.
-        for name in [
-            KEY,
-            "identity.der",
-            "peer.der",
-            "root.der",
-            "host-address.txt",
-            "client-ip.txt",
-        ] {
-            existing_file(&self.dir.join(name))?;
-            if existing_file(&self.dir.join(format!("{name}.new")))? {
-                return Err("interrupted credential installation".into());
-            }
-        }
-        policy::commit_with(
-            &self.dir,
-            self.role,
-            self.before.clone(),
-            Some(&proposed),
-            || write_profile(&self.dir, &proposed, Some(&self.pending.join(KEY))),
-        )?;
-        Ok(true)
+        Ok(before)
     }
 }
 

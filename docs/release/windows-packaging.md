@@ -60,7 +60,7 @@ Get-FileHash -Algorithm SHA256 -Path .\*.exe
 Get-AuthenticodeSignature -FilePath .\*.exe | Select-Object Path, Status
 ```
 
-Device use requires [physical preflight](../operations/physical-test-handoff.md) and [owner-managed enrollment](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md) on an approved private LAN. Use matching builds, ordinary users, owner-only NTFS profiles, separately provisioned credentials and Evergreen WebView2 on the laptop. Never bypass Windows trust warnings. Disconnecting or removing a ZIP does not revoke a pairing.
+Device use requires [physical preflight](../operations/physical-test-handoff.md) and an existing pair approved on both devices on a private LAN. The ZIPs omit [First Run](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md). For a new pair, use First Run from the same reviewed revision on both devices and confirm **Paired here** on each. Follow the [connection and revocation guide](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md). Use matching builds, ordinary users, owner-only NTFS profiles and Evergreen WebView2 on the laptop. Never bypass Windows trust warnings. Disconnecting or removing a ZIP does not revoke a pairing.
 
 ## Build the existing laptop demo locally
 
