@@ -19,9 +19,10 @@ cargo test --locked --offline --bin stream-io-input-fixture
 
 On Windows the build fetches the locked Microsoft `windows` 0.62.2 bindings
 (MIT or Apache-2.0) for Win32 dialogs and the process module. CI links the
-executable and runs only headless tests, including a Windows-only check of
-dialog layout and access keys. With the dependency cache and the Rust MSVC
-target installed, cross-check from Linux with
+executable and runs only headless tests on `windows-2022`. The test step
+logs the Windows version, Rust target, compiler and Cargo versions alongside
+the command and individual test results. With the dependency cache and the
+Rust MSVC target installed, cross-check from Linux with
 `cargo check --locked --offline --all-targets --target x86_64-pc-windows-msvc`.
 
 Tests exercise unpaired and unauthenticated sessions, approval with and
@@ -31,7 +32,25 @@ must match the current session, grant and exact next sequence starting at 1.
 The dialog creates events synchronously. There is no queue. Dropping the
 grant clears all held buttons. Position persists until the window closes.
 
+### Windows-only coverage
+
+One test checks the dialog template and unique access keys. Another creates
+the actual User32 dialog and controls with the same template and callback.
+The test reads back the status control, checks rejection of a hidden
+window's button command, and verifies release on simulated cancellation,
+focus loss, minimization and close. Model actions and notifications are
+direct Rust calls. The test ends the modal dialog during
+[`WM_INITDIALOG`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-enddialog)
+before it can appear or receive focus, then checks destruction. There is no
+interactive loop or launch of the owner executable.
+
 ## Owner-operated exercise on Windows
+
+**Manual verification remains open.** The hidden test cannot verify visible
+rendering, actual foreground changes, keyboard navigation or pointer clicks.
+For the desktop review, record the candidate SHA, Windows version, display
+scaling and pass or fail for each step without collecting user input or
+identifying data.
 
 After building on an approved Windows desktop, run
 `cargo run --locked --offline -- --synthetic-window`. Use the labeled

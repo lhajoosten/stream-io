@@ -42,5 +42,10 @@ jobs:
           cargo fmt --check || exit /b 1
           cargo build --locked || exit /b 1
           cargo clippy --locked --offline --all-targets -- -D warnings || exit /b 1
-      - name: Exercise only the headless model and dialog layout
-        run: cargo test --locked --offline --bin stream-io-input-fixture
+      - name: Check the model, layout and hidden User32 lifecycle
+        timeout-minutes: 2
+        run: |
+          ver || exit /b 1
+          rustc -Vv || exit /b 1
+          cargo -V || exit /b 1
+          cargo test --locked --offline --bin stream-io-input-fixture

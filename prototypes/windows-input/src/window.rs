@@ -258,3 +258,6 @@ fn template_has_complete_aligned_controls_and_unique_access_keys() {
     );
     assert_eq!(start.next_multiple_of(2), words.len());
 }
+
+#[cfg(test)]
+mod lifecycle;
