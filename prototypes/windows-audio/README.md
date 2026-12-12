@@ -141,12 +141,14 @@ Select the initial output as above. Start with mute.
 2. Enter `q` to finish with the first result, or `reselect` to list active
    outputs again. No output opens automatically. Review the new list before
    typing. Numbers can change, and the app keeps no previous name or ID.
-3. Choose a unique output from the new list. Repeat `N mute` for silence,
-   or, only if the first trial used sound and another tone is safe, enter
-   `N level G` with the same gain G to approve one new tone. The second
-   trial starts from silence. A different gain, incomplete selection or
-   `q` at this prompt ends the run without opening another stream. There
-   is no third attempt, even on loss.
+3. Choose a unique output from the new list. The prompt shows a fresh
+   eight-character code to guard against queued commands. Type that code
+   exactly in place of CODE and use the new output number for N. Enter
+   `CODE N mute` for silence. Only if the first trial used sound and another
+   tone is safe, enter `CODE N level G` with the same gain G to approve it.
+   The second trial starts from silence. A missing or incorrect code,
+   a different gain, an incomplete selection or `q` ends the run without
+   opening another stream. There is no third attempt, even on loss.
 
 Check the first output falls silent before reselection and only the newly
 chosen output plays. Success reports a drained and closed final stream.

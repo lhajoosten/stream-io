@@ -84,7 +84,11 @@ impl Console for LocalConsole {
         Ok(devices)
     }
 
-    fn read(&mut self, prompt: Prompt) -> Result<String> {
+    fn read(&mut self, prompt: Prompt<'_>) -> Result<String> {
+        if matches!(prompt, Prompt::Select | Prompt::Confirm { .. }) {
+            println!("Confirm a unique output above. Use a safe listening level.");
+            println!("Playback begins with 100 ms of silence. Press Ctrl+C to stop.");
+        }
         match prompt {
             Prompt::Reselect { lost } => {
                 if lost {
@@ -94,21 +98,15 @@ impl Console for LocalConsole {
                 }
                 println!("Enter reselect for a fresh list and one more trial, or q to finish.");
             }
-            Prompt::Select { required_gain } => {
-                println!("Confirm a unique output above. Use a safe listening level.");
-                println!("Playback begins with 100 ms of silence. Press Ctrl+C to stop.");
-                match required_gain {
-                    None => println!(
-                        "Enter N mute, N level 1 through N level 5 (brief audible tone), or q to exit."
-                    ),
-                    Some(0) => println!(
-                        "Enter N mute for another silent trial on this list, or q to exit."
-                    ),
-                    Some(gain) => println!(
-                        "Enter N level {gain} to approve a new audible tone on this list, or q to exit."
-                    ),
-                }
+            Prompt::Select => println!(
+                "Enter N mute, N level 1 through N level 5 (brief audible tone), or q to exit."
+            ),
+            Prompt::Confirm { gain: 0, code } => {
+                println!("Enter {code} N mute for another silent trial on this list, or q to exit.")
             }
+            Prompt::Confirm { gain, code } => println!(
+                "Enter {code} N level {gain} to approve a new audible tone on this list, or q to exit."
+            ),
         }
         let mut line = String::new();
         io::stdin()

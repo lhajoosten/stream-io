@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
+use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 use stream_io_audio_clock::{Block, Playout, SAMPLE_RATE, SAMPLES};
 
@@ -43,15 +44,16 @@ pub fn mode(mut args: impl Iterator<Item = OsString>) -> Option<Mode> {
     }
 }
 
-pub enum Prompt {
-    Select { required_gain: Option<u8> },
+pub enum Prompt<'a> {
+    Select,
+    Confirm { gain: u8, code: &'a str },
     Reselect { lost: bool },
 }
 
 pub trait Console {
     type Device;
     fn enumerate(&mut self) -> Result<Vec<(String, Self::Device)>>;
-    fn read(&mut self, prompt: Prompt) -> Result<String>;
+    fn read(&mut self, prompt: Prompt<'_>) -> Result<String>;
     fn check_cancelled(&self) -> Result;
     fn render(&mut self, device: Self::Device, choice: Choice) -> Result<Finished>;
 }
@@ -61,12 +63,27 @@ pub trait Console {
 fn attempt(console: &mut impl Console, required_gain: Option<u8>) -> Result<(u8, Finished)> {
     console.check_cancelled()?;
     let (names, mut devices): (Vec<_>, Vec<_>) = console.enumerate()?.into_iter().unzip();
-    let line = console.read(Prompt::Select { required_gain })?;
-    let choice = select(&line, &names)?;
+    let choice = if let Some(gain) = required_gain {
+        // Generate only after refresh and accept once for this snapshot.
+        // This guards against queued commands. It provides no authentication.
+        let code = format!("{:08x}", RandomState::new().hash_one(()) as u32);
+        let line = console.read(Prompt::Confirm { gain, code: &code })?;
+        if line.trim() == "q" {
+            return Err(Error::Cancelled);
+        }
+        let command = line
+            .strip_prefix(&code)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .ok_or(Error::InvalidChoice)?;
+        let choice = select(command, &names)?;
+        if choice.gain != gain {
+            return Err(Error::InvalidChoice);
+        }
+        choice
+    } else {
+        select(&console.read(Prompt::Select)?, &names)?
+    };
     let gain = choice.gain;
-    if required_gain.is_some_and(|required| required != gain) {
-        return Err(Error::InvalidChoice);
-    }
     console.check_cancelled()?;
     let finished = console.render(devices.swap_remove(choice.index), choice)?;
     Ok((gain, finished))

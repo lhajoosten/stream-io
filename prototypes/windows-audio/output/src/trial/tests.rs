@@ -265,22 +265,29 @@ impl Console for Script<'_> {
         Ok(endpoints.into_iter().map(|d| (d.to_string(), d)).collect())
     }
 
-    fn read(&mut self, prompt: Prompt) -> Result<String> {
+    fn read(&mut self, prompt: Prompt<'_>) -> Result<String> {
+        let reply = self.commands.next();
+        self.reads += 1;
+        let reply = reply.ok_or(Error::InvalidChoice)?;
         match prompt {
-            Prompt::Select { required_gain } => {
-                assert_eq!(required_gain, self.opens.first().map(|(_, gain)| *gain));
-            }
+            Prompt::Select => assert_eq!(self.reads, 1),
             Prompt::Reselect { lost } => {
-                assert_eq!(self.reads, 1);
+                assert_eq!(self.reads, 2);
                 assert_eq!(lost, self.faults[0] == Fault::Lost);
                 assert_eq!(self.traces[0].shutdown, ["stop", "reset", "drop"]);
             }
+            Prompt::Confirm { gain, code } => {
+                assert_eq!((self.reads, self.lists), (3, 2));
+                assert_eq!(gain, self.opens[0].1);
+                assert_eq!(code.len(), 8);
+                // Only an interactive reply can use the code just displayed.
+                let wrong = u32::from_str_radix(code, 16).unwrap() ^ 1;
+                return Ok(reply
+                    .replace("{code}", code)
+                    .replace("{wrong}", &format!("{wrong:08x}")));
+            }
         }
-        self.reads += 1;
-        self.commands
-            .next()
-            .map(String::from)
-            .ok_or(Error::InvalidChoice)
+        Ok(reply.into())
     }
 
     fn check_cancelled(&self) -> Result {
@@ -305,7 +312,7 @@ impl Console for Script<'_> {
 
 #[test]
 fn manual_reselection_uses_fresh_order_and_keeps_mute() {
-    let mut script = Script::new("1 mute\nreselect\n1 mute", Fault::None);
+    let mut script = Script::new("1 mute\nreselect\n{code} 1 mute", Fault::None);
     script.recover().unwrap();
     assert_eq!(script.opens, [('A', 0), ('B', 0)]);
     for trace in script.traces {
@@ -316,7 +323,7 @@ fn manual_reselection_uses_fresh_order_and_keeps_mute() {
 
 #[test]
 fn explicit_replay_after_loss_starts_silent_at_the_same_gain() {
-    let mut script = Script::new("1 level 2\nreselect\n2 level 2", Fault::Lost);
+    let mut script = Script::new("1 level 2\nreselect\n{code} 2 level 2", Fault::Lost);
     script.recover().unwrap();
     assert_eq!(script.opens, [('A', 2), ('A', 2)]);
     assert_eq!(script.traces[0].packets.len(), 20);
@@ -327,6 +334,24 @@ fn explicit_replay_after_loss_starts_silent_at_the_same_gain() {
 }
 
 #[test]
+fn queued_commands_and_wrong_codes_cannot_confirm_a_reordered_list() {
+    for commands in [
+        "1 level 5\r\nreselect\r\n1 level 5\r\n",
+        "1 mute\r\nreselect\r\n1 mute\r\n",
+        "1 level 5\nreselect\n{wrong} 1 level 5\n{code} 1 level 5",
+        "1 mute\nreselect\n{wrong} 1 mute",
+        "1 mute\nreselect\n{code}1 mute",
+        "1 level 5\nreselect\n{code}",
+    ] {
+        for first in [Fault::None, Fault::Lost] {
+            let mut script = Script::new(commands, first);
+            assert_eq!(script.recover(), Err(Error::InvalidChoice), "{commands}");
+            assert_eq!((script.lists, script.reads, script.opens.len()), (2, 3, 1));
+        }
+    }
+}
+
+#[test]
 fn no_fallback_after_decline_invalid_consent_or_changed_gain() {
     for (commands, error, lists) in [
         ("1 level 2\nq", Error::OutputLost, 1),
@@ -334,9 +359,21 @@ fn no_fallback_after_decline_invalid_consent_or_changed_gain() {
         ("1 mute\nreselect\nq", Error::Cancelled, 2),
         ("1 level 2\nreselect", Error::InvalidChoice, 2),
         ("1 level 2\nreselect\n1", Error::InvalidChoice, 2),
-        ("1 level 2\nreselect\n1 level 3", Error::InvalidChoice, 2),
-        ("1 level 2\nreselect\n3 level 2", Error::InvalidChoice, 2),
-        ("1 mute\nreselect\n2 level 1", Error::InvalidChoice, 2),
+        (
+            "1 level 2\nreselect\n{code} 1 level 3",
+            Error::InvalidChoice,
+            2,
+        ),
+        (
+            "1 level 2\nreselect\n{code} 3 level 2",
+            Error::InvalidChoice,
+            2,
+        ),
+        (
+            "1 mute\nreselect\n{code} 2 level 1",
+            Error::InvalidChoice,
+            2,
+        ),
     ] {
         let mut script = Script::new(commands, Fault::Lost);
         assert_eq!(script.recover(), Err(error), "{commands}");
@@ -358,12 +395,12 @@ fn cancellation_and_uncertain_release_block_new_streams() {
         (Fault::Stuck, Error::Timeout),
         (Fault::Write, Error::Device),
     ] {
-        let mut script = Script::new("1 mute\nreselect\n1 mute", fault);
+        let mut script = Script::new("1 mute\nreselect\n{code} 1 mute", fault);
         assert_eq!(script.recover(), Err(error));
         assert_eq!((script.lists, script.reads, script.opens.len()), (1, 1, 1));
     }
     for read in 1..=3 {
-        let mut script = Script::new("1 mute\nreselect\n1 mute", Fault::None);
+        let mut script = Script::new("1 mute\nreselect\n{code} 1 mute", Fault::None);
         script.cancel_after_read = Some(read);
         assert_eq!(script.recover(), Err(Error::Cancelled));
         assert_eq!(script.opens.len(), usize::from(read > 1));
@@ -373,14 +410,17 @@ fn cancellation_and_uncertain_release_block_new_streams() {
 #[test]
 fn single_mode_never_offers_reselection_and_second_loss_is_terminal() {
     for fault in [Fault::None, Fault::Lost] {
-        let mut script = Script::new("1 mute\nreselect\n1 mute", fault);
+        let mut script = Script::new("1 mute\nreselect\n{code} 1 mute", fault);
         assert_eq!(
             run(&mut script, Mode::Single).is_err(),
             fault == Fault::Lost
         );
         assert_eq!((script.lists, script.reads, script.opens.len()), (1, 1, 1));
     }
-    let mut script = Script::new("1 mute\nreselect\n1 mute\nreselect\n1 mute", Fault::Lost);
+    let mut script = Script::new(
+        "1 mute\nreselect\n{code} 1 mute\nreselect\n{code} 1 mute",
+        Fault::Lost,
+    );
     script.faults[1] = Fault::Lost;
     assert_eq!(script.recover(), Err(Error::OutputLost));
     assert_eq!((script.lists, script.reads, script.opens.len()), (2, 3, 2));
