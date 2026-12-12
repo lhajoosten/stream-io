@@ -17,6 +17,9 @@ use stream_io_native_session::{Change, Role, connect, review};
 #[path = "owned_pair/setup.rs"]
 mod setup;
 
+#[path = "owned_pair/host.rs"]
+mod host;
+
 #[path = "owned_pair/progress.rs"]
 mod progress;
 
