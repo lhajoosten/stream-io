@@ -15,6 +15,7 @@ tauri-build = { version = "=2.8.0", default-features = false, features = ["confi
 
 [features]
 native-session = ["dep:stream-io-native-session"]
+setup-window = ["dep:stream-io-native-session", "stream-io-native-session/setup-test"]
 hosted-layout-probe = ["tauri/unstable"]
 hosted-media-probe = ["tauri/unstable"]
 private-fixed-preview = ["tauri/unstable"]
@@ -34,3 +35,8 @@ required-features = ["hosted-media-probe"]
 name = "stream-io-status-proof"
 path = "src/bin/hosted_status_proof.rs"
 required-features = ["hosted-status-proof"]
+
+[[bin]]
+name = "stream-io-setup-window"
+path = "src/bin/setup_window.rs"
+required-features = ["setup-window"]

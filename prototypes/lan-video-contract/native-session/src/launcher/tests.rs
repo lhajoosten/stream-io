@@ -2,7 +2,7 @@ use super::{
     Trial,
     diagnostics::{Decoder, Receipt, Receiver},
     report::Reason,
-    supervisor::run,
+    supervisor,
 };
 use std::{
     env,
@@ -29,7 +29,7 @@ fn fake(role: &str) -> Command {
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args([
         "--exact",
-        "tests::disposable_child",
+        "launcher::tests::disposable_child",
         "--nocapture",
         "--quiet",
     ])
@@ -98,6 +98,14 @@ fn disposable_child() {
         "decline" => {
             eprintln!("setup test failed or declined");
             process::exit(1);
+        }
+        "eof" => {
+            // The test runner writes a prelude to stdout. Wait for actual
+            // pipe EOF and reject the missing media header like the player.
+            let mut input = Vec::new();
+            io::stdin().read_to_end(&mut input).unwrap();
+            assert!(!input.windows(8).any(|bytes| bytes == b"SIOVID01"));
+            process::exit(4);
         }
         "early" => (),
         "hang" => hang(),
@@ -169,6 +177,10 @@ fn premature_exit_and_bad_diagnostics_stop_the_peer() {
     ] {
         let report = run(trial(receiver, decoder), Duration::from_secs(10), || false);
         assert_eq!(report.reason, reason, "{receiver} {decoder}");
+        if reason == Reason::Decoder {
+            assert!(report.text().contains("Cause unverified"));
+            assert!(!report.text().contains("adapter"));
+        }
         assert!(report.text().contains("received_timing=unknown"));
         assert_eq!(report.reason.code(), 1);
     }
@@ -351,4 +363,76 @@ fn incomplete_paint_deadlines_and_unfinished_tail() {
             .replace("2500000", "2500001")
             .replace("stalls=1", "stalls=2")
     ));
+}
+
+fn run(trial: Trial, limit: Duration, cancelled: impl FnMut() -> bool) -> super::Report {
+    supervisor::run(trial, limit, cancelled, |_| {})
+}
+
+#[test]
+fn window_receives_only_validated_progress_and_summary() {
+    use super::window::result;
+    use std::sync::mpsc;
+    for (mode, expected) in [
+        (
+            "decoder",
+            (
+                "complete",
+                Some((
+                    false,
+                    true,
+                    true,
+                    Some((600, 600, 0, 0, 100000000, Some(true))),
+                )),
+            ),
+        ),
+        (
+            "window",
+            (
+                "complete",
+                Some((
+                    true,
+                    true,
+                    true,
+                    Some((600, 600, 0, 0, 100000000, Some(false))),
+                )),
+            ),
+        ),
+        (
+            "partial",
+            (
+                "missing",
+                Some((false, true, true, Some((600, 599, 1, 0, 100000000, None)))),
+            ),
+        ),
+        ("contradiction", ("invalid", None)),
+    ] {
+        let (send, receive) = mpsc::channel();
+        let report = supervisor::run(
+            trial("receiver", mode),
+            Duration::from_secs(10),
+            || false,
+            move |r| {
+                send.send((r.connected, r.received)).unwrap();
+            },
+        );
+        assert_eq!(result(report), expected, "{mode}");
+        assert_eq!(
+            receive.into_iter().collect::<Vec<_>>(),
+            [(true, false), (true, true)]
+        );
+    }
+}
+
+#[test]
+fn declined_receiver_and_decoder_eof_report_the_same_failure_across_repeats() {
+    for _ in 0..5 {
+        let report = run(trial("decline", "eof"), Duration::from_secs(10), || false);
+        assert_eq!(report.reason, Reason::Receiver);
+        assert_eq!(report.reason.code(), 1);
+        assert_eq!(
+            super::window::result(report),
+            ("receiver", Some((false, false, false, None)))
+        );
+    }
 }

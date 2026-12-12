@@ -9,6 +9,9 @@ on:
       - 'prototypes/lan-video-contract/native-session/**'
       - 'prototypes/lan-video-contract/test_identities.py'
       - 'prototypes/laptop-client-ui/src-tauri/**'
+      - 'prototypes/laptop-client-ui/src/setup/**'
+      - 'prototypes/laptop-client-ui/vite.setup.config.ts'
+      - 'prototypes/laptop-client-ui/package*.json'
   push:
     branches: [main]
     paths:
@@ -17,6 +20,9 @@ on:
       - 'prototypes/lan-video-contract/native-session/**'
       - 'prototypes/lan-video-contract/test_identities.py'
       - 'prototypes/laptop-client-ui/src-tauri/**'
+      - 'prototypes/laptop-client-ui/src/setup/**'
+      - 'prototypes/laptop-client-ui/vite.setup.config.ts'
+      - 'prototypes/laptop-client-ui/package*.json'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -67,12 +73,25 @@ jobs:
           cargo clippy --frozen --all-features --all-targets -- -D warnings || exit /b 1
           cargo build --frozen --release --features setup-test --bin stream-io-setup-test --bin stream-io-setup-launcher --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --features setup-test --lib || exit /b 1
-          cargo test --frozen --features setup-test --bin stream-io-setup-launcher || exit /b 1
           cargo build --frozen --release --bins --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen || exit /b 1
           cargo test --frozen --lib --features loopback-fixture || exit /b 1
           openssl version || exit /b 1
           python.exe -E -B tests\run_owned_pair.py || exit /b 1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: prototypes/laptop-client-ui/.nvmrc
+          cache: npm
+          cache-dependency-path: prototypes/laptop-client-ui/package-lock.json
+      - name: Build isolated setup controls
+        working-directory: prototypes/laptop-client-ui
+        shell: pwsh
+        run: |
+          if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
+          if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
+          npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:setup
       - name: Link opt-in laptop and run no-window tests
         working-directory: prototypes/laptop-client-ui/src-tauri
         shell: cmd
@@ -86,13 +105,15 @@ jobs:
           cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --release --target x86_64-pc-windows-msvc --features native-session || exit /b 1
           cargo build --frozen --release --target x86_64-pc-windows-msvc --features native-session --bin stream-io-laptop-shell || exit /b 1
+          cargo test --frozen --release --target x86_64-pc-windows-msvc --features setup-window --bin stream-io-setup-window || exit /b 1
+          cargo build --frozen --release --target x86_64-pc-windows-msvc --features setup-window --bin stream-io-setup-window || exit /b 1
       - name: Record binary hashes and signing status without publishing
         shell: pwsh
         run: |
           git diff --exit-code -- '**/Cargo.lock'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dir = Join-Path $env:RUNNER_TEMP 'stream-io-native\x86_64-pc-windows-msvc\release'
-          foreach ($name in 'stream-io-setup-test.exe', 'stream-io-pair.exe', 'stream-io-host.exe', 'stream-io-laptop-shell.exe') {
+          foreach ($name in 'stream-io-setup-test.exe', 'stream-io-pair.exe', 'stream-io-host.exe', 'stream-io-laptop-shell.exe', 'stream-io-setup-window.exe') {
             $file = Join-Path $dir $name
             $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
             $signature = (Get-AuthenticodeSignature -LiteralPath $file).Status

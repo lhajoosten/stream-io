@@ -14,6 +14,12 @@ pub struct Receiver {
     failed: bool,
 }
 
+impl Receiver {
+    pub(super) fn failed_before_connection(&self) -> bool {
+        self.failed && !self.connected
+    }
+}
+
 impl Receipt for Receiver {
     fn line(&mut self, line: &[u8]) -> Option<()> {
         if self.failed || self.received {

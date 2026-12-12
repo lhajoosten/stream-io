@@ -13,7 +13,7 @@ use std::{
 const POLL: Duration = Duration::from_millis(20);
 const CLEANUP: Duration = Duration::from_secs(2);
 
-fn drain<T: Receipt>(stream: impl Read, mut receipt: T) -> Option<T> {
+fn drain<T: Receipt>(stream: impl Read, mut receipt: T, observe: impl Fn(&T)) -> Option<T> {
     let mut input = BufReader::new(stream);
     let mut remaining = 4 * 1024 * 1024usize;
     let mut line = Vec::new();
@@ -26,6 +26,7 @@ fn drain<T: Receipt>(stream: impl Read, mut receipt: T) -> Option<T> {
         remaining = remaining.checked_sub(size)?;
         let line = line.strip_suffix(b"\n")?;
         receipt.line(line.strip_suffix(b"\r").unwrap_or(line))?;
+        observe(&receipt);
     }
 }
 
@@ -42,6 +43,7 @@ impl<T: Receipt + Send + 'static> Job<T> {
         mut command: Command,
         take_stream: impl FnOnce(&mut Child) -> Option<R>,
         receipt: T,
+        observe: impl Fn(&T) + Send + 'static,
     ) -> Result<(), Reason> {
         #[cfg(windows)]
         {
@@ -56,7 +58,7 @@ impl<T: Receipt + Send + 'static> Job<T> {
         let stream = take_stream(child).ok_or(Reason::Launch)?;
         self.reader = Some(
             thread::Builder::new()
-                .spawn(move || drain(stream, receipt))
+                .spawn(move || drain(stream, receipt, observe))
                 .map_err(|_| Reason::Launch)?,
         );
         // Drop the command here so the parent retains neither media handle.
@@ -113,7 +115,12 @@ impl<T: Receipt + Send + 'static> Job<T> {
     }
 }
 
-pub fn run(mut trial: Trial, limit: Duration, mut cancelled: impl FnMut() -> bool) -> Report {
+pub fn run(
+    mut trial: Trial,
+    limit: Duration,
+    mut cancelled: impl FnMut() -> bool,
+    observe: impl Fn(&Receiver) + Send + 'static,
+) -> Report {
     let mut decoder = Job::default();
     let mut receiver = Job::default();
     let windowed = trial.windowed;
@@ -135,14 +142,24 @@ pub fn run(mut trial: Trial, limit: Duration, mut cancelled: impl FnMut() -> boo
             .stdin(source)
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        decoder.start(trial.decoder, |c| c.stdout.take(), Decoder::new(windowed))?;
+        decoder.start(
+            trial.decoder,
+            |c| c.stdout.take(),
+            Decoder::new(windowed),
+            |_| {},
+        )?;
         check()?;
         trial
             .receiver
             .stdin(Stdio::null())
             .stdout(sink)
             .stderr(Stdio::piped());
-        receiver.start(trial.receiver, |c| c.stderr.take(), Receiver::default())?;
+        receiver.start(
+            trial.receiver,
+            |c| c.stderr.take(),
+            Receiver::default(),
+            observe,
+        )?;
         loop {
             check()?;
             let played = decoder.poll(Reason::Decoder)?;
@@ -162,14 +179,42 @@ pub fn run(mut trial: Trial, limit: Duration, mut cancelled: impl FnMut() -> boo
     } else {
         attempt.err().unwrap_or(Reason::Complete)
     };
-    match (decoder.receipt, receiver.receipt) {
-        (Some(player), Some(laptop)) => Report {
-            reason,
-            windowed,
-            laptop,
-            summary: player.summary,
-        },
-        _ => Report::empty(windowed, reason),
+    reconcile(windowed, reason, decoder.receipt, receiver.receipt)
+}
+
+// A declined receiver closes the media pipe without writing a header. The
+// decoder can exit first on EOF. Reconcile only after both readers finish,
+// so polling order cannot hide a valid failure marker or invalid receipt.
+fn reconcile(
+    windowed: bool,
+    mut reason: Reason,
+    player: Option<Decoder>,
+    laptop: Option<Receiver>,
+) -> Report {
+    let child_failure = matches!(reason, Reason::Decoder | Reason::Receiver | Reason::Missing);
+    let withheld = || {
+        let outcome = if child_failure || reason == Reason::Complete {
+            Reason::Invalid
+        } else {
+            reason
+        };
+        Report::empty(windowed, outcome)
+    };
+    let (Some(player), Some(laptop)) = (player, laptop) else {
+        return withheld();
+    };
+    let early_failure = laptop.failed_before_connection();
+    if reason == Reason::Invalid || (early_failure && player.summary.is_some()) {
+        return withheld();
+    }
+    if child_failure && early_failure {
+        reason = Reason::Receiver;
+    }
+    Report {
+        reason,
+        windowed,
+        laptop,
+        summary: player.summary,
     }
 }
 
@@ -193,7 +238,7 @@ fn blocked_reader_never_confirms_cleanup() {
     // Model a leaked writer. Keep its stream open beyond the cleanup budget.
     let (source, sink) = io::pipe().unwrap();
     let mut decoder = Job {
-        reader: Some(thread::spawn(|| drain(source, Decoder::default()))),
+        reader: Some(thread::spawn(|| drain(source, Decoder::default(), |_| {}))),
         ..Default::default()
     };
     let mut receiver = Job::default();
@@ -205,4 +250,55 @@ fn blocked_reader_never_confirms_cleanup() {
     let text = report.text();
     assert!(text.contains("Cleanup unconfirmed"));
     assert!(!text.contains("synthetic_setup=") && !text.contains("received="));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pre_authentication_failure_beats_secondary_eof_but_not_invalid_or_interrupted_runs() {
+        let decline = || {
+            let mut receiver = Receiver::default();
+            receiver.line(b"setup test failed or declined").unwrap();
+            Some(receiver)
+        };
+        let empty = || Some(Decoder::default());
+        for first in [Reason::Decoder, Reason::Receiver, Reason::Missing] {
+            assert_eq!(
+                reconcile(false, first, empty(), decline()).reason,
+                Reason::Receiver
+            );
+            assert_eq!(
+                reconcile(false, first, None, decline()).reason,
+                Reason::Invalid
+            );
+            assert_eq!(
+                reconcile(false, first, empty(), None).reason,
+                Reason::Invalid
+            );
+        }
+        for first in [Reason::Invalid, Reason::Cancelled, Reason::Timeout] {
+            assert_eq!(reconcile(false, first, empty(), decline()).reason, first);
+        }
+        let mut contradictory = Decoder::new(false);
+        contradictory.summary = Some(super::super::diagnostics::Summary {
+            elapsed: 10_000_000,
+            verified: 60,
+            blits: 60,
+            drops: 0,
+            stalls: 0,
+            within: true,
+        });
+        let invalid = reconcile(false, Reason::Decoder, Some(contradictory), decline());
+        assert_eq!(invalid.reason, Reason::Invalid);
+        assert!(invalid.summary.is_none());
+        let mut connected = Receiver::default();
+        connected.line(b"setup test connected").unwrap();
+        connected.line(b"setup test failed or declined").unwrap();
+        assert_eq!(
+            reconcile(false, Reason::Decoder, empty(), Some(connected)).reason,
+            Reason::Decoder
+        );
+    }
 }

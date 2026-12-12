@@ -3,3 +3,4 @@ dist/
 dist-accounts/
 playwright-report/
 test-results/
+dist-setup/
