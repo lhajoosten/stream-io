@@ -130,7 +130,7 @@ function DeviceArt() {
 
 export function DesktopHero({ host, fps, mbps }: { host: boolean; fps: FrameRate; mbps: number }) {
   return (
-    <div className="relative overflow-hidden rounded-2xl bg-linear-to-br from-[#08162e] via-[#0c2747] to-[#06465e] px-5 py-3 text-white shadow-sm sm:px-6 dark:ring-1 dark:ring-inset dark:ring-sky-300/20 forced-colors:border">
+    <div className="relative overflow-hidden rounded-2xl bg-linear-to-br from-[#08162e] via-[#0c2747] to-[#06465e] px-5 py-2 text-white shadow-sm sm:px-6 dark:ring-1 dark:ring-inset dark:ring-sky-300/20 forced-colors:border">
       <DeviceArt />
       <div className="relative sm:w-[54%]">
         <p className="flex items-center gap-2 text-xs font-bold tracking-widest text-teal-200 uppercase">

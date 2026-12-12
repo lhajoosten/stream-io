@@ -82,10 +82,11 @@ describe("paired desktop bridge", () => {
     expect(laptop(["complete", [3900, 234000, 0, 234000, 3900000]])).toMatchObject({
       result: { paints: 234000 },
     });
-    expect(laptop(["complete", [3900, 1, 233999, 0, 1]])).toMatchObject({ result: { paints: 0 } });
+    expect(laptop(["complete", [3900, 2, 233998, 1, 1]])).toMatchObject({ result: { paints: 1 } });
     for (const data of [
       [15, 900, 0, 0, 1],
       [3900, 0, 234000, 0, 0],
+      [3900, 1, 233999, 0, 1],
       [3900, 1, 233999, null, 1],
       [3900, 1, 233999, 2, 1],
       [3900, 1, 233999, 1.5, 1],
@@ -140,9 +141,9 @@ describe("explicit desktop starts", () => {
         const budget = duration === "trial" ? 1800 : 468000;
         for (const role of ["host", "laptop"] as const) {
           const paints = role === "host" ? null : 1;
-          const complete = (pictures: number, skipped: number) =>
+          const complete = (pictures: number, skipped: number, observedPaints = paints) =>
             readDesktop(
-              ["complete", [seconds, pictures, skipped, paints, 100]],
+              ["complete", [seconds, pictures, skipped, observedPaints, 100]],
               "desktop_status",
               role,
               duration,
@@ -151,6 +152,7 @@ describe("explicit desktop starts", () => {
             );
           expect(complete(budget, 0)).toMatchObject({ result: { pictures: budget, paints } });
           expect(complete(1, budget - 1)).toMatchObject({ result: { pictures: 1, paints } });
+          expect(() => complete(budget, 0, 0)).toThrow();
           expect(() => complete(budget / 2, 0)).toThrow();
           expect(() => complete(budget + 1, -1)).toThrow();
           expect(() => complete(0, budget)).toThrow();

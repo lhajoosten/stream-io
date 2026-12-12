@@ -140,6 +140,53 @@ test("laptop opens the GDI viewer only on request and separates local paints fro
   expect(calls).toEqual([["home_status"], ["desktop_trial_0"], ["desktop_status"], ["home_status"]]);
 });
 
+test("a laptop completion without any GDI paint withholds results and restart", async ({ page }) => {
+  const calls = await home(page, "laptop", ["paired", running, ["complete", [15, 880, 20, 0, 20123]]]);
+  await button(page, "Watch desktop").click();
+  await expect(page.getByRole("alert")).toHaveText("Desktop status unavailable");
+  await expect(page.locator("dl")).toHaveCount(0);
+  await expect(button(page, "Watch desktop")).toHaveCount(0);
+  await expect(button(page, "Check status")).toBeEnabled();
+  expect(calls).toEqual([["home_status"], ["desktop_trial_0"], ["desktop_status"]]);
+});
+
+for (const mode of ["missing", "rejected"] as const) {
+  test(`a ${mode} desktop Stop reply keeps starts blocked until status confirms teardown`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const poll = Promise.withResolvers<unknown>();
+    const stop = Promise.withResolvers<unknown>();
+    const calls = await home(page, "laptop", [
+      "paired",
+      running,
+      poll.promise,
+      stop.promise,
+      ["cancelled", null],
+    ]);
+    await button(page, "Watch desktop").click();
+    await expect.poll(() => calls.length).toBe(3);
+    await button(page, "Stop").click();
+    await expect.poll(() => calls.length).toBe(4);
+    if (mode === "rejected") stop.reject(new Error("private diagnostic"));
+    else await page.clock.fastForward(5_000);
+    await expect(page.getByRole("alert")).toHaveText("Desktop status unavailable");
+    await expect(button(page, "Watch desktop")).toHaveCount(0);
+    await expect(button(page, "Stop")).toBeEnabled();
+    await button(page, "Check status").click();
+    await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
+    await page.clock.fastForward(5_000);
+    await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
+    expect(calls).toEqual([
+      ["home_status"],
+      ["desktop_trial_0"],
+      ["desktop_status"],
+      ["desktop_stop"],
+      ["desktop_status"],
+    ]);
+  });
+}
+
 test("Stop supersedes a pending poll without trusting stale completion or offering a retry", async ({
   page,
 }) => {
