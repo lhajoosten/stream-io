@@ -25,13 +25,23 @@ KITS = {
 }
 
 
-def build(work):
-    """Work contains only tracked sources extracted from the selected commit."""
+def build_environment(*, synthetic_kit):
     env = os.environ.copy()
-    for key in ("CL", "_CL_", "LINK", "_LINK_", "TAURI_CONFIG", "RUSTFLAGS"):
+    for key in ("CL", "_CL_", "LINK", "_LINK_", "TAURI_CONFIG", "RUSTFLAGS", "STREAM_IO_SYNTHETIC_KIT"):
         env.pop(key, None)
     env.update(RUSTUP_TOOLCHAIN="1.100.1-" + TARGET, RUSTUP_AUTO_INSTALL="0",
-               CARGO_ENCODED_RUSTFLAGS="", NPM_CONFIG_OFFLINE="true", STREAM_IO_SYNTHETIC_KIT="1")
+               CARGO_ENCODED_RUSTFLAGS="", NPM_CONFIG_OFFLINE="true")
+    if synthetic_kit:
+        env["STREAM_IO_SYNTHETIC_KIT"] = "1"
+    return env
+
+
+def build(work):
+    build_programs(work, build_environment(synthetic_kit=True))
+
+
+def build_programs(work, env):
+    """Work contains only tracked sources extracted from the selected commit."""
 
     def run(cwd, *args):
         subprocess.run(args, cwd=cwd, env=env, check=True)
@@ -60,8 +70,7 @@ def build(work):
     cargo("client", "--features", "native-session", "--bin", "stream-io-laptop-shell")
     cargo("client", "--features", "setup-window", "--bin", "stream-io-setup-window")
 
-    # Match the hosted synthetic video job. STREAM_IO_SYNTHETIC_KIT keeps
-    # display modes out of the decoder on revisions that support sharing.
+    # STREAM_IO_SYNTHETIC_KIT keeps display modes out of the private kit.
     run(work, "cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd", "decode")
     src = work / VIDEO
     run(work, "cl.exe", "/nologo", "/Bv", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
@@ -120,10 +129,8 @@ def stage(destination):
         print(f"{digest(inventory)}  INVENTORY.txt")
 
 
-def main():
+def check_destination(destination):
     require(sys.platform == "win32", "Use a Windows x64 builder")
-    require(len(sys.argv) == 2, "Usage: stage.py <new local directory>")
-    destination = Path(sys.argv[1])
     # GetDriveTypeW borrows the NUL-terminated drive root for this call only.
     drive_type = ctypes.windll.kernel32.GetDriveTypeW
     drive_type.argtypes = [ctypes.c_wchar_p]
@@ -132,6 +139,12 @@ def main():
             and drive_type(destination.anchor) == 3  # DRIVE_FIXED
             and destination.parent.resolve(strict=True) == destination.parent
             and not destination.is_relative_to(ROOT), "Use a new folder on a fixed drive outside the checkout")
+
+
+def main():
+    require(len(sys.argv) == 2, "Usage: stage.py <new local directory>")
+    destination = Path(sys.argv[1])
+    check_destination(destination)
     stage(destination)
 
 

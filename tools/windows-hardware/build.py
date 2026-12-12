@@ -1,0 +1,179 @@
+"""Build two passive Windows installers from one clean commit, offline."""
+
+from io import BytesIO
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = "tools/windows-hardware"
+sys.path.insert(0, str(ROOT / "tools/first-run-kit"))
+import stage
+from packages import CHECKSUMS, CRATES, MAX_BYTES, TARGET, check_executable, checksums, digest, git, require
+
+sys.path.insert(0, str(ROOT / TOOLS))
+
+AUDIO = "prototypes/windows-audio"
+PROBE = "prototypes/windows-api-probe/windows_preflight.cpp"
+SCRIPT = f"{TOOLS}/installer.iss"
+DOCS = {
+    "Start-Here.txt": f"{TOOLS}/Start-Here.txt",
+    "Hardware-Test-Guide.txt": "docs/release/hardware-test-guide.md",
+    "LICENSE.md": "LICENSE.md",
+}
+SOURCES = (CRATES["host"], stage.UI, stage.VIDEO, AUDIO, PROBE,
+           "prototypes/windows-dxgi-capture/host_routing.hpp", SCRIPT, *DOCS.values())
+NOTICES = "THIRD-PARTY-NOTICES.txt"
+INVENTORY = "INVENTORY.txt"
+
+COMMON = ("stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-live-test.exe",
+          "stream-io-share.exe", "stream-io-audio-output.exe", "windows_preflight.exe")
+PROGRAMS = {
+    "host": (*COMMON, "stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe", "video-share.exe"),
+    "laptop": (*COMMON, "stream-io-laptop-shell.exe", "video-decode.exe"),
+}
+GUI = {"stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-pair.exe",
+       "stream-io-laptop-shell.exe"}
+
+
+def build(work):
+    env = stage.build_environment(synthetic_kit=False)
+    stage.build_programs(work, env)
+
+    def run(cwd, *args):
+        subprocess.run(args, cwd=cwd, env=env, check=True)
+
+    cargo = ("cargo", "build", "--frozen", "--release", "--target", TARGET,
+             "--target-dir", work / "target", "--no-default-features")
+    run(work / CRATES["host"], *cargo, "--features", "live-test",
+        "--bin", "stream-io-live-test", "--bin", "stream-io-share")
+    run(work / AUDIO / "output", *cargo, "--bin", "stream-io-audio-output")
+
+    src = work / stage.VIDEO
+    run(work, "cl.exe", "/nologo", "/Bv", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
+        "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/D_WIN32_WINNT=0x0A00", "/Fevideo-share.exe",
+        src / "encode/share.cpp", src / "conversion/synthetic_nv12.cpp", src / "pattern/pattern.cpp",
+        "/link", "/MACHINE:X64", "d3d11.lib", "dxgi.lib", "dxguid.lib", "mfplat.lib",
+        "mfuuid.lib", "ole32.lib", "user32.lib", "gdi32.lib", "dwmapi.lib")
+    run(work, "cl.exe", "/nologo", "/Bv", "/std:c++20", "/EHsc", "/O2", "/MT", "/W4", "/WX",
+        "/Fewindows_preflight.exe", work / PROBE, "/link", "/MACHINE:X64", "/VERSION:0.1",
+        "dxgi.lib", "d3d11.lib", "mfplat.lib", "ole32.lib")
+
+
+def read(path):
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= MAX_BYTES,
+            f"Missing or invalid file {path.name}")
+    return path.read_bytes()
+
+
+def filename(role, tag):
+    return f"Stream-IO-{role.title()}-{tag}-windows-x64.exe"
+
+
+def inventory(revision, tag, hashes):
+    lines = [f"Source {revision}", f"Tag {tag}", f"Target {TARGET}", "Unsigned hardware preview", "SHA-256"]
+    for role, programs in PROGRAMS.items():
+        names = {*programs, *DOCS, NOTICES}
+        require(set(hashes[role]) == names, f"Unexpected {role} inventory")
+        for name in sorted(names):
+            lines.append(f"{hashes[role][name]}  {role}/{name}")
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+def assemble(work, revision, tag):
+    from notices import iscc, notices
+
+    docs = {name: read(work / path) for name, path in DOCS.items()}
+    docs[NOTICES] = notices(work)
+    require(docs[NOTICES].startswith(b"Third-party notices\n") and b"rustls " in docs[NOTICES],
+            "Missing third-party notices")
+    rust = work / "target" / TARGET / "release"
+    native = {"video-decode.exe": work / "decode", "video-encode.exe": work,
+              "video-share.exe": work, "windows_preflight.exe": work}
+    hashes = {}
+    for role, programs in PROGRAMS.items():
+        folder = work / role
+        folder.mkdir()
+        hashes[role] = {}
+        for name in (*programs, *docs):
+            if name in programs:
+                data = read(native.get(name, rust) / name)
+                check_executable(name, data, console=name not in GUI)
+                if name == "video-decode.exe":
+                    # The private kit also has a file with this name. Check
+                    # the compiled usage text without launching the decoder.
+                    require(all(command in data for command in
+                                (b"--live-synthetic ", b"--live-display ", b"--live-display-session ")),
+                            "Missing hardware decoder modes")
+            else:
+                data = docs[name]
+            (folder / name).write_bytes(data)
+            hashes[role][name] = digest(data)
+
+    output = work / "installers"
+    output.mkdir()
+    manifest = inventory(revision, tag, hashes)
+    (output / INVENTORY).write_bytes(manifest)
+    assets = {}
+    for role, files in hashes.items():
+        folder = work / role
+        (folder / INVENTORY).write_bytes(manifest)
+        payload = {**files, INVENTORY: digest(manifest)}
+        entries = []
+        for name, expected in sorted(payload.items()):
+            require(digest(read(folder / name)) == expected, f"Staging mismatch in {name}")
+            entries.append(f'Source: "{name}"; DestDir: "{{app}}"; Flags: ignoreversion\n')
+        (folder / "payload.iss").write_bytes("".join(entries).encode("ascii"))
+        (folder / "installer.iss").write_bytes(read(work / SCRIPT))
+        subprocess.run([iscc(), f"/DKitRole={role.title()}", f"/DKitTag={tag}",
+                        f"/O{output}", "installer.iss"], cwd=folder, check=True)
+        name = filename(role, tag)
+        assets[name] = read(output / name)
+        require(assets[name].startswith(b"MZ"), f"Invalid installer {name}")
+
+    require({p.name for p in output.iterdir()} == {*assets, INVENTORY}, "Unexpected installer files")
+    require(read(output / INVENTORY) == manifest, "Changed inventory")
+    for name, data in assets.items():
+        require(read(output / name) == data, f"Changed installer {name}")
+    sums = checksums(assets)
+    (output / CHECKSUMS).write_bytes(sums)
+    print(manifest.decode(), end="")
+    print(sums.decode(), end="")
+    print(f"{digest(manifest)}  {INVENTORY}\n{digest(sums)}  {CHECKSUMS}")
+    return output
+
+
+def package(destination, tag):
+    require(not os.path.lexists(destination), "Choose a new destination")
+    require(not git(ROOT, "status", "--porcelain"), "Use a clean checkout")
+    revision = git(ROOT, "rev-parse", "HEAD").decode().strip()
+    require(re.fullmatch("[0-9a-f]{40}", revision), "Expected a full commit SHA")
+    number = r"(?:0|[1-9][0-9]*)"
+    release = len(tag) <= 64 and re.fullmatch(rf"v{number}\.{number}\.{number}", tag)
+    require(release or tag == f"hardware-preview-{revision[:12]}",
+            "Invalid release tag or mismatched preview")
+    print(f"Building unsigned hardware preview {tag} at {revision}", flush=True)
+    with TemporaryDirectory(dir=destination.parent) as temp:
+        work = Path(temp)
+        sources = git(ROOT, "archive", "--format=zip", revision, "--", *SOURCES)
+        with ZipFile(BytesIO(sources)) as archive:
+            archive.extractall(work)
+        build(work)
+        output = assemble(work, revision, tag)
+        require(git(ROOT, "rev-parse", "HEAD").decode().strip() == revision
+                and not git(ROOT, "status", "--porcelain"), "Checkout changed during build")
+        output.rename(destination)
+
+
+if __name__ == "__main__":
+    try:
+        require(len(sys.argv) == 3, "Usage: build.py <new local directory> <tag>")
+        destination = Path(sys.argv[1])
+        stage.check_destination(destination)
+        package(destination, sys.argv[2])
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Hardware installer build failed. {error}")

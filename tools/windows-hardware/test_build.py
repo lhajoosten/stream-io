@@ -1,0 +1,376 @@
+"""Portable synthetic tests and a separate installer smoke for disposable Windows CI."""
+
+from contextlib import nullcontext, redirect_stdout
+from hashlib import sha256
+from importlib import import_module
+from io import StringIO
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+hardware = import_module("windows-hardware.build")
+from packages import CHECKSUMS, digest, git, require
+
+COMMON = {"stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-live-test.exe",
+          "stream-io-share.exe", "stream-io-audio-output.exe", "windows_preflight.exe"}
+EXPECTED = {
+    "host": COMMON | {"stream-io-host.exe", "stream-io-pair.exe", "video-encode.exe", "video-share.exe"},
+    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe"},
+}
+DOCS = {"LICENSE.md": b"license", "Start-Here.txt": b"instructions", "Hardware-Test-Guide.txt": b"guide",
+        "THIRD-PARTY-NOTICES.txt": b"Third-party notices\nrustls test"}
+SCRIPT = (Path(__file__).parent / "installer.iss").read_bytes()
+
+
+def image(name):
+    data = bytearray(512)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 64)
+    data[64:70] = b"PE\0\0\x64\x86"
+    struct.pack_into("<HHH", data, 84, 240, 2, 0x20B)
+    gui = name in ("stream-io-pair.exe", "stream-io-laptop-shell.exe",
+                   "stream-io-first-run.exe", "stream-io-setup-window.exe")
+    struct.pack_into("<H", data, 88 + 68, 2 if gui else 3)
+    if name == "video-decode.exe":
+        data.extend(b"--live-synthetic <index> --live-display <index> --live-display-session <index>")
+    return bytes(data) + name.encode()
+
+
+def fake_build(work):
+    rust = work / "target" / hardware.TARGET / "release"
+    rust.mkdir(parents=True)
+    (work / "decode").mkdir()
+    for name in set.union(*EXPECTED.values()):
+        root = {"video-encode.exe": work, "video-share.exe": work,
+                "windows_preflight.exe": work, "video-decode.exe": work / "decode"}.get(name, rust)
+        (root / name).write_bytes(image(name))
+    for extra in ("fixture.exe", "identity-key.der", "credentials", "profile", "sample.pdb"):
+        (rust / extra).write_bytes(b"excluded")
+
+
+class HardwareTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = Path(self.enterContext(TemporaryDirectory()))
+        self.destination = self.temp / "hardware kits"
+        self.log = self.enterContext(redirect_stdout(StringIO()))
+
+    def checkout(self):
+        source = self.temp / "source"
+        source.mkdir()
+        self.enterContext(patch.object(hardware, "ROOT", source))
+        git(source, "init", "-q")
+        git(source, "config", "core.autocrlf", "false")
+        for path in (hardware.CRATES["host"], hardware.stage.UI, hardware.stage.VIDEO, hardware.AUDIO):
+            folder = source / path
+            folder.mkdir(parents=True)
+            (folder / "tracked").write_bytes(b"fixture")
+        for path, data in {
+            ".gitignore": b"ignored\n",
+            "LICENSE.md": b"license",
+            "tools/windows-hardware/Start-Here.txt": b"instructions",
+            "tools/windows-hardware/installer.iss": SCRIPT,
+            "docs/release/hardware-test-guide.md": b"guide",
+            "prototypes/windows-api-probe/windows_preflight.cpp": b"probe",
+            "prototypes/windows-dxgi-capture/host_routing.hpp": b"routing",
+            "unrelated": b"excluded",
+            f"{hardware.stage.UI}/ignored": b"stale",
+        }.items():
+            (source / path).parent.mkdir(exist_ok=True, parents=True)
+            (source / path).write_bytes(data)
+        git(source, "add", ".")
+        git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "synthetic")
+        return git(source, "rev-parse", "HEAD").decode().strip()
+
+    def package(self, tag, builder=fake_build, compiler=None, notices=DOCS["THIRD-PARTY-NOTICES.txt"]):
+        def clean_sources(work):
+            self.assertFalse((work / "unrelated").exists())
+            for path in (hardware.CRATES["host"], hardware.stage.UI, hardware.stage.VIDEO, hardware.AUDIO):
+                self.assertEqual([p.name for p in (work / path).iterdir()], ["tracked"])
+            self.assertTrue((work / hardware.PROBE).is_file())
+            self.assertTrue((work / "prototypes/windows-dxgi-capture/host_routing.hpp").is_file())
+            builder(work)
+
+        self.entries = {}
+
+        def compile_role(command, *, cwd, check):
+            role = cwd.name
+            output = cwd.parent / "installers"
+            self.assertTrue(check)
+            self.assertEqual(command, ["ISCC.exe", f"/DKitRole={role.title()}", f"/DKitTag={tag}",
+                                       f"/O{output}", "installer.iss"])
+            self.assertEqual((cwd / "installer.iss").read_bytes(), SCRIPT)
+            names = EXPECTED[role] | DOCS.keys() | {"INVENTORY.txt"}
+            self.assertEqual((cwd / "payload.iss").read_text().splitlines(), [
+                f'Source: "{name}"; DestDir: "{{app}}"; Flags: ignoreversion' for name in sorted(names)
+            ])
+            self.entries[role] = {name: (cwd / name).read_bytes() for name in names}
+            installer = output / f"Stream-IO-{role.title()}-{tag}-windows-x64.exe"
+            installer.write_bytes(b"MZ" + role.encode())
+            if compiler:
+                compiler(role, installer)
+
+        module = SimpleNamespace(iscc=lambda: "ISCC.exe", notices=lambda work: notices)
+        with patch.dict(sys.modules, {"notices": module}), patch.object(hardware, "subprocess") as windows, \
+                patch.object(hardware, "build", side_effect=clean_sources):
+            windows.run.side_effect = compile_role
+            hardware.package(self.destination, tag)
+
+    def test_exact_payload_and_sha256_at_one_clean_revision(self):
+        sha = self.checkout()
+        tag = f"hardware-preview-{sha[:12]}"
+        self.package(tag)
+        sums = []
+        manifest = [f"Source {sha}", f"Tag {tag}", "Target x86_64-pc-windows-msvc",
+                    "Unsigned hardware preview", "SHA-256"]
+        names = {"SHA256SUMS.txt", "INVENTORY.txt"}
+        for role, binaries in EXPECTED.items():
+            filename = f"Stream-IO-{role.title()}-{tag}-windows-x64.exe"
+            names.add(filename)
+            setup = (self.destination / filename).read_bytes()
+            self.assertEqual(setup, b"MZ" + role.encode())
+            sums.append(f"{sha256(setup).hexdigest()}  {filename}\n")
+            for name in sorted(binaries | DOCS.keys()):
+                data = self.entries[role][name]
+                self.assertEqual(data, image(name) if name in binaries else DOCS[name])
+                manifest.append(f"{sha256(data).hexdigest()}  {role}/{name}")
+        self.assertEqual({p.name for p in self.destination.iterdir()}, names)
+        self.assertEqual((self.destination / CHECKSUMS).read_bytes(), "".join(sums).encode())
+        inventory = (self.destination / "INVENTORY.txt").read_bytes()
+        self.assertEqual(inventory, ("\n".join(manifest) + "\n").encode())
+        self.assertIn(sha256(inventory).hexdigest(), self.log.getvalue())
+        for entries in self.entries.values():
+            self.assertEqual(entries["INVENTORY.txt"], inventory)
+
+    def test_reject_bad_tags_dirty_source_and_existing_output(self):
+        self.checkout()
+        for tag in ("v1.0", "v1.0.0-rc", "v01.0.0", "v1.2.3\n", "hardware-preview-xxxxxxxxxxxx",
+                    "../unsafe", "v1.0.0/dir"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "tag"):
+                hardware.package(self.destination, tag)
+        (hardware.ROOT / "untracked").touch()
+        with self.assertRaisesRegex(ValueError, "clean"):
+            hardware.package(self.destination, "v1.2.3")
+        self.destination.mkdir()
+        with self.assertRaisesRegex(ValueError, "new destination"):
+            hardware.package(self.destination, "v1.2.3")
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_no_partial_output_on_failed_build_or_extra_asset(self):
+        self.checkout()
+
+        def fail_second(role, installer):
+            if role == "laptop":
+                raise subprocess.CalledProcessError(1, ["ISCC.exe"])
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.package("v1.0.0", compiler=fail_second)
+        with self.assertRaisesRegex(ValueError, "Unexpected installer files"):
+            self.package("v1.0.0", compiler=lambda role, path: (path.parent / "extra").touch())
+        with self.assertRaisesRegex(ValueError, "notices"):
+            self.package("v1.0.0", notices=b"")
+        with self.assertRaisesRegex(ValueError, "invalid file"):
+            self.package("v1.0.0", builder=lambda work: None)
+        self.assertEqual(list(self.temp.iterdir()), [hardware.ROOT])
+
+    def test_reject_private_synthetic_only_decoder(self):
+        self.checkout()
+
+        def private_kit(work):
+            fake_build(work)
+            path = work / "decode" / "video-decode.exe"
+            path.write_bytes(path.read_bytes().split(b"--live-display")[0])
+
+        with self.assertRaisesRegex(ValueError, "decoder modes"):
+            self.package("v1.0.0", builder=private_kit)
+        self.assertFalse(self.destination.exists())
+
+    def test_reject_wrong_architecture_subsystem_or_signature(self):
+        self.checkout()
+        for offset, reason in ((68, "AMD64"), (88 + 68, "subsystem"), (88 + 144, "certificate")):
+            def bad_image(work):
+                fake_build(work)
+                path = work / "decode" / "video-decode.exe"
+                data = bytearray(path.read_bytes())
+                data[offset] = 2
+                path.write_bytes(data)
+
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.package("v1.0.0", builder=bad_image)
+            self.assertFalse(self.destination.exists())
+
+    def test_offline_build_and_shared_decoder(self):
+        ui = self.temp / hardware.stage.UI
+        ui.mkdir(parents=True)
+        (ui / "package.json").write_text('{"engines":{"node":"24","npm":"11"}}')
+        with patch.dict(os.environ, {"STREAM_IO_SYNTHETIC_KIT": "1", "CL": "/DFAKE"}), \
+                patch("subprocess.check_output", side_effect=[b"rustc 1.100.1 (test)", b"v24", b"11"]), \
+                patch("subprocess.run") as run:
+            hardware.build(self.temp)
+        commands = [call.args[0] for call in run.call_args_list]
+        for call in run.call_args_list:
+            self.assertTrue(call.kwargs["check"])
+            self.assertNotIn("STREAM_IO_SYNTHETIC_KIT", call.kwargs["env"])
+            self.assertNotIn("CL", call.kwargs["env"])
+        self.assertIn("--offline", commands[0])
+        self.assertIn("--ignore-scripts", commands[0])
+        self.assertEqual([cmd[-1] for cmd in commands[1:3]], ["build:native", "build:setup"])
+        self.assertIn(("cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd",
+                       "decode"), commands)
+        bins = {}
+        for cmd in commands:
+            if cmd[0] == "cargo":
+                self.assertEqual(cmd[1:6], ("build", "--frozen", "--release", "--target", hardware.TARGET))
+                self.assertIn("--no-default-features", cmd)
+                feature = cmd[cmd.index("--features") + 1] if "--features" in cmd else None
+                bins.update({cmd[i + 1]: feature for i, flag in enumerate(cmd) if flag == "--bin"})
+        self.assertEqual(bins, {"stream-io-host": None, "stream-io-pair": None,
+                                "stream-io-first-run": "live-test", "stream-io-laptop-shell": "native-session",
+                                "stream-io-setup-window": "setup-window", "stream-io-share": "live-test",
+                                "stream-io-live-test": "live-test", "stream-io-audio-output": None})
+        self.assertEqual({arg for cmd in commands for arg in cmd if str(arg).startswith("/Fe")},
+                         {"/Fevideo-encode.exe", "/Fevideo-share.exe", "/Fewindows_preflight.exe"})
+
+    def test_passive_installer_template(self):
+        sections = re.findall(rb"(?m)^\[([^\]]+)\]", SCRIPT)
+        self.assertEqual(sections, [b"Setup", b"Files", b"Icons"])
+        for setting in (b"PrivilegesRequired=lowest", b"ArchitecturesAllowed=x64os",
+                        b"ArchitecturesInstallIn64BitMode=x64os", b"CloseApplications=no",
+                        b"RestartApplications=no", b'#include "payload.iss"'):
+            self.assertIn(setting, SCRIPT.splitlines())
+        self.assertNotIn(b"PrivilegesRequiredOverridesAllowed", SCRIPT)
+        self.assertNotIn(b"*", SCRIPT)
+        self.assertEqual(SCRIPT.count(b"{userprograms}"), 3)
+        self.assertIn(b"{app}\\stream-io-first-run.exe", SCRIPT)
+        self.assertIn(b"{app}\\Start-Here.txt", SCRIPT)
+        self.assertIn(b"{uninstallexe}", SCRIPT)
+
+    def test_install_checks_with_fake_registry_and_shortcuts(self):
+        sha = self.checkout()
+        tag = "v1.2.3"
+        self.package(tag)
+        installed = set()
+        calls = []
+
+        def registry(hive, key):
+            if hive != "user" or key.rsplit("\\", 1)[-1] not in installed:
+                raise FileNotFoundError
+            return nullcontext()
+
+        def simulate(args, *, check, timeout):
+            exe = args[0]
+            self.assertTrue(check and timeout)
+            self.assertIn("/NORESTART", args)
+            calls.append(exe.name)
+            for role, files in self.entries.items():
+                title = role.title()
+                name = f"Stream IO {title}"
+                app = self.temp / "Programs" / name
+                menu = self.temp / "Microsoft/Windows/Start Menu/Programs" / name
+                key = f"StreamIOHardware{title}_is1"
+                if exe == self.destination / hardware.filename(role, tag):
+                    installed.add(key)
+                    menu.mkdir(parents=True)
+                    app.mkdir(parents=True)
+                    for link in ("First Run", "Start Here", f"Uninstall {name}"):
+                        (menu / f"{link}.lnk").touch()
+                    for file, data in files.items():
+                        (app / file).write_bytes(data)
+                    for file in ("unins000.dat", "unins000.exe"):
+                        (app / file).touch()
+                    return
+                if exe == app / "unins000.exe":
+                    installed.remove(key)
+                    for file in (*files, "unins000.dat", "unins000.exe"):
+                        (app / file).unlink()
+                    for link in menu.iterdir():
+                        link.unlink()
+                    menu.rmdir()
+                    return
+            self.fail("Unexpected program launch")
+
+        registry_api = SimpleNamespace(OpenKey=registry, HKEY_CURRENT_USER="user", HKEY_LOCAL_MACHINE="machine")
+        payload = {role: names | DOCS.keys() for role, names in EXPECTED.items()}
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(self.temp), "APPDATA": str(self.temp)}), \
+                patch("subprocess.run", side_effect=simulate):
+            check_installers(self.destination, tag, sha, payload, registry_api)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(installed, set())
+
+
+def smoke(folder, tag):
+    """Only on the disposable hosted builder. Run Setup and Uninstall, never a payload."""
+    require(sys.platform == "win32" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("RUNNER_OS") == "Windows"
+            and folder == Path(os.environ["RUNNER_TEMP"]) / "windows-hardware",
+            "Use the fresh GitHub-hosted Windows build job")
+    import winreg
+
+    sha = git(hardware.ROOT, "rev-parse", "HEAD").decode().strip()
+    require(sha == os.environ["SOURCE_SHA"], "Wrong source checkout")
+    release = import_module("windows-hardware.release")
+    release.verify(folder, tag, sha)
+    check_installers(folder, tag, sha, release.PAYLOAD, winreg)
+
+
+def check_installers(folder, tag, sha, payload, winreg):
+    manifest = hardware.read(folder / hardware.INVENTORY)
+    silent = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+    hashes = {}
+    for role, files in payload.items():
+        name = f"Stream IO {role.title()}"
+        app = Path(os.environ["LOCALAPPDATA"]) / "Programs" / name
+        menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs" / name
+        key = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\StreamIOHardware{role.title()}_is1"
+
+        def registered(hive):
+            try:
+                with winreg.OpenKey(hive, key):
+                    return True
+            except FileNotFoundError:
+                return False
+
+        require(not os.path.lexists(app) and not os.path.lexists(menu)
+                and not registered(winreg.HKEY_CURRENT_USER) and not registered(winreg.HKEY_LOCAL_MACHINE),
+                "Expected a clean runner")
+        installer = folder / hardware.filename(role, tag)
+        subprocess.run([installer, "/SP-", *silent], check=True, timeout=180)
+        require(registered(winreg.HKEY_CURRENT_USER) and not registered(winreg.HKEY_LOCAL_MACHINE),
+                "Expected a per-user uninstall entry")
+        require({p.name for p in menu.iterdir()} ==
+                {"First Run.lnk", "Start Here.lnk", f"Uninstall {name}.lnk"}, "Unexpected shortcuts")
+        require({p.name for p in app.iterdir()} == {*files, hardware.INVENTORY, "unins000.dat", "unins000.exe"},
+                "Unexpected installed files")
+        require(hardware.read(app / hardware.INVENTORY) == manifest, "Wrong installed inventory")
+        hashes[role] = {file: digest(hardware.read(app / file)) for file in files}
+        marker = app / "synthetic-unmanaged-file.txt"
+        marker.write_bytes(b"keep")
+        subprocess.run([app / "unins000.exe", *silent], check=True, timeout=180)
+        # Allow the self-deleting uninstaller to finish.
+        deadline = time.monotonic() + 15
+        while (menu.exists() or list(app.iterdir()) != [marker]) and time.monotonic() < deadline:
+            time.sleep(0.25)
+        require(not registered(winreg.HKEY_CURRENT_USER) and not registered(winreg.HKEY_LOCAL_MACHINE)
+                and not menu.exists() and list(app.iterdir()) == [marker] and marker.read_bytes() == b"keep",
+                "Uninstall must remove only managed files and shortcuts")
+        marker.unlink()
+        app.rmdir()
+        print(f"Checked {role} per-user install, shortcuts, file list and removal")
+    require(hardware.inventory(sha, tag, hashes) == manifest, "Installed file digest mismatch")
+    print("Both installed payloads match INVENTORY.txt")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and not sys.argv[1].startswith("-"):
+        smoke(Path(sys.argv[1]), sys.argv[2])
+    else:
+        unittest.main()

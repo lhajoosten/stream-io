@@ -134,7 +134,7 @@ Third-party material retains its own terms. See THIRD-PARTY-NOTICES.txt.
         }
 
 
-def check_executable(name, data):
+def check_executable(name, data, *, console=False):
     # PE32+ optional header offsets 68 (subsystem) and 112 + 4 * 8 (certificate table).
     require(len(data) >= 64 and data[:2] == b"MZ", f"Missing DOS header in {name}")
     pe = struct.unpack_from("<I", data, 60)[0]
@@ -144,7 +144,7 @@ def check_executable(name, data):
     header_size, flags, magic = struct.unpack_from("<HHH", data, opt - 4)
     require(header_size == 240 and flags & 2 and not flags & 0x2000 and magic == 0x20B,
             f"Expected PE32+ executable in {name}")
-    expected = 3 if name == "stream-io-host.exe" else 2
+    expected = 3 if console or name == "stream-io-host.exe" else 2
     require(struct.unpack_from("<H", data, opt + 68)[0] == expected, f"Wrong subsystem in {name}")
     require(data[opt + 144:opt + 152] == bytes(8), f"Unexpected certificate in {name}")
 
