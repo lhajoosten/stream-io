@@ -27,8 +27,9 @@ bool member(HWND window, HANDLE job) {
 struct Search {
     HANDLE job;
     const wchar_t* title;
-    const wchar_t* kind;
+    bool welcome;
     HWND result = nullptr;
+    bool styled_confirmation = false;
 };
 
 BOOL CALLBACK match(HWND window, LPARAM data) {
@@ -38,7 +39,11 @@ BOOL CALLBACK match(HWND window, LPARAM data) {
     wchar_t kind[64]{}, title[128]{};
     GetClassNameW(window, kind, 64);
     GetWindowTextW(window, title, 128);
-    if (wcscmp(kind, search.kind) || wcscmp(title, search.title)) return TRUE;
+    if (wcscmp(title, search.title)) return TRUE;
+    const bool styled = wcscmp(kind, L"TTaskDialogForm") == 0;
+    if (search.welcome ? wcscmp(kind, L"TWizardForm") != 0 :
+                         !styled && wcscmp(kind, L"#32770") != 0) return TRUE;
+    search.styled_confirmation = styled;
     search.result = window;
     return FALSE;
 }
@@ -61,7 +66,13 @@ BOOL CALLBACK describe(HWND window, LPARAM data) {
                  child ? "  " : "", kind, GetDlgCtrlID(window), IsWindowEnabled(window),
                  (style & WS_TABSTOP) != 0, info.hwndActive == window, info.hwndFocus == window,
                  rect.left, rect.top, rect.right, rect.bottom);
-    if (!child) EnumChildWindows(window, describe, data);
+    if (!child) {
+        wchar_t title[128]{};
+        GetWindowTextW(window, title, 128);
+        std::fprintf(stderr, "title=%s\n", !wcscmp(title, L"Stream-IO Installer") ? "installer" :
+                     !wcscmp(title, L"Stream-IO Uninstaller") ? "uninstaller" : "unexpected");
+        EnumChildWindows(window, describe, data);
+    }
     return TRUE;
 }
 
@@ -79,7 +90,7 @@ BOOL CALLBACK contains(HWND child, LPARAM data) {
     if (IsWindowVisible(child) && member(child, caption.job) &&
         SendMessageTimeoutW(child, WM_GETTEXT, 1024, reinterpret_cast<LPARAM>(text),
                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &count) &&
-        count && wcsstr(text, caption.fragment)) {
+        wcsstr(text, caption.fragment)) {
         caption.result = child;
         return FALSE;
     }
@@ -99,43 +110,57 @@ bool running(HANDLE job) {
     return info.ActiveProcesses != 0;
 }
 
-// TNewButton can be owner-drawn. Inspect only the two visible direct
-// buttons on the welcome page, never a matching word in unrelated text.
-// Inno's English template places Next on the left and Cancel on the right.
-void welcome_buttons(HANDLE job, HWND window, HWND& next, HWND& cancel) {
-    HWND found = nullptr;
-    while ((found = FindWindowExW(window, found, L"TNewButton", nullptr)) != nullptr) {
-        if (!IsWindowVisible(found) || !member(found, job)) continue;
-        require(!cancel, "extra welcome button");
-        if (next) cancel = found;
-        else next = found;
-    }
-    require(next && cancel, "missing welcome button");
+// Inno's styled task dialog nests TNewButton controls in a stack panel.
+// Their control IDs are generated at runtime. Enumerate all descendants.
+struct Buttons {
+    HANDLE job;
+    HWND left = nullptr;
+    HWND right = nullptr;
+    bool extra = false;
+};
+
+BOOL CALLBACK collect_button(HWND child, LPARAM data) {
+    auto& buttons = *reinterpret_cast<Buttons*>(data);
+    wchar_t kind[64]{};
+    if (!IsWindowVisible(child) || !member(child, buttons.job) ||
+        !GetClassNameW(child, kind, 64) || wcscmp(kind, L"TNewButton")) return TRUE;
+    if (!buttons.left) buttons.left = child;
+    else if (!buttons.right) buttons.right = child;
+    else buttons.extra = true;
+    return TRUE;
+}
+
+// Inno's English template places Next before Cancel and Yes before No.
+Buttons inno_buttons(HANDLE job, HWND window, bool welcome) {
+    Buttons buttons{job};
+    EnumChildWindows(window, collect_button, reinterpret_cast<LPARAM>(&buttons));
+    require(buttons.left && buttons.right && !buttons.extra, "expected two visible Inno buttons");
     RECT first{}, second{};
-    require(GetWindowRect(next, &first) && GetWindowRect(cancel, &second),
+    require(GetWindowRect(buttons.left, &first) && GetWindowRect(buttons.right, &second),
             "missing button bounds");
-    require(first.right <= second.left || second.right <= first.left, "overlapping welcome buttons");
-    if (first.left > second.left) std::swap(next, cancel);
-    for (HWND button : {next, cancel}) {
+    require(first.right <= second.left || second.right <= first.left, "overlapping buttons");
+    if (first.left > second.left) std::swap(buttons.left, buttons.right);
+    for (HWND button : {buttons.left, buttons.right}) {
         wchar_t text[128]{};
         DWORD_PTR count = 0;
         require(SendMessageTimeoutW(button, WM_GETTEXT, 128, reinterpret_cast<LPARAM>(text),
                                     SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &count) != 0,
-                "welcome button did not respond");
+                "Inno button did not respond");
         std::wstring label;
         for (const wchar_t* c = text; *c; ++c)
             if (*c != L'&') label += *c;  // Ignore accelerator markers.
-        if (label.empty()) {
-            std::puts("Owner-drawn button exposed no caption, using wizard layout");
-        } else if (button == next) {
-            require(label.find(L"Next") != std::wstring::npos, "unexpected Next label");
+        if (welcome) {
+            require(label.find(button == buttons.left ? L"Next" : L"Cancel") != std::wstring::npos,
+                    "unexpected welcome button label");
         } else {
-            require(label.find(L"Cancel") != std::wstring::npos, "unexpected Cancel label");
+            require(label == (button == buttons.left ? L"Yes" : L"No"),
+                    "unexpected confirmation button label");
         }
     }
+    return buttons;
 }
 
-void check_navigation(HWND window, HWND next, HWND cancel, bool wizard) {
+void check_navigation(HWND window, HWND next, HWND cancel, bool inno) {
     const UINT dpi = GetDpiForWindow(window);
     RECT bounds{};
     require(dpi && GetWindowRect(window, &bounds), "missing wizard dimensions");
@@ -150,7 +175,7 @@ void check_navigation(HWND window, HWND next, HWND cancel, bool wizard) {
         // require keyboard group navigation to the other choice.
         if (!(GetWindowLongW(button, GWL_STYLE) & WS_TABSTOP)) {
             HWND other = button == next ? cancel : next;
-            require(!wizard && (GetWindowLongW(other, GWL_STYLE) & WS_TABSTOP) &&
+            require(!inno && (GetWindowLongW(other, GWL_STYLE) & WS_TABSTOP) &&
                     GetNextDlgGroupItem(window, other, FALSE) == button,
                     "button unreachable from the keyboard");
         }
@@ -174,16 +199,14 @@ void exercise(HANDLE job, bool setup, const std::wstring& role) {
     while (running(job) && GetTickCount64() < deadline) {
         Sleep(100);
         if (answered) continue;
-        Search search{job, title, welcome ? L"TWizardForm" : L"#32770"};
+        Search search{job, title, welcome};
         EnumWindows(match, reinterpret_cast<LPARAM>(&search));
         HWND window = search.result;
         if (!window) continue;
         if (welcome) {
             if (!control(job, window, (L"Install Stream I/O " + role).c_str())) continue;
-            HWND next = nullptr;
-            HWND cancel = nullptr;
-            welcome_buttons(job, window, next, cancel);
-            check_navigation(window, next, cancel, true);
+            const auto buttons = inno_buttons(job, window, true);
+            check_navigation(window, buttons.left, buttons.right, true);
             require(member(window, job) && PostMessageW(window, WM_CLOSE, 0, 0),
                     "cannot request setup cancellation");
             welcome = false;
@@ -191,17 +214,20 @@ void exercise(HANDLE job, bool setup, const std::wstring& role) {
         } else {
             const auto prompt = setup ? L"Cancel the " + role + L" installation?" :
                                         L"Remove Stream IO " + role;
-            if (!control(job, window, prompt.c_str())) continue;
+            require(control(job, window, prompt.c_str()) != nullptr, "missing role-specific confirmation");
+            std::puts(search.styled_confirmation ? "Checked branded Inno confirmation" :
+                                                   "Checked branded native confirmation");
             if (!setup)
                 require(control(job, window, L"credentials and approvals will stay") &&
                         control(job, window, L"revoke pairing on both PCs"), "missing retention warning");
-            HWND yes = GetDlgItem(window, IDYES);
-            HWND no = GetDlgItem(window, IDNO);
-            check_navigation(window, no, yes, false);  // Both confirmations default to No.
-            const int answer = setup ? IDYES : IDNO;
-            require(member(window, job) && PostMessageW(window, WM_COMMAND,
-                    MAKEWPARAM(answer, BN_CLICKED), reinterpret_cast<LPARAM>(setup ? yes : no)),
-                    "cannot answer confirmation");
+            // Both prompts default to No. Click the exact verified button
+            // so that Inno routes the command via its immediate parent.
+            const auto buttons = search.styled_confirmation ? inno_buttons(job, window, false) :
+                                 Buttons{job, GetDlgItem(window, IDYES), GetDlgItem(window, IDNO)};
+            check_navigation(window, buttons.right, buttons.left, search.styled_confirmation);
+            HWND answer = setup ? buttons.left : buttons.right;
+            require(member(window, job) && member(answer, job) && IsChild(window, answer) &&
+                    PostMessageW(answer, BM_CLICK, 0, 0), "cannot answer confirmation");
             answered = true;
             std::puts(setup ? "Confirmed cancellation" : "Declined removal");
         }
