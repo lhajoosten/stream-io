@@ -90,23 +90,16 @@ export function AccountField({
   field: FieldName;
   initial?: string;
   action?: ReactNode;
-  retry?: { message: string; clear: () => void };
+  retry?: { id: string; clear: () => void };
 }) {
   const id = useId();
   const [shown, show] = useState(false);
+  const [describeRetry, setDescribeRetry] = useState(false);
   const { label, type, icon, autoComplete, maxLength } = inputs[field];
   const hint =
-    retry?.message ??
-    (autoComplete === "new-password" && field !== "confirm" ? "Use 12 to 128 characters." : undefined);
+    autoComplete === "new-password" && field !== "confirm" ? "Use 12 to 128 characters." : undefined;
   return (
-    <Field
-      ref={retry ? revealRetry : undefined}
-      className="account-field"
-      htmlFor={id}
-      label={label}
-      action={action}
-      hint={hint}
-    >
+    <Field className="account-field" htmlFor={id} label={label} action={action} hint={hint}>
       <div className="account-input flex items-center gap-3 rounded-[11px] bg-panel pl-3.5 text-muted">
         <SymbolIcon name={icon} />
         <input
@@ -121,7 +114,10 @@ export function AccountField({
           autoCapitalize="none"
           autoFocus={!!retry}
           aria-invalid={retry ? true : undefined}
-          aria-describedby={hint ? id + "-hint" : undefined}
+          aria-details={describeRetry ? undefined : retry?.id}
+          aria-describedby={hint ? id + "-hint" : describeRetry ? retry?.id : undefined}
+          // The live region announces the rejection. Read it on focus only when returning.
+          onBlur={retry ? () => setDescribeRetry(true) : undefined}
           onChange={retry?.clear}
           inputMode={field === "otp" ? "numeric" : undefined}
         />
@@ -173,6 +169,7 @@ export function CodeForm({
   send: (code: string, signal: AbortSignal) => Promise<void>;
   fail: (code: string) => boolean;
 }) {
+  const retryId = useId();
   const [attempt, setAttempt] = useState(0);
   const [message, setMessage] = useState("");
   return (
@@ -186,17 +183,27 @@ export function CodeForm({
             : code === "MISSING_BACKUP_CODE" || code === "INVALID_BACKUP_CODE";
         if (!rejected) return fail(code);
         // A fresh field clears the code and resets recovery-code visibility.
-        // Focus exposes the description without a second live announcement.
         setAttempt((previous) => previous + 1);
         setMessage(detail);
         return true;
       }}
     >
-      <AccountField
-        key={attempt}
-        field={field}
-        retry={message ? { message, clear: () => setMessage("") } : undefined}
-      />
+      <div ref={message ? revealRetry : undefined} className="grid grid-cols-1 gap-2">
+        <AccountField
+          key={attempt}
+          field={field}
+          retry={message ? { id: retryId, clear: () => setMessage("") } : undefined}
+        />
+        {/* Keep one live region mounted. Number attempts so consecutive failures sound distinct. */}
+        <small
+          id={retryId}
+          aria-live="polite"
+          aria-atomic="true"
+          className={message ? "account-retry" : "sr-only"}
+        >
+          {message ? `Attempt ${attempt}. ${message}` : ""}
+        </small>
+      </div>
     </Form>
   );
 }

@@ -19,10 +19,12 @@ If Chromium is already installed, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its
 absolute path and skip the browser installation.
 
 The offline check serves `dist` with Vite preview. The UI tests in
-`npm run test:accounts` simulate service responses. They check keyboard retry
-after a rejected code and inspect the empty field’s invalid state and description
-in Chromium’s accessibility tree. This does not test spoken feedback with a
-screen reader. Set `PLAYWRIGHT_NO_COPY_PROMPT=1` to suppress page snapshots
+`npm run test:accounts` simulate service responses. They check that each
+rejected sign-in, setup or recovery code updates the same live region, returns
+focus to an empty invalid field and clears the error on edit. The message is
+linked as details on initial focus and as a description when returning to
+the field. The latter is checked in Chromium’s accessibility tree.
+Set `PLAYWRIGHT_NO_COPY_PROMPT=1` to suppress page snapshots
 on test failure. The final journey starts
 the real account service with `dist-accounts`, a disposable database and a
 loopback SMTP receiver. It uses a generated address under `example.test`.
@@ -33,3 +35,10 @@ two-factor authentication still enabled.
 
 Keep `DEBUG` and `PWDEBUG` unset. The journeys report the failing step only.
 Do not enable screenshots, traces, video or raw browser logs for these runs.
+
+For a separate speech check, use a disposable browser profile, a screen reader
+and synthetic data with mocked service responses. Submit repeated invalid codes
+by keyboard, both one digit at a time and as a single edit. Listen for one
+complete instruction after each rejection, including the attempt number. Tab
+away and back to hear the description again, then edit to clear it. Browser
+accessibility assertions alone cannot verify spoken output.
