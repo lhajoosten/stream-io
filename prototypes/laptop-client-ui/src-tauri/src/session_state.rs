@@ -18,8 +18,11 @@ pub enum Completion {
     Failed,
 }
 impl SessionState {
-    pub fn start(&mut self) -> Option<Token> {
-        if self.closing || self.active.is_some() {
+    pub fn can_connect(&self, approved: bool) -> bool {
+        approved && !self.closing && self.active.is_none()
+    }
+    pub fn start(&mut self, approved: bool) -> Option<Token> {
+        if !self.can_connect(approved) {
             return None;
         }
         let token = Arc::new(AtomicBool::new(false));
@@ -66,14 +69,26 @@ impl SessionState {
 mod tests {
     use super::*;
     #[test]
+    fn stale_menu_approval_cannot_start_a_worker() {
+        let mut state = SessionState::default();
+        assert!(!state.can_connect(false));
+        assert!(state.can_connect(true));
+        assert!(state.start(false).is_none());
+        let token = state.start(true).unwrap();
+        assert!(!state.can_connect(true));
+        assert_eq!(state.complete(&token, false), Completion::Failed);
+        assert!(state.start(false).is_none());
+        assert!(state.can_connect(true));
+    }
+    #[test]
     fn delayed_connected_after_cancel_or_completion_is_ignored() {
         let mut state = SessionState::default();
-        let first = state.start().unwrap();
+        let first = state.start(true).unwrap();
         assert!(state.may_show_connected(&first));
         assert!(state.disconnect());
         assert!(!state.may_show_connected(&first));
         assert_eq!(state.complete(&first, true), Completion::Disconnected);
-        let second = state.start().unwrap();
+        let second = state.start(true).unwrap();
         assert!(!state.may_show_connected(&first));
         assert_eq!(state.complete(&first, false), Completion::Ignore);
         assert!(state.may_show_connected(&second));
@@ -81,31 +96,31 @@ mod tests {
     #[test]
     fn close_fences_new_sessions_and_old_completions() {
         let mut state = SessionState::default();
-        let token = state.start().unwrap();
+        let token = state.start(true).unwrap();
         assert!(state.close_requested());
         assert!(!state.may_show_connected(&token));
-        assert!(state.start().is_none());
+        assert!(state.start(true).is_none());
         assert_eq!(state.complete(&token, true), Completion::Closed);
-        assert!(state.start().is_none());
+        assert!(state.start(true).is_none());
         assert_eq!(state.complete(&token, true), Completion::Ignore);
     }
     #[test]
     fn repeated_requests_cannot_overlap_a_worker() {
         let mut state = SessionState::default();
         assert!(!state.disconnect());
-        let token = state.start().unwrap();
-        assert!(state.start().is_none());
+        let token = state.start(true).unwrap();
+        assert!(state.start(true).is_none());
         assert!(state.disconnect());
         assert!(state.disconnect());
-        assert!(state.start().is_none());
+        assert!(state.start(true).is_none());
         assert_eq!(state.complete(&token, true), Completion::Disconnected);
-        assert!(state.start().is_some());
+        assert!(state.start(true).is_some());
     }
 
     #[test]
     fn failed_close_is_not_reported_as_disconnected() {
         let mut state = SessionState::default();
-        let token = state.start().unwrap();
+        let token = state.start(true).unwrap();
         assert!(state.disconnect());
         assert_eq!(state.complete(&token, false), Completion::Failed);
     }

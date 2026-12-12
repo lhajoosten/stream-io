@@ -104,6 +104,52 @@ pub(super) fn snapshot(dir: &Path, role: Role) -> Result<Option<Policy>> {
     Ok(Some(Policy::load(dir, role)?))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaptopPairing {
+    Missing,
+    Approved,
+    Revoked,
+    Unreadable,
+}
+
+/// Read only saved local approval, never credentials or the peer. This is
+/// advisory. Only connect() validates the current profile and authenticates.
+pub fn laptop_pairing(dir: &Path) -> LaptopPairing {
+    saved_pairing(dir).unwrap_or(LaptopPairing::Unreadable)
+}
+
+fn saved_pairing(dir: &Path) -> Result<LaptopPairing> {
+    use LaptopPairing::*;
+    match dir.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Missing),
+        Ok(meta) if meta.is_dir() => (),
+        _ => return Ok(Unreadable),
+    }
+    super::check_storage(dir)?;
+    if dir.join(NEXT).try_exists()? {
+        return Ok(Unreadable);
+    }
+    let lock = dir.join(LOCK);
+    match lock.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.join(RECORD).try_exists()? => {
+            return Ok(Missing);
+        }
+        Ok(meta) if meta.is_file() => (),
+        _ => return Ok(Unreadable),
+    }
+    // Never block the UI behind a policy update or session control write.
+    let guard = File::open(lock)?;
+    guard.try_lock_shared()?;
+    let policy = Policy::load(dir, Role::Laptop)?;
+    let mut permit = Vec::new();
+    (&guard).take(33).read_to_end(&mut permit)?;
+    Ok(match policy.active {
+        true if permit == policy.binding => Approved,
+        false if permit.is_empty() => Revoked,
+        _ => Unreadable,
+    })
+}
+
 pub(super) fn commit(
     dir: &Path,
     role: Role,

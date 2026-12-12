@@ -125,7 +125,13 @@ mod tests {
         assert_eq!(assets.iter().count(), 2);
         let html = assets.get(&AssetKey::from("/index.html")).unwrap();
         let html = std::str::from_utf8(&html).unwrap();
-        assert!(html.contains("Connect to paired gaming PC"));
+        let (_, steps) = html.split_once("Wait for laptop").unwrap();
+        let (_, end) = steps.split_once("Connect to paired gaming PC").unwrap();
+        assert!(end.contains("60 seconds"));
+        assert!(end.contains("Disconnect"));
+        assert!(end.contains("<strong>Stop</strong>"));
+        assert!(end.contains("Wait for laptop"));
+        assert!(html.contains("Refresh local pairing"));
         assert!(!html.contains("<script"));
         assert!(assets.get(&AssetKey::from("/session.css")).is_some());
         assert!(assets.get(&AssetKey::from("/assets/index.js")).is_none());

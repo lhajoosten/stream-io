@@ -21,7 +21,7 @@ main {
   grid-template-columns: 4fr 5fr;
   align-items: center;
   gap: 5vw;
-  padding: clamp(2rem, 8vh, 6rem) 0;
+  padding: clamp(1.5rem, 5vh, 6rem) 0;
 }
 h1, h2, strong { color: var(--text); font-weight: 600; }
 h1 { margin: 1.5rem 0; line-height: 1.08; letter-spacing: -.035em; font-size: clamp(2.5rem, 4.5vw, 4rem); }

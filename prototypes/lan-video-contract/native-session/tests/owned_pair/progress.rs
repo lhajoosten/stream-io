@@ -1,7 +1,83 @@
 //! Exercise the Windows guide with disposable profiles and scripted dialog choices.
-use super::{approve, check_approval, fixtures, port, profile};
-use std::{fs, path::Path};
-use stream_io_native_session::{Change, ReviewError, Role, guided_review, review};
+use super::{approve, check_approval, denied_client, fixtures, port, profile};
+use std::{fs, io::ErrorKind, net::TcpListener, path::Path};
+use stream_io_native_session::{
+    Change, LaptopPairing, ReviewError, Role, guided_review, laptop_pairing, review,
+};
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn laptop_launch_and_refresh_are_local_and_read_only() {
+    use LaptopPairing::*;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let absent = fixtures().join("menu-offline");
+    assert_eq!(laptop_pairing(&absent), Missing);
+    assert!(!absent.exists());
+    let dir = profile("menu-offline", "laptop", "host", port);
+    let check = |expected| {
+        let files =
+            || ["pair.lock", "pair.policy", "pair.next"].map(|f| fs::read(dir.join(f)).ok());
+        let before = files();
+        assert_eq!(laptop_pairing(&dir), expected);
+        assert_eq!(laptop_pairing(&dir), expected);
+        assert!(files() == before);
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    };
+    check(Missing);
+    approve(&dir, Role::Laptop);
+    check(Approved);
+    // The local snapshot isn't a credential check or a grant.
+    fs::remove_file(dir.join("identity-key.der")).unwrap();
+    check(Approved);
+    denied_client(&dir);
+    assert_eq!(
+        review(&dir, Role::Laptop, |_| true).unwrap(),
+        Change::Revoked
+    );
+    check(Revoked);
+    denied_client(&dir);
+    fs::write(dir.join("pair.policy"), "damaged").unwrap();
+    check(Unreadable);
+    fs::remove_file(dir.join("pair.policy")).unwrap();
+    check(Unreadable);
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
+fn laptop_status_fails_closed_on_busy_or_interrupted_changes() {
+    use LaptopPairing::*;
+    let host = profile("menu-wrong-role", "host", "laptop", port());
+    approve(&host, Role::Host);
+    assert_eq!(laptop_pairing(&host), Unreadable);
+    let dir = profile("menu-recovery", "laptop", "host", port());
+    approve(&dir, Role::Laptop);
+    let lock = dir.join("pair.lock");
+    let guard = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    guard.lock().unwrap();
+    assert_eq!(laptop_pairing(&dir), Unreadable);
+    drop(guard);
+    assert_eq!(laptop_pairing(&dir), Approved);
+    let pending = dir.join("pair.next");
+    fs::create_dir(&pending).unwrap();
+    assert_eq!(laptop_pairing(&dir), Unreadable);
+    assert!(review(&dir, Role::Laptop, |_| true).is_err());
+    fs::remove_dir(pending).unwrap();
+    // Active policy with a withdrawn permit must not enable Connect.
+    assert_eq!(laptop_pairing(&dir), Unreadable);
+    assert_eq!(
+        review(&dir, Role::Laptop, |_| true).unwrap(),
+        Change::Revoked
+    );
+    assert_eq!(laptop_pairing(&dir), Revoked);
+    fs::remove_file(lock).unwrap();
+    assert_eq!(laptop_pairing(&dir), Unreadable);
+}
 
 fn check_local(message: &str, role: Role) {
     assert!(message.starts_with(match role {
