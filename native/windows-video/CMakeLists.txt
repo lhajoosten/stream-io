@@ -8,7 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_compile_options(-O2 -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
 
 enable_testing()
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_program(RUSTC_EXECUTABLE NAMES rustc REQUIRED)
 
 set(video "${CMAKE_CURRENT_SOURCE_DIR}/../../prototypes/windows-video")
 
@@ -32,8 +32,18 @@ target_compile_definitions(encode-policy-1440-test PRIVATE STREAM_IO_DESKTOP_144
 add_library(fixture-index OBJECT "${video}/fixture_index.cpp")
 add_executable(fixture-check "${video}/main.cpp")
 target_link_libraries(fixture-check PRIVATE fixture-index)
+set(fixture_index_harness "${CMAKE_CURRENT_BINARY_DIR}/fixture-index-harness${CMAKE_EXECUTABLE_SUFFIX}")
+add_custom_command(
+    OUTPUT "${fixture_index_harness}"
+    COMMAND "${RUSTC_EXECUTABLE}" --edition=2024 -D warnings --test
+        "${video}/test_fixture_index.rs" -o "${fixture_index_harness}"
+    DEPENDS "${video}/test_fixture_index.rs"
+    VERBATIM)
+add_custom_target(fixture-index-harness-build ALL DEPENDS "${fixture_index_harness}")
+add_dependencies(fixture-index-harness-build fixture-check)
 add_test(NAME fixture-index-test
-    COMMAND Python3::Interpreter -B "${video}/test_fixture_index.py" $<TARGET_FILE:fixture-check>)
+    COMMAND "${CMAKE_COMMAND}" -E env
+        "STREAM_IO_FIXTURE_CHECK=$<TARGET_FILE:fixture-check>" "${fixture_index_harness}")
 
 add_portable_test(fixture-writer-test test_fixture_writer.cpp)
 target_link_libraries(fixture-writer-test PRIVATE fixture-index)
