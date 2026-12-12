@@ -2,10 +2,32 @@
 
 Build a self-hosted Windows-to-Windows game streaming platform for a local network. The first product objective and its acceptance gates live in [the playable LAN spec](docs/spec/001-playable-lan.md).
 
-- The Chief of Staff owns planning, task activation, dependencies, independent verification, escalation and milestone acceptance. The Chief of Staff delegates all product implementation. Activate specialists only for bounded work. Independent verification uses a fresh context and a different agent from the author.
-- **Operations.** Before planning, dispatch, integration, recovery or acceptance, read [.agents/operations.md](.agents/operations.md) and its record contract. Every task has one accountable owner, bounded scope, dependencies, acceptance criteria and required evidence before it starts. Only the coordinator writes canonical operational state.
-- **Engineering.** Before designing, implementing or reviewing product work, read [.agents/engineering.md](.agents/engineering.md). Preserve unrelated changes, verify through the normal entry point and report the evidence actually obtained.
-- **Frontend.** Use static Tailwind utilities and React component slots or variants. Do not write CSS, inline styles or CSS-in-JS. Run `npm run lint` in `apps/laptop`.
-- **Repository.** Track organizational definitions in `.agents/` and durable requirements, decisions, research and verified results in `docs/`. Keep working state, handovers, locks, metrics and temporary evidence in ignored `.swarm/`. Never store secrets, personal data or full transcripts in project memory.
-- **Isolation.** Keep one coherent task/branch/PR lifecycle per execution session. Place new Git worktrees under `<repo-root>/.worktrees/<worktree-name>`. Parallel agents own disjoint writes. Model changes between implementation and review require fresh sessions. Preserve and hand off unrelated work separately.
-- **Authority.** Continue ready work within the authorized objective. The Chief of Staff owns routine branch and pull request integration for accepted work under the [Git and pull request procedure](.agents/operations.md#5-integrate-through-pull-requests). Ask before crossing scope or performing destructive actions, force pushes, releases or deployments. Tool approval covers the reviewed operation within project authority.
+## Coordination
+
+The Chief of Staff owns planning, task activation, dependencies, independent verification, escalation and milestone acceptance. Establish an exclusive coordinator claim for the active objective before dispatch. The Chief of Staff delegates all product implementation and activates specialists only for bounded work. Assign one accountable owner, a base revision, allowed write paths, dependencies, acceptance criteria and required evidence before each task starts. Only the coordinator writes canonical operational state. Reconcile active or unresolved attempts before assigning their work or paths again.
+
+Keep one coherent task, branch and pull request lifecycle per execution session. Place new Git worktrees under `<repo-root>/.worktrees/<worktree-name>`. Give parallel agents disjoint write paths and preserve unrelated changes. Independent verification uses a fresh context and a different agent from the author. Changing models between implementation and review requires a fresh session.
+
+Keep `.agents/` local and untracked. When present, read `.agents/operations.md` and `.agents/records.md` before planning, dispatch, integration, recovery or acceptance. Read `.agents/engineering.md` before designing, implementing or reviewing product work when it is present. This constitution and [CONTRIBUTING.md](CONTRIBUTING.md) provide the shared baseline for a clean clone. Keep working state, handovers, locks, metrics and temporary evidence in ignored `.swarm/`. Track durable requirements, decisions, research and verified results in `docs/`. Keep secrets, personal data and full transcripts out of project memory.
+
+## Engineering and evidence
+
+Check correctness, maintainability, security, regression risk, coverage and performance for the affected behavior. Verify through the normal entry point and report the revision, environment, commands, observed results and evidence gaps. Use the actual target Windows devices for hardware acceptance gates. Record enough detail for a repeatable run.
+
+Use static Tailwind utilities and React component slots or variants. Do not write CSS, inline styles or CSS-in-JS. Run `npm run lint` in `apps/laptop`.
+
+Require authentication and authorization for media, control and input. Validate external inputs and protect credentials, pairing material and sensitive session data. Keep suspected vulnerability details private and follow the [security policy](SECURITY.md).
+
+### Evidence labels
+
+- **Simulated** records the workload or model, assumptions and observed outputs.
+- **Mocked** records the test command, replaced dependencies and assertions.
+- **Locally verified** records the actual entry point, revision, environment, commands and observed results.
+- **Hardware-verified** records the target devices and APIs, configuration, observed results and reproduction steps.
+- **Independently reviewed** adds a distinct verifier's checks and disposition for the exact candidate. Keep the underlying evidence label.
+
+## Pull request integration
+
+The Chief of Staff owns routine branch and pull request integration. Use the [PR template](.github/pull_request_template.md) and bind independent verification to the exact proposed head. Resolve blocking findings and reverify material changes. Before merging, confirm the applicable acceptance criteria, prerequisite integrations, CI, branch protection and required approvals. Verify the integrated revision and applicable checks before recording acceptance.
+
+Continue ready work within the authorized objective. Ask before crossing scope or performing destructive actions, force pushes, releases or deployments. Tool approval covers the reviewed operation within project authority.
