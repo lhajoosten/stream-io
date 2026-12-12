@@ -1,6 +1,6 @@
 import type { Ref } from "react";
 import { Icon } from "../Icon";
-import { Button } from "../ui/Button";
+import { PlayerAction } from "./Shared";
 import type { PlayerProps, State } from ".";
 
 const testResults = {
@@ -75,9 +75,9 @@ export function RecoveryActions({
   const focus = { ref: primary, "aria-describedby": "sp-outcome-title sp-description" };
   if (phase === "retrying") {
     return (
-      <Button variant="secondary" {...focus} onClick={() => advance({ phase: "cancelled", reason })}>
+      <PlayerAction variant="secondary" {...focus} onClick={() => advance({ phase: "cancelled", reason })}>
         Cancel retry
-      </Button>
+      </PlayerAction>
     );
   }
   if (phase === "ended") {
@@ -85,11 +85,11 @@ export function RecoveryActions({
       case "Cleanup unconfirmed":
         return (
           <>
-            <Button {...focus} onClick={() => advance({ phase: "closing", reason: "Connection lost" })}>
+            <PlayerAction {...focus} onClick={() => advance({ phase: "closing", reason: "Connection lost" })}>
               Retry cleanup
-            </Button>
+            </PlayerAction>
             {onAbandon && (
-              <Button
+              <PlayerAction
                 variant="secondary"
                 onClick={() => {
                   insights.end(reason);
@@ -97,7 +97,7 @@ export function RecoveryActions({
                 }}
               >
                 Exit simulation
-              </Button>
+              </PlayerAction>
             )}
           </>
         );
@@ -105,37 +105,37 @@ export function RecoveryActions({
       case "Connection timed out":
         return (
           <>
-            <Button
+            <PlayerAction
               {...focus}
               onClick={() => advance({ phase: "retrying", reason })}
               leading={<Icon name="retry" />}
             >
               Check PC
-            </Button>
-            <Button variant="secondary" onClick={onExit}>
+            </PlayerAction>
+            <PlayerAction variant="secondary" onClick={onExit}>
               Back to home
-            </Button>
+            </PlayerAction>
           </>
         );
       case "Access revoked":
         return (
-          <Button {...focus} onClick={onRevoke}>
+          <PlayerAction {...focus} onClick={onRevoke}>
             Return to pairing
-          </Button>
+          </PlayerAction>
         );
       case "Display unavailable":
         return (
-          <Button {...focus} onClick={onReturnToHost}>
+          <PlayerAction {...focus} onClick={onReturnToHost}>
             Return to gaming PC
-          </Button>
+          </PlayerAction>
         );
     }
   }
   if (phase === "cancelled" || phase === "ended") {
     return (
-      <Button {...focus} onClick={onExit}>
+      <PlayerAction {...focus} onClick={onExit}>
         {kind === "play" ? "Back to home" : "Back to PC picker"}
-      </Button>
+      </PlayerAction>
     );
   }
   return null;

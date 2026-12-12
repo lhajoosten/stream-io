@@ -37,12 +37,21 @@ function summary(session: Session) {
   }
 }
 
+const caption = "text-xs/[normal] font-bold tracking-[.14em] @max-[501px]:text-[10px]";
+const shade =
+  "absolute inset-0 bg-linear-[90deg,var(--forest),color-mix(in_srgb,var(--forest)_90%,transparent)_28%,color-mix(in_srgb,var(--forest)_64%,transparent)_50%,transparent_74%] " +
+  "@max-[501px]:bg-linear-to-r @max-[501px]:from-forest @max-[501px]:via-forest/76 @max-[501px]:via-53% @max-[501px]:to-transparent @max-[501px]:to-78%";
+
 function Scene({ session }: { session: Session }) {
   if (session.kind === "preview") {
     return (
       <>
         <Landscape active />
-        <span className="scene-label">SYNTHETIC SCENE</span>
+        <span
+          className={`${caption} absolute top-5 left-5 rounded-md bg-forest px-3 py-2 forced-colors:bg-[Canvas]`}
+        >
+          SYNTHETIC SCENE
+        </span>
         <h2 className="sr-only" id="preview-heading">
           Synthetic scene preview
         </h2>
@@ -57,13 +66,21 @@ function Scene({ session }: { session: Session }) {
   return (
     <>
       <Landscape active={false} />
-      <div className="empty-view">
-        <span className="phase flex items-center gap-2">
-          <Icon name={error ? "warning" : pending ? "clock" : "pause"} />
+      <div className={shade} aria-hidden="true" />
+      <div className="relative max-w-[59%] px-[6%] py-7 @max-[701px]:max-w-[63%] @max-[501px]:max-w-[65%]">
+        <span className={`${caption} flex items-center gap-2 text-light`}>
+          <Icon className="size-4" name={error ? "warning" : pending ? "clock" : "pause"} />
           {error ? "DEMO ERROR" : pending ? "DEMO CONNECTION" : "STANDBY"}
         </span>
-        <h2 id="preview-heading">{error?.title ?? (pending ? "Opening preview" : "No preview open")}</h2>
-        <p>{error?.hint ?? (pending ? "Waiting for the local demo." : standby)}</p>
+        <h2
+          id="preview-heading"
+          className="mt-3.5 mb-2 text-[clamp(24px,4cqw,36px)] leading-[1.2] font-bold tracking-[-.04em] @max-[501px]:mt-2.5 @max-[501px]:mb-1.25 @max-[501px]:text-[22px]"
+        >
+          {error?.title ?? (pending ? "Opening preview" : "No preview open")}
+        </h2>
+        <p className="text-[clamp(14px,2cqw,16px)] leading-normal text-[#edf4fa] @max-[501px]:text-[13px] @max-[501px]:text-balance">
+          {error?.hint ?? (pending ? "Waiting for the local demo." : standby)}
+        </p>
       </div>
     </>
   );
@@ -107,6 +124,8 @@ function MainAction({ session, send, action }: ViewerProps) {
   );
 }
 
+const viewerButtons = "w-full @max-[701px]:*:px-3 @max-[501px]:*:min-h-11 @max-[501px]:*:w-full";
+
 function ConnectionControls({ session, send, action }: ViewerProps) {
   const trigger = useRef<HTMLButtonElement>(null);
   const { status, context } = summary(session);
@@ -125,13 +144,13 @@ function ConnectionControls({ session, send, action }: ViewerProps) {
       }}
     >
       <div className="flex flex-col items-start gap-3.5 p-4">
-        <div className="summary">
-          <span className="status" role="status">
+        <div className="w-full @min-[501px]:flex @min-[501px]:flex-wrap @min-[501px]:items-baseline @min-[501px]:justify-between @min-[501px]:gap-x-3 @min-[501px]:gap-y-1">
+          <span className="font-[650] tracking-[-.02em] @max-[501px]:text-[15px]" role="status">
             {status}
           </span>
-          <p>{context}</p>
+          <p className="text-[13px] leading-[1.4] text-muted @max-[501px]:mt-0.5">{context}</p>
         </div>
-        <Actions className="control-actions w-full">
+        <Actions className={`${viewerButtons} @min-[501px]:*:flex-1`}>
           {/* A press on Cancel must not complete on Retry or Disconnect. */}
           <MainAction key={session.kind} session={session} send={send} action={action} />
           {session.kind === "idle" && session.host.available && (
@@ -165,7 +184,7 @@ function ConnectionControls({ session, send, action }: ViewerProps) {
       {session.kind === "preview" && (
         <Actions
           id="connection-actions"
-          className="connection-actions px-4 pb-4"
+          className={`${viewerButtons} px-4 pb-4 @min-[501px]:grid @min-[501px]:grid-cols-(--panel-pair)`}
           hidden={!session.actionsOpen}
         >
           <Button className="col-span-full" variant="secondary" onClick={() => send({ type: "start" })}>
@@ -184,13 +203,20 @@ function ConnectionControls({ session, send, action }: ViewerProps) {
 }
 
 export function Viewer({ session, send, action }: ViewerProps) {
+  const height =
+    session.kind === "preview" && session.actionsOpen
+      ? "@min-[501px]:min-h-[38cqw]"
+      : "@min-[501px]:min-h-[clamp(245px,50cqw,max(245px,100dvh-386px))]";
   return (
     <Panel
-      className="viewer @container flex flex-col overflow-hidden"
+      className="viewer @container flex flex-col overflow-hidden max-[781px]:rounded-[14px]"
       aria-labelledby="preview-heading"
       footer={<ConnectionControls session={session} send={send} action={action} />}
     >
-      <div className={session.kind === "preview" ? "viewport active" : "viewport"} data-testid="preview">
+      <div
+        className={`relative isolate grid flex-1 items-center overflow-hidden bg-forest text-white @max-[501px]:min-h-[max(186px,52cqw)] ${height}`}
+        data-testid="preview"
+      >
         <Scene key={session.kind} session={session} />
       </div>
     </Panel>

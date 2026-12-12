@@ -4,7 +4,7 @@ import { Landscape } from "../Landscape";
 import { ThemePicker } from "../ThemePicker";
 import { Button } from "../ui/Button";
 import { Brand, Screen } from "../ui/Screen";
-import { SymbolIcon } from "./Controls";
+import { AccountLink, SymbolIcon } from "./Controls";
 import { Frame } from "./Frame";
 import { SignIn, type SignInStep } from "./SignIn";
 import { PasswordReset, type ResetStep } from "./PasswordReset";
@@ -49,18 +49,10 @@ export function Flow({ start, session, done, changed }: Props) {
   const [resent, setResent] = useState(false);
   const { kind } = page;
   const close = () => done(session);
-  const back = (
-    <Button variant="link" onClick={() => go({ kind: "signin" })}>
-      Back to sign in
-    </Button>
-  );
-  const cancel = (
-    <Button variant="link" onClick={close}>
-      Cancel
-    </Button>
-  );
+  const back = <AccountLink onClick={() => go({ kind: "signin" })}>Back to sign in</AccountLink>;
+  const cancel = <AccountLink onClick={close}>Cancel</AccountLink>;
   const local = (
-    <Button variant="secondary" leading={<Icon name="laptop" />} onClick={close}>
+    <Button size="account" variant="secondary" leading={<Icon name="laptop" />} onClick={close}>
       Continue locally
     </Button>
   );
@@ -137,28 +129,51 @@ export function Flow({ start, session, done, changed }: Props) {
   return (
     <Screen
       variant="full"
-      className="account-page grid min-h-dvh grid-cols-(--panel-pair) gap-(--pad) p-(--pad)"
+      className="account-page grid min-h-dvh grid-cols-1 leading-normal [--pad:clamp(14px,1.4cqw,26px)]
+        @min-[781px]/entry:grid-cols-(--panel-pair) @min-[781px]/entry:gap-(--pad) @min-[781px]/entry:p-(--pad)"
     >
-      <aside className="account-art relative isolate flex flex-col justify-between gap-[130px] overflow-hidden rounded-[22px] border border-solid border-line">
-        <Landscape active portrait />
-        <Brand />
-        <div>
-          <strong>
+      <aside
+        className="account-art relative flex flex-col overflow-hidden border-line
+        @max-[781px]/entry:pointer-events-none @max-[781px]/entry:col-start-1 @max-[781px]/entry:row-start-1
+        @max-[781px]/entry:h-17.75 @max-[781px]/entry:justify-center @max-[781px]/entry:self-start
+        @max-[781px]/entry:border-b @max-[781px]/entry:px-[clamp(16px,6cqw,26px)]
+        @min-[781px]/entry:isolate @min-[781px]/entry:justify-between @min-[781px]/entry:gap-32.5
+        @min-[781px]/entry:rounded-[22px] @min-[781px]/entry:border @min-[781px]/entry:bg-forest
+        @min-[781px]/entry:p-[clamp(28px,4cqw,80px)] @min-[781px]/entry:text-white"
+      >
+        <Landscape active portrait className="absolute inset-0 -z-2 @max-[781px]/entry:hidden" />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 -z-1 bg-[linear-gradient(#031221ad,transparent_27%,transparent_53%,#031221df_75%,#031221f2)] @max-[781px]/entry:hidden forced-colors:bg-none forced-colors:bg-[Canvas]"
+        />
+        <Brand variant="hero" />
+        <div className="@max-[781px]/entry:hidden">
+          <strong className="block text-[clamp(32px,min(4.2cqw,7.5dvh),78px)] leading-[1.08] tracking-[-.055em]">
             Leave the desk.
             <br />
-            <span>Keep the game.</span>
+            <span className="text-[color-mix(in_srgb,var(--glow)_72%,white)]">Keep the game.</span>
           </strong>
-          <p>Local game streaming for Windows</p>
+          <p className="mt-5 text-[clamp(15px,1.1cqw,21px)] text-[#e1ecf5]">
+            Local game streaming for Windows
+          </p>
         </div>
       </aside>
-      <div className="account-stack grid min-w-0 grid-cols-1 grid-rows-[1fr_auto_1fr]">
-        <header className="flex items-start justify-end pt-2.5 pb-6">
+      <div
+        className="grid min-w-0 grid-cols-1 grid-rows-[1fr_auto_1fr] px-[clamp(16px,1.4cqw,26px)]
+        @max-[781px]/entry:col-start-1 @max-[781px]/entry:row-start-1
+        @max-[781px]/entry:grid-rows-[auto_auto_1fr] @max-[781px]/entry:px-[clamp(16px,6cqw,26px)]"
+      >
+        <header className="flex items-start justify-end pt-2.5 pb-6 @max-[781px]/entry:pt-4 @max-[781px]/entry:pb-10">
           <ThemePicker disabled={false} />
         </header>
         <div key={kind} className="mx-auto w-full max-w-[440px]">
           {content()}
         </div>
-        <footer className="flex items-center justify-center gap-[7px] self-end pt-[26px] pb-3 text-[13px]">
+        <footer
+          className="flex items-center justify-center gap-1.75 self-end text-[13px] text-muted
+          [@media(max-height:800px)]:py-5 [@media(height>800px)]:@max-[781px]/entry:py-9
+          [@media(height>800px)]:@min-[781px]/entry:pt-6.5 [@media(height>800px)]:@min-[781px]/entry:pb-3"
+        >
           <SymbolIcon name="shield" /> Signing in never grants access to your PC.
         </footer>
       </div>

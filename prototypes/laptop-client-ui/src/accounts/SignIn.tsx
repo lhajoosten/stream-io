@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
-import { AccountField, CodeForm, Form } from "./Controls";
+import { AccountLink, AccountField, CodeForm, Form } from "./Controls";
 import { restore, signIn, submit, verifyCode } from "./api";
-import { Button } from "../ui/Button";
 import { Frame } from "./Frame";
 import type { FlowActions } from "./Flow";
 
@@ -57,19 +56,19 @@ export function SignIn({
             <AccountField
               field="password"
               action={
-                <Button variant="link" onClick={() => go({ kind: "forgot" })}>
+                <AccountLink compact onClick={() => go({ kind: "forgot" })}>
                   Forgot password?
-                </Button>
+                </AccountLink>
               }
             />
           </Form>
-          <div className="account-or">or</div>
+          <div className="flex items-center gap-4.25 text-sm/normal text-muted before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line forced-colors:before:bg-[ButtonText] forced-colors:after:bg-[ButtonText]">
+            or
+          </div>
           {local}
-          <p className="account-center">
+          <p className="text-center text-[15px] leading-[1.56] text-muted">
             New to Stream I/O?{" "}
-            <Button variant="link" onClick={() => go({ kind: "signup" })}>
-              Create an account
-            </Button>
+            <AccountLink onClick={() => go({ kind: "signup" })}>Create an account</AccountLink>
           </p>
         </Frame>
       );
@@ -81,9 +80,7 @@ export function SignIn({
           text="Check this browser for an active account session on this server."
         >
           <Form action="Check session" fail={fail} send={async (_, signal) => done(await restore(signal))} />
-          <Button variant="link" onClick={() => go({ kind: "signin" })}>
-            Sign in
-          </Button>
+          <AccountLink onClick={() => go({ kind: "signin" })}>Sign in</AccountLink>
           {cancel}
         </Frame>
       );
@@ -145,7 +142,11 @@ export function SignIn({
           >
             {!email && <AccountField field="email" />}
           </Form>
-          {resent && <p role="status">If verification is needed, look for a new link in your inbox.</p>}
+          {resent && (
+            <p className="leading-[1.56] text-muted" role="status">
+              If verification is needed, look for a new link in your inbox.
+            </p>
+          )}
           {back}
         </Frame>
       );
@@ -201,13 +202,11 @@ export function SignIn({
               done(await verifyCode(signal, code, backup));
             }}
           />
-          <Button variant="link" onClick={() => go({ kind: backup ? "otp" : "backup" })}>
+          <AccountLink onClick={() => go({ kind: backup ? "otp" : "backup" })}>
             {backup ? "Use my authenticator" : "Use a recovery code"}
-          </Button>
+          </AccountLink>
           {backup && (
-            <Button variant="link" onClick={() => go({ kind: "lost" })}>
-              I don’t have either method
-            </Button>
+            <AccountLink onClick={() => go({ kind: "lost" })}>I don’t have either method</AccountLink>
           )}
           {back}
         </Frame>

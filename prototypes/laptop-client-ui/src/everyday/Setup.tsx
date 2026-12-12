@@ -1,4 +1,16 @@
-import { Panel, PanelPair } from "../ui/Panel";
+import {
+  RehearsalPair,
+  Aside,
+  SimulationControls,
+  pageTitle,
+  heading,
+  actions,
+  link,
+  panel,
+  select,
+  description,
+} from "./Layout";
+import { Panel } from "../ui/Panel";
 import { Field } from "../ui/Field";
 import { Actions } from "../ui/Actions";
 import { Button } from "../ui/Button";
@@ -32,8 +44,9 @@ function DeviceName<Name extends string>({
   onChange: (value: Name) => void;
 }) {
   return (
-    <Field className="ep-field" htmlFor="ep-name" label={label}>
+    <Field className="text-sm font-semibold" htmlFor="ep-name" label={label}>
       <select
+        className={select}
         id="ep-name"
         value={value}
         onChange={(event) => {
@@ -91,20 +104,20 @@ export function Setup({
 
   return (
     <>
-      <div className="ep-title">
-        <h1>{waiting ? "Waiting for confirmation on the gaming PC" : title}</h1>
-        <p>
+      <div className="my-6 max-[781px]:my-4">
+        <h1 className={pageTitle}>{waiting ? "Waiting for confirmation on the gaming PC" : title}</h1>
+        <p className={`${description} mt-2`}>
           {waiting
             ? "Laptop · One check left"
             : `Step ${Object.keys(steps).indexOf(step) + 1} of 4 · Use the ${role.toLowerCase()}`}
         </p>
       </div>
-      <PanelPair className="ep-layout gap-[22px]">
-        <Panel className="ep-panel">
+      <RehearsalPair>
+        <Panel className={panel}>
           {step === "laptop" && (
             <>
-              <h2>Watch and control your game</h2>
-              <p>
+              <h2 className={heading}>Watch and control your game</h2>
+              <p className={description}>
                 The laptop asks to connect. For real play, you’ll need Windows, a supported decoder and access
                 to both devices on the same private LAN.
               </p>
@@ -114,13 +127,15 @@ export function Setup({
                 choices={pcNames}
                 onChange={setPC}
               />
-              <p>Choose a fictional name. Next, open the host center on the gaming PC.</p>
+              <p className={description}>
+                Choose a fictional name. Next, open the host center on the gaming PC.
+              </p>
             </>
           )}
           {step === "host" && (
             <>
-              <h2>Run your game and choose what to share</h2>
-              <p>
+              <h2 className={heading}>Run your game and choose what to share</h2>
+              <p className={description}>
                 The host needs Windows, a connected display and a supported encoder. Keep both devices on your
                 private LAN and within reach for confirmation.
               </p>
@@ -130,15 +145,15 @@ export function Setup({
                 choices={laptopNames}
                 onChange={setLaptop}
               />
-              <p>Next, check the host identity and endpoint on the laptop.</p>
+              <p className={description}>Next, check the host identity and endpoint on the laptop.</p>
             </>
           )}
           {waiting ? (
             <>
-              <h2>
+              <h2 className={heading}>
                 {pair.laptop} confirmed {pair.pc}
               </h2>
-              <p>
+              <p className={description}>
                 Switch to the gaming PC in this rehearsal to check the laptop’s fingerprint. Both checks share
                 the same two-minute window.
               </p>
@@ -146,25 +161,25 @@ export function Setup({
           ) : (
             check && (
               <>
-                <h2>
+                <h2 className={heading}>
                   {peer} · {step === "checkPC" ? `Host at endpoint ${pair.endpoint}` : "Laptop client"}
                 </h2>
-                <p>
+                <p className={description}>
                   Compare the entire sample fingerprint{step === "checkPC" ? " and endpoint" : ""} with the
                   other device. If anything differs, pause setup and start over.
                 </p>
-                <div className="ep-samples grid gap-3 rounded-xl bg-canvas p-3.5">
+                <div className="grid gap-3 rounded-xl bg-canvas p-3.5">
                   {["On " + peer, "On this " + role.toLowerCase()].map((label) => (
                     <div key={label}>
-                      <strong>
+                      <strong className="text-[13px] text-muted">
                         {label}
                         {step === "checkPC" && ` · Endpoint ${pair.endpoint}`}
                       </strong>
-                      <code>{sample}</code>
+                      <code className="mt-1 block max-w-[40ch] text-sm">{sample}</code>
                     </div>
                   ))}
                 </div>
-                <p>
+                <p className={description}>
                   Both checks expire together after two minutes.{" "}
                   {step === "checkPC"
                     ? "Next, confirm the laptop on the gaming PC."
@@ -173,30 +188,36 @@ export function Setup({
               </>
             )
           )}
-          <p>Pausing keeps only confirmed steps.{check && " The two-minute timer keeps running."}</p>
-          <Actions className="ep-actions">
+          <p className={`${description} mt-2.5`}>
+            Pausing keeps only confirmed steps.{check && " The two-minute timer keeps running."}
+          </p>
+          <Actions className={`${actions} mt-1.5`}>
             <Button onClick={confirm}>{waiting ? "Switch to gaming PC" : action}</Button>
             <Button variant="secondary" onClick={cancel}>
               Pause setup
             </Button>
           </Actions>
         </Panel>
-        <aside className="ep-aside">
+        <Aside>
           <Devices />
-          <h2>Only a pairing</h2>
-          <p>
+          <h2 className={heading}>Only a pairing</h2>
+          <p className={description}>
             Pairing lets this laptop request a connection. Display sharing, audio and input stay off until the
             host approves them for one session.
           </p>
           {step === "laptop" && (
-            <Button variant="link" className="ep-link" onClick={demo} leading={<Icon name="offline" />}>
+            <Button
+              variant="link"
+              className={`${link} -mx-2 justify-self-start`}
+              onClick={demo}
+              leading={<Icon name="offline" />}
+            >
               Offline demo
             </Button>
           )}
-        </aside>
+        </Aside>
         {check && (
-          <details className="ep-fixtures">
-            <summary>Simulation controls</summary>
+          <SimulationControls>
             <Button
               variant="secondary"
               onClick={() => reject("Fingerprints don’t match. Check both devices and pair again.")}
@@ -206,9 +227,9 @@ export function Setup({
             <Button variant="secondary" onClick={() => reject(timeout)}>
               Expire confirmation
             </Button>
-          </details>
+          </SimulationControls>
         )}
-      </PanelPair>
+      </RehearsalPair>
     </>
   );
 }

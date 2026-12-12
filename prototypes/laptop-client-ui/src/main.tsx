@@ -1,7 +1,7 @@
 import { Fragment, StrictMode, useState, type ComponentType, type PropsWithChildren } from "react";
 import { createRoot } from "react-dom/client";
-import { Appearance, useAppearance } from "./ThemePicker";
-import "./style.css";
+import { Appearance, useAppearance, useDocumentTheme } from "./ThemePicker";
+import "virtual:tailwind.css";
 import { Demo } from "./demo/Demo";
 import { Everyday, type Role } from "./everyday";
 
@@ -11,6 +11,7 @@ function App({ Accounts }: { Accounts?: ComponentType<PropsWithChildren> }) {
   const laptop = useAppearance("laptop");
   const host = useAppearance("host");
   const appearance = role === "host" ? host : laptop;
+  useDocumentTheme(appearance.selected);
   const Entry = Accounts ?? Fragment;
 
   return (

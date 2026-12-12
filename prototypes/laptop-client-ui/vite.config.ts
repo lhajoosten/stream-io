@@ -1,6 +1,23 @@
 import { readFileSync } from "node:fs";
 import tailwindcss from "@tailwindcss/vite";
-import { defineConfig } from "vite";
+import { defineConfig, normalizePath, type Plugin } from "vite";
+
+// Give Tailwind a project-relative entry for resolving its config. Only the
+// compiler directives live here. Tailwind supplies Preflight and all rules.
+function utilityEntry(): Plugin {
+  const entry = normalizePath(`${import.meta.dirname}/tailwind.css`);
+  return {
+    name: "client-tailwind-entry",
+    resolveId(id) {
+      if (id === "virtual:tailwind.css") return entry;
+    },
+    load(id) {
+      if (id === entry) {
+        return '@import "tailwindcss" source(none); @config "./tailwind.config.ts"; @source not "./src/setup";';
+      }
+    },
+  };
+}
 
 function license(name: string) {
   return readFileSync(new URL(`./node_modules/${name}/LICENSE`, import.meta.url), "utf8").trim();
@@ -19,7 +36,7 @@ export function clientConfig(entry: "offline" | "accounts") {
   const banner = `/*!\n${notices.join("\n\n")}\n*/`;
 
   return defineConfig({
-    plugins: [tailwindcss()],
+    plugins: [utilityEntry(), tailwindcss()],
     esbuild: { legalComments: "inline" },
     build: {
       outDir: accounts ? "dist-accounts" : "dist",

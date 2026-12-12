@@ -3,24 +3,18 @@ on:
   pull_request:
     paths:
       - "prototypes/laptop-client-ui/**"
-      - "!prototypes/laptop-client-ui/src-tauri/**"
       - "!prototypes/laptop-client-ui/tests/windows-shell/**"
-      - "!prototypes/laptop-client-ui/hosted-status-assets/**"
       - "!prototypes/laptop-client-ui/README.md"
       - "!prototypes/laptop-client-ui/STYLE_GUIDE.md"
-      - "prototypes/laptop-client-ui/src-tauri/src/bin/setup_window.rs"
       - "prototypes/lan-video-contract/native-session/src/launcher/window.rs"
       - ".github/workflows/laptop-client-ui.yml"
   push:
     branches: [main]
     paths:
       - "prototypes/laptop-client-ui/**"
-      - "!prototypes/laptop-client-ui/src-tauri/**"
       - "!prototypes/laptop-client-ui/tests/windows-shell/**"
-      - "!prototypes/laptop-client-ui/hosted-status-assets/**"
       - "!prototypes/laptop-client-ui/README.md"
       - "!prototypes/laptop-client-ui/STYLE_GUIDE.md"
-      - "prototypes/laptop-client-ui/src-tauri/src/bin/setup_window.rs"
       - "prototypes/lan-video-contract/native-session/src/launcher/window.rs"
       - ".github/workflows/laptop-client-ui.yml"
 

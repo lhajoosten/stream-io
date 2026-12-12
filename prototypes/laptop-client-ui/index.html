@@ -1,13 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html
+  lang="en"
+  class="bg-canvas font-sans leading-[normal] text-foreground [font-synthesis:none] [--panel-pair:repeat(2,minmax(0,1fr))] [--gutter:clamp(24px,5vw,72px)] max-[1121px]:[--gutter:28px] max-[781px]:[--gutter:16px] max-[361px]:[--gutter:12px] [--selected:color-mix(in_srgb,var(--accent)_11%,var(--panel))] [--rim:color-mix(in_srgb,var(--accent)_76%,var(--panel))] [--hover:color-mix(in_srgb,var(--accent)_85%,var(--text))] forced-colors:[--focus:Highlight] [&_:where(button:enabled)]:cursor-pointer [&_:where(button:disabled)]:cursor-default [&_:where(button:focus-visible,a:focus-visible)]:outline-3 [&_:where(button:focus-visible,a:focus-visible)]:outline-offset-3 [&_:where(button:focus-visible,a:focus-visible)]:outline-focus"
+>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
     <title>Stream I/O · Laptop client demo</title>
   </head>
-  <body>
-    <div id="root"></div>
+  <body class="min-w-[280px] wrap-anywhere has-[.sp-play]:overflow-hidden">
+    <div id="root" class="has-[.account-page]:@container/entry"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

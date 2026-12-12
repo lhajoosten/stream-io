@@ -26,9 +26,10 @@ const paths = {
   info: "M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0ZM12 11v5M12 7.5v.1",
 };
 
-export function Icon({ name }: { name: keyof typeof paths }) {
+export function Icon({ name, className = "size-4.5" }: { name: keyof typeof paths; className?: string }) {
   return (
     <svg
+      className={`flex-none ${className}`}
       aria-hidden="true"
       viewBox="0 0 24 24"
       fill={name === "play" ? "currentColor" : "none"}

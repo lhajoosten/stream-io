@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { Landscape } from "../Landscape";
+import { pictureBounds } from "./Shared";
+
+const embeddedLandscape = { active: true, className: "static" };
 
 // A local illustration. Each report counts distinct positions written to the
 // DOM, never decoded, presented or physically displayed video frames.
@@ -47,8 +50,13 @@ export function Scene({
   }, [paused]);
 
   return (
-    <svg className="sp-picture" aria-hidden="true" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid meet">
-      <Landscape active />
+    <svg
+      className={`sp-picture ${pictureBounds} forced-color-adjust-none`}
+      aria-hidden="true"
+      viewBox="0 0 1280 720"
+      preserveAspectRatio="xMidYMid meet"
+    >
+      <Landscape {...embeddedLandscape} />
       <defs>
         <path
           id="sp-swift"
