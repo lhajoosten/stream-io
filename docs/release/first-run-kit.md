@@ -1,0 +1,105 @@
+# Private Windows first-run kits
+
+This local maintainer build prepares two unsigned folders for an owner-operated
+[first run](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md).
+The guided test sends generated motion only. The command never starts a built
+program, installs a runtime, uploads files or changes the
+[connection preview](windows-packaging.md). Building grants no device access
+or distribution approval.
+
+## Build on the maintainer’s Windows x64 machine
+
+Use a dedicated ordinary account on a trusted builder. Start in a clean
+checkout of the reviewed commit. Keep personal names out of build and cache
+paths because binaries can embed them. Use a short, owner-only, non-synced
+path on a fixed local drive for the build and output. Avoid links and
+junctions. The parent of the new destination must already exist outside
+the checkout.
+
+Provision Git, Python 3.11+, Visual Studio 2022 with MSVC 14.44 x64 and SDK
+10.0.26100.0, Rust 1.100.1 for `x86_64-pc-windows-msvc`, and the
+[pinned Node and npm versions](../../prototypes/laptop-client-ui/package.json).
+Use a clean developer environment with trusted tools, Cargo configuration
+and dependency caches. Staging works offline. If the caches need population,
+use approved registries in a **disposable** checkout of the same commit first.
+Run `cargo fetch --locked --target x86_64-pc-windows-msvc` in both
+`prototypes/lan-video-contract/native-session` and
+`prototypes/laptop-client-ui/src-tauri`. Run
+`npm ci --ignore-scripts --no-audit --no-fund` in `prototypes/laptop-client-ui`.
+
+From the repository root in Command Prompt, stop on any error. Check the
+commit against the approved revision before proceeding. Replace the example
+destination with a fresh folder name for every attempt.
+
+```bat
+git rev-parse HEAD
+call .github\scripts\stream-io-msvc.cmd
+python.exe -I -B tools\first-run-kit\stage.py C:\Private\trial01
+```
+
+The [builder](../../tools/first-run-kit/stage.py) extracts tracked source at
+that commit into temporary storage. It builds the native and setup pages,
+uses frozen Cargo builds with explicit binaries and features, and builds the
+synthetic encoder and decoder with the [native video toolchain](../../.github/workflows/hosted-msvc-synthetic-video.yml).
+It requests `STREAM_IO_SYNTHETIC_KIT=1` to omit display modes from decoders
+that support them. There is no loopback build, desktop capture program,
+audio or input session, offline demo, profile, key or certificate in either kit.
+
+## Review before any use
+
+Each folder contains **only** the named executables. Both include
+`stream-io-first-run.exe` and `stream-io-setup-window.exe`.
+
+| Folder | Other files |
+| --- | --- |
+| `host` on the gaming PC | `stream-io-pair.exe`, `stream-io-host.exe`, `video-encode.exe` |
+| `laptop` on the laptop | `stream-io-laptop-shell.exe`, `video-decode.exe` |
+
+Keep the sibling `INVENTORY.txt` on the builder. It records the source commit,
+target and SHA-256 of every executable. The build prints its digest separately.
+Require an independent review of the source, dependencies, toolchain,
+[license and notice obligations](windows-packaging.md#public-uploads-require-separate-authorization),
+inventory and final bytes. A checksum alone cannot authenticate a publisher.
+For example, a reviewer can run these checks in PowerShell in the output folder.
+
+```powershell
+Get-Content .\INVENTORY.txt
+Get-FileHash .\INVENTORY.txt -Algorithm SHA256
+Get-ChildItem -Force -Recurse
+Get-ChildItem host,laptop -File -Force | Get-FileHash -Algorithm SHA256
+Get-ChildItem host,laptop -File -Force | Get-AuthenticodeSignature | Select-Object Path,Status
+```
+
+Only with separate approval for private use, supply each device its own
+verified folder and provide the reviewed hashes over an independent trusted
+channel. Recheck the exact inventory and hashes after transfer, including
+First run itself. Expect `NotSigned`. Stop on any discrepancy, unexpected
+file, policy block or warning. Never use a file supplied alongside a program
+as its own approval. Discard incomplete outputs from consideration.
+
+## Owner handoff
+
+Follow the [physical handoff](../operations/physical-test-handoff.md) for
+each device and operation. Require a private LAN, approved adapter indices,
+owner-only NTFS storage, supported graphics and Media Foundation components,
+and Evergreen WebView2 on both devices. Creating credentials also requires a
+separately approved native OpenSSL 3 installation and its independent
+executable SHA-256. Keep this installation and its review separate from the kits.
+
+No developer shell is needed to play the test. Start on the laptop. Open
+`stream-io-first-run.exe` on each device and follow the first-run guide.
+Exchange only the requested public files and verify both devices. For
+**Motion test**, enter the reviewed 64-digit SHA-256 values for the setup
+window and that device’s codec. Both owners must explicitly approve the same
+[generated test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md#optional-setup-window).
+Check visible motion, both results and cleanup. Removing a kit does not
+revoke pairing.
+
+## Verify the build procedure
+
+For offline tests with disposable Git commits, synthetic headers and mocked Windows tools, run
+`python3 -B -m unittest discover -s tools/first-run-kit -v -b` from the
+repository root. Run `actionlint .github/workflows/first-run-kit.yml` to check
+the [PR rehearsal](../../.github/workflows/first-run-kit.yml). It seeds the
+runner’s caches, stages the PR merge commit on Windows and checks executable
+hashes. It retains no kit. Neither check establishes a physical run.

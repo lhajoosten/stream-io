@@ -4,6 +4,11 @@ pub mod audio_trial;
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
 pub mod desktop;
 mod enrollment;
+#[cfg(all(
+    feature = "live-test",
+    any(all(windows, not(feature = "loopback-fixture")), test)
+))]
+pub mod first_run;
 pub mod host;
 use host::Events;
 #[cfg(windows)]

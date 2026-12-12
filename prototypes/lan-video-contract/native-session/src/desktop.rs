@@ -19,7 +19,7 @@ pub fn directory() -> Result<PathBuf> {
     Ok(base.join("StreamIO").join("Pair"))
 }
 
-fn dialog(message: &str, style: u32) -> i32 {
+pub(super) fn dialog(message: &str, style: u32) -> i32 {
     let title = windows_sys::w!("Stream I/O — Native session");
     let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
     // SAFETY: user32 reads the two NUL-terminated UTF-16 strings synchronously
@@ -36,7 +36,7 @@ fn proceed(message: &str) -> bool {
     dialog(message, MB_ICONINFORMATION | MB_YESNO | MB_DEFBUTTON2) == IDYES
 }
 
-fn review_here(role: Role) -> Option<(PathBuf, SavedPc)> {
+pub(super) fn review_here(role: Role) -> Option<(PathBuf, SavedPc)> {
     let prerequisites = role.prerequisites();
     let mut resume = None;
     let dir = directory().ok();
