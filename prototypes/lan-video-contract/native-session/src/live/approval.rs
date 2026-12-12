@@ -1,4 +1,4 @@
-use super::{Endpoint, Profile, Result, Role};
+use super::{Endpoint, Profile, Result, Role, ShareLength};
 pub use crate::Preset;
 use crate::{local, playback, policy};
 use ring::digest::{Context, SHA256};
@@ -34,7 +34,7 @@ pub(super) fn save(profile: &Profile, preset: Preset) -> Result<()> {
 
 pub(super) enum Mode {
     Synthetic,
-    Display(Endpoint),
+    Display(Endpoint, ShareLength),
 }
 
 pub(super) struct Approved {
@@ -71,8 +71,8 @@ impl Request {
         })?;
         let binding = profile.binding();
         #[cfg(all(windows, not(feature = "loopback-fixture")))]
-        if let Mode::Display(endpoint) = &mode {
-            endpoint.confirm(&profile, &self.expected_sha256)?;
+        if let Mode::Display(endpoint, length) = &mode {
+            endpoint.confirm(&profile, &self.expected_sha256, *length)?;
         } else {
             let action = if self.role == Role::Host {
                 "Listen for up to 60 seconds, then generate, encode and send moving test pictures to the paired laptop"
@@ -118,13 +118,21 @@ impl Request {
 
 impl Approved {
     pub fn display(&self) -> bool {
-        matches!(self.mode, Mode::Display(_))
+        matches!(self.mode, Mode::Display(..))
+    }
+
+    pub fn length(&self) -> ShareLength {
+        match self.mode {
+            Mode::Synthetic => ShareLength::Trial,
+            Mode::Display(_, length) => length,
+        }
     }
 
     pub fn opening(&self) -> &'static [u8; 4] {
         match self.mode {
             Mode::Synthetic => self.preset.opening(),
-            Mode::Display(_) => b"DSP1",
+            Mode::Display(_, ShareLength::Trial) => b"DSP1",
+            Mode::Display(_, ShareLength::UpTo65Minutes) => b"DSP2",
         }
     }
 
@@ -183,7 +191,7 @@ impl Approved {
                     command.stdin(Stdio::piped());
                 }
             }
-            Mode::Display(endpoint) => endpoint.configure(&mut command),
+            Mode::Display(endpoint, length) => endpoint.configure(&mut command, *length),
         }
         #[cfg(windows)]
         {

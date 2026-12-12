@@ -8,13 +8,18 @@ use std::{
 };
 
 fn packet(tick: u32, rate: u32) -> Vec<u8> {
+    let offset = if tick >= 900 {
+        u64::from(tick) * 1_000_000 / 60
+    } else {
+        u64::from(tick)
+    };
     let body = b"\0\0\0\x01\x67x\0\0\x01\x68y\0\0\x01\x65z";
     [
         b"SIO1".as_slice(),
         &tick.to_be_bytes(),
         &rate.to_be_bytes(),
-        &(1000 + tick as u64).to_be_bytes(),
-        &(1050 + tick as u64).to_be_bytes(),
+        &(1000 + offset).to_be_bytes(),
+        &(1050 + offset).to_be_bytes(),
         &(body.len() as u32).to_be_bytes(),
         body,
     ]
@@ -60,16 +65,37 @@ fn main() {
     let sharing = exe.ends_with("video-share.exe");
     let encoder = sharing || exe.ends_with("video-encode.exe");
     let case = args[1].to_str().unwrap();
+    let session = env::var_os("STREAM_IO_FIXTURE_SESSION").is_some();
+    let last = match case {
+        "17" => 233_999,
+        "18" => 234_000,
+        _ => 4,
+    };
     if sharing {
-        assert_eq!(args[0], "--share-display-once");
+        assert_eq!(
+            args[0],
+            if session {
+                "--share-display-session"
+            } else {
+                "--share-display-once"
+            }
+        );
         assert_eq!(&args[2..], ["2", "0x2704", "00000000:0000ABCD", "DISPLAY3"]);
         let expected = env::var("STREAM_IO_FIXTURE_HINT").unwrap();
         let mut bytes = [0; 23];
         io::stdin().read_exact(&mut bytes).unwrap();
-        assert!(bytes == format!("VIEW1 {expected}\n").as_bytes());
+        let tag = if session { "PLAY1" } else { "VIEW1" };
+        assert!(bytes == format!("{tag} {expected}\n").as_bytes());
     } else if env::var_os("STREAM_IO_FIXTURE_HINT").is_some() {
         assert!(!encoder);
-        assert_eq!(args[0], "--live-display");
+        assert_eq!(
+            args[0],
+            if session {
+                "--live-display-session"
+            } else {
+                "--live-display"
+            }
+        );
     } else {
         assert_eq!(args[0], "--live-synthetic");
     }
@@ -111,7 +137,7 @@ fn main() {
         if case == "9" {
             return;
         }
-        out.write_all(&packet(4, if case == "1" { rate + 1 } else { rate }))
+        out.write_all(&packet(last, if case == "1" { rate + 1 } else { rate }))
             .unwrap();
         out.write_all(end).unwrap();
         if case == "2" {
@@ -138,13 +164,13 @@ fn main() {
         assert!(
             [5_000_000, 8_000_000, 12_000_000]
                 .into_iter()
-                .any(|rate| bytes == [packet(0, rate), packet(4, rate), end.to_vec()].concat())
+                .any(|rate| bytes == [packet(0, rate), packet(last, rate), end.to_vec()].concat())
         );
         if case == "6" {
             thread::sleep(Duration::from_secs(30));
         }
         println!("FRAME 0 2000 2100");
-        println!("FRAME {} 3000 0", if case == "4" { 3 } else { 4 });
+        println!("FRAME {} 3000 0", if case == "4" { 3 } else { last });
         println!("DONE 2");
         if case == "5" {
             process::exit(5);

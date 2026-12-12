@@ -1,8 +1,6 @@
 //! The caller owns the only child. The I/O worker can block on pipes or
 //! TLS but cannot launch, save or retry independently after cancellation.
-use super::{
-    Approved, Failure, IO_TIMEOUT, LISTEN, Profile, Report, Result, Role, Stage, TRANSFER, pending,
-};
+use super::{Approved, Failure, IO_TIMEOUT, LISTEN, Profile, Report, Result, Role, Stage, pending};
 use crate::{DeadlineSocket, host::Control};
 use std::{
     net::{Shutdown, TcpStream},
@@ -93,6 +91,7 @@ pub(super) fn run(
     let save = trial.request.save_working;
     let host = trial.request.role == Role::Host;
     let display = trial.display();
+    let transfer = trial.length().transfer();
     let limit = Instant::now() + 4 * IO_TIMEOUT + if host { LISTEN } else { Duration::ZERO };
     let (tx, rx) = mpsc::sync_channel(2);
     let watch = Watch {
@@ -140,11 +139,11 @@ pub(super) fn run(
             Ok(Event::Abort) => break Err(Failure::At(stage)),
             Ok(Event::Connected(tcp)) => {
                 socket = Some(tcp);
-                end = Instant::now() + if display { pending::FIRST } else { TRANSFER };
+                end = Instant::now() + if display { pending::FIRST } else { transfer };
                 deadline = end.min(Instant::now() + IO_TIMEOUT);
             }
             Ok(Event::Streaming) => {
-                end = Instant::now() + TRANSFER;
+                end = Instant::now() + transfer;
                 deadline = end.min(Instant::now() + IO_TIMEOUT);
             }
             Ok(Event::Progress(next, until)) => {

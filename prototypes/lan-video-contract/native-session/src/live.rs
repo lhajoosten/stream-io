@@ -15,7 +15,7 @@ use super::{
 };
 pub use approval::{Preset, Request};
 pub use recovery::{Recovery, Retry};
-pub use share::{Display, Endpoint, Share};
+pub use share::{Display, Endpoint, Share, ShareLength};
 use std::{
     io::{self, Read, Write},
     thread,
@@ -24,7 +24,6 @@ use std::{
 pub use timing::{Probe, Timing};
 pub use wire::Frame;
 
-const TRANSFER: Duration = Duration::from_secs(30);
 const LISTEN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,8 +77,13 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     let (command, _pin) = trial.command()?;
     let opening = trial.opening();
     let display = trial.display();
-    let initial = if display { pending::FIRST } else { TRANSFER };
-    let mut stream = Stream::new(trial.preset);
+    let length = trial.length();
+    let initial = if display {
+        pending::FIRST
+    } else {
+        length.transfer()
+    };
+    let mut stream = Stream::new(trial.preset, length);
     let mut timing = Timing::default();
     let mut control = Events::Window(watch.control.clone());
     let cancelled = || watch.control.io_phase().is_err();
@@ -114,13 +118,18 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 // through encoder exit so a lost supervisor stops capture.
                 let input = pipes.input.as_mut().ok_or("missing owner pipe")?;
                 profile.try_authorized(|| {
-                    writeln!(input, "VIEW1 {}", share::peer_hint(&profile))?;
+                    writeln!(
+                        input,
+                        "{} {}",
+                        length.greeting(),
+                        share::peer_hint(&profile)
+                    )?;
                     input.flush()?;
                     Ok(())
                 })?;
                 pending::host(&watch, &profile, &mut tls, &id, || stream.next(&mut pipe))?;
                 watch.streaming(&mut tls.sock)?;
-                tls.sock.phase(TRANSFER, IO_TIMEOUT);
+                tls.sock.phase(length.transfer(), IO_TIMEOUT);
                 // The first validated packet is still buffered. Wait for
                 // its acknowledgment before reading another frame.
                 watch.progress(Stage::Transfer)?;
@@ -174,7 +183,8 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             watch.progress(Stage::Decode)?;
             let pipes = profile.try_authorized(|| watch.start(command))?;
             let mut pipe = pipes.input.ok_or("missing decoder pipe")?;
-            let reader = thread::Builder::new().spawn(move || Receipt::read(pipes.output))?;
+            let reader =
+                thread::Builder::new().spawn(move || Receipt::read(pipes.output, length))?;
             // On failure signal the supervisor before joining the reader.
             // Terminating the decoder also releases its stdout writer.
             let delivery = (|| -> Result<(u64, u64)> {
@@ -182,7 +192,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 if display {
                     pending::laptop(&watch, &profile, &mut tls, &id)?;
                     watch.streaming(&mut tls.sock)?;
-                    tls.sock.phase(TRANSFER, IO_TIMEOUT);
+                    tls.sock.phase(length.transfer(), IO_TIMEOUT);
                 }
                 loop {
                     watch.progress(Stage::Transfer)?;

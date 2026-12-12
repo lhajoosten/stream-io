@@ -32,8 +32,19 @@ fn share(role: &str, dir: &Path, adapter: u8) -> Command {
     cmd
 }
 
+fn session(role: &str, dir: &Path, adapter: u8) -> Command {
+    let mut cmd = share(role, dir, adapter);
+    cmd.arg("--up-to-65-minutes")
+        .env("STREAM_IO_FIXTURE_SESSION", "1");
+    cmd
+}
+
 fn listen(dir: &Path, adapter: u8) -> Host {
-    let mut server = Host(share("host", dir, adapter).spawn().unwrap());
+    listening(share("host", dir, adapter))
+}
+
+fn listening(mut cmd: Command) -> Host {
+    let mut server = Host(cmd.spawn().unwrap());
     let mut line = String::new();
     BufReader::new(server.0.stderr.as_mut().unwrap())
         .read_line(&mut line)
@@ -240,11 +251,17 @@ fn no_completion_for_owner_refusal_source_loss_or_malformed_delivery() {
 #[test]
 #[ignore = "uses disposable approved loopback pair and codec stand-ins"]
 fn revoke_after_first_display_packet_prevents_completion() {
-    for (name, role) in [("pc", Role::Host), ("viewer", Role::Laptop)] {
+    for (name, role, long) in [
+        ("pc", Role::Host, false),
+        ("viewer", Role::Laptop, false),
+        ("pc-session", Role::Host, true),
+        ("viewer-session", Role::Laptop, true),
+    ] {
         clear();
         let (host, laptop) = pair(&format!("share-in-flight-{name}"));
-        let mut server = listen(&host, 16);
-        let mut client = Host(share("laptop", &laptop, 16).spawn().unwrap());
+        let command = if long { session } else { share };
+        let mut server = listening(command("host", &host, 16));
+        let mut client = Host(command("laptop", &laptop, 16).spawn().unwrap());
         let start = Instant::now();
         let marker = codecs().join("active");
         while !marker.exists() {
@@ -260,6 +277,108 @@ fn revoke_after_first_display_packet_prevents_completion() {
         assert_eq!(sent.read(&mut [0]).unwrap(), 0);
         assert_eq!(received.read(&mut [0]).unwrap(), 0);
         fs::remove_file(marker).unwrap();
+        clean(&host, &laptop);
+    }
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn session_requires_matching_explicit_budgets_before_launch() {
+    clear();
+    for long_host in [true, false] {
+        let (host, laptop) = pair(&format!("share-mismatch-{long_host}"));
+        let (cmd, mut client) = if long_host {
+            (session("host", &host, 0), share("laptop", &laptop, 0))
+        } else {
+            (share("host", &host, 0), session("laptop", &laptop, 0))
+        };
+        let server = listening(cmd);
+        assert!(!client.status().unwrap().success());
+        server.finish(false);
+        for extra in [
+            "--up-to-65-minutes",
+            "--save-working",
+            "3600",
+            "--reconnect",
+        ] {
+            let bad = session("laptop", &laptop, 0).arg(extra).output().unwrap();
+            assert_eq!(bad.status.code(), Some(2));
+        }
+        assert!(!codecs().join("encoded").exists());
+        assert!(!codecs().join("decoded").exists());
+        clean(&host, &laptop);
+    }
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn session_accepts_last_tick_but_refuses_overrun_stall_and_malformed_receipt() {
+    let (host, laptop) = pair("share-session-end");
+    let mut server = listening(session("host", &host, 17));
+    let output = session("laptop", &laptop, 17).output().unwrap();
+    assert!(output.status.success());
+    let mut sent = String::new();
+    server
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut sent)
+        .unwrap();
+    server.finish(true);
+    let received = String::from_utf8(output.stdout).unwrap();
+    for report in [&sent, &received] {
+        assert!(report.contains("live_display_session=complete"));
+        assert!(report.contains("source_ticks=234000 skipped_source_ticks=233998"));
+        assert!(report.contains("session_limit_s=3900 probes=5 observations_sha256="));
+        assert!(report.contains("source_minute=64 first_tick=233999 last_tick=233999 pictures=1"));
+        assert!(!report.contains("frame 1 ") && !report.contains("probe 0 "));
+        assert!(!report.contains("PLAY1"));
+    }
+    assert!(sent.lines().take(2).eq(received.lines().take(2)));
+    clean(&host, &laptop);
+    for (encoder, decoder) in [(12, 0), (18, 18), (0, 4), (3, 0)] {
+        let (host, laptop) = pair(&format!("share-session-error-{encoder}-{decoder}"));
+        let started = Instant::now();
+        let mut server = listening(session("host", &host, encoder));
+        let bad = session("laptop", &laptop, decoder).output().unwrap();
+        let mut sent = server.0.stdout.take().unwrap();
+        server.finish(false);
+        assert!(!bad.status.success() && bad.stdout.is_empty());
+        assert_eq!(sent.read(&mut [0]).unwrap(), 0);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        clean(&host, &laptop);
+    }
+    let (host, laptop) = pair("share-short-overrun");
+    let server = listen(&host, 17);
+    assert!(!share("laptop", &laptop, 17).status().unwrap().success());
+    server.finish(false);
+    clean(&host, &laptop);
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn session_keeps_stop_and_peer_revocation_during_owner_prompt() {
+    for cancel in [true, false] {
+        clear();
+        let (host, laptop) = pair(&format!("share-session-stop-{cancel}"));
+        let mut server = listening(session("host", &host, 13));
+        let client = Host(session("laptop", &laptop, 0).spawn().unwrap());
+        let start = Instant::now();
+        while !codecs().join("encoded").exists() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
+        if cancel {
+            server.0.stdin.as_mut().unwrap().write_all(b"!").unwrap();
+        } else {
+            assert_eq!(
+                review(&laptop, Role::Laptop, |_| true).unwrap(),
+                Change::Revoked
+            );
+        }
+        client.finish(false);
+        server.finish(false);
         clean(&host, &laptop);
     }
 }

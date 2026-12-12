@@ -8,7 +8,41 @@ use std::{
     fs::{self, File},
     path::PathBuf,
     process::{Command, Stdio},
+    time::Duration,
 };
+
+/// Both ends choose the same fixed budget before local approval. A live
+/// session cannot be extended, repeated or converted to a different mode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShareLength {
+    Trial,
+    UpTo65Minutes,
+}
+
+impl ShareLength {
+    pub const fn seconds(self) -> u32 {
+        match self {
+            Self::Trial => 15,
+            Self::UpTo65Minutes => 65 * 60,
+        }
+    }
+
+    pub const fn ticks(self) -> u32 {
+        self.seconds() * 60
+    }
+
+    pub(super) const fn transfer(self) -> Duration {
+        // Includes a fixed drain and encrypted close allowance.
+        Duration::from_secs(self.seconds() as u64 + 15)
+    }
+
+    pub(super) const fn greeting(self) -> &'static str {
+        match self {
+            Self::Trial => "VIEW1",
+            Self::UpTo65Minutes => "PLAY1",
+        }
+    }
+}
 
 pub struct Display {
     adapter: u32,
@@ -87,12 +121,15 @@ impl Endpoint {
         }
     }
 
-    pub(super) fn configure(&self, command: &mut Command) {
+    pub(super) fn configure(&self, command: &mut Command, length: ShareLength) {
         command.stdin(Stdio::piped());
         match self {
             Self::Host(display) => {
                 command
-                    .arg("--share-display-once")
+                    .arg(match length {
+                        ShareLength::Trial => "--share-display-once",
+                        ShareLength::UpTo65Minutes => "--share-display-session",
+                    })
                     .arg(display.adapter.to_string())
                     .arg(display.output.to_string())
                     .arg(&display.device)
@@ -100,14 +137,28 @@ impl Endpoint {
                     .arg(&display.label);
             }
             Self::Laptop(adapter) => {
-                command.arg("--live-display").arg(adapter.to_string());
+                command
+                    .arg(match length {
+                        ShareLength::Trial => "--live-display",
+                        ShareLength::UpTo65Minutes => "--live-display-session",
+                    })
+                    .arg(adapter.to_string());
             }
         }
     }
 
     #[cfg(all(windows, not(feature = "loopback-fixture")))]
-    pub(super) fn confirm(&self, profile: &Profile, pin: &[u8; 32]) -> Result<()> {
-        use std::time::{Duration, Instant};
+    pub(super) fn confirm(
+        &self,
+        profile: &Profile,
+        pin: &[u8; 32],
+        length: ShareLength,
+    ) -> Result<()> {
+        use std::time::Instant;
+        let duration = match length {
+            ShareLength::Trial => "up to 900 ticks (15 seconds)",
+            ShareLength::UpTo65Minutes => "up to 65 minutes. Stay present throughout",
+        };
         let action = match self {
             Self::Host(d) => format!(
                 "Listen for up to 60 seconds for the paired laptop at {}?\n\nAfter authentication, review sharing the entire contents of {} (adapter {}, output {}, PCI {}, LUID {}) in a separate prompt. Keep sensitive windows and notifications off this display.",
@@ -124,7 +175,7 @@ impl Endpoint {
             .collect();
         let executable: String = pin.iter().map(|b| format!("{b:02X}")).collect();
         let prompt = format!(
-            "{action}\n\nView only · 1080p60 · 8 Mbps · up to 900 ticks (15 seconds). No audio or remote input. Stop with Ctrl+C in this console.\n\nCheck the enrolled peer certificate SHA-256\n{peer}\n\nCheck the reviewed local codec SHA-256\n{executable}\n\nApprove only this attempt within 60 seconds."
+            "{action}\n\nView only · 1080p60 · 8 Mbps · {duration}. No audio or remote input. Stop with Ctrl+C in this console.\n\nCheck the enrolled peer certificate SHA-256\n{peer}\n\nCheck the reviewed local codec SHA-256\n{executable}\n\nApprove only this attempt within 60 seconds."
         );
         let started = Instant::now();
         if !crate::desktop::confirm(&prompt) || started.elapsed() >= Duration::from_secs(60) {
@@ -135,7 +186,7 @@ impl Endpoint {
 }
 
 impl Share {
-    fn approve(self) -> Result<super::Approved> {
+    fn approve(self, length: ShareLength) -> Result<super::Approved> {
         let request = Request {
             role: self.endpoint.role(),
             adapter: match &self.endpoint {
@@ -149,16 +200,28 @@ impl Share {
             #[cfg(feature = "loopback-fixture")]
             fixture: self.fixture,
         };
-        request.approve_mode(Mode::Display(self.endpoint))
+        request.approve_mode(Mode::Display(self.endpoint, length))
     }
 
     /// Run once on a dedicated native worker. No connection or child exists
     /// while the first local prompt is open. Subsequent Stop is supervised.
     pub fn run(self, cancel: impl Fn() -> bool) -> std::result::Result<Report, Failure> {
+        self.run_for(ShareLength::Trial, cancel)
+    }
+
+    /// The longer ceiling needs an explicit choice here, on the paired
+    /// peer and in the native confirmations. It never follows from a trial.
+    pub fn run_for(
+        self,
+        length: ShareLength,
+        cancel: impl Fn() -> bool,
+    ) -> std::result::Result<Report, Failure> {
         if cancel() {
             return Err(Failure::Cancelled);
         }
-        let approved = self.approve().map_err(|_| Failure::At(Stage::Approval))?;
+        let approved = self
+            .approve(length)
+            .map_err(|_| Failure::At(Stage::Approval))?;
         if cancel() {
             return Err(Failure::Cancelled);
         }
@@ -178,6 +241,17 @@ impl Share {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_tick_and_drain_budgets_keep_trial_defaults() {
+        let short = ShareLength::Trial;
+        let long = ShareLength::UpTo65Minutes;
+        assert_eq!(short.ticks(), 900);
+        assert_eq!(short.transfer(), Duration::from_secs(30));
+        assert_eq!(long.ticks(), 234_000);
+        assert_eq!(long.transfer(), Duration::from_secs(3915));
+        assert_ne!(short.greeting(), long.greeting());
+    }
 
     #[test]
     fn exact_boot_local_selector() {

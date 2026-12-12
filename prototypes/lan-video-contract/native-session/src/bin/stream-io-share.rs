@@ -1,6 +1,6 @@
 //! Native, view-only display handoff. No synthetic switches or saved requests.
 use std::{io, process::ExitCode};
-use stream_io_native_session::live::{Display, Endpoint, Failure, Share, Stage};
+use stream_io_native_session::live::{Display, Endpoint, Failure, Share, ShareLength, Stage};
 
 #[path = "stream-io-live-test/console.rs"]
 mod console;
@@ -9,7 +9,7 @@ mod diagnostics;
 
 const TRIAL: &str = "live_display";
 
-fn request() -> Option<Share> {
+fn request() -> Option<(Share, ShareLength)> {
     let mut args = std::env::args_os().skip(1);
     let role = args.next()?;
     let adapter = args.next()?;
@@ -40,22 +40,29 @@ fn request() -> Option<Share> {
         }
         args.next()?.into()
     };
-    if args.next().is_some() {
-        return None;
-    }
-    Some(Share {
-        endpoint,
-        executable,
-        expected_sha256,
-        #[cfg(feature = "loopback-fixture")]
-        fixture,
-    })
+    let length = match args.next() {
+        None => ShareLength::Trial,
+        Some(flag) if flag == "--up-to-65-minutes" && args.next().is_none() => {
+            ShareLength::UpTo65Minutes
+        }
+        _ => return None,
+    };
+    Some((
+        Share {
+            endpoint,
+            executable,
+            expected_sha256,
+            #[cfg(feature = "loopback-fixture")]
+            fixture,
+        },
+        length,
+    ))
 }
 
 fn main() -> ExitCode {
-    let Some(request) = request() else {
+    let Some((request, length)) = request() else {
         eprintln!(
-            "Expected host ADAPTER OUTPUT 0xDEVICE HIGH8:LOW8 DISPLAYn ABSOLUTE_EXE SHA256\n      or laptop ADAPTER ABSOLUTE_EXE SHA256"
+            "Expected host ADAPTER OUTPUT 0xDEVICE HIGH8:LOW8 DISPLAYn ABSOLUTE_EXE SHA256 [--up-to-65-minutes]\n      or laptop ADAPTER ABSOLUTE_EXE SHA256 [--up-to-65-minutes]"
         );
         return ExitCode::from(2);
     };
@@ -63,11 +70,21 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let role = request.endpoint.role();
-    match request.run(console::cancelled) {
-        Ok(report) => match diagnostics::write_report(&mut io::stdout().lock(), role, &report) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
-        },
+    match request.run_for(length, console::cancelled) {
+        Ok(report) => {
+            let mut out = io::stdout().lock();
+            let written = match length {
+                ShareLength::Trial => diagnostics::write_report(&mut out, role, &report),
+                ShareLength::UpTo65Minutes => {
+                    diagnostics::write_for(&mut out, role, &report, length)
+                }
+            };
+            if written.is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         Err(reason) => {
             let advice = match reason {
                 Failure::Cleanup => {

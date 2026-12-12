@@ -211,19 +211,33 @@ impl Report {
     pub fn source_to_paint_us(&self, frame: &Frame) -> Option<(u64, u64)> {
         let paint = frame.paint_us?;
         let t = &self.timing;
-        let mut before = None;
-        let mut after = None;
-        for p in &t.probes {
-            if us(p.h4, t.host_hz)?.checked_add(2)? < frame.source_us {
-                before = Some(us(p.c3, t.laptop_hz)?);
-            }
-            if us(p.h1, t.host_hz)? > frame.source_us.checked_add(2)? {
-                after = Some(us(p.c2, t.laptop_hz)?);
-                break;
-            }
+        // A completed exchange has ordered, non-overlapping probes. Find
+        // the tightest two anchors in logarithmic time even for a request
+        // near the end of a 234,000-tick session. Keep the two-us margin
+        // strict on each side, including clocks with different QPC rates.
+        let lower = frame.source_us.checked_sub(2)?;
+        let upper = frame.source_us.checked_add(2)?;
+        let before = t
+            .probes
+            .partition_point(|p| us(p.h4, t.host_hz).is_some_and(|h4| h4 < lower));
+        let after = t
+            .probes
+            .partition_point(|p| us(p.h1, t.host_hz).is_some_and(|h1| h1 <= upper));
+        let left = t.probes.get(before.checked_sub(1)?)?;
+        let right = t.probes.get(after)?;
+        // An unrepresentable stamp can also stop the second search.
+        // Validate the trailing probe, including its rounding margin.
+        let end = us(right.h4, t.host_hz)?.checked_add(2)?;
+        let start = us(right.h1, t.host_hz)?;
+        if start <= upper || end < start {
+            return None;
         }
-        let lo = paint.saturating_sub(after?).saturating_sub(2);
-        let hi = paint.checked_sub(before?)?.checked_add(2)?;
+        let lo = paint
+            .saturating_sub(us(right.c2, t.laptop_hz)?)
+            .saturating_sub(2);
+        let hi = paint
+            .checked_sub(us(left.c3, t.laptop_hz)?)?
+            .checked_add(2)?;
         (lo <= hi).then_some((lo, hi))
     }
 }
@@ -296,7 +310,7 @@ mod tests {
         ] {
             assert!(t.check_markers(&[bad], 165).is_err());
         }
-        let report = Report {
+        let mut report = Report {
             preset: crate::live::Preset::Balanced,
             saved: false,
             frames: vec![frame],
@@ -306,6 +320,10 @@ mod tests {
         frame.source_us = 92;
         assert_eq!(report.source_to_paint_us(&frame), None);
         frame.source_us = u64::MAX;
+        assert_eq!(report.source_to_paint_us(&frame), None);
+        frame.source_us = 200;
+        report.timing.host_hz = 1_000_000;
+        report.timing.probes[1].h4 = u64::MAX;
         assert_eq!(report.source_to_paint_us(&frame), None);
     }
 }

@@ -1,10 +1,12 @@
 //! Numeric diagnostics after a completed live trial. One verified
-//! frame per emitted tick, at most 900. Keep raw rows for independent checks.
+//! frame per emitted tick. Long sessions print compact numeric summaries.
 use super::TRIAL;
 use std::io::{self, Write};
-use stream_io_native_session::{Role, live::Report};
+use stream_io_native_session::{
+    Role,
+    live::{Report, ShareLength},
+};
 
-const SOURCE_TICKS: usize = 900;
 const STALL_US: u64 = 100_000;
 const TOLERANCE_US: u64 = 8_000;
 
@@ -18,9 +20,9 @@ fn p95_index(n: usize) -> Option<usize> {
 }
 
 fn p95(values: impl Iterator<Item = u64>) -> Option<u64> {
-    let mut sorted: Vec<_> = values.collect();
-    sorted.sort_unstable();
-    sorted.get(p95_index(sorted.len())?).copied()
+    let mut values: Vec<_> = values.collect();
+    let rank = p95_index(values.len())?;
+    Some(*values.select_nth_unstable(rank).1)
 }
 
 struct Window {
@@ -114,7 +116,13 @@ fn stages(out: &mut impl Write, report: &Report) -> io::Result<()> {
     )
 }
 
-fn cadence(out: &mut impl Write, window: Window, paints: &[u64], gaps: &[u64]) -> io::Result<()> {
+fn cadence(
+    out: &mut impl Write,
+    window: Window,
+    paints: &[u64],
+    gaps: &[u64],
+    detailed: bool,
+) -> io::Result<()> {
     let duration = window.end - window.start;
     let head = paints[0] - window.start;
     let tail = window.end - paints[paints.len() - 1];
@@ -144,6 +152,9 @@ fn cadence(out: &mut impl Write, window: Window, paints: &[u64], gaps: &[u64]) -
         "head_gap_us={head} tail_gap_us={tail} longest_gap_with_edges_us={longest} software_stalls={stalls} stall_over_us={STALL_US}"
     )?;
 
+    if !detailed {
+        return Ok(());
+    }
     // Sparse bins keep output bounded even on a discontinuous clock.
     // Include a paint exactly at END in the final, possibly partial, bin.
     let second = |stamp: u64| (stamp - window.start).min(duration - 1) / 1_000_000;
@@ -186,25 +197,103 @@ fn latency(out: &mut impl Write, bounds: &[Option<Bounds>], paints: usize) -> io
     // independently. Unknown uppers follow every finite endpoint.
     let lower = p95(bounds.iter().map(|b| b.map_or(0, |b| b.0)));
     let mut finite: Vec<_> = matched.map(|b| b.1).collect();
-    finite.sort_unstable();
-    let upper = p95_index(bounds.len()).and_then(|i| finite.get(i));
+    let upper = p95_index(bounds.len())
+        .filter(|&i| i < finite.len())
+        .map(|i| *finite.select_nth_unstable(i).1);
     writeln!(
         out,
         "emitted_p95_lower_us={} emitted_p95_upper_us={}",
         metric(lower),
-        upper.map_or_else(|| "unbounded".into(), u64::to_string)
+        upper.map_or_else(|| "unbounded".into(), |value| value.to_string())
     )
 }
 
+// Both endpoints know the same probes and frame headers. Compare one
+// digest of these numeric observations without printing half a million
+// rows. Never hash media, local decoder results or a session identifier.
+fn compact(out: &mut impl Write, role: Role, report: &Report) -> io::Result<()> {
+    use ring::digest::{Context, SHA256};
+    let t = &report.timing;
+    let mut hash = Context::new(&SHA256);
+    hash.update(b"DSP2");
+    hash.update(&t.host_hz.to_be_bytes());
+    hash.update(&t.laptop_hz.to_be_bytes());
+    hash.update(&(t.probes.len() as u64).to_be_bytes());
+    for p in &t.probes {
+        for value in [p.h1, p.c2, p.c3, p.h4] {
+            hash.update(&value.to_be_bytes());
+        }
+    }
+    for f in &report.frames {
+        hash.update(&f.tick.to_be_bytes());
+        hash.update(&f.bytes.to_be_bytes());
+        hash.update(&f.source_us.to_be_bytes());
+        hash.update(&f.encoded_us.to_be_bytes());
+    }
+    let digest: String = hash
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    writeln!(
+        out,
+        "session_limit_s={} probes={} observations_sha256={digest}",
+        ShareLength::UpTo65Minutes.seconds(),
+        t.probes.len()
+    )?;
+
+    // Group by scheduled source ticks, independent of clock changes. Empty
+    // bins are absent. A late picture does not advance this minute index.
+    const MINUTE: u32 = 60 * 60;
+    for group in report
+        .frames
+        .chunk_by(|a, b| a.tick / MINUTE == b.tick / MINUTE)
+    {
+        let painted = group.iter().filter(|f| f.paint_us.is_some()).count();
+        let first = group[0].tick;
+        let last = group[group.len() - 1].tick;
+        writeln!(
+            out,
+            "source_minute={} first_tick={first} last_tick={last} pictures={} skipped={} local_software_paints={}",
+            first / MINUTE,
+            group.len(),
+            MINUTE as usize - group.len(),
+            metric((role == Role::Laptop).then_some(painted))
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn write_report(out: &mut impl Write, role: Role, report: &Report) -> io::Result<()> {
+    write_for(out, role, report, ShareLength::Trial)
+}
+
+pub(super) fn write_for(
+    out: &mut impl Write,
+    role: Role,
+    report: &Report,
+    length: ShareLength,
+) -> io::Result<()> {
     let timing = &report.timing;
+    let detailed = length == ShareLength::Trial;
+    let source_ticks = length.ticks() as usize;
+    let label = if detailed {
+        TRIAL
+    } else {
+        "live_display_session"
+    };
     writeln!(
         out,
         "host_hz={} laptop_hz={}",
         timing.host_hz, timing.laptop_hz
     )?;
-    for (n, p) in timing.probes.iter().enumerate() {
-        writeln!(out, "probe {n} {} {} {} {}", p.h1, p.c2, p.c3, p.h4)?;
+    if detailed {
+        for (n, p) in timing.probes.iter().enumerate() {
+            writeln!(out, "probe {n} {} {} {} {}", p.h1, p.c2, p.c3, p.h4)?;
+        }
+    } else {
+        compact(out, role, report)?;
     }
     let paints: Vec<_> = report.frames.iter().filter_map(|f| f.paint_us).collect();
     let window = window(role, report, &paints);
@@ -217,6 +306,9 @@ pub(super) fn write_report(out: &mut impl Write, role: Role, report: &Report) ->
             .and_then(|_| report.source_to_paint_us(f));
         bounds.push(interval);
         payload += u64::from(f.bytes);
+        if !detailed {
+            continue;
+        }
         writeln!(
             out,
             "frame {} {} {} {} {} {} {} {} {}",
@@ -243,10 +335,10 @@ pub(super) fn write_report(out: &mut impl Write, role: Role, report: &Report) ->
         .count();
     let laptop = role == Role::Laptop;
     let endpoint = if laptop { "laptop" } else { "host" };
-    let missing = SOURCE_TICKS - report.frames.len();
+    let missing = source_ticks - report.frames.len();
     writeln!(
         out,
-        "endpoint={endpoint} source_ticks={SOURCE_TICKS} skipped_source_ticks={missing} decoded_pictures={} withheld_paints={}",
+        "endpoint={endpoint} source_ticks={source_ticks} skipped_source_ticks={missing} decoded_pictures={} withheld_paints={}",
         metric(laptop.then_some(decoded)),
         metric(laptop.then_some(withheld))
     )?;
@@ -262,7 +354,7 @@ pub(super) fn write_report(out: &mut impl Write, role: Role, report: &Report) ->
         Ok(window) => {
             writeln!(out, "software_timing=diagnostic clock=uncalibrated")?;
             stages(out, report)?;
-            cadence(out, window, &paints, &gaps)?;
+            cadence(out, window, &paints, &gaps, detailed)?;
             latency(out, &bounds, paints.len())?;
         }
         Err(reason) => writeln!(out, "software_timing=unavailable reason={reason}")?,
@@ -274,7 +366,7 @@ pub(super) fn write_report(out: &mut impl Write, role: Role, report: &Report) ->
     )?;
     writeln!(
         out,
-        "{TRIAL}=complete connection=confirmed encoder=completed transfer=confirmed decoder=confirmed pictures={} local_software_paints={} requested_bps={} saved={} hardware=unverified display=unverified latency=unverified",
+        "{label}=complete connection=confirmed encoder=completed transfer=confirmed decoder=confirmed pictures={} local_software_paints={} requested_bps={} saved={} hardware=unverified display=unverified latency=unverified",
         report.frames.len(),
         metric((!paints.is_empty()).then_some(paints.len())),
         report.preset.bps(),
