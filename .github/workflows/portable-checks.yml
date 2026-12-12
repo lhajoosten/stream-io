@@ -27,3 +27,5 @@ jobs:
           CXX: g++
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash tools/check-portable.sh
+      - name: Test setup launcher with disposable processes
+        run: python3 -B prototypes/lan-video-contract/setup-test/test_run_setup.py

@@ -1,0 +1,275 @@
+"""Run one approved synthetic LAN setup test on the Windows laptop."""
+
+import argparse
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+WATCHDOG_SECONDS = 120
+MAX_DIAGNOSTICS = 4 * 1024 * 1024  # per stream, including discarded lines
+SUMMARY_FIELDS = (
+    "elapsed_100ns submitted unsubmitted verified pre_eos_verified drain_verified "
+    "distinct_gdi_blits pre_eos_blits drain_blits pending peak_pending drops late_inputs "
+    "missed_blit_deadlines cadence_outliers stalls max_gap_100ns since_last_blit_100ns"
+).split()
+
+
+def parse_summary(line):
+    fields = line.decode("ascii").split()
+    if fields[0] != "continuous_summary":
+        raise ValueError
+    stats = {}
+    for key, field in zip(SUMMARY_FIELDS, fields[1:], strict=True):
+        name, _, number = field.partition("=")
+        if name != key or not number.isdecimal() or len(number) > 20:
+            raise ValueError
+        stats[key] = int(number)
+    submitted = stats["submitted"]
+    verified = stats["verified"]
+    blits = stats["distinct_gdi_blits"]
+    if not (blits <= verified <= submitted <= 600
+            and stats["unsubmitted"] == 600 - submitted
+            and stats["pending"] == submitted - verified
+            and stats["drops"] == submitted - blits
+            and stats["pre_eos_verified"] + stats["drain_verified"] == verified
+            and stats["pre_eos_blits"] + stats["drain_blits"] == blits
+            and stats["pre_eos_blits"] <= stats["pre_eos_verified"]
+            and stats["drain_blits"] <= stats["drain_verified"]):
+        raise ValueError
+    return stats
+
+
+@dataclass
+class Evidence:
+    # Each reader owns its fields until that reader finishes.
+    connected: bool = False
+    received: bool = False
+    declined_or_failed: bool = False
+    timing: str = "unknown"
+    stats: dict | None = None
+    complete: bool = False
+
+    def laptop_line(self, line):
+        if self.declined_or_failed or self.received:
+            raise ValueError
+        if line == b"setup test connected" and not self.connected:
+            self.connected = True
+        elif line == b"setup test received 600 pictures" and self.connected:
+            self.received = True
+        elif line == b"setup test failed or declined":
+            self.declined_or_failed = True
+        else:
+            raise ValueError
+
+    def decoder_line(self, line):
+        if self.complete:
+            raise ValueError
+        if line.startswith(b"received_timing="):
+            if self.timing != "unknown" or self.stats is not None:
+                raise ValueError
+            value = line.split(b"=", 1)[1]
+            if value not in (b"within_limits", b"outside_limits"):
+                raise ValueError
+            self.timing = value.decode("ascii")
+        elif line.startswith(b"continuous_summary"):
+            if self.stats is not None:
+                raise ValueError
+            self.stats = parse_summary(line)
+        elif line.startswith(b"status="):
+            if line != b"status=received_complete frames=600" or self.stats is None:
+                raise ValueError
+            self.complete = True
+
+    def valid(self):
+        if not (self.received and self.complete and self.timing != "unknown"):
+            return False
+        s = self.stats
+        if s["distinct_gdi_blits"] != 600 or not s["pre_eos_blits"]:
+            return False
+        # Mirror ContinuousStats::within_limits to reject conflicting receipts.
+        within = (s["late_inputs"] == s["missed_blit_deadlines"] == s["stalls"] == 0
+                  and s["cadence_outliers"] * 20 <= 599)
+        return within == (self.timing == "within_limits")
+
+    def report(self, reason):
+        print(f"synthetic_setup={reason}",
+              "connection=authenticated" if self.connected else "connection=unconfirmed",
+              "received=600" if self.received else "received=incomplete_or_unconfirmed")
+        if self.stats is not None:
+            print(f"native_decoded={self.stats['verified']}",
+                  f"distinct_gdi_blits={self.stats['distinct_gdi_blits']}",
+                  f"drops={self.stats['drops']}")
+        else:
+            print("native_decoded=unknown distinct_gdi_blits=unknown")
+        print("received_timing=" + (self.timing if reason == "complete" else "unknown"),
+              "hardware_decode=unverified host_encoding=unverified physical_display=unverified")
+        if reason == "complete" and self.timing == "outside_limits":
+            print("Playback completed but missed timing limits. Record this as a timing failure.")
+
+
+def drain(stream, consume, invalid):
+    # The decoder emits hundreds of KiB of potentially identifying diagnostics.
+    # Retain only validated counters. Never accumulate an unterminated line.
+    remaining = MAX_DIAGNOSTICS
+    try:
+        with stream:
+            while line := stream.readline(4096):
+                remaining -= len(line)
+                if remaining < 0 or not line.endswith(b"\n"):
+                    raise ValueError
+                consume(line[:-1].removesuffix(b"\r"))
+    except (OSError, ValueError):
+        invalid.set()
+
+
+def monitor(children, readers, evidence, invalid, cancelled, deadline):
+    while True:
+        if cancelled():
+            return "cancelled", 130
+        if invalid.is_set():
+            return "invalid_diagnostics", 1
+        if time.monotonic() >= deadline:
+            return "timeout", 124
+        for role, child in children.items():
+            status = child.poll()
+            if status not in (None, 0):
+                return role + "_failed", 1
+            if status == 0 and not readers[role].is_alive():
+                # Even a clean exit is premature if its terminal marker is
+                # missing. Don't leave a stalled peer waiting on the watchdog.
+                if not (evidence.complete if role == "decoder" else evidence.received):
+                    return "inconsistent_or_missing_evidence", 1
+        if all(child.returncode == 0 for child in children.values()):
+            return "complete", 0
+        time.sleep(0.025)
+
+
+def run(laptop, decoder, cancelled):
+    evidence = Evidence()
+    invalid = threading.Event()
+    children = {}
+    readers = {}
+    deadline = time.monotonic() + WATCHDOG_SECONDS
+    cleaned = True
+    try:
+        # Start the sink first. Pass binary data directly through the OS pipe.
+        # Release *both* parent handles so a broken pipe and EOF propagate.
+        source, sink = os.pipe()
+        with os.fdopen(source, "rb") as incoming, os.fdopen(sink, "wb") as outgoing:
+            if not cancelled():
+                children["decoder"] = subprocess.Popen(
+                    decoder, stdin=incoming, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if not cancelled():
+                children["laptop"] = subprocess.Popen(
+                    laptop, stdin=subprocess.DEVNULL, stdout=outgoing, stderr=subprocess.PIPE)
+        for role, child in children.items():
+            stream = child.stdout if role == "decoder" else child.stderr
+            consume = evidence.decoder_line if role == "decoder" else evidence.laptop_line
+            reader = threading.Thread(target=drain, args=(stream, consume, invalid), daemon=True)
+            reader.start()
+            readers[role] = reader
+        reason, code = monitor(children, readers, evidence, invalid, cancelled, deadline)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        reason, code = "launch_failed", 1
+    finally:
+        # These two reviewed executables have no subprocesses of their own.
+        for child in children.values():
+            if child.poll() is None:
+                try:
+                    child.kill()
+                except OSError:
+                    cleaned = False
+        for child in children.values():
+            try:
+                child.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                cleaned = False
+        for reader in readers.values():
+            reader.join(timeout=2)
+            if reader.is_alive():
+                cleaned = False
+        if cleaned:
+            # Also close pipes without a reader after a partial launch.
+            for child in children.values():
+                (child.stdout or child.stderr).close()
+
+    if not cleaned:
+        print("Cleanup unconfirmed. Stop both setup processes and verify listener closure.")
+        return 1
+    if cancelled():
+        reason, code = "cancelled", 130
+    elif invalid.is_set() and code == 0:
+        reason, code = "invalid_diagnostics", 1
+    elif code == 0 and not evidence.valid():
+        reason, code = "inconsistent_or_missing_evidence", 1
+    if invalid.is_set():
+        evidence = Evidence()
+    evidence.report(reason)
+    return code
+
+
+def checked_path(value, expected_name=None):
+    if not value.is_absolute() or (os.name == "nt" and len(value.drive) != 2):
+        raise ValueError
+    path = value.resolve(strict=True)
+    if os.name == "nt" and len(path.drive) != 2:
+        raise ValueError
+    if expected_name is None:
+        if not path.is_dir():
+            raise ValueError
+    elif path.name.lower() != expected_name or not path.is_file():
+        raise ValueError
+    return str(path)
+
+
+class PrivateParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse's default diagnostic can echo private command-line values.
+        self.print_usage(sys.stderr)
+        self.exit(2, "Invalid setup arguments. Check paths and adapter index.\n")
+
+
+def main(argv=None):
+    parser = PrivateParser(prog="run_setup.py", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--laptop", type=Path, required=True)
+    parser.add_argument("--decoder", type=Path, required=True)
+    parser.add_argument("--fixture-dir", type=Path, required=True)
+    parser.add_argument("--adapter-index", required=True)
+    args = parser.parse_args(argv)
+    if sys.platform != "win32":
+        print("Use this setup test only on the approved Windows laptop.", file=sys.stderr)
+        return 2
+    try:
+        index = args.adapter_index
+        if not (index.isascii() and index.isdecimal() and len(index) <= 10
+                and int(index) <= 0xffffffff):
+            raise ValueError
+        laptop = checked_path(args.laptop, "stream-io-setup-test.exe")
+        decoder = checked_path(args.decoder, "video-decode.exe")
+        fixture = checked_path(args.fixture_dir)
+    except (OSError, RuntimeError, ValueError):
+        print("Check absolute paths, executable names and approved adapter index.", file=sys.stderr)
+        return 2
+
+    # Defer Ctrl+C even across Popen, so both child handles stay accounted for.
+    interrupted = False
+
+    def cancel(*_):
+        nonlocal interrupted
+        interrupted = True
+
+    previous = signal.signal(signal.SIGINT, cancel)
+    try:
+        return run([laptop, "laptop", fixture], [decoder, "--show-received60", str(int(index))],
+                   lambda: interrupted)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
