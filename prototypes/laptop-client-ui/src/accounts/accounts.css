@@ -49,7 +49,7 @@
 .account-center { text-align: center; font-size: 15px; }
 .account-or { display: flex; gap: 17px; align-items: center; color: var(--muted); font-size: 14px; }
 .account-or::before, .account-or::after { content: ""; height: 1px; background: var(--line); flex: 1; }
-.account-form [role="alert"] {
+.account-form [role="alert"], .account-field:has([aria-invalid="true"]) [data-slot="field-hint"] {
   background: var(--panel);
   border-left: 3px solid var(--accent);
   border-radius: 6px;

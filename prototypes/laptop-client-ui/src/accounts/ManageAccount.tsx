@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { AccountField, Form, SymbolIcon } from "./Controls";
+import { AccountField, CodeForm, Form, SymbolIcon } from "./Controls";
 import { enable, replaceCodes, submit, verifyCode, type Session, type Setup } from "./api";
 import { Button } from "../ui/Button";
 import { Frame } from "./Frame";
@@ -197,17 +197,16 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
             </>
           }
         >
-          <Form
+          <CodeForm
+            field="otp"
             action="Enable 2FA"
             fail={fail}
-            send={async (get, signal) => {
-              const active = await verifyCode(signal, get("otp"), false, userId);
+            send={async (code, signal) => {
+              const active = await verifyCode(signal, code, false, userId);
               changed(active);
               go({ kind: "codes", codes: setup.backupCodes, replaced: false });
             }}
-          >
-            <AccountField field="otp" />
-          </Form>
+          />
           <Button variant="link" onClick={() => go({ kind: "scan", setup })}>
             Back to setup
           </Button>

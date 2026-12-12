@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 
 const email = "sample@example.test";
 const name = "Sample Player";
@@ -81,6 +81,48 @@ async function credentials(page: Page) {
 
 async function noOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+}
+
+const invalidOtp = "That code is incorrect, expired or already used. Try the next code from your app.";
+const invalidBackup = "That recovery code is incorrect or already used. Try another code.";
+
+async function expectRetry(input: Locator, message: string) {
+  const page = input.page();
+  await expect(input).toHaveAttribute("aria-invalid", "true");
+  await expect(input).toBeFocused();
+  await expect(input).toBeInViewport({ ratio: 1 });
+  expect((await input.inputValue()) === "").toBe(true);
+  await expect(input).toHaveAccessibleDescription(message);
+  await expect(page.getByText(message, { exact: true })).toBeInViewport({ ratio: 0.99 });
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("status")).toHaveCount(0);
+
+  // Inspect only the empty retry field, never capture the page's accessibility tree.
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { root } = await session.send("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await session.send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: "input:focus",
+    });
+    const {
+      nodes: [node],
+    } = await session.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
+    expect(node?.description?.value).toBe(message);
+    const property = (name: string) => node?.properties?.find((item) => item.name === name)?.value;
+    expect(property("invalid")?.value).toBe("true");
+    expect(property("describedby")?.relatedNodes?.map((item) => item.idref)).toEqual([
+      await input.getAttribute("aria-describedby"),
+    ]);
+  } finally {
+    await session.detach();
+  }
+}
+
+async function expectClear(input: Locator) {
+  await expect(input).not.toHaveAttribute("aria-invalid");
+  await expect(input).not.toHaveAttribute("aria-describedby");
+  await expect(input).toHaveAccessibleDescription("");
 }
 
 test("Continue locally, both roles and all preferences work offline, including enlarged keyboard navigation", async ({
@@ -212,23 +254,74 @@ test("expired authenticator and used recovery codes stay retryable, loss of both
   await credentials(page);
   mock({ path: "sign-in/email", fields: login, response: { twoFactorRedirect: true } });
   await go(page, "Sign in");
-  const otp = field(page, "Authenticator code");
-  await otp.focus();
-  await page.keyboard.insertText("123 456");
-  mock({ path: "two-factor/verify-totp", fields: { code: "123456" }, code: "INVALID_CODE" });
-  await otp.press("Enter");
-  await expect(page.getByRole("alert")).toContainText("expired");
-  await expect(page.getByRole("alert")).toBeFocused();
-  await go(page, "Use a recovery code");
+  const otp = page.getByRole("textbox", { name: "Authenticator code" });
+  await expect(page.getByRole("heading", { name: "Two-factor verification" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(otp).toBeFocused();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.keyboard.insertText("123 456");
+    await expectClear(otp);
+    mock({ path: "two-factor/verify-totp", fields: { code: "123456" }, code: "INVALID_CODE" });
+    await page.keyboard.press("Enter");
+    await expectRetry(otp, invalidOtp);
+  }
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Use a recovery code")).toBeFocused();
+  await page.keyboard.press("Enter");
+  const backup = field(page, "Recovery code");
+  await expectClear(backup);
+  await expect(page.getByText(invalidOtp)).toHaveCount(0);
+  await backup.fill(" ");
+  await backup.press("Enter");
+  await expectRetry(backup, "Enter an unused recovery code, including the hyphen.");
   const code = randomUUID().slice(0, 11);
-  await field(page, "Recovery code").fill(code);
+  await page.keyboard.insertText(code);
+  await expectClear(backup);
   mock({ path: "two-factor/verify-backup-code", fields: { code }, code: "INVALID_BACKUP_CODE" });
-  await go(page, "Verify and sign in");
-  await expect(page.getByRole("alert")).toContainText("already used");
-  await go(page, "I don’t have either method");
+  await go(page, "Show recovery code", "Verify and sign in");
+  await expectRetry(backup, invalidBackup);
+  await expect(backup).toHaveAttribute("type", "password");
+  await go(page, "Use my authenticator");
+  await expectClear(otp);
+  await expect(page.getByText(invalidBackup)).toHaveCount(0);
+  await go(page, "Use a recovery code", "I don’t have either method");
   await expect(page.getByRole("heading")).toHaveText("Sign-in is blocked");
   await go(page, "Continue locally", "Preferences");
   await expect(page.getByText("Local profile")).toBeVisible();
+});
+
+test("code entry distinguishes a service outage from a rejected code and allows another attempt", async ({
+  page,
+  mock,
+}) => {
+  await page.goto("/");
+  await credentials(page);
+  mock({ path: "sign-in/email", fields: login, response: { twoFactorRedirect: true } });
+  await go(page, "Sign in");
+  const otp = page.getByRole("textbox", { name: "Authenticator code" });
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "200%";
+  });
+  await otp.fill("12");
+  await otp.press("Enter");
+  await expectRetry(otp, "Enter all six digits from your app.");
+  await noOverflow(page);
+  await page.keyboard.insertText("654321");
+  await expectClear(otp);
+  await expect(page.getByText("Enter all six digits from your app.")).toHaveCount(0);
+  const request = { path: "two-factor/verify-totp", fields: { code: "654321" } };
+  mock({ ...request, code: "OFFLINE" });
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert")).toBeFocused();
+  await expect(page.getByRole("alert")).toContainText("service unavailable");
+  await expectClear(otp);
+  mock({ ...request, response: protectedSession });
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Verify and sign in")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(button(page, "Pair a PC")).toBeVisible();
 });
 
 test("host profile failures and cancellation keep the previous name, sign-out leaves local pairing and preferences intact", async ({
@@ -302,13 +395,16 @@ test("two-factor setup, cancellation and sensitive changes require verification 
   await noOverflow(page);
   expect((await page.locator("code").textContent()) === secret).toBe(true);
   await go(page, "Continue");
-  await field(page, "Authenticator code").fill("123456");
+  const otp = page.getByRole("textbox", { name: "Authenticator code" });
+  await otp.fill("123456");
   mock({ path: "two-factor/verify-totp", fields: { userId, code: "123456" }, code: "INVALID_CODE" });
   await go(page, "Enable 2FA");
-  await expect(page.getByRole("alert")).toBeFocused();
-  await field(page, "Authenticator code").fill("654321");
+  await expectRetry(otp, invalidOtp);
+  await noOverflow(page);
+  await page.keyboard.insertText("654321");
+  await expectClear(otp);
   mock({ path: "two-factor/verify-totp", fields: { userId, code: "654321" }, response: protectedSession });
-  await go(page, "Enable 2FA");
+  await page.keyboard.press("Enter");
   await expect(button(page, "Finish")).toBeDisabled();
   await expect(page.locator("li code")).toHaveCount(10);
   await noOverflow(page);
