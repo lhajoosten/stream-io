@@ -7,12 +7,14 @@ on:
       - ".github/actions/native-cache/**"
       - '.github/workflows/windows-authenticated-loopback.yml'
       - 'prototypes/lan-video-contract/**'
+      - 'crates/session/**'
   push:
     branches: [main]
     paths:
       - ".github/actions/native-cache/**"
       - '.github/workflows/windows-authenticated-loopback.yml'
       - 'prototypes/lan-video-contract/**'
+      - 'crates/session/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -42,12 +44,12 @@ jobs:
           key: >-
             ${{ hashFiles(
               '.github/workflows/windows-authenticated-loopback.yml',
-              'prototypes/lan-video-contract/native-session/Cargo.lock',
-              'prototypes/lan-video-contract/native-session/Cargo.toml'
+              'crates/session/Cargo.lock',
+              'crates/session/Cargo.toml'
             ) }}
-          locks: prototypes/lan-video-contract/native-session/Cargo.lock
+          locks: crates/session/Cargo.lock
       - name: Prepare the disposable certificate generator
-        working-directory: prototypes/lan-video-contract/native-session
+        working-directory: crates/session
         run: |
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

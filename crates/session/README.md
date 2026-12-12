@@ -10,7 +10,7 @@ Open `stream-io-host.exe` without arguments on the gaming PC to see the status w
 - For an immediate local stop, choose **Stop** on the PC. Escape, Alt+S and closing the active window also request Stop. Keep the window open through **Stopping**. Once connected, the host attempts to send a session-bound Stop over mutual TLS. A laptop that receives and verifies it reports **The gaming PC ended the test**. If the notice is lost, the laptop can report **Connection lost**. A normal close already completed can still show **Disconnected**.
 - After cleanup, choose **Close** or **Wait again**. Each wait checks the current approval and starts a fresh, bounded connection test. Nothing retries automatically. If cleanup is unconfirmed, close the window and check the host. Stop preserves local pairing. Use the separate [revocation procedure](WINDOWS-LAB.md#revoke-recover-and-replace) to remove a pairing.
 
-The [gaming PC controls](../../../docs/operations/native-pairing-guide.md#check-the-gaming-pc) let you name the laptop in this window and optionally confirm a display for one test. Each attempt clears the display choice when it ends. The name stays local and clears if the pairing changes or cannot be verified.
+The [gaming PC controls](../../docs/operations/native-pairing-guide.md#check-the-gaming-pc) let you name the laptop in this window and optionally confirm a display for one test. Each attempt clears the display choice when it ends. The name stays local and clears if the pairing changes or cannot be verified.
 
 A missing, invalid, revoked or busy policy prevents listening. A port may also be busy briefly after an interruption. Check local pairing, access and port availability before trying again. Never remove the lock or policy files to recover access. The explicit console invocation with profile directory and 1–300 second window keeps its existing behavior.
 
@@ -24,7 +24,7 @@ The opt-in [live synthetic trial](LIVE-TEST.md) runs separate, hash-checked enco
 
 ## Separate owner-operated Windows verification
 
-Require [machine authorization and preflight](../../../docs/operations/physical-test-handoff.md), the reviewed [Windows builds](WINDOWS-LAB.md#windows-builds), approved pair and temporary firewall scope. Use only a designated test pair. Do not enable capture or input.
+Require [machine authorization and preflight](../../docs/operations/physical-test-handoff.md), the reviewed [Windows builds](WINDOWS-LAB.md#windows-builds), approved pair and temporary firewall scope. Use only a designated test pair. Do not enable capture or input.
 
 1. Launch the host with no arguments. Verify the idle explanation, default **Close**, all three capabilities off and no new listener on the approved port. Press Enter. Reopen, Tab to **Wait for laptop** and press Space. Verify **Waiting**, then press Escape. Verify cleanup, a stopped result and no listener.
 2. Repeat using mouse controls. Leave one wait unattended for 60 seconds. Verify expiry and no automatic restart. Reopen and check **Idle**. Check control text, keyboard focus and readability at the owner's normal display scale.

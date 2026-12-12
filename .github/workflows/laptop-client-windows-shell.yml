@@ -145,7 +145,7 @@ jobs:
               '.github/scripts/stream-io-msvc.cmd',
               'apps/laptop/tests/windows-shell/Build-HostedStatusProof.cmd',
               'apps/laptop/src-tauri/rust-toolchain.toml',
-              'prototypes/lan-video-contract/native-session/Cargo.toml',
+              'crates/session/Cargo.toml',
               'apps/laptop/src-tauri/Cargo.lock',
               'apps/laptop/src-tauri/Cargo.toml'
             ) }}

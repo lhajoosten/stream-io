@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from packages import (
-    CHECKSUMS, CRATES, PROGRAMS, TARGET, Preview, archive, checksums, digest, git, laptop_inputs,
+    CHECKSUMS, PROGRAMS, TARGET, Preview, archive, checksums, digest, git, laptop_inputs,
     require, verify,
 )
 
@@ -97,7 +97,7 @@ def main():
             print(f"laptop={laptop}", file=output)
             print(f"generate_native={'yes' if generate_native else 'no'}", file=output)
         return
-    laptop, _ = source_inputs(source)
+    require(git(source, "rev-parse", "HEAD").decode().strip() == os.environ["SOURCE_SHA"], "Wrong checkout")
     preview = Preview.from_source(source)
     require(git("tools-revision", "rev-parse", "HEAD").decode().strip() == preview.tools,
             "Wrong checkout")
@@ -107,9 +107,8 @@ def main():
     folder = Path("downloads")
     folder.mkdir()
     assets = {}
-    crates = CRATES | {"client": f"{laptop}/src-tauri"}
     for role in PROGRAMS:
-        files = preview.files(role, *build(source / crates[role], role, target / role))
+        files = preview.files(role, *build(source / preview.crates[role], role, target / role))
         name = preview.filename(role)
         assets[name] = archive(files)
         (folder / name).write_bytes(assets[name])

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import notices
+from packages import HOST, LAPTOP, LEGACY_HOST
 
 
 def write(path, data):
@@ -32,7 +33,8 @@ class NoticeTests(unittest.TestCase):
         for name in ("Apache-2.0", "LLVM-exception", "MIT", "BSD-2-Clause", "ISC", "Unicode-3.0"):
             write(docs / "licenses" / (name + ".txt"), f"Rust license {name}")
 
-        self.ui = self.work / "apps/laptop"
+        self.crates = {"host": HOST, "client": f"{LAPTOP}/src-tauri"}
+        self.ui = self.work / LAPTOP
         lock = {"": {}}
         for name in ("react", "react-dom", "scheduler", "qrcode.react", "tailwindcss",
                      "rollup", "esbuild", "vite"):
@@ -46,8 +48,10 @@ class NoticeTests(unittest.TestCase):
         write(self.ui / "node_modules/react/private.env", "excluded private fixture")
 
         self.cache = self.work / "registry"
+        local = notices.LOCAL | {"stream-io-native-session": HOST,
+                                 "stream-io-laptop-shell": self.crates["client"]}
         self.local = [dict(name=name, source=None, manifest_path=str(write(
-            self.work / folder / "Cargo.toml", "fixture"))) for name, folder in notices.LOCAL.items()]
+            self.work / folder / "Cargo.toml", "fixture"))) for name, folder in local.items()]
         self.registry = [dict(name=name, source="registry+https://github.com/rust-lang/crates.io-index",
                               manifest_path=str(write(self.cache / name / "Cargo.toml", "fixture")),
                               license=license_id, version=version)
@@ -76,21 +80,20 @@ class NoticeTests(unittest.TestCase):
         return json.dumps({"packages": packages}).encode()
 
     def pin_fixture(self):
-        for key, text in (("CARGO_SHA", notices.cargo(self.work, dict(RUSTUP_AUTO_INSTALL="0"))),
+        for key, text in (("CARGO_SHA", notices.cargo(self.work, self.crates, dict(RUSTUP_AUTO_INSTALL="0"))),
                           ("WEB_SHA", notices.web(self.ui))):
             self.enterContext(patch.object(notices, key, sha256(text.encode()).hexdigest()))
         self.commands.reset_mock()
 
     def test_exact_frozen_resolution_and_attribution(self):
         self.pin_fixture()
-        data = notices.notices(self.work)
+        data = notices.notices(self.work, self.crates)
         self.assertTrue(data.startswith(b"Third-party notices\n"))
         text = data.decode()
         self.assertEqual(text.count("ring root license"), 1)
         self.assertEqual([call.kwargs["cwd"].relative_to(self.work).as_posix()
                           for call in self.commands.call_args_list], [
-                              "prototypes/lan-video-contract/native-session",
-                              "apps/laptop/src-tauri", "prototypes/windows-audio/output",
+                              HOST, self.crates["client"], "prototypes/windows-audio/output",
                               "prototypes/windows-input", "."])
         self.assertEqual(notices.LOCAL["stream-io-input-fixture"], "prototypes/windows-input")
         self.assertIn("live-test", self.commands.call_args_list[0].args[0])
@@ -106,23 +109,29 @@ class NoticeTests(unittest.TestCase):
         for excluded in ("excluded private fixture", "fake loader", str(self.work)):
             self.assertNotIn(excluded, text)
         self.registry.reverse()
-        self.assertEqual(notices.notices(self.work), data)
+        self.assertEqual(notices.notices(self.work, self.crates), data)
 
     def test_reject_unknown_sources(self):
         self.local[0]["name"] = "unexpected-path"
         with self.assertRaisesRegex(ValueError, "Unknown path"):
-            notices.notices(self.work)
+            notices.notices(self.work, self.crates)
         self.local.pop(0)
         with self.assertRaisesRegex(ValueError, "Incomplete local"):
-            notices.notices(self.work)
+            notices.notices(self.work, self.crates)
+
+    def test_reject_local_package_at_unselected_host_path(self):
+        host = next(package for package in self.local if package["name"] == "stream-io-native-session")
+        host["manifest_path"] = str(write(self.work / LEGACY_HOST / "Cargo.toml", "wrong location"))
+        with self.assertRaisesRegex(ValueError, "Unknown path dependency"):
+            notices.notices(self.work, self.crates)
 
     def test_reject_other_registry_or_new_supplement_version(self):
         self.registry[1]["version"] = "0.39.2"
         with self.assertRaisesRegex(ValueError, "missing license"):
-            notices.notices(self.work)
+            notices.notices(self.work, self.crates)
         self.registry[0]["source"] = "git+https://example.invalid"
         with self.assertRaisesRegex(ValueError, "Unknown registry"):
-            notices.notices(self.work)
+            notices.notices(self.work, self.crates)
 
     def test_reject_changed_loader_and_missing_or_modified_text(self):
         self.pin_fixture()
@@ -138,11 +147,11 @@ class NoticeTests(unittest.TestCase):
                 data = path.read_bytes()
                 write(path, replacement)
                 with self.assertRaisesRegex(ValueError, reason):
-                    notices.notices(self.work)
+                    notices.notices(self.work, self.crates)
                 path.write_bytes(data)
         self.nested.unlink()
         with self.assertRaisesRegex(ValueError, "Missing or invalid"):
-            notices.notices(self.work)
+            notices.notices(self.work, self.crates)
 
     def test_reject_frontend_drift(self):
         lock = json.loads(self.lock.read_bytes())

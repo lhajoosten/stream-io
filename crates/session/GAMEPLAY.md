@@ -9,7 +9,7 @@ application or an elevated window. Audio can include **all sound on the
 selected host playback output**, including private calls and notifications.
 
 This API does not authorize hardware access. For any separately authorized
-Windows run, follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
+Windows run, follow the [physical handoff](../../docs/operations/physical-test-handoff.md)
 and the display safeguards first. Keep both owners present and the stop
 controls visible. Use only a reviewed launcher with a local control surface
 and approved playback endpoints. The ordinary `stream-io-share` executable
@@ -112,7 +112,7 @@ synthetic audio and 48 generated pictures. They exercise both duration
 openings, mismatches, cancellation, focus release, independent revocation,
 audio loss with continuing video, authenticated host Stop and stalled
 delivery. The long case jumps to the final permitted tick. It does not
-run for 65 minutes. The [audio reference limits](../../windows-audio/README.md)
+run for 65 minutes. The [audio reference limits](../../prototypes/windows-audio/README.md)
 are 20 ms absolute offset and 5 ms drift. These synthetic checks cannot
 establish device routing, audibility, physical synchronization, keyboard
 reachability, LAN performance, gameplay control or endurance.

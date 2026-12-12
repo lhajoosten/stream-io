@@ -1,6 +1,6 @@
 # Reading a generated-scene trial
 
-Use the laptop report from one [live synthetic trial](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md) to investigate slow stages, sparse paints or long gaps. Require both endpoints to finish successfully and reconcile their raw probe rows, tick IDs and payload counts. A partial printout, interrupted trial or missing peer result cannot establish completion. Keep only the numeric records with the approved private run manifest.
+Use the laptop report from one [live synthetic trial](../../crates/session/LIVE-TEST.md) to investigate slow stages, sparse paints or long gaps. Require both endpoints to finish successfully and reconcile their raw probe rows, tick IDs and payload counts. A partial printout, interrupted trial or missing peer result cannot establish completion. Keep only the numeric records with the approved private run manifest.
 
 The trial starts timing each emitted picture before generating its pixels and ends at a successful synchronous GDI paint. Desktop acquisition, Windows display feedback and panel output remain unmeasured. **The 50 ms target stays unverified** regardless of the diagnostic numbers. Qualification needs the separate [capture-to-presentation protocol](001-capture-to-presentation.md), calibrated uncertainty and independent hardware evidence.
 
@@ -37,7 +37,7 @@ The 8 ms and 100 ms markers follow the [native replay diagnostics](../../prototy
 
 ## Interpret the source-to-paint bounds
 
-The final two fields of each frame row give elapsed microseconds. The [existing probe brackets](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md#read-the-timing-report) place source generation between a preceding laptop reply and a following laptop receipt. They require more than 2 µs of host separation on either side and pad elapsed endpoints by 2 µs. They assume continuous counters and sufficiently small read errors. The report flags `clock=uncalibrated` because these bounds lack a calibrated error budget. `widest_bracket_us` gives the largest matched upper-minus-lower span. Sparse probes or queued work can produce wide intervals.
+The final two fields of each frame row give elapsed microseconds. The [existing probe brackets](../../crates/session/LIVE-TEST.md#read-the-timing-report) place source generation between a preceding laptop reply and a following laptop receipt. They require more than 2 µs of host separation on either side and pad elapsed endpoints by 2 µs. They assume continuous counters and sufficiently small read errors. The report flags `clock=uncalibrated` because these bounds lack a calibrated error budget. `widest_bracket_us` gives the largest matched upper-minus-lower span. Sparse probes or queued work can produce wide intervals.
 
 - `matched` counts credited paints with usable brackets. `matched_p95_lower_us`, `matched_p95_mid_us` and `matched_p95_upper_us` rank the lower endpoints, floored interval midpoints and upper endpoints separately. Midpoints are descriptive and carry no clock-symmetry guarantee.
 - `emitted` includes every emitted picture. `unknown` combines withheld paints and `unbracketed_paints`. Each unknown contributes a conservative interval from zero to infinity. Rank the two endpoint lists separately for `emitted_p95_lower_us` and `emitted_p95_upper_us`. For 100 emitted pictures the upper rank is finite with 95 matches and `unbounded` with 94. With zero matches, the report withholds both p95 summaries.
@@ -45,7 +45,7 @@ The final two fields of each frame row give elapsed microseconds. The [existing 
 
 ## Reproduce the checks locally
 
-From `prototypes/lan-video-contract/native-session` with the [lab prerequisites](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md#verify-locally-without-a-gpu), run the deterministic report tests, fixture suppression checks and disposable loopback process tests.
+From `crates/session` with the [lab prerequisites](../../crates/session/LIVE-TEST.md#verify-locally-without-a-gpu), run the deterministic report tests, fixture suppression checks and disposable loopback process tests.
 
 ```sh
 cargo test --frozen --features live-test
@@ -53,4 +53,4 @@ cargo test --frozen --all-features --bin stream-io-live-test
 python3 -B tests/run_owned_pair.py --live-test
 ```
 
-The [report tests](../../prototypes/lan-video-contract/native-session/src/bin/stream-io-live-test/tests.rs) supply synthetic counters with separate epochs and frequencies. They cover missing clocks, probe loss, sample omissions, cadence boundaries and percentile ordering. The loopback runner exercises the actual CLI with temporary codec stand-ins. Neither supplies Windows or physical timing evidence.
+The [report tests](../../crates/session/src/bin/stream-io-live-test/tests.rs) supply synthetic counters with separate epochs and frequencies. They cover missing clocks, probe loss, sample omissions, cadence boundaries and percentile ordering. The loopback runner exercises the actual CLI with temporary codec stand-ins. Neither supplies Windows or physical timing evidence.

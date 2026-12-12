@@ -2,7 +2,7 @@
 
 This experimental Windows trial sends an entire approved desktop for up to
 15 seconds by default. Both owners can explicitly select a separate session
-of up to 65 minutes. Stay present throughout. Use the [native session supervisor](../../lan-video-contract/native-session/SHARE.md)
+of up to 65 minutes. Stay present throughout. Use the [native session supervisor](../../../crates/session/SHARE.md)
 on both machines. It owns fresh authorization, mutual TLS, the session,
 executable pins, process deadlines, Stop and revocation. Neither codec opens
 a network connection. Do not start a child by hand or redirect media.
@@ -76,7 +76,7 @@ off for the local diagnostic, synthetic tools and default binaries.
 ## Owner-only trial
 
 Follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
-and [session procedure](../../lan-video-contract/native-session/SHARE.md).
+and [session procedure](../../../crates/session/SHARE.md).
 Require #141, #142 and #143 evidence on the approved pair, then repeat the
 synthetic trial with verified hardware encoding and decoding. Keep audio
 and input off throughout this view-only milestone. Obtain specific consent

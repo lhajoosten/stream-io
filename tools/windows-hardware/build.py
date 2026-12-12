@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = "tools/windows-hardware"
 sys.path.insert(0, str(ROOT / "tools/first-run-kit"))
 import stage
-from packages import CHECKSUMS, CRATES, MAX_BYTES, TARGET, check_executable, checksums, digest, git, require
+from packages import CHECKSUMS, MAX_BYTES, TARGET, check_executable, checksums, digest, git, require, source_crates
 
 sys.path.insert(0, str(ROOT / TOOLS))
 
@@ -28,9 +28,8 @@ DOCS = {
     "Hardware-Test-Guide.txt": "docs/release/hardware-test-guide.md",
     "LICENSE.md": "LICENSE.md",
 }
-SOURCES = (CRATES["host"], stage.UI, stage.VIDEO, AUDIO, INPUT, PROBE, ROUTING,
-           "prototypes/windows-dxgi-capture/host_routing.hpp", *DOCS.values(),
-           *(f"{TOOLS}/{name}" for name in (*SETUP_INPUTS, "uninstall.cpp", "uninstall.rc")))
+SOURCES = (stage.VIDEO, AUDIO, INPUT, PROBE, ROUTING, "prototypes/windows-dxgi-capture/host_routing.hpp",
+           *DOCS.values(), *(f"{TOOLS}/{name}" for name in (*SETUP_INPUTS, "uninstall.cpp", "uninstall.rc")))
 NOTICES = "THIRD-PARTY-NOTICES.txt"
 INVENTORY = "INVENTORY.txt"
 
@@ -62,7 +61,7 @@ def build_launcher(directory, env=None):
         "/MANIFESTUAC:level='asInvoker' uiAccess='false'", "advapi32.lib", "user32.lib")
 
 
-def build(work):
+def build(work, crates):
     env = stage.build_environment(synthetic_kit=False)
 
     def run(cwd, *args):
@@ -77,11 +76,11 @@ def build(work):
             "mfuuid.lib", "ole32.lib", "user32.lib", "gdi32.lib", "dwmapi.lib")
     run(work, "cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd",
         "decode-1440", "decode-1440")
-    stage.build_programs(work, env, desktop=True)
+    stage.build_programs(work, crates, env, desktop=True)
 
     cargo = ("cargo", "build", "--frozen", "--release", "--target", TARGET,
              "--target-dir", work / "target", "--no-default-features")
-    run(work / CRATES["host"], *cargo, "--features", "live-test",
+    run(work / crates["host"], *cargo, "--features", "live-test",
         "--bin", "stream-io-live-test", "--bin", "stream-io-share")
     run(work / AUDIO / "output", *cargo, "--bin", "stream-io-audio-output")
     run(work / INPUT, *cargo, "--bin", "stream-io-input-fixture")
@@ -146,11 +145,11 @@ def verify_codec(name, data):
             require(b"--live-synthetic " in data, "Expected shared 1080p decoder")
 
 
-def assemble(work, revision, tag):
+def assemble(work, crates, revision, tag):
     from notices import iscc, notices
 
     docs = {name: read(work / path) for name, path in DOCS.items()}
-    docs[NOTICES] = notices(work)
+    docs[NOTICES] = notices(work, crates)
     require(docs[NOTICES].startswith(b"Third-party notices\n") and b"rustls " in docs[NOTICES],
             "Missing third-party notices")
     native = {name: work / name for name in ("windows_preflight.exe", "dxgi-routing.exe")}
@@ -218,14 +217,16 @@ def package(destination, tag):
     release = len(tag) <= 64 and re.fullmatch(rf"v{number}\.{number}\.{number}", tag)
     require(release or tag in ("v0.4.0-rc.8", f"hardware-preview-{revision[:12]}"),
             "Invalid release tag or mismatched preview")
+    crates = source_crates(ROOT, revision)
+    ui = Path(crates["client"]).parent.as_posix()
     print(f"Building unsigned hardware preview {tag} at {revision}", flush=True)
     with TemporaryDirectory(dir=destination.parent) as temp:
         work = Path(temp)
-        sources = git(ROOT, "archive", "--format=zip", revision, "--", *SOURCES)
+        sources = git(ROOT, "archive", "--format=zip", revision, "--", crates["host"], ui, *SOURCES)
         with ZipFile(BytesIO(sources)) as archive:
             archive.extractall(work)
-        build(work)
-        output = assemble(work, revision, tag)
+        build(work, crates)
+        output = assemble(work, crates, revision, tag)
         require(git(ROOT, "rev-parse", "HEAD").decode().strip() == revision
                 and not git(ROOT, "status", "--porcelain"), "Checkout changed during build")
         output.rename(destination)

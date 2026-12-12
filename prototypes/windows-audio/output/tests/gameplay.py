@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 OUTPUT = Path(__file__).resolve().parents[1]
-TESTS = OUTPUT.parents[1] / "lan-video-contract/native-session/tests"
+TESTS = OUTPUT.parents[2] / "crates/session/tests"
 sys.path.insert(0, str(TESTS))
 from run_owned_pair import prepare  # noqa: E402
 

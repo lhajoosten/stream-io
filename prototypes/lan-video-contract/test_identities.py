@@ -8,7 +8,7 @@ import sys
 import textwrap
 from typing import NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "native-session/tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "crates/session/tests"))
 from run_owned_pair import prepare  # noqa: E402
 
 

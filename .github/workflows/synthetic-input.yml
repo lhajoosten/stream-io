@@ -45,7 +45,7 @@ jobs:
           key: >-
             ${{ hashFiles(
               '.github/workflows/synthetic-input.yml',
-              'prototypes/lan-video-contract/native-session/Cargo.toml',
+              'crates/session/Cargo.toml',
               'prototypes/windows-input/Cargo.lock',
               'prototypes/windows-input/Cargo.toml'
             ) }}

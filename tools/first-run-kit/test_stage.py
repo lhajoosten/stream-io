@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import stage
+from packages import HOST, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP
 
 
 HEADERS = b"8664 machine (x64)\r\n  3 subsystem (Windows CUI)\r\n"
@@ -59,26 +60,32 @@ class FirstRunKit(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.output = self.root / "private kits"
         self.log = self.enterContext(redirect_stdout(StringIO()))
+        self.crates = {"host": HOST, "client": f"{LAPTOP}/src-tauri"}
 
-    def checkout(self):
+    def checkout(self, host=HOST, app=LAPTOP):
         source = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(stage, "ROOT", source))
         stage.git(source, "init", "-q")
-        for path in (stage.CRATES["host"], stage.UI, stage.VIDEO):
-            folder = source / path
-            folder.mkdir(parents=True)
-            (folder / "tracked").write_bytes(b"fixture")
+        self.crates = {"host": host, "client": f"{app}/src-tauri"}
+        for path in self.sources():
+            path = source / path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
         (source / ".gitignore").write_bytes(b"ignored\n")
-        (source / stage.UI / "ignored").write_bytes(b"stale")
+        (source / app / "ignored").write_bytes(b"stale")
         stage.git(source, "add", ".")
         stage.git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                   "-c", "commit.gpgsign=false", "commit", "-q", "-m", "synthetic")
         return stage.git(source, "rev-parse", "HEAD").decode().strip()
 
+    def sources(self):
+        return {f"{path}/Cargo.toml" for path in self.crates.values()} | {f"{stage.VIDEO}/tracked"}
+
     def assemble(self, builder=fake_build, headers=HEADERS):
-        def verify_sources(work):
+        def verify_sources(work, crates):
+            self.assertEqual(crates, self.crates)
             self.assertEqual({p.relative_to(work).as_posix() for p in work.rglob("*") if p.is_file()},
-                             {f"{path}/tracked" for path in (stage.CRATES["host"], stage.UI, stage.VIDEO)})
+                             self.sources())
             builder(work)
 
         with patch.object(stage, "build", side_effect=verify_sources), patch("stage.subprocess") as windows:
@@ -102,6 +109,14 @@ class FirstRunKit(unittest.TestCase):
         self.assertEqual(lines[:3], [f"Source {revision}", "Target x86_64-pc-windows-msvc", "SHA-256"])
         self.assertCountEqual(lines[3:], expected)
         self.assertIn(sha256(inventory).hexdigest(), self.log.getvalue())
+
+    def test_archive_uses_the_historical_layouts(self):
+        for app in (LEGACY_LAPTOP, LAPTOP):
+            with self.subTest(app=app):
+                revision = self.checkout(LEGACY_HOST, app)
+                self.output = self.root / revision
+                self.assemble()
+                self.assertIn(f"Source {revision}\n", (self.output / "INVENTORY.txt").read_text())
 
     def test_never_reuse_a_destination_or_build_dirty_source(self):
         self.output.mkdir()
@@ -151,7 +166,7 @@ class FirstRunKit(unittest.TestCase):
             self.assertFalse(self.output.exists())
 
     def test_offline_build_only_requested_programs(self):
-        ui = self.root / stage.UI
+        ui = self.root / LAPTOP
         ui.mkdir(parents=True)
         (ui / "package.json").write_text('{"engines":{"node":"24","npm":"11"}}')
         fake_build(self.root)
@@ -160,7 +175,7 @@ class FirstRunKit(unittest.TestCase):
         with patch.dict(os.environ, {key: "stale" for key in MOTION.keys() | desktop}), \
                 patch("stage.subprocess.check_output", side_effect=[b"rustc 1.100.1 (test)", b"v24", b"11"]), \
                 patch("stage.subprocess.run") as run:
-            stage.build(self.root)
+            stage.build(self.root, self.crates)
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([cmd[:4] for cmd in commands[:3]], [("cmd.exe", "/d", "/c", "npm.cmd")] * 3)
         self.assertEqual([cmd[0] for cmd in commands[3:]], ["cargo"] * 2 + ["cmd.exe", "cl.exe", "cargo", "cargo"])

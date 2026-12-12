@@ -15,10 +15,8 @@ REPOSITORY = "lhajoosten/stream-io"
 TARGET = "x86_64-pc-windows-msvc"
 LAPTOP = "apps/laptop"
 LEGACY_LAPTOP = "prototypes/laptop-client-ui"
-CRATES = {
-    "host": "prototypes/lan-video-contract/native-session",
-    "client": f"{LAPTOP}/src-tauri",
-}
+HOST = "crates/session"
+LEGACY_HOST = "prototypes/lan-video-contract/native-session"
 PROGRAMS = {
     "host": ("stream-io-host.exe", "stream-io-pair.exe"),
     "client": ("stream-io-laptop-shell.exe",),
@@ -40,18 +38,34 @@ def git(root, *args):
     return subprocess.check_output(["git", *args], cwd=root)
 
 
+def tracked_files(root, revision, paths):
+    entries = git(root, "ls-tree", "-z", revision, "--", *paths).split(b"\0")
+    return {entry.split(b"\t", 1)[1].decode() for entry in entries
+            if entry.startswith((b"100644 blob ", b"100755 blob "))}
+
+
 def laptop_inputs(root, revision):
     """Resolve the laptop app and its native page builder in the selected Git tree."""
     layouts = (LAPTOP, LEGACY_LAPTOP)
     paths = [f"{app}/{file}" for app in layouts
              for file in ("src-tauri/Cargo.toml", "vite.native.config.ts")]
-    entries = git(root, "ls-tree", "-z", revision, "--", *paths).split(b"\0")
-    tracked = {entry.split(b"\t", 1)[1].decode() for entry in entries
-               if entry.startswith((b"100644 blob ", b"100755 blob "))}
+    tracked = tracked_files(root, revision, paths)
     apps = [app for app in layouts if f"{app}/src-tauri/Cargo.toml" in tracked]
     require(len(apps) == 1, "Expected one tracked laptop app in the selected source")
     app, = apps
     return app, f"{app}/vite.native.config.ts" in tracked
+
+
+def source_crates(root, revision):
+    """Resolve the role manifests in the selected Git tree."""
+    layouts = (HOST, LEGACY_HOST)
+    paths = [f"{host}/Cargo.toml" for host in layouts]
+    tracked = tracked_files(root, revision, paths)
+    hosts = [host for host in layouts if f"{host}/Cargo.toml" in tracked]
+    require(len(hosts) == 1, "Expected one tracked host crate in the selected source")
+    host, = hosts
+    laptop, _ = laptop_inputs(root, revision)
+    return {"host": host, "client": f"{laptop}/src-tauri"}
 
 
 @dataclass(frozen=True)
@@ -62,12 +76,12 @@ class Preview:
     run: str
     license: bytes
     locks: dict
+    crates: dict
 
     @classmethod
     def from_source(cls, root):
         revision = os.environ["SOURCE_SHA"]
-        laptop, _ = laptop_inputs(root, revision)
-        crates = CRATES | {"client": f"{laptop}/src-tauri"}
+        crates = source_crates(root, revision)
 
         def blob(path):
             return git(root, "show", f"{revision}:{path}")
@@ -76,6 +90,7 @@ class Preview:
             os.environ["TAG"], revision, os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
             blob("LICENSE.md"),
             {role: digest(blob(f"{path}/Cargo.lock")) for role, path in crates.items()},
+            crates,
         )
 
     def filename(self, role):
@@ -97,7 +112,7 @@ These ZIPs require an existing pair approved on both devices. They do not
 include First Run. For a new pair, use First Run from the same reviewed
 revision on both devices. Confirm "Paired here" on each before testing.
 Follow the access, recovery and revocation instructions for this build at
-https://github.com/{REPOSITORY}/blob/{self.revision}/{CRATES["host"]}/WINDOWS-LAB.md
+https://github.com/{REPOSITORY}/blob/{self.revision}/{self.crates["host"]}/WINDOWS-LAB.md
 Keep each owner-only NTFS profile on its own device. Never share keys or
 profiles. Stop if the guide is unavailable or either approval is missing.
 

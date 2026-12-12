@@ -53,14 +53,14 @@ doesn’t authorize a video test.
 
 | What to try | How it works |
 | --- | --- |
-| [Windows host](prototypes/lan-video-contract/native-session/README.md) and [laptop connection](prototypes/lan-video-contract/native-session/WINDOWS-LAB.md#approve-connect-and-stop) | The host starts idle. **Wait for laptop** opens a 60-second window for one attempt. Both devices verify each other using TLS 1.3. |
+| [Windows host](crates/session/README.md) and [laptop connection](crates/session/WINDOWS-LAB.md#approve-connect-and-stop) | The host starts idle. **Wait for laptop** opens a 60-second window for one attempt. Both devices verify each other using TLS 1.3. |
 | [Synthetic test scene](prototypes/lan-video-contract/setup-test/README.md) | A separate test sends 600 pre-encoded H.264 frames of color bars and a changing counter over the LAN. This test never captures the desktop. |
 | [Native player](prototypes/windows-video/decode/README.md#received-setup-test-for-190) | The laptop decodes the received frames with Media Foundation. The optional windowed player supports resizing and fullscreen. |
 
-If your Windows build includes **First Run**, [pair with a six-digit code](prototypes/lan-video-contract/native-session/FIRST-RUN.md).
+If your Windows build includes **First Run**, [pair with a six-digit code](crates/session/FIRST-RUN.md).
 Start on the gaming PC and keep both screens in view.
 For the standalone connection test, follow the
-[Windows lab guide](prototypes/lan-video-contract/native-session/WINDOWS-LAB.md#windows-builds).
+[Windows lab guide](crates/session/WINDOWS-LAB.md#windows-builds).
 The [Windows packaging guide](docs/release/windows-packaging.md) covers
 unsigned x64 preview ZIPs for the connection test. The test scene and
 player require separate builds.

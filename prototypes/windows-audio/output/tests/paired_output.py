@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 OUTPUT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(OUTPUT.parents[1] / "lan-video-contract/native-session/tests"))
+sys.path.insert(0, str(OUTPUT.parents[2] / "crates/session/tests"))
 from run_owned_pair import prepare, prepare_video  # noqa: E402
 
 

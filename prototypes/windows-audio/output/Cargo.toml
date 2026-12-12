@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 stream-io-audio-clock = { path = ".." }
-stream-io-native-session = { path = "../../lan-video-contract/native-session", features = ["setup-test", "live-test"] }
+stream-io-native-session = { path = "../../../crates/session", features = ["setup-test", "live-test"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.52.0", features = [
@@ -33,4 +33,4 @@ windows = { version = "=0.62.2", features = [
 # Disposable software integration test only. Keep the Windows executable's
 # private-LAN policy separate from the loopback-only fixture build.
 [target.'cfg(unix)'.dev-dependencies]
-stream-io-native-session = { path = "../../lan-video-contract/native-session", features = ["loopback-fixture"] }
+stream-io-native-session = { path = "../../../crates/session", features = ["loopback-fixture"] }

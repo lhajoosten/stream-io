@@ -7,7 +7,7 @@ publish = false
 default-run = "stream-io-laptop-shell"
 
 [dependencies]
-stream-io-native-session = { path = "../../../prototypes/lan-video-contract/native-session", optional = true }
+stream-io-native-session = { path = "../../../crates/session", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "custom-protocol"] }

@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/windows-packages"))
-from packages import CRATES, LAPTOP as UI, MAX_BYTES, TARGET, check_executable, digest, git, require
+from packages import MAX_BYTES, TARGET, check_executable, digest, git, require, source_crates
 
 
 VIDEO = "prototypes/windows-video"
@@ -73,11 +73,11 @@ def build_environment(*, synthetic_kit):
     return env
 
 
-def build(work):
-    build_programs(work, build_environment(synthetic_kit=True))
+def build(work, crates):
+    build_programs(work, crates, build_environment(synthetic_kit=True))
 
 
-def build_programs(work, env, *, desktop=False):
+def build_programs(work, crates, env, *, desktop=False):
     """Work contains only tracked sources extracted from the selected commit."""
 
     def run(cwd, *args, build_env=env):
@@ -87,7 +87,7 @@ def build_programs(work, env, *, desktop=False):
         return subprocess.check_output([*program, "--version"], cwd=work, env=env).decode().strip()
 
     require(version("rustc").startswith("rustc 1.100.1 "), "Expected Rust 1.100.1")
-    ui = work / UI
+    ui = (work / crates["client"]).parent
     engines = json.loads((ui / "package.json").read_bytes())["engines"]
     npm = ("cmd.exe", "/d", "/c", "npm.cmd")
     require(version("node.exe") == "v" + engines["node"] and version(*npm) == engines["npm"],
@@ -99,7 +99,7 @@ def build_programs(work, env, *, desktop=False):
     target = work / "target"
 
     def cargo(crate, *args, build_env=env):
-        run(work / CRATES[crate], "cargo", "build", "--frozen", "--release", "--target", TARGET,
+        run(work / crates[crate], "cargo", "build", "--frozen", "--release", "--target", TARGET,
             "--target-dir", target, "--no-default-features", *args, build_env=build_env)
 
     cargo("host", "--bin", "stream-io-pair", "--bin", "stream-io-host")
@@ -167,13 +167,15 @@ def stage(destination):
     require(not os.path.lexists(destination), "Choose a new destination")
     require(not git(ROOT, "status", "--porcelain"), "Use a clean checkout")
     revision = git(ROOT, "rev-parse", "HEAD").decode().strip()
+    crates = source_crates(ROOT, revision)
+    ui = Path(crates["client"]).parent.as_posix()
     print(f"Building private kits at {revision}", flush=True)
     with TemporaryDirectory(dir=destination.parent) as temp:
         work = Path(temp)
-        sources = git(ROOT, "archive", "--format=zip", revision, "--", CRATES["host"], UI, VIDEO)
+        sources = git(ROOT, "archive", "--format=zip", revision, "--", crates["host"], ui, VIDEO)
         with ZipFile(BytesIO(sources)) as archive:
             archive.extractall(work)
-        build(work)
+        build(work, crates)
         output, inventory = assemble(work, revision)
         # Windows rename also refuses a destination created during the build.
         output.rename(destination)

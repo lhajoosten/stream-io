@@ -101,7 +101,7 @@ gate remain unverified without separate owner evidence.
 ### Disposable checks
 
 Use Rust 1.100.1 and Python 3. Run from
-`prototypes/lan-video-contract/native-session` with dependencies cached.
+`crates/session` with dependencies cached.
 Run these commands sequentially because Cargo feature variants can replace
 the host executable in a shared target directory.
 
@@ -121,7 +121,7 @@ runner checks existing session behavior.
 
 ### Manual check on a separately approved Windows pair
 
-Use dedicated, already enrolled [native test profiles](../lan-video-contract/native-session/README.md)
+Use dedicated, already enrolled [native test profiles](../../crates/session/README.md)
 and an approved private LAN. Close other test listeners first. From
 `prototypes/windows-input`, after the locked build, launch the matching role
 on each machine. The executable refuses interactive runs when CI is set.

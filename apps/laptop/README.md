@@ -29,7 +29,7 @@ close and reopen it.
 
 ### View a desktop in the Windows hardware kit
 
-Follow the [desktop sharing checks](../../prototypes/lan-video-contract/native-session/SHARE.md)
+Follow the [desktop sharing checks](../../crates/session/SHARE.md)
 first, including the separate generated **Motion test**. Use **Back to
 desktop** to leave the motion presets. Sharing is view-only on your
 private LAN. No sound or remote control. Hide private content and
@@ -64,7 +64,7 @@ notifications before sharing. Stay present throughout.
 
 The same setup window also supports direct launches for the
 [pinned laptop replay](../../prototypes/lan-video-contract/setup-test/README.md#optional-laptop-setup-window)
-or the [live synthetic test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md#optional-setup-window)
+or the [live synthetic test](../../crates/session/LIVE-TEST.md#optional-setup-window)
 on a gaming PC or laptop. Only the native launch selects the mode and trusted
 programs. The default demo, connection app and private preview have no trial
 controls.

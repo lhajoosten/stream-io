@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 hardware = import_module("windows-hardware.build")
-from packages import CHECKSUMS, digest, git, require
+from packages import CHECKSUMS, HOST, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP, digest, git, require
 
 INSTALLERS = {"host": "Stream-IO-Desktop.exe", "laptop": "Stream-IO-Laptop.exe"}
 UNINSTALL = "Stream-IO Uninstaller.exe"
@@ -95,15 +95,16 @@ class HardwareTests(unittest.TestCase):
         self.temp = Path(self.enterContext(TemporaryDirectory()))
         self.destination = self.temp / "hardware kits"
         self.log = self.enterContext(redirect_stdout(StringIO()))
+        self.crates = {"host": HOST, "client": f"{LAPTOP}/src-tauri"}
 
-    def checkout(self):
+    def checkout(self, host=HOST, app=LAPTOP):
         source = self.temp / "source"
         source.mkdir()
         self.enterContext(patch.object(hardware, "ROOT", source))
         git(source, "init", "-q")
         git(source, "config", "core.autocrlf", "false")
-        for path in (hardware.CRATES["host"], hardware.stage.UI, hardware.stage.VIDEO,
-                     hardware.AUDIO, "prototypes/windows-input"):
+        self.crates = {"host": host, "client": f"{app}/src-tauri"}
+        for path in (hardware.stage.VIDEO, hardware.AUDIO, "prototypes/windows-input"):
             folder = source / path
             folder.mkdir(parents=True)
             (folder / "tracked").write_bytes(b"fixture")
@@ -119,7 +120,8 @@ class HardwareTests(unittest.TestCase):
             "prototypes/windows-dxgi-capture/host_routing.hpp": b"routing",
             "prototypes/windows-dxgi-capture/main.cpp": b"routing source",
             "unrelated": b"excluded",
-            f"{hardware.stage.UI}/ignored": b"stale",
+            f"{app}/ignored": b"stale",
+            **{f"{path}/Cargo.toml": b"manifest" for path in self.crates.values()},
         }.items():
             (source / path).parent.mkdir(exist_ok=True, parents=True)
             (source / path).write_bytes(data)
@@ -129,10 +131,12 @@ class HardwareTests(unittest.TestCase):
         return git(source, "rev-parse", "HEAD").decode().strip()
 
     def package(self, tag, builder=fake_build, compiler=None, notices=DOCS["THIRD-PARTY-NOTICES.txt"]):
-        def clean_sources(work):
+        def clean_sources(work, crates):
+            self.assertEqual(crates, self.crates)
             self.assertFalse((work / "unrelated").exists())
-            for path in (hardware.CRATES["host"], hardware.stage.UI, hardware.stage.VIDEO,
-                         hardware.AUDIO, "prototypes/windows-input"):
+            for path in self.crates.values():
+                self.assertEqual([p.name for p in (work / path).iterdir()], ["Cargo.toml"])
+            for path in (hardware.stage.VIDEO, hardware.AUDIO, "prototypes/windows-input"):
                 self.assertEqual([p.name for p in (work / path).iterdir()], ["tracked"])
             self.assertTrue((work / hardware.PROBE).is_file())
             self.assertTrue((work / "prototypes/windows-dxgi-capture/host_routing.hpp").is_file())
@@ -161,11 +165,20 @@ class HardwareTests(unittest.TestCase):
             if compiler:
                 compiler(role, installer)
 
-        module = SimpleNamespace(iscc=lambda: "ISCC.exe", notices=lambda work: notices)
+        def collect_notices(work, crates):
+            self.assertEqual(crates, self.crates)
+            return notices
+
+        module = SimpleNamespace(iscc=lambda: "ISCC.exe", notices=collect_notices)
         with patch.dict(sys.modules, {"notices": module}), patch.object(hardware, "subprocess") as windows, \
                 patch.object(hardware, "build", side_effect=clean_sources):
             windows.run.side_effect = compile_role
             hardware.package(self.destination, tag)
+
+    def test_archive_uses_the_historical_layout(self):
+        sha = self.checkout(LEGACY_HOST, LEGACY_LAPTOP)
+        self.package("v1.0.0")
+        self.assertIn(f"Source {sha}\n", (self.destination / "INVENTORY.txt").read_text())
 
     def test_exact_payload_and_sha256_at_one_clean_revision(self):
         sha = self.checkout()
@@ -346,7 +359,7 @@ class HardwareTests(unittest.TestCase):
             self.assertFalse(self.destination.exists())
 
     def prepare_offline_build(self):
-        ui = self.temp / hardware.stage.UI
+        ui = self.temp / LAPTOP
         ui.mkdir(parents=True)
         (ui / "package.json").write_text('{"engines":{"node":"24","npm":"11"}}')
         (self.temp / "tools/windows-hardware").mkdir(parents=True)
@@ -358,7 +371,7 @@ class HardwareTests(unittest.TestCase):
         run = self.prepare_offline_build()
         (self.temp / "video-share-1440.exe").write_bytes(image("video-share.exe"))
         with self.assertRaisesRegex(ValueError, "distinct hardware codecs"):
-            hardware.build(self.temp)
+            hardware.build(self.temp, self.crates)
         self.assertFalse(any("stream-io-setup-window" in call.args[0] for call in run.call_args_list))
 
     def test_offline_build_and_shared_decoder(self):
@@ -367,7 +380,7 @@ class HardwareTests(unittest.TestCase):
         with patch.dict(os.environ, {"STREAM_IO_SYNTHETIC_KIT": "1", "CL": "/DFAKE",
                                      **dict.fromkeys(desktop, "stale"),
                                      "STREAM_IO_DECODE_SHA256": "stale"}):
-            hardware.build(self.temp)
+            hardware.build(self.temp, self.crates)
         commands = [call.args[0] for call in run.call_args_list]
         for call in run.call_args_list:
             self.assertTrue(call.kwargs["check"])

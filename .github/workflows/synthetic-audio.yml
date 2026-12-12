@@ -5,12 +5,12 @@ on:
     paths:
       - ".github/actions/native-cache/**"
       - .github/workflows/synthetic-audio.yml
-      - prototypes/lan-video-contract/native-session/src/audio_trial*
-      - prototypes/lan-video-contract/native-session/src/audio_trial/**
-      - prototypes/lan-video-contract/native-session/src/live/gameplay*
-      - prototypes/lan-video-contract/native-session/src/live/gameplay/**
-      - prototypes/lan-video-contract/native-session/tests/audio_trial*
-      - prototypes/lan-video-contract/native-session/tests/owned_pair/live_codec.rs
+      - crates/session/src/audio_trial*
+      - crates/session/src/audio_trial/**
+      - crates/session/src/live/gameplay*
+      - crates/session/src/live/gameplay/**
+      - crates/session/tests/audio_trial*
+      - crates/session/tests/owned_pair/live_codec.rs
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
   push:
@@ -18,12 +18,12 @@ on:
     paths:
       - ".github/actions/native-cache/**"
       - .github/workflows/synthetic-audio.yml
-      - prototypes/lan-video-contract/native-session/src/audio_trial*
-      - prototypes/lan-video-contract/native-session/src/audio_trial/**
-      - prototypes/lan-video-contract/native-session/src/live/gameplay*
-      - prototypes/lan-video-contract/native-session/src/live/gameplay/**
-      - prototypes/lan-video-contract/native-session/tests/audio_trial*
-      - prototypes/lan-video-contract/native-session/tests/owned_pair/live_codec.rs
+      - crates/session/src/audio_trial*
+      - crates/session/src/audio_trial/**
+      - crates/session/src/live/gameplay*
+      - crates/session/src/live/gameplay/**
+      - crates/session/tests/audio_trial*
+      - crates/session/tests/owned_pair/live_codec.rs
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
 
@@ -61,16 +61,16 @@ jobs:
             ${{ hashFiles(
               '.github/workflows/synthetic-audio.yml',
               'prototypes/windows-audio/Cargo.toml',
-              'prototypes/lan-video-contract/native-session/Cargo.lock',
-              'prototypes/lan-video-contract/native-session/Cargo.toml',
+              'crates/session/Cargo.lock',
+              'crates/session/Cargo.toml',
               'prototypes/windows-audio/output/Cargo.lock',
               'prototypes/windows-audio/output/Cargo.toml'
             ) }}
           locks: |
-            prototypes/lan-video-contract/native-session/Cargo.lock
+            crates/session/Cargo.lock
             prototypes/windows-audio/output/Cargo.lock
       - name: Exercise authenticated audio with disposable loopback and mock playback
-        working-directory: prototypes/lan-video-contract/native-session
+        working-directory: crates/session
         run: |
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           cargo test --frozen --lib --features loopback-fixture audio_trial
@@ -111,7 +111,7 @@ jobs:
               '.github/workflows/synthetic-audio.yml',
               '.github/scripts/stream-io-msvc.cmd',
               'prototypes/windows-audio/Cargo.toml',
-              'prototypes/lan-video-contract/native-session/Cargo.toml',
+              'crates/session/Cargo.toml',
               'prototypes/windows-audio/output/Cargo.lock',
               'prototypes/windows-audio/output/Cargo.toml'
             ) }}
