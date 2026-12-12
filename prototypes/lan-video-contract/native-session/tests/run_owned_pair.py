@@ -110,6 +110,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--live-test", action="store_true",
                        help="verify the live trial with disposable codec processes")
+    modes.add_argument("--first-run", action="store_true",
+                       help="generate credentials and exercise all presets with OpenSSL 3")
     modes.add_argument("--setup-test", type=Path, metavar="BUNDLE",
                        help="verify the separate 600-picture setup process and pipe")
     modes.add_argument("--synthetic-video", type=Path, metavar="BUNDLE",
@@ -128,9 +130,10 @@ def main():
             prepare_video(args.setup_test, folder, check_decode=False)
             features += ",setup-test"
             filters = ["setup::", "--show-output"]
-        elif args.live_test:
+        elif args.live_test or args.first_run:
             features += ",live-test"
-            filters = ["live::", "--show-output"]
+            filters = (["live::guided_first_run", "--show-output"] if args.first_run
+                       else ["live::", "--skip", "guided_first_run", "--show-output"])
             codecs = folder / "codecs"
             codecs.mkdir()
             encoder = codecs / "video-encode.exe"
@@ -143,6 +146,12 @@ def main():
         prepare(folder)
         env = os.environ.copy()
         env["STREAM_IO_FIXTURE_ROOT"] = temp
+        if args.first_run:
+            subprocess.run(
+                ["cargo", "test", "--frozen", "--features", features, "--lib",
+                 "first_run::tests", "--", "--ignored", "--test-threads=1"],
+                cwd=CRATE, env=env, check=True,
+            )
         subprocess.run(
             ["cargo", "test", "--frozen", "--features", features,
              "--test", "owned_pair", "--", "--ignored", "--test-threads=1", *filters],

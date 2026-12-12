@@ -35,3 +35,8 @@ required-features = ["setup-test"]
 name = "stream-io-live-test"
 path = "src/bin/stream-io-live-test.rs"
 required-features = ["live-test"]
+
+[[bin]]
+name = "stream-io-first-run"
+path = "src/bin/stream-io-first-run.rs"
+required-features = ["live-test"]

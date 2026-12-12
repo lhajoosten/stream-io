@@ -93,23 +93,12 @@ impl Profile {
         ))
     }
 
-    // Only the owner dialog gets the two endpoints and the full public
+    // Only local owner dialogs get the two endpoints and the full public
     // fingerprints. Never include these in titles, logs, or diagnostics.
-    fn prompt(&self) -> String {
+    pub(super) fn fingerprints(&self) -> String {
         let (host, laptop) = self.ordered();
-        let peer = self.role.peer();
-        let fingerprint = |cert: &[u8]| -> String {
-            sha256(cert)
-                .chunks(4)
-                .map(|part| part.iter().map(|b| format!("{b:02X}")).collect::<String>())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
         format!(
-            "Approve this {peer} for a connection test? No media or input.\n\n\
-            Verify both addresses and compare EVERY SHA-256 group on both devices. \
-            Choose No if anything differs.\n\n\
-            Gaming PC (server) {}\n{}\n\nLaptop (client) {}\n{}\n\nPrivate CA\n{}",
+            "Gaming PC (server) {}\n{}\n\nLaptop (client) {}\n{}\n\nPrivate CA\n{}",
             self.host,
             fingerprint(host),
             self.client_ip,
@@ -117,6 +106,24 @@ impl Profile {
             fingerprint(&self.root)
         )
     }
+
+    pub(super) fn prompt(&self) -> String {
+        format!(
+            "Approve this {} for a connection test? No media or input.\n\n\
+            Verify both addresses and compare EVERY SHA-256 group on both devices. \
+            Choose No if anything differs.\n\n{}",
+            self.role.peer(),
+            self.fingerprints()
+        )
+    }
+}
+
+pub(super) fn fingerprint(bytes: &[u8]) -> String {
+    sha256(bytes)
+        .chunks(4)
+        .map(|part| part.iter().map(|b| format!("{b:02X}")).collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -141,6 +148,7 @@ impl Role {
         };
         format!(
             "{instructions}\n\n\
+            For new credentials or a generated motion test, open stream-io-first-run.exe on both devices.\n\n\
             Have both Windows devices on the same private LAN. Each needs its own owner-only profile with current certificates, a local private key and matching addresses. Keep each key on its device.\n\n\
             Pairing permits a connection test. Screen sharing, audio and input stay off."
         )
