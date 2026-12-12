@@ -12,6 +12,8 @@ Keep `.agents/` local and untracked. When present, read `.agents/operations.md` 
 
 ## Engineering and evidence
 
+Use only Rust, C++ and TypeScript for executable source. Ordinary markup, configuration, build definitions and data formats remain allowed. Executable code embedded in those files follows the same language policy. Migrate existing executable source in other languages by verifying replacements through the normal entry points before retiring the originals.
+
 Check correctness, maintainability, security, regression risk, coverage and performance for the affected behavior. Verify through the normal entry point and report the revision, environment, commands, observed results and evidence gaps. Use the actual target Windows devices for hardware acceptance gates. Record enough detail for a repeatable run.
 
 Use static Tailwind utilities and React component slots or variants. Do not write CSS, inline styles or CSS-in-JS. Run `npm run lint` in `apps/laptop`.
@@ -27,6 +29,8 @@ Require authentication and authorization for media, control and input. Validate 
 - **Independently reviewed** adds a distinct verifier's checks and disposition for the exact candidate. Keep the underlying evidence label.
 
 ## Pull request integration
+
+Use `<group>(scope): one-line descriptive summary` for commit subjects and pull request titles.
 
 The Chief of Staff owns routine branch and pull request integration. Use the [PR template](.github/pull_request_template.md) and bind independent verification to the exact proposed head. Resolve blocking findings and reverify material changes. Before merging, confirm the applicable acceptance criteria, prerequisite integrations, CI, branch protection and required approvals. Verify the integrated revision and applicable checks before recording acceptance.
 
