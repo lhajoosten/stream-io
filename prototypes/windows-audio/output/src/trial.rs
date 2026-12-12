@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::ffi::OsString;
+use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 use stream_io_audio_clock::{Block, Playout, SAMPLE_RATE, SAMPLES};
 
@@ -14,6 +16,7 @@ pub enum Error {
     InvalidChoice,
     Cancelled,
     OutputLost,
+    CleanupUnconfirmed,
     Device,
     Playout,
     Starved,
@@ -23,12 +26,95 @@ pub enum Error {
 pub type Result<T = ()> = std::result::Result<T, Error>;
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum Mode {
+    Single,
+    AllowReselection,
+}
+
+pub fn mode(mut args: impl Iterator<Item = OsString>) -> Option<Mode> {
+    if args.next()? != "--owner-approved" {
+        return None;
+    }
+    match args.next() {
+        None => Some(Mode::Single),
+        Some(arg) if arg == "--allow-reselection" && args.next().is_none() => {
+            Some(Mode::AllowReselection)
+        }
+        _ => None,
+    }
+}
+
+pub enum Prompt<'a> {
+    Select,
+    Confirm { gain: u8, code: &'a str },
+    Reselect { lost: bool },
+}
+
+pub trait Console {
+    type Device;
+    fn enumerate(&mut self) -> Result<Vec<(String, Self::Device)>>;
+    fn read(&mut self, prompt: Prompt<'_>) -> Result<String>;
+    fn check_cancelled(&self) -> Result;
+    fn render(&mut self, device: Self::Device, choice: Choice) -> Result<Finished>;
+}
+
+// Only the gain and outcome cross the boundary between trials. Never reuse
+// a snapshot, endpoint index or selection command after returning.
+fn attempt(console: &mut impl Console, required_gain: Option<u8>) -> Result<(u8, Finished)> {
+    console.check_cancelled()?;
+    let (names, mut devices): (Vec<_>, Vec<_>) = console.enumerate()?.into_iter().unzip();
+    let choice = if let Some(gain) = required_gain {
+        // Generate only after refresh and accept once for this snapshot.
+        // This guards against queued commands. It provides no authentication.
+        let code = format!("{:08x}", RandomState::new().hash_one(()) as u32);
+        let line = console.read(Prompt::Confirm { gain, code: &code })?;
+        if line.trim() == "q" {
+            return Err(Error::Cancelled);
+        }
+        let command = line
+            .strip_prefix(&code)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .ok_or(Error::InvalidChoice)?;
+        let choice = select(command, &names)?;
+        if choice.gain != gain {
+            return Err(Error::InvalidChoice);
+        }
+        choice
+    } else {
+        select(&console.read(Prompt::Select)?, &names)?
+    };
+    let gain = choice.gain;
+    console.check_cancelled()?;
+    let finished = console.render(devices.swap_remove(choice.index), choice)?;
+    Ok((gain, finished))
+}
+
+pub fn run(console: &mut impl Console, mode: Mode) -> Result {
+    let (gain, first) = attempt(console, None)?;
+    if mode == Mode::Single {
+        return first.result();
+    }
+    first.cleanup.map_err(|_| Error::CleanupUnconfirmed)?;
+    let lost = match first.playback {
+        Ok(()) => false,
+        Err(Error::OutputLost) => true,
+        Err(error) => return Err(error),
+    };
+    console.check_cancelled()?;
+    match console.read(Prompt::Reselect { lost })?.trim() {
+        "q" => first.playback,
+        "reselect" => attempt(console, Some(gain))?.1.result(),
+        _ => Err(Error::InvalidChoice),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct Choice {
-    pub index: usize,
+    index: usize,
     gain: u8,
 }
 
-pub fn select(line: &str, names: &[String]) -> Result<Choice> {
+fn select(line: &str, names: &[String]) -> Result<Choice> {
     let mut fields = line.split_ascii_whitespace();
     let number = match fields.next() {
         Some("q") => return Err(Error::Cancelled),
@@ -85,12 +171,25 @@ fn packet(audio: &mut Playout, block: usize, gain: u8) -> Result<Packet> {
     Ok(mono.pcm.map(|s| [s, s]))
 }
 
+// Output loss alone is insufficient to offer recovery. Stop or Reset
+// can also fail, even if an earlier error takes precedence for reporting.
+pub struct Finished {
+    playback: Result,
+    cleanup: Result,
+}
+
+impl Finished {
+    fn result(self) -> Result {
+        self.playback.and(self.cleanup)
+    }
+}
+
 pub fn play(
     mut output: impl Output,
     choice: Choice,
     mut elapsed: impl FnMut() -> Result<Duration>,
     mut wait: impl FnMut(),
-) -> Result {
+) -> Finished {
     let mut audio = Playout::default();
     let mut check = || {
         if elapsed()? >= LIMIT {
@@ -136,8 +235,13 @@ pub fn play(
         }
     })();
     audio.disconnect();
-    // Try both operations even after failure. Retain the first error.
-    run.and(output.stop()).and(output.reset())
+    // Try both operations even after failure, then release the stream.
+    let cleanup = output.stop().and(output.reset());
+    drop(output);
+    Finished {
+        playback: run,
+        cleanup,
+    }
 }
 
 #[cfg(test)]

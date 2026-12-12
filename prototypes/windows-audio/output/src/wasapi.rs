@@ -1,4 +1,6 @@
-use crate::trial::{self, Error, Output, Packet, QUEUE_FRAMES, Result};
+use crate::trial::{
+    self, Choice, Console, Error, Finished, Mode, Output, Packet, Prompt, QUEUE_FRAMES, Result,
+};
 use std::io::{self, BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -30,7 +32,7 @@ unsafe extern "system" fn cancel(event: u32) -> BOOL {
     handled.into()
 }
 
-pub fn run() -> Result {
+pub fn run(mode: Mode) -> Result {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -43,69 +45,113 @@ pub fn run() -> Result {
     // SAFETY: first COM use on the main thread, reserved pointer is null.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let _apartment = Apartment;
-    // SAFETY: initialized apartment, system enumerator class, no aggregation.
-    // The returned interfaces never leave this thread.
-    let endpoints = unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
-        enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?
-    };
-    // SAFETY: live collection in the same apartment.
-    let count = unsafe { endpoints.GetCount()? };
-    if !(1..=64).contains(&count) {
-        return Err(Error::Device);
+    trial::run(&mut LocalConsole, mode)
+}
+
+struct LocalConsole;
+
+impl Console for LocalConsole {
+    type Device = IMMDevice;
+
+    fn enumerate(&mut self) -> Result<Vec<(String, IMMDevice)>> {
+        // SAFETY: initialized apartment, system enumerator class, no aggregation.
+        // The returned interfaces never leave this thread.
+        let endpoints = unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+            enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?
+        };
+        // SAFETY: live collection in the same apartment.
+        let count = unsafe { endpoints.GetCount()? };
+        if !(1..=64).contains(&count) {
+            return Err(Error::Device);
+        }
+
+        let mut devices = Vec::new();
+        for index in 0..count {
+            // SAFETY: index is within the snapshot, property key is static and
+            // the owned PROPVARIANT and BSTR release their storage via Drop.
+            let (device, name) = unsafe {
+                let device = endpoints.Item(index)?;
+                let properties = device.OpenPropertyStore(STGM_READ)?;
+                let value = properties.GetValue(&PKEY_Device_FriendlyName)?;
+                (device, BSTR::try_from(&value)?)
+            };
+            let name = String::from_utf16(&name).map_err(|_| Error::Device)?;
+            println!("{}  {}", index + 1, name.escape_debug());
+            devices.push((name, device));
+        }
+        Ok(devices)
     }
 
-    let mut devices = Vec::new();
-    let mut names = Vec::new();
-    for index in 0..count {
-        // SAFETY: index is within the snapshot, property key is static and
-        // the owned PROPVARIANT and BSTR release their storage via Drop.
-        let (device, name) = unsafe {
-            let device = endpoints.Item(index)?;
-            let properties = device.OpenPropertyStore(STGM_READ)?;
-            let value = properties.GetValue(&PKEY_Device_FriendlyName)?;
-            (device, BSTR::try_from(&value)?)
-        };
-        let name = String::from_utf16(&name).map_err(|_| Error::Device)?;
-        println!("{}  {}", index + 1, name.escape_debug());
-        devices.push(device);
-        names.push(name);
-    }
-    println!("Confirm a unique output above. Use a safe listening level.");
-    println!("Playback begins with 100 ms of silence. Press Ctrl+C to stop.");
-    println!("Enter N mute, N level 1 through N level 5 (brief audible tone), or q to exit.");
-    let mut line = String::new();
-    io::stdin()
-        .lock()
-        .take(64)
-        .read_line(&mut line)
-        .map_err(|_| Error::InvalidChoice)?;
-    if !line.ends_with('\n') {
-        return Err(Error::InvalidChoice);
-    }
-    let choice = trial::select(&line, &names)?;
-    // SAFETY: static, ABI-matched callback with no borrowed state. Remove
-    // this same callback once the stream has been released, even on error.
-    unsafe { SetConsoleCtrlHandler(Some(cancel), true)? };
-    let start = Instant::now();
-    let result = Stream::open(&devices[choice.index]).and_then(|stream| {
-        trial::play(
-            stream,
-            choice,
-            || {
-                if CANCEL.load(Ordering::Relaxed) {
-                    Err(Error::Cancelled)
+    fn read(&mut self, prompt: Prompt<'_>) -> Result<String> {
+        if matches!(prompt, Prompt::Select | Prompt::Confirm { .. }) {
+            println!("Confirm a unique output above. Use a safe listening level.");
+            println!("Playback begins with 100 ms of silence. Press Ctrl+C to stop.");
+        }
+        match prompt {
+            Prompt::Reselect { lost } => {
+                if lost {
+                    println!("Output lost. Stream closed.");
                 } else {
-                    Ok(start.elapsed())
+                    println!("Stream drained and closed.");
                 }
-            },
-            || std::thread::sleep(Duration::from_millis(3)),
-        )
-    });
-    // SAFETY: registration above succeeded. Callback state remains valid
-    // through process exit even if a notification is already in flight.
-    result.and(unsafe { SetConsoleCtrlHandler(Some(cancel), false) }.map_err(Error::from))
+                println!("Enter reselect for a fresh list and one more trial, or q to finish.");
+            }
+            Prompt::Select => println!(
+                "Enter N mute, N level 1 through N level 5 (brief audible tone), or q to exit."
+            ),
+            Prompt::Confirm { gain: 0, code } => {
+                println!("Enter {code} N mute for another silent trial on this list, or q to exit.")
+            }
+            Prompt::Confirm { gain, code } => println!(
+                "Enter {code} N level {gain} to approve a new audible tone on this list, or q to exit."
+            ),
+        }
+        let mut line = String::new();
+        io::stdin()
+            .lock()
+            .take(64)
+            .read_line(&mut line)
+            .map_err(|_| Error::InvalidChoice)?;
+        if !line.ends_with('\n') {
+            return Err(Error::InvalidChoice);
+        }
+        Ok(line)
+    }
+
+    fn check_cancelled(&self) -> Result {
+        if CANCEL.load(Ordering::Relaxed) {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn render(&mut self, device: IMMDevice, choice: Choice) -> Result<Finished> {
+        // SAFETY: static, ABI-matched callback with no borrowed state. Remove
+        // this same callback once the stream has been released, even on error.
+        unsafe { SetConsoleCtrlHandler(Some(cancel), true)? };
+        let start = Instant::now();
+        let result = self
+            .check_cancelled()
+            .and_then(|()| Stream::open(&device))
+            .map(|stream| {
+                trial::play(
+                    stream,
+                    choice,
+                    || self.check_cancelled().map(|()| start.elapsed()),
+                    || std::thread::sleep(Duration::from_millis(3)),
+                )
+            });
+        // SAFETY: registration above succeeded. Callback state remains valid
+        // through process exit even if a notification is already in flight.
+        let removed = unsafe { SetConsoleCtrlHandler(Some(cancel), false) };
+        let finished = result?;
+        removed?;
+        self.check_cancelled()?;
+        Ok(finished)
+    }
 }
 
 // Field drop order releases the service before its client, on the activating thread.
