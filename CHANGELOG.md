@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.0
+
+### ✨ Features
+
+- pipe paced synthetic H.264 frames to a local supervisor ([#252](https://github.com/lhajoosten/stream-io/pull/252)) by [@lhajoosten](https://github.com/lhajoosten)
+- present supervised synthetic frames in the native player ([#253](https://github.com/lhajoosten/stream-io/pull/253)) by [@lhajoosten](https://github.com/lhajoosten)
+- bind the owned control window to a fresh paired session ([#254](https://github.com/lhajoosten/stream-io/pull/254)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.3.0...v0.4.0](https://github.com/lhajoosten/stream-io/compare/v0.3.0...v0.4.0)
+
 ## v0.3.0
 
 ### ✨ Features
