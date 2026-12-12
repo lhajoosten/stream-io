@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AccountField, Form } from "./Controls";
+import { AccountField, CodeForm, Form } from "./Controls";
 import { restore, signIn, submit, verifyCode } from "./api";
 import { Button } from "../ui/Button";
 import { Frame } from "./Frame";
@@ -193,15 +193,14 @@ export function SignIn({
             )
           }
         >
-          <Form
+          <CodeForm
+            field={backup ? "backup" : "otp"}
             action="Verify and sign in"
             fail={fail}
-            send={async (get, signal) => {
-              done(await verifyCode(signal, get(backup ? "backup" : "otp"), backup));
+            send={async (code, signal) => {
+              done(await verifyCode(signal, code, backup));
             }}
-          >
-            <AccountField field={backup ? "backup" : "otp"} />
-          </Form>
+          />
           <Button variant="link" onClick={() => go({ kind: backup ? "otp" : "backup" })}>
             {backup ? "Use my authenticator" : "Use a recovery code"}
           </Button>

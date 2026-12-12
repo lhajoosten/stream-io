@@ -14,6 +14,7 @@ const messages: Record<string, string> = {
   SHORT_PASSWORD: "Use at least 12 characters for your new password.",
   PASSWORD_MISMATCH: "The passwords don’t match. Enter the same password in both fields.",
   CODE_LENGTH: "Enter all six digits from your app.",
+  MISSING_BACKUP_CODE: "Enter an unused recovery code, including the hyphen.",
   INVALID_EMAIL_OR_PASSWORD: "Check your email address and password, then try again.",
   INVALID_EMAIL: "Enter a valid email address.",
   INVALID_INPUT: "Check the details you entered and try again.",

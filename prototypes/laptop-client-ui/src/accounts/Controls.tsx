@@ -76,26 +76,36 @@ const inputs = {
 } as const;
 type FieldName = keyof typeof inputs;
 
+// Native focus scrolling can leave the hint below the viewport at high zoom.
+function revealRetry(field: HTMLDivElement | null) {
+  field?.scrollIntoView({ block: "nearest" });
+}
+
 export function AccountField({
   field,
   initial,
   action,
+  retry,
 }: {
   field: FieldName;
   initial?: string;
   action?: ReactNode;
+  retry?: { message: string; clear: () => void };
 }) {
   const id = useId();
   const [shown, show] = useState(false);
   const { label, type, icon, autoComplete, maxLength } = inputs[field];
-  const hint = autoComplete === "new-password" && field !== "confirm";
+  const hint =
+    retry?.message ??
+    (autoComplete === "new-password" && field !== "confirm" ? "Use 12 to 128 characters." : undefined);
   return (
     <Field
+      ref={retry ? revealRetry : undefined}
       className="account-field"
       htmlFor={id}
       label={label}
       action={action}
-      hint={hint ? "Use 12 to 128 characters." : undefined}
+      hint={hint}
     >
       <div className="account-input flex items-center gap-3 rounded-[11px] bg-panel pl-3.5 text-muted">
         <SymbolIcon name={icon} />
@@ -109,7 +119,10 @@ export function AccountField({
           defaultValue={initial}
           spellCheck={false}
           autoCapitalize="none"
+          autoFocus={!!retry}
+          aria-invalid={retry ? true : undefined}
           aria-describedby={hint ? id + "-hint" : undefined}
+          onChange={retry?.clear}
           inputMode={field === "otp" ? "numeric" : undefined}
         />
         {type === "password" && (
@@ -141,11 +154,51 @@ function read(form: HTMLFormElement): Read {
       if (!/^\d{6}$/.test(code)) throw new AccountError("CODE_LENGTH");
       return code;
     }
+    if (field === "backup" && !value.trim()) throw new AccountError("MISSING_BACKUP_CODE");
     if (field === "create" || field === "next") {
       if (value.length < 12) throw new AccountError("SHORT_PASSWORD");
     }
     return field === "name" || field === "email" || field === "backup" ? value.trim() : value;
   };
+}
+
+export function CodeForm({
+  field,
+  action,
+  send,
+  fail,
+}: {
+  field: "otp" | "backup";
+  action: string;
+  send: (code: string, signal: AbortSignal) => Promise<void>;
+  fail: (code: string) => boolean;
+}) {
+  const [attempt, setAttempt] = useState(0);
+  const [message, setMessage] = useState("");
+  return (
+    <Form
+      action={action}
+      send={(get, signal) => send(get(field), signal)}
+      fail={(code, detail) => {
+        const rejected =
+          field === "otp"
+            ? code === "CODE_LENGTH" || code === "INVALID_CODE"
+            : code === "MISSING_BACKUP_CODE" || code === "INVALID_BACKUP_CODE";
+        if (!rejected) return fail(code);
+        // A fresh field clears the code and resets recovery-code visibility.
+        // Focus exposes the description without a second live announcement.
+        setAttempt((previous) => previous + 1);
+        setMessage(detail);
+        return true;
+      }}
+    >
+      <AccountField
+        key={attempt}
+        field={field}
+        retry={message ? { message, clear: () => setMessage("") } : undefined}
+      />
+    </Form>
+  );
 }
 
 export function Form({
@@ -157,7 +210,7 @@ export function Form({
   children?: ReactNode;
   action: string;
   send: (get: Read, signal: AbortSignal) => Promise<void>;
-  fail: (code: string) => boolean;
+  fail: (code: string, message: string) => boolean;
 }) {
   const request = useRef<AbortController | null>(null);
   const progress = useContext(FormProgress);
@@ -186,7 +239,7 @@ export function Form({
         } catch (reason) {
           if (task.signal.aborted) return;
           const failure = reason instanceof AccountError ? reason : new AccountError("SERVICE_UNAVAILABLE");
-          if (!fail(failure.code)) setError(failure.message);
+          if (!fail(failure.code, failure.message)) setError(failure.message);
         } finally {
           if (!task.signal.aborted) {
             request.current = null;
