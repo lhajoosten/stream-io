@@ -4,14 +4,17 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
-use stream_io_laptop_shell::session_state::{Completion, SessionState};
+use stream_io_laptop_shell::session_state::{
+    Action, Completion, Outcome, SessionState, Stop, Token,
+};
 use stream_io_native_session::{LaptopPairing, Role, SavedPc, desktop};
 use tauri::{
-    App, WebviewWindowBuilder, Wry,
+    App, Manager, WebviewWindowBuilder, Window, Wry,
     menu::{Menu, MenuItem, Submenu},
+    webview::PageLoadEvent,
 };
 
-type State = Arc<Mutex<SessionState>>;
+type State = Arc<Mutex<SessionState<SavedPc>>>;
 
 fn directory() -> Option<PathBuf> {
     use std::path::{Component, Prefix};
@@ -43,9 +46,73 @@ fn label(pc: &SavedPc) -> String {
     }
 }
 
+// Only literal messages cross into the page. No commands, peer data, profile
+// values or error strings. Updating one persistent node preserves focus.
+macro_rules! notice {
+    ($message:literal) => {
+        concat!(
+            r#"(() => { const node = document.getElementById("connection"); const text = ""#,
+            $message,
+            r#""; if (node && node.textContent !== text) node.textContent = text; })()"#
+        )
+    };
+}
+
+fn pairing_notice(pc: &SavedPc) -> &'static str {
+    match pc.status() {
+        LaptopPairing::Missing => {
+            notice!("No pairing saved. Approve both devices before connecting.")
+        }
+        LaptopPairing::Revoked => {
+            notice!("Approval revoked here. Review a new pairing before connecting.")
+        }
+        LaptopPairing::Unreadable => {
+            notice!("Cannot check approval. Check local files and refresh pairing.")
+        }
+        LaptopPairing::Approved => {
+            notice!(
+                "Saved pairing or name may have changed. Check Native session before connecting."
+            )
+        }
+    }
+}
+
+fn result_notice(completion: Completion, action: Action, pc: &SavedPc) -> Option<&'static str> {
+    Some(match completion {
+        Completion::Ignore | Completion::Closed => return None,
+        Completion::Cancelled => {
+            notice!("Connection cancelled. Check the PC before starting a new test.")
+        }
+        Completion::Disconnected => {
+            notice!("Disconnected. Start a new wait on the PC to test again.")
+        }
+        Completion::CloseFailed => {
+            notice!("Stopped here. Close was not confirmed by both devices. Check the PC.")
+        }
+        Completion::PairingChanged => pairing_notice(pc),
+        Completion::TimedOut if action == Action::Connect => notice!(
+            "Connection timed out. Check both devices and restart the host wait before Retry."
+        ),
+        Completion::Lost if action == Action::Connect => {
+            notice!("Connection lost. Check both approvals and restart the host wait before Retry.")
+        }
+        Completion::Failed if action == Action::Connect => notice!(
+            "Could not connect. Check both approvals and restart the host wait before Retry."
+        ),
+        Completion::TimedOut => notice!("Retry timed out. Check both devices before a new test."),
+        Completion::Lost => {
+            notice!("Connection lost after retry. Check both devices before a new test.")
+        }
+        Completion::Failed => notice!("Retry failed. Check both approvals before a new test."),
+    })
+}
+
 #[derive(Clone)]
 struct PairingMenu {
     displayed: Arc<Mutex<SavedPc>>,
+    last_notice: Arc<Mutex<Option<&'static str>>>,
+    retry: MenuItem<Wry>,
+    disconnect: MenuItem<Wry>,
     status: MenuItem<Wry>,
     connect: MenuItem<Wry>,
     manage: MenuItem<Wry>,
@@ -54,12 +121,36 @@ struct PairingMenu {
 }
 
 impl PairingMenu {
+    fn announce(&self, window: &Window, script: &'static str) {
+        *self.last_notice.lock().unwrap() = Some(script);
+        if let Some(view) = window.get_webview_window("main") {
+            let _ = view.eval(script);
+        }
+    }
+
+    fn refresh(&self, window: &Window, state: &State) {
+        let pc = saved_pairing();
+        let changed = pc != *self.displayed.lock().unwrap();
+        if changed && state.lock().unwrap().idle() {
+            self.announce(window, pairing_notice(&pc));
+        }
+        let _ = self.update(state, pc);
+    }
+
     fn update(&self, state: &State, pc: SavedPc) -> tauri::Result<()> {
         let approved = pc.status() == LaptopPairing::Approved;
-        let idle = state.lock().unwrap().idle();
+        let (idle, retry) = {
+            let mut session = state.lock().unwrap();
+            session.refresh(&pc);
+            (
+                session.idle(),
+                session.can_start(Action::Retry, approved.then_some(&pc)),
+            )
+        };
         self.status.set_text(label(&pc))?;
         *self.displayed.lock().unwrap() = pc;
-        self.connect.set_enabled(idle && approved)?;
+        self.connect.set_enabled(idle && approved && !retry)?;
+        self.retry.set_enabled(retry)?;
         self.manage.set_enabled(idle && !approved)?;
         self.rename.set_enabled(idle && approved)?;
         self.forget.set_enabled(idle && approved)?;
@@ -70,7 +161,8 @@ impl PairingMenu {
         })
     }
 
-    fn review(&self, state: &State, action: &str, owner: Option<isize>) {
+    fn review(&self, window: &Window, state: &State, action: &str) {
+        let owner = window.hwnd().ok().map(|h| h.0 as isize);
         if !state.lock().unwrap().begin_review() {
             desktop::disconnect_first();
             return;
@@ -90,7 +182,112 @@ impl PairingMenu {
             _ => desktop::changed(),
         }
         state.lock().unwrap().end_review();
-        let _ = self.update(state, saved_pairing());
+        self.refresh(window, state);
+    }
+
+    fn connect(&self, window: &Window, state: &State, action: Action) {
+        if !state.lock().unwrap().idle() {
+            return;
+        }
+        let pc = saved_pairing();
+        // Compare both the menu snapshot and, for Retry, the previous attempt.
+        // Refreshing or approving another PC must never retarget a queued Retry.
+        if pc != *self.displayed.lock().unwrap() {
+            self.announce(window, pairing_notice(&pc));
+            let _ = self.update(state, pc);
+            return;
+        }
+        let approved = (pc.status() == LaptopPairing::Approved).then_some(pc.clone());
+        if !state.lock().unwrap().can_start(action, approved.as_ref()) {
+            return;
+        }
+        let Some(attempt) = directory().and_then(|dir| pc.begin_connection(&dir).ok()) else {
+            let current = saved_pairing();
+            self.announce(
+                window,
+                if current == pc {
+                    notice!("Cannot start. Check other laptop windows and refresh pairing.")
+                } else {
+                    pairing_notice(&current)
+                },
+            );
+            let _ = self.update(state, current);
+            return;
+        };
+        let Some(token) = state.lock().unwrap().start(action, approved) else {
+            return;
+        };
+        let _ = self.update(state, pc);
+        let _ = self.disconnect.set_text("Cancel connection");
+        let _ = self.disconnect.set_enabled(true);
+        self.announce(
+            window,
+            match action {
+                Action::Connect => {
+                    notice!("Connecting to the saved PC. Choose Cancel connection to stop.")
+                }
+                Action::Retry => {
+                    notice!("Retrying the same PC once. Choose Cancel connection to stop.")
+                }
+            },
+        );
+
+        let worker_window = window.clone();
+        let worker_state = state.clone();
+        let worker_token = token.clone();
+        let items = self.clone();
+        let worker = thread::Builder::new().spawn(move || {
+            let (window, state, token) = (worker_window, worker_state, worker_token);
+            // Each reservation is consumed exactly once, with a new profile
+            // read and full mutual authentication inside the transport.
+            let result = attempt.connect(&token, || {
+                let state = state.clone();
+                let token = token.clone();
+                let target = window.clone();
+                let items = items.clone();
+                let _ = window.run_on_main_thread(move || {
+                    if state.lock().unwrap().connected(&token) {
+                        let _ = items.disconnect.set_text("Disconnect");
+                        items.announce(
+                            &target,
+                            notice!("Connected (no media). Choose Disconnect to finish."),
+                        );
+                    }
+                });
+            });
+            let outcome = match result {
+                Ok(()) => Outcome::Clean,
+                Err(error) => Outcome::failure(error.as_ref()),
+            };
+            let target = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                items.finish(&target, &state, &token, action, outcome);
+            });
+        });
+        if worker.is_err() {
+            // The unstarted closure (including the reservation) has dropped.
+            self.finish(window, state, &token, action, Outcome::Failed);
+        }
+    }
+
+    fn finish(
+        &self,
+        window: &Window,
+        state: &State,
+        token: &Token,
+        action: Action,
+        outcome: Outcome,
+    ) {
+        let pc = saved_pairing();
+        let completion = state.lock().unwrap().complete(token, outcome, &pc);
+        if completion == Completion::Closed {
+            let _ = window.close();
+        } else if let Some(script) = result_notice(completion, action, &pc) {
+            let _ = self.disconnect.set_enabled(false);
+            let _ = self.disconnect.set_text("Disconnect");
+            let _ = self.update(state, pc);
+            self.announce(window, script);
+        }
     }
 }
 
@@ -100,6 +297,7 @@ pub fn attach<'a>(
 ) -> tauri::Result<(WebviewWindowBuilder<'a, Wry, App<Wry>>, State)> {
     let saved = saved_pairing();
     let approved = saved.status() == LaptopPairing::Approved;
+    let initial_notice = (!approved).then(|| pairing_notice(&saved));
     let status = MenuItem::with_id(app, "pair-status", label(&saved), false, None::<&str>)?;
     let refresh = MenuItem::with_id(
         app,
@@ -136,10 +334,11 @@ pub fn attach<'a>(
         approved,
         None::<&str>,
     )?;
-    let disconnect = MenuItem::with_id(app, "disconnect-pair", "Disconnect", true, None::<&str>)?;
+    let retry = MenuItem::with_id(app, "retry-pair", "Retry this PC once", false, None::<&str>)?;
+    let disconnect = MenuItem::with_id(app, "disconnect-pair", "Disconnect", false, None::<&str>)?;
     let group = Submenu::with_items(
         app,
-        "Native session (no media)",
+        "&Native session (no media)",
         true,
         &[
             &status,
@@ -147,6 +346,7 @@ pub fn attach<'a>(
             &manage,
             &rename,
             &connect,
+            &retry,
             &disconnect,
             &forget,
         ],
@@ -156,95 +356,54 @@ pub fn attach<'a>(
     let event_state = state.clone();
     let items = PairingMenu {
         displayed: Arc::new(Mutex::new(saved)),
+        last_notice: Arc::new(Mutex::new(initial_notice)),
+        retry,
+        disconnect,
         status,
         connect,
         manage,
         rename,
         forget,
     };
-    let builder =
-        builder
-            .menu(menu)
-            .on_menu_event(move |window, event| match event.id().as_ref() {
-                "manage-pair" | "rename-pair" | "forget-pair" => {
-                    items.review(
-                        &event_state,
-                        event.id().as_ref(),
-                        window.hwnd().ok().map(|h| h.0 as isize),
+    let last_notice = items.last_notice.clone();
+    let builder = builder
+        .menu(menu)
+        .on_page_load(move |view, payload| {
+            if payload.event() == PageLoadEvent::Finished {
+                let script = *last_notice.lock().unwrap();
+                if let Some(script) = script {
+                    let _ = view.eval(script);
+                }
+            }
+        })
+        .on_menu_event(move |window, event| match event.id().as_ref() {
+            "manage-pair" | "rename-pair" | "forget-pair" => {
+                items.review(window, &event_state, event.id().as_ref());
+            }
+            "refresh-pair" => items.refresh(window, &event_state),
+            "connect-pair" => items.connect(window, &event_state, Action::Connect),
+            "retry-pair" => items.connect(window, &event_state, Action::Retry),
+            "disconnect-pair" => {
+                let phase = event_state.lock().unwrap().disconnect();
+                if let Some(stop) = phase {
+                    let _ = items.disconnect.set_enabled(false);
+                    items.announce(
+                        window,
+                        if stop == Stop::Disconnect {
+                            notice!("Disconnecting. Wait for the test to finish.")
+                        } else {
+                            notice!("Cancelling. Wait for the attempt to finish.")
+                        },
                     );
                 }
-                "refresh-pair" => {
-                    let _ = items.update(&event_state, saved_pairing());
-                }
-                "connect-pair" => {
-                    // A queued menu event can outlive even an approved-to-approved rotation.
-                    let pc = saved_pairing();
-                    let current = pc == *items.displayed.lock().unwrap();
-                    if !current
-                        || pc.status() != LaptopPairing::Approved
-                        || !event_state.lock().unwrap().idle()
-                    {
-                        let _ = items.update(&event_state, pc);
-                        return;
-                    }
-                    let Some(attempt) = directory().and_then(|dir| pc.begin_connection(&dir).ok())
-                    else {
-                        let _ = items.update(&event_state, saved_pairing());
-                        desktop::changed();
-                        return;
-                    };
-                    let token = event_state.lock().unwrap().start(true);
-                    let _ = items.update(&event_state, pc);
-                    let Some(token) = token else { return };
-                    let _ = window.set_title("Stream I/O — Connecting");
-                    let window = window.clone();
-                    let state = event_state.clone();
-                    let items = items.clone();
-                    thread::spawn(move || {
-                        let result = attempt.connect(&token, || {
-                            let state = state.clone();
-                            let token = token.clone();
-                            let target = window.clone();
-                            let _ = window.run_on_main_thread(move || {
-                                let eligible = state.lock().unwrap().may_show_connected(&token);
-                                if eligible {
-                                    let _ = target.set_title("Stream I/O — Connected (no media)");
-                                }
-                            });
-                        });
-                        let target = window.clone();
-                        let _ = window.run_on_main_thread(move || {
-                            let completion = state.lock().unwrap().complete(&token, result.is_ok());
-                            match completion {
-                                Completion::Ignore => (),
-                                Completion::Closed => {
-                                    let _ = target.close();
-                                }
-                                Completion::Disconnected => {
-                                    let _ = target.set_title("Stream I/O — Disconnected");
-                                    let _ = items.update(&state, saved_pairing());
-                                }
-                                Completion::Failed => {
-                                    let _ = target.set_title("Stream I/O — Connection failed");
-                                    let _ = items.update(&state, saved_pairing());
-                                }
-                            }
-                        });
-                    });
-                }
-                "disconnect-pair" => {
-                    let cancelled = event_state.lock().unwrap().disconnect();
-                    if cancelled {
-                        let _ = window.set_title("Stream I/O — Disconnecting");
-                    }
-                }
-                _ => (),
-            });
+            }
+            _ => (),
+        });
     Ok((builder, state))
 }
 
 pub fn install_close(window: &tauri::WebviewWindow, state: State) {
-    let _ = window.set_title("Stream I/O — Disconnected");
+    let _ = window.set_title("Stream I/O — Connection test (no media)");
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             let pending = state.lock().unwrap().close_requested();
@@ -253,4 +412,36 @@ pub fn install_close(window: &tauri::WebviewWindow, state: State) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_persistent_status_and_no_repeat_retry_prompt() {
+        let html = include_str!("native/index.html");
+        assert_eq!(html.matches("role=\"status\"").count(), 1);
+        assert!(html.contains("id=\"connection\" role=\"status\" aria-atomic=\"true\""));
+        assert!(!html.contains("<script"));
+        assert!(html.contains("Retry this PC once"));
+        assert!(html.contains("Cancel connection"));
+
+        let pc = SavedPc::unreadable();
+        for action in [Action::Connect, Action::Retry] {
+            for completion in [Completion::TimedOut, Completion::Lost, Completion::Failed] {
+                let script = result_notice(completion, action, &pc).unwrap();
+                assert!(script.contains("getElementById(\"connection\")"));
+                assert!(script.contains("node.textContent !== text"));
+                assert!(!script.contains("focus("));
+                assert_eq!(script.contains("before Retry"), action == Action::Connect);
+            }
+            assert!(result_notice(Completion::Ignore, action, &pc).is_none());
+            assert!(result_notice(Completion::Closed, action, &pc).is_none());
+            assert_eq!(
+                result_notice(Completion::PairingChanged, action, &pc),
+                Some(pairing_notice(&pc))
+            );
+        }
+    }
 }
