@@ -519,3 +519,6 @@ fn closing_during_a_five_second_connect_preserves_local_cancellation() {
     assert_eq!(end.failure, Failure::Cancelled);
     assert_eq!(end.reason, None);
 }
+
+#[cfg(target_os = "linux")]
+mod live;
