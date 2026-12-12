@@ -382,12 +382,124 @@ fn full_tick_range_and_maximum_access_unit() {
         .unwrap();
     server.finish(true);
     let received = String::from_utf8(output.stdout).unwrap();
+    let probes = |text: &str| {
+        text.lines()
+            .filter(|s| s.starts_with("probe "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(probes(&sent), probes(&received));
     assert_eq!(received.matches("probe ").count(), 903);
     assert_eq!(received.matches("frame ").count(), 900);
     assert!(received.contains("frame 1 0 1048576 "));
     assert!(received.contains("frame 900 899 16 "));
     assert!(received.contains("pictures=900 local_software_paints=900"));
     assert!(sent.contains("pictures=900"));
+    released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn obsolete_trial_opening_is_rejected_before_encoder_launch() {
+    clear();
+    let (host, laptop) = pair("live-obsolete");
+    let server = start(&host, "Balanced", 0);
+    let mut tls = host::paused_client(&laptop);
+    let mut opening = [0; 20];
+    opening[..4].copy_from_slice(b"L008");
+    tls.write_all(&opening).unwrap();
+    tls.flush().unwrap();
+    server.finish(false);
+    assert!(!codecs().join("encoded").exists());
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn second_picture_arrives_before_first_ack_but_cannot_be_acked_first() {
+    let (host, laptop) = pair("live-delayed-ack");
+    let mut server = start(&host, "Balanced", 0);
+    let mut tls = host::paused_client(&laptop);
+    let mut request = [0; 52];
+    request[..4].copy_from_slice(b"L208");
+    tls.write_all(&request[..20]).unwrap();
+    tls.flush().unwrap();
+    let mut ready = [0; 20];
+    tls.read_exact(&mut ready).unwrap();
+    assert_eq!(&ready[..4], b"ACK!");
+    let mut pre = [0; 52];
+    tls.read_exact(&mut pre).unwrap();
+    assert_eq!(&pre[..4], b"PRE1");
+    request[..4].copy_from_slice(b"RCV1");
+    request[28..36].copy_from_slice(&1_000_000u64.to_be_bytes());
+    tls.write_all(&request).unwrap();
+    tls.flush().unwrap();
+    // Withhold picture ACKs. A stop-and-wait sender would block here.
+    for n in [1u64, 2] {
+        let mut data = [0; 52 + 48];
+        tls.read_exact(&mut data).unwrap();
+        assert_eq!(&data[..4], b"FRM2");
+        assert_eq!(&data[20..28], &n.to_be_bytes());
+        assert_eq!(&data[52..56], b"SIO1");
+    }
+    request[20..28].copy_from_slice(&2u64.to_be_bytes());
+    tls.write_all(&request).unwrap();
+    tls.flush().unwrap();
+    let mut errors = server.0.stderr.take().unwrap();
+    server.finish(false);
+    let mut message = String::new();
+    errors.read_to_string(&mut message).unwrap();
+    assert!(
+        message.contains("step=ack last=send limit=none"),
+        "{message}"
+    );
+    released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn one_picture_drains_the_pending_ack_before_end() {
+    let (host, laptop) = pair("live-single");
+    let mut server = start(&host, "Balanced", 22);
+    let output = command("laptop", &laptop, "Balanced", 22).output().unwrap();
+    assert!(output.status.success());
+    let mut sent = String::new();
+    server
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut sent)
+        .unwrap();
+    server.finish(true);
+    let received = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(received.matches("probe ").count(), 4);
+    assert!(received.contains("pictures=1 local_software_paints=1"));
+    assert!(sent.lines().take(5).eq(received.lines().take(5)));
+    released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn stalled_decoder_write_never_acknowledges_or_saves() {
+    let (host, laptop) = pair("live-pipe-stall");
+    let mut server = start(&host, "Balanced", 23);
+    let mut errors = server.0.stderr.take().unwrap();
+    let output = command("laptop", &laptop, "Balanced", 23)
+        .arg("--save-working")
+        .output()
+        .unwrap();
+    server.finish(false);
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(!laptop.join("live.quality").exists());
+    let laptop = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        laptop.contains("step=decoder_write last=receive limit=inactivity"),
+        "{laptop}"
+    );
+    // The host can either hit its own limit or observe a peer close.
+    let mut host = String::new();
+    errors.read_to_string(&mut host).unwrap();
+    assert!(host.contains("step=ack last=send"), "{host}");
     released();
 }
 

@@ -75,6 +75,53 @@ export const stages = {
 
 type Stage = keyof typeof stages;
 type Recovery = "none" | "retry" | "saved" | "revoked" | "unverified";
+
+// Only the interrupted operation and the last completed one cross the
+// bridge. Neither is a frame count or a report from the other device.
+const operations = {
+  encoder_read: ["host", "encode"],
+  encoder_drain: ["host", "encode"],
+  send: ["host", "transfer"],
+  ack: ["host", "transfer"],
+  drain_ack: ["host", "transfer"],
+  receive: ["laptop", "transfer"],
+  reply: ["laptop", "transfer"],
+  decoder_write: ["laptop", "decode"],
+  decoder_drain: ["laptop", "decode"],
+  close: ["both", "completion"],
+} as const;
+export type Operation = keyof typeof operations;
+type Observation = {
+  limit: "inactivity" | "total" | "socket" | null;
+  step: Operation;
+  last: Exclude<Operation, "close"> | null;
+};
+
+function localOperation(value: unknown, role: Role): value is Operation {
+  if (typeof value !== "string" || !Object.hasOwn(operations, value)) return false;
+  const [owner] = operations[value as Operation];
+  return owner === "both" || owner === role;
+}
+
+function readObservation(value: unknown, role: Role, stage: Stage, timeout: boolean): Observation | null {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length !== 3) throw new Error();
+  const [limit, step, last] = value;
+  if (
+    localOperation(step, role) &&
+    operations[step][1] === stage &&
+    (last === null || (localOperation(last, role) && last !== "close")) &&
+    (timeout
+      ? limit === "inactivity" ||
+        limit === "total" ||
+        (limit === "socket" && (stage === "transfer" || stage === "completion"))
+      : limit === null)
+  ) {
+    return { limit, step, last };
+  }
+  throw new Error();
+}
+
 export type LiveResult =
   | {
       reason: "complete";
@@ -85,7 +132,7 @@ export type LiveResult =
       paints: number | null;
       elapsedUs: number | null;
     }
-  | { reason: "failed" | "timeout"; stage: Stage; recovery: Recovery }
+  | { reason: "failed" | "timeout"; stage: Stage; recovery: Recovery; observation: Observation | null }
   | { reason: "cleanup" | "cancelled" | "viewer" | "launch" | "halted" };
 
 export type LiveSession =
@@ -130,7 +177,7 @@ export function readLive(
     (reason === "failed" || reason === "timeout") &&
     data === null &&
     Array.isArray(detail) &&
-    detail.length === 2
+    (detail.length === 2 || detail.length === 3)
   ) {
     const [stage, recovery] = detail;
     const mayReview =
@@ -154,7 +201,14 @@ export function readLive(
         (mayReview && repeat && recovery === "retry") ||
         (mayReview && !repeat && recovery === "saved" && role === "laptop" && choice.preset !== "Saved"))
     ) {
-      return { kind: "ended", result: { reason, stage: stage as Stage, recovery } };
+      // Older workers reported only the stage and recovery policy.
+      const observation = readObservation(
+        detail.length === 2 ? null : detail[2],
+        role,
+        stage as Stage,
+        reason === "timeout",
+      );
+      return { kind: "ended", result: { reason, stage: stage as Stage, recovery, observation } };
     }
   }
   if (reason === "complete" && detail === null && Array.isArray(data) && data.length === 6) {

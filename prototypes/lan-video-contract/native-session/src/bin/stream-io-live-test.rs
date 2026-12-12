@@ -1,7 +1,7 @@
 use std::{io, process::ExitCode};
 use stream_io_native_session::{
     Role,
-    live::{Failure, Request, Stage},
+    live::{Failure, Limit, Request, Stage, Step},
 };
 
 #[path = "stream-io-live-test/diagnostics.rs"]
@@ -80,6 +80,21 @@ fn main() -> ExitCode {
                     "Disconnected in the local viewer. Both approvals are required to restart."
                 }
                 Failure::Cancelled => "Stopped. A new attempt needs both approvals.",
+                Failure::Interrupted(observation) => match observation.step {
+                    Step::EncoderRead | Step::EncoderDrain => {
+                        "Check the encoder and selected adapter on the gaming PC."
+                    }
+                    Step::DecoderWrite | Step::DecoderDrain => {
+                        "Check the laptop decoder and keep the player visible."
+                    }
+                    Step::Ack | Step::DrainAck => {
+                        "Compare the laptop result. A delayed reply alone cannot identify the cause."
+                    }
+                    Step::Send | Step::Receive | Step::Reply => {
+                        "Check the other result and the private LAN."
+                    }
+                    Step::Close => "Compare both results and verify that both tests stopped.",
+                },
                 Failure::At(Stage::Save) => "Test completed but the preset could not be saved.",
                 Failure::At(Stage::Approval) => "Check the paired PC, consent and saved choice.",
                 _ => {
@@ -87,6 +102,14 @@ fn main() -> ExitCode {
                 }
             };
             match reason {
+                Failure::Interrupted(observation) => {
+                    let step = observation.step.code();
+                    let last = observation.last.map_or("unknown", Step::code);
+                    let limit = observation.limit.map_or("none", Limit::code);
+                    eprintln!(
+                        "Live test interrupted. step={step} last={last} limit={limit} {advice}"
+                    );
+                }
                 Failure::At(stage) => eprintln!("Live test ended at {stage:?}. {advice}"),
                 Failure::Timeout(stage) => eprintln!("Live test timed out at {stage:?}. {advice}"),
                 _ => eprintln!("Live test {reason:?}. {advice}"),

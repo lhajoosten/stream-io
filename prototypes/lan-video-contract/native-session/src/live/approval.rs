@@ -152,7 +152,12 @@ impl Approved {
 
     pub fn opening(&self) -> &'static [u8; 4] {
         match self.mode {
-            Mode::Synthetic => self.preset.opening(),
+            // Fail closed against a stop-and-wait peer before either codec starts.
+            Mode::Synthetic => match self.preset {
+                Preset::LowLatency => b"L205",
+                Preset::Balanced => b"L208",
+                Preset::HighQuality => b"L212",
+            },
             Mode::Display(_, ShareLength::Trial, None) => b"DSP1",
             Mode::Display(_, ShareLength::UpTo65Minutes, None) => b"DSP2",
             Mode::Display(_, ShareLength::Trial, Some(_)) => b"PLY1",

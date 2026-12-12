@@ -25,9 +25,8 @@ impl Preset {
             Self::HighQuality => 12_000_000,
         }
     }
-    // A different opening for every request. In particular OPEN, V601 and
-    // V610 cannot acknowledge any live trial.
-    pub(crate) fn opening(self) -> &'static [u8; 4] {
+    // Keep saved preferences stable across wire protocol revisions.
+    fn preference_tag(self) -> &'static [u8; 4] {
         match self {
             Self::Balanced => b"L008",
             Self::LowLatency => b"L005",
@@ -51,7 +50,7 @@ pub(crate) const STAGE: &str = "live.quality.next";
 
 impl Preset {
     pub(crate) fn preference(self, binding: &[u8; 32]) -> Vec<u8> {
-        let mut data = [self.opening().as_slice(), binding].concat();
+        let mut data = [self.preference_tag().as_slice(), binding].concat();
         data.extend(policy::sha256(&data));
         data
     }

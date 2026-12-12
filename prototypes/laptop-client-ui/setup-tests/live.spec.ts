@@ -227,17 +227,51 @@ test("an invalid launch exposes neither live nor replay actions", async ({ page 
   await expect(page.getByRole("button")).toHaveCount(0);
 });
 
+test("unknown progress text cannot expose diagnostics or enable a retry", async ({ page }) => {
+  await load(page, "laptop", [
+    ["timeout", ["decode", "retry", ["inactivity", "decoder_write", "private diagnostic"]], null],
+  ]);
+  await start(page);
+  await expect(page.getByRole("alert")).toHaveText("Test status unavailable");
+  await expect(page.getByRole("main")).not.toContainText("private diagnostic");
+  await expect(button(page, "Review retry")).toHaveCount(0);
+  await expect(button(page, "Stop test")).toBeFocused();
+});
+
 test("forced colors and enlarged text fit small windows", async ({ page }) => {
   await page.emulateMedia({ forcedColors: "active" });
   await page.setViewportSize({ width: 320, height: 480 });
-  await load(page, "laptop", [["timeout", ["decode", "retry"], null]]);
+  await load(page, "laptop", [
+    ["timeout", ["decode", "retry", ["inactivity", "decoder_drain", "decoder_write"]], null],
+  ]);
   const chromium = await page.context().newCDPSession(page);
   await chromium.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
   await expect(page.locator("html")).toHaveCSS("font-size", "24px");
   await fits(page);
   await start(page);
-  await expect(page.getByRole("heading")).toContainText("Time limit");
+  await expect(page.getByRole("heading")).toHaveText("5-second inactivity limit reached");
+  await expect(page.getByRole("main")).toContainText("Stopped while waiting for the decoder to finish");
+  await expect(page.getByRole("main")).toContainText("Check the laptop decoder");
+  await expect(page.locator("dl")).toContainText("Decoder pipe write completed");
+  await expect(page.locator("dl")).not.toContainText(/painted|paints\/s|verified ·|source ticks/);
   await fits(page);
+});
+
+test("the total deadline shows the local wait and last progress without diagnosing the peer", async ({
+  page,
+}) => {
+  const calls = await load(page, "host", [
+    ["timeout", ["transfer", "retry", ["total", "ack", "send"]], null],
+  ]);
+  await start(page, "High Quality");
+  await expect(page.getByRole("status")).toHaveText("30-second total limit reached");
+  await expect(page.getByRole("main")).toContainText("Stopped while waiting for a picture acknowledgement");
+  await expect(page.getByRole("main")).toContainText("Transfer and closing share one time limit");
+  await expect(page.locator("dl")).toContainText("Last confirmed local stepData sent");
+  await expect(page.locator("dl")).toContainText("Other device’s resultUnverified");
+  await expect(button(page, "Review retry")).toBeFocused();
+  await fits(page);
+  expect(calls).toEqual([["live_high_quality"]]);
 });
 
 test("Stop stays reachable after a compact window scrolls to the consent button", async ({ page }) => {

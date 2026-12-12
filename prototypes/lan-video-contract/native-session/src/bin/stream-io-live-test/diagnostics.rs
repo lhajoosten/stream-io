@@ -59,14 +59,7 @@ fn window(role: Role, report: &Report, paints: &[u64]) -> Result<Window, &'stati
     if pictures.len() != report.frames.len() {
         return Err("missing_probes");
     }
-    if timing.host_hz == 0
-        || timing.laptop_hz == 0
-        || timing.probes.iter().any(|p| p.h4 < p.h1 || p.c3 < p.c2)
-        || timing
-            .probes
-            .windows(2)
-            .any(|p| p[1].h1 < p[0].h4 || p[1].c2 < p[0].c3)
-    {
+    if timing.host_hz == 0 || timing.laptop_hz == 0 || !timing.ordered(TRIAL == "live_synthetic") {
         return Err("invalid_clock");
     }
     let start = ticks_us(pre.c3, timing.laptop_hz).ok_or("invalid_clock")?;

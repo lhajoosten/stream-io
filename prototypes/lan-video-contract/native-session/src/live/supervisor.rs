@@ -1,6 +1,9 @@
 //! The caller owns the only child. The I/O worker can block on pipes or
 //! TLS but cannot launch, save or retry independently after cancellation.
-use super::{Approved, Failure, IO_TIMEOUT, LISTEN, Profile, Report, Result, Role, Stage, pending};
+use super::{
+    Approved, Failure, IO_TIMEOUT, LISTEN, Profile, Report, Result, Role, Stage, Step,
+    diagnostics::Progress, pending,
+};
 use crate::{DeadlineSocket, host::Control};
 use std::{
     net::{Shutdown, TcpStream},
@@ -22,11 +25,11 @@ pub(super) struct Pipes {
 }
 
 enum Event {
-    Connected(TcpStream),
+    Connected(TcpStream, Instant),
     Streaming,
-    Progress(Stage, Instant),
+    Progress(Stage, Option<Step>, Instant),
     Admit,
-    Abort,
+    Abort(Instant),
     Launch(Box<Command>, Sender<Pipes>),
     Wait(Sender<()>),
 }
@@ -43,7 +46,7 @@ impl Watch {
             .map_err(|_| "supervisor stopped".into())
     }
     pub fn abort(&self) {
-        let _ = self.send(Event::Abort);
+        let _ = self.send(Event::Abort(Instant::now()));
     }
     pub fn admit(&self) -> Result<()> {
         self.send(Event::Admit)
@@ -56,7 +59,7 @@ impl Watch {
         if !awaiting_owner {
             Self::enable_transfer(socket)?;
         }
-        self.send(Event::Connected(socket.tcp.try_clone()?))
+        self.send(Event::Connected(socket.tcp.try_clone()?, Instant::now()))
     }
     fn enable_transfer(socket: &mut DeadlineSocket) -> Result<()> {
         // Keep the transfer path free of per-packet polling delays.
@@ -70,7 +73,11 @@ impl Watch {
         self.send(Event::Streaming)
     }
     pub fn progress(&self, stage: Stage) -> Result<()> {
-        self.send(Event::Progress(stage, Instant::now() + IO_TIMEOUT))
+        self.send(Event::Progress(stage, None, Instant::now()))
+    }
+    /// At the start of each synthetic operation the previous one is complete.
+    pub fn observe(&self, step: Step) -> Result<()> {
+        self.send(Event::Progress(step.stage(), Some(step), Instant::now()))
     }
     pub fn start(&self, command: Command) -> Result<Pipes> {
         let (reply, rx) = mpsc::channel();
@@ -102,21 +109,23 @@ pub(super) fn run(
     };
     let control = watch.control.clone();
     let worker = thread::Builder::new()
-        .spawn(move || super::transfer(trial, watch))
+        .spawn(move || {
+            let result = super::transfer(trial, watch);
+            (result, Instant::now())
+        })
         .map_err(|_| Failure::At(Stage::Setup))?;
 
     let mut child: Option<Child> = None;
     let mut socket = None;
     let mut waiting: Option<Sender<()>> = None;
-    let mut stage = Stage::Setup;
-    let mut end = limit;
-    let mut deadline = limit;
+    let mut progress = Progress::new(limit);
+    let mut aborted = None;
     let mut status = loop {
         if cancel() {
             break Err(Failure::Cancelled);
         }
-        if Instant::now() >= deadline {
-            break Err(Failure::Timeout(stage));
+        if let Some(limit) = progress.expired(Instant::now()) {
+            break Err(progress.failure(Some(limit)));
         }
         if let Some(process) = child.as_mut() {
             match process.try_wait() {
@@ -140,20 +149,24 @@ pub(super) fn run(
             }
         }
         match rx.recv_timeout(POLL) {
-            Ok(Event::Admit) => stage = Stage::Connection,
-            Ok(Event::Abort) => break Err(Failure::At(stage)),
-            Ok(Event::Connected(tcp)) => {
+            Ok(Event::Admit) => progress.stage = Stage::Connection,
+            Ok(Event::Abort(at)) => {
+                aborted = Some(at);
+                break Err(Failure::At(progress.stage));
+            }
+            Ok(Event::Connected(tcp, at)) => {
                 socket = Some(tcp);
-                end = Instant::now() + if display { pending::FIRST } else { transfer };
-                deadline = end.min(Instant::now() + IO_TIMEOUT);
+                progress.phase(at, at + if display { pending::FIRST } else { transfer });
             }
             Ok(Event::Streaming) => {
-                end = Instant::now() + transfer;
-                deadline = end.min(Instant::now() + IO_TIMEOUT);
+                let at = Instant::now();
+                progress.phase(at, at + transfer);
             }
-            Ok(Event::Progress(next, until)) => {
-                stage = next;
-                deadline = end.min(until);
+            Ok(Event::Progress(stage, step, at)) => {
+                if let Some(limit) = progress.expired(at) {
+                    break Err(progress.failure(Some(limit)));
+                }
+                progress.advance(stage, step, at);
             }
             Ok(Event::Launch(mut command, reply)) => {
                 if cancel() {
@@ -240,22 +253,43 @@ pub(super) fn run(
         }
         thread::sleep(POLL);
     }
-    let result = worker.join().map_err(|_| Failure::Cleanup)?;
-    if channels.is_some()
-        && matches!(status, Ok(()) | Err(Failure::At(_)))
+    let (result, finished) = worker.join().map_err(|_| Failure::Cleanup)?;
+    if matches!(status, Ok(()) | Err(Failure::At(_)))
         && let Err(error) = &result
-        && ((error.is::<crate::ListenerExpired>() && started.elapsed() >= LISTEN)
-            || error.downcast_ref::<std::io::Error>().is_some_and(|e| {
-                matches!(
-                    e.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                )
-            }))
     {
-        return Err(Failure::Timeout(stage));
+        let socket_timeout = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            )
+        });
+        if channels.is_some()
+            && ((error.is::<crate::ListenerExpired>() && started.elapsed() >= LISTEN)
+                || socket_timeout)
+        {
+            return Err(Failure::Timeout(progress.stage));
+        }
+        // A socket or pipe error may reach us before the next supervisor
+        // poll. Exclude teardown time and never relabel a child exit, local
+        // disconnect or cancellation as a timeout.
+        if !display && (status.is_ok() || aborted.is_some()) {
+            let limit = if socket_timeout
+                && matches!(progress.stage, Stage::Transfer | Stage::Completion)
+            {
+                Some(
+                    progress
+                        .expired(aborted.unwrap_or(finished))
+                        .unwrap_or(super::Limit::Socket),
+                )
+            } else {
+                None
+            };
+            return Err(progress.failure(limit));
+        }
     }
     status?;
-    let (profile, mut report): (Profile, Report) = result.map_err(|_| Failure::At(stage))?;
+    let (profile, mut report): (Profile, Report) =
+        result.map_err(|_| Failure::At(progress.stage))?;
     if cancel() {
         return Err(Failure::Cancelled);
     }

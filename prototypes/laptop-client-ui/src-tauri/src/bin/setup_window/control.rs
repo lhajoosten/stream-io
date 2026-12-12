@@ -1,5 +1,5 @@
 //! The native launch fixes both the trial and the commands that window accepts.
-//! No path, pin, peer, diagnostic, event log or frame data crosses the bridge.
+//! No path, pin, peer, raw error, event log or frame data crosses the bridge.
 use std::{
     ffi::OsString,
     path::PathBuf,
@@ -11,7 +11,7 @@ use std::{
 };
 use stream_io_native_session::{
     Role, launcher,
-    live::{Failure, Preset, Recovery, Report, Request, Retry, Stage},
+    live::{Failure, Limit, Preset, Recovery, Report, Request, Retry, Stage, Step},
 };
 
 pub enum Controller {
@@ -144,8 +144,10 @@ impl Owner {
 // Resolved request, saved, distinct pictures, payload bytes, local paints,
 // elapsed laptop microseconds from the first to last received probe.
 type Counts = (&'static str, bool, usize, u64, Option<usize>, Option<u64>);
-// Only the interrupted stage and a fixed action hint leave the native window.
-type Interruption = (&'static str, &'static str);
+// Optional fixed codes for the observed limit, current step and last
+// confirmed step. Never forward a native error or peer-supplied string.
+type Observation = (Option<&'static str>, &'static str, Option<&'static str>);
+type Interruption = (&'static str, &'static str, Option<Observation>);
 type Snapshot = (&'static str, Option<Interruption>, Option<Counts>);
 type Outcome = Result<Report, Failure>;
 
@@ -165,8 +167,22 @@ fn stage(stage: Stage) -> &'static str {
 fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
     let report = match outcome {
         Ok(report) => report,
-        Err(Failure::At(at)) => return ("failed", Some((stage(at), "none")), None),
-        Err(Failure::Timeout(at)) => return ("timeout", Some((stage(at), "none")), None),
+        Err(Failure::At(at)) => return ("failed", Some((stage(at), "none", None)), None),
+        Err(Failure::Timeout(at)) => return ("timeout", Some((stage(at), "none", None)), None),
+        Err(Failure::Interrupted(observation)) => {
+            let at = stage(observation.step.stage());
+            let detail = (
+                observation.limit.map(Limit::code),
+                observation.step.code(),
+                observation.last.map(Step::code),
+            );
+            let reason = if observation.limit.is_some() {
+                "timeout"
+            } else {
+                "failed"
+            };
+            return (reason, Some((at, "none", Some(detail))), None);
+        }
         Err(Failure::ViewerClosed) => return ("viewer", None, None),
         Err(Failure::Cancelled) => return ("cancelled", None, None),
         Err(Failure::Cleanup) => return ("cleanup", None, None),
@@ -285,7 +301,7 @@ impl Live {
             State::Closed => ("halted", None, None),
             State::Ended(reply, recovery) => {
                 let mut reply = *reply;
-                if let Some((_, hint)) = &mut reply.1 {
+                if let Some((_, hint, _)) = &mut reply.1 {
                     *hint = match recovery {
                         Recovery::None => "none",
                         Recovery::Revoked => "revoked",

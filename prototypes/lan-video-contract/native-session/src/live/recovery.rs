@@ -66,6 +66,7 @@ impl Retry {
     fn after(mut self, failed: Failure, first: bool) -> Recovery {
         let stage = match failed {
             Failure::At(at) | Failure::Timeout(at) => at,
+            Failure::Interrupted(observation) => observation.step.stage(),
             Failure::Cancelled | Failure::ViewerClosed | Failure::Cleanup => return Recovery::None,
         };
         if let Err(access) = self.local_access() {
@@ -74,10 +75,12 @@ impl Retry {
         if !first || matches!(stage, Stage::Approval | Stage::Save) {
             return Recovery::None;
         }
-        self.saved_only = !matches!(
-            failed,
-            Failure::Timeout(_) | Failure::At(Stage::Connection | Stage::Transfer)
-        );
+        let timeout = match failed {
+            Failure::Timeout(_) => true,
+            Failure::Interrupted(observation) => observation.limit.is_some(),
+            _ => false,
+        };
+        self.saved_only = !timeout && !matches!(stage, Stage::Connection | Stage::Transfer);
         if self.can_repeat() || self.can_restore() {
             Recovery::Review(self)
         } else {

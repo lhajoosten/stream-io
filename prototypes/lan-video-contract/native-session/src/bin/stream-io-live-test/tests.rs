@@ -251,3 +251,17 @@ fn full_duration_numeric_report_stays_compact_and_brackets_every_paint() {
     assert!(text.contains("emitted_p95_lower_us=2998 emitted_p95_upper_us=18669"));
     assert!(text.contains("hardware=unverified display=unverified latency=unverified"));
 }
+
+#[cfg(not(feature = "loopback-fixture"))]
+#[test]
+fn only_synthetic_adjacent_picture_exchanges_may_overlap() {
+    let mut report = trial();
+    report.timing.probes[2].h1 = report.timing.probes[1].h4 - 1;
+    let text = output(Role::Laptop, &report);
+    assert_eq!(
+        text.contains("software_timing=diagnostic"),
+        TRIAL == "live_synthetic"
+    );
+    report.timing.probes[2].h4 = report.timing.probes[1].h4 - 1;
+    assert!(output(Role::Laptop, &report).contains("reason=invalid_clock"));
+}

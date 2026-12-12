@@ -23,7 +23,7 @@ All p95s use nearest rank, the value at position `ceil(0.95 × N)` after sorting
 | `received_to_decoded` | Laptop `c2` after framing to decoder output, including pipe and decoder waits |
 | `decoded_to_paint` | Laptop decoder output through verification, conversion and credited paint |
 
-These intervals can overlap. Adding their p95s would misstate total delay. The picture exchange measures more than network round-trip time.
+These intervals can overlap. Adding their p95s would misstate total delay. The picture exchange measures more than network round-trip time. Synthetic v2 allows two pictures in flight. The host can read or send the following picture before reading the oldest acknowledgment. Its h4 marks when it finished reading the reply, which can include local encoder and send waits even when the reply was already buffered. Adjacent picture exchanges can overlap and the source-to-paint brackets may widen. Compare runs using the same protocol version.
 
 ## Check the laptop cadence
 
