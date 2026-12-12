@@ -51,7 +51,7 @@ def select(env, event, publishing):
         require(not publishing and pr["head"]["repo"]["full_name"] == REPOSITORY
                 and (pr["head"]["ref"], pr["base"]["ref"]) in {
                     ("o001/windows-hardware", "main"), ("o001/windows-hardware", "o001/game-audio"),
-                    ("o001/code-pairing", "main"),
+                    ("o001/pairing-connection", "main"),
                 }, "Unexpected rehearsal")
         sha = revision(pr["head"]["sha"])
         require(git(".", "rev-parse", "HEAD").decode().strip() == sha, "Expected exact PR head")

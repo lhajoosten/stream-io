@@ -22,8 +22,9 @@ use std::{
 };
 
 type Step<T> = Result<T, &'static str>;
-const UNAVAILABLE: &str = "Bluetooth invitation unavailable. Check Bluetooth LE on both PCs or choose network pairing on both.";
-const NO_HINT: &str = "No recent Bluetooth invitation found. Keep the gaming PC nearby with a new code open on the same private network.";
+const READ_FAILED: &str = "Could not read the Bluetooth invitation on this laptop. Try a new code or use LAN on both PCs.";
+const NO_HINT: &str = "No recent Bluetooth invitation found. Choose Bluetooth on both PCs and keep the gaming PC nearby with a new code open.";
+const WRONG_NETWORK: &str = "A Bluetooth invitation had no usable address on this network. Select the same private network on both PCs and try a new code.";
 const AMBIGUOUS: &str = "More than one Bluetooth invitation or too much traffic. Open a new code on just one gaming PC or choose network pairing.";
 
 // Bluetooth Service Data (AD type 0x21) transmits the 128-bit UUID
@@ -49,9 +50,18 @@ fn fresh(received: SystemTime, now: SystemTime) -> bool {
     now.duration_since(received).is_ok_and(|age| age <= FRESH)
 }
 
+// Stopping the watcher can be asynchronous. A report that was fresh at
+// the scan cutoff can expire, or the owner can cancel, during teardown.
+fn after_stop((ip, seen): Hint, now: SystemTime, cancel: &AtomicBool) -> Step<Ipv4Addr> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(EXPIRED);
+    }
+    fresh(seen, now).then_some(ip).ok_or(NO_HINT)
+}
+
 // The WinRT timestamp comes from the local receiver. It rejects cached
 // reports from before this scan, but cannot prove freshness of a sender.
-fn hint(lan: Lan, bytes: &[u8], ticks: i64, start: SystemTime, now: SystemTime) -> Option<Hint> {
+fn hint(bytes: &[u8], ticks: i64, start: SystemTime, now: SystemTime) -> Option<Hint> {
     if bytes.len() != SIZE || bytes[..16] != UUID || bytes[16] != VERSION {
         return None;
     }
@@ -61,7 +71,7 @@ fn hint(lan: Lan, bytes: &[u8], ticks: i64, start: SystemTime, now: SystemTime) 
         .ok()?
         .checked_sub(116_444_736_000_000_000)?;
     let received = UNIX_EPOCH.checked_add(Duration::from_nanos(elapsed.checked_mul(100)?))?;
-    (lan.peer(ip) && received >= start && fresh(received, now)).then_some((ip, received))
+    (ip.is_private() && received >= start && fresh(received, now)).then_some((ip, received))
 }
 
 fn active(end: Instant, cancel: &AtomicBool) -> Step<()> {
@@ -71,18 +81,46 @@ fn active(end: Instant, cancel: &AtomicBool) -> Step<()> {
     Ok(())
 }
 
+// Start() can return before the radio has entered Started. Only the initial
+// Created/Waiting states may wait, within the original discovery deadline.
+fn await_start(
+    end: Instant,
+    cancel: &AtomicBool,
+    failed: &'static str,
+    mut started: impl FnMut() -> Step<bool>,
+) -> Step<()> {
+    let setup = end.min(Instant::now() + Duration::from_secs(3));
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(EXPIRED);
+        }
+        let left = setup.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(failed);
+        }
+        if started()? {
+            return active(end, cancel);
+        }
+        thread::sleep(left.min(POLL));
+    }
+}
+
 // Keep a single candidate for the entire scan. Account for callbacks before
 // reading WinRT data outside the lock. Never return an address if another
 // report is unresolved at the cutoff. Late callbacks cannot reopen a scan.
 struct Scan {
+    lan: Lan,
+    unusable_seen: Option<SystemTime>,
     remaining: u16,
     pending: u16,
     result: Step<Option<Hint>>,
 }
 
 impl Scan {
-    fn new() -> Self {
+    fn new(lan: Lan) -> Self {
         Self {
+            lan,
+            unusable_seen: None,
             remaining: EVENT_LIMIT,
             pending: 0,
             result: Ok(None),
@@ -107,21 +145,29 @@ impl Scan {
         self.result = match (self.result, next) {
             (Err(error), _) | (_, Err(error)) => Err(error),
             (prior, Ok(None)) => prior,
+            (prior, Ok(Some((ip, seen)))) if !self.lan.peer(ip) => {
+                // Remember only the timestamp, never a destination outside the LAN.
+                self.unusable_seen = self.unusable_seen.max(Some(seen));
+                prior
+            }
             (Ok(Some((a, _))), Ok(Some((b, _)))) if a != b => Err(AMBIGUOUS),
             (Ok(Some(prior)), Ok(Some(hint))) => Ok(Some(prior.max(hint))),
             (Ok(None), hint) => hint,
         };
     }
 
-    fn finish(&mut self, now: SystemTime) -> Step<Ipv4Addr> {
-        let candidate = std::mem::replace(&mut self.result, Err(UNAVAILABLE))?;
+    fn finish(&mut self, now: SystemTime) -> Step<Hint> {
+        let candidate = std::mem::replace(&mut self.result, Err(READ_FAILED))?;
         if self.pending != 0 {
             return Err(AMBIGUOUS);
         }
-        candidate
-            .filter(|(_, seen)| fresh(*seen, now))
-            .map(|(ip, _)| ip)
-            .ok_or(NO_HINT)
+        if let Some(hint) = candidate.filter(|(_, seen)| fresh(*seen, now)) {
+            Ok(hint)
+        } else if self.unusable_seen.is_some_and(|seen| fresh(seen, now)) {
+            Err(WRONG_NETWORK)
+        } else {
+            Err(NO_HINT)
+        }
     }
 }
 
@@ -131,23 +177,21 @@ fn collect(
     scan: &Mutex<Scan>,
     end: Instant,
     cancel: &AtomicBool,
-    mut watching: impl FnMut() -> bool,
-) -> Step<Ipv4Addr> {
+    mut watching: impl FnMut() -> Step<()>,
+) -> Step<Hint> {
     loop {
         if cancel.load(Ordering::Acquire) {
             return Err(EXPIRED);
         }
-        if !watching() {
-            return Err(UNAVAILABLE);
-        }
+        watching()?;
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return scan
                 .lock()
-                .map_err(|_| UNAVAILABLE)?
+                .map_err(|_| READ_FAILED)?
                 .finish(SystemTime::now());
         }
-        scan.lock().map_err(|_| UNAVAILABLE)?.result?;
+        scan.lock().map_err(|_| READ_FAILED)?.result?;
         thread::sleep(left.min(POLL));
     }
 }
@@ -164,14 +208,12 @@ mod tests {
         Lan::new(ip, 24, 1).unwrap()
     }
 
+    fn laptop() -> Lan {
+        lan(Ipv4Addr::new(192, 168, 1, 15))
+    }
+
     fn decode(bytes: &[u8], ticks: i64) -> Option<Hint> {
-        hint(
-            lan(Ipv4Addr::new(192, 168, 1, 15)),
-            bytes,
-            ticks,
-            START,
-            START + Duration::from_secs(2),
-        )
+        hint(bytes, ticks, START, START + Duration::from_secs(2))
     }
 
     #[test]
@@ -206,19 +248,41 @@ mod tests {
             foreign[pos] ^= 0x80;
             assert!(decode(&foreign, TICKS).is_none());
         }
+        for address in [[127, 0, 0, 1], [169, 254, 1, 1], [8, 8, 8, 8]] {
+            let mut bad = bytes;
+            bad[17..].copy_from_slice(&address);
+            assert!(decode(&bad, TICKS).is_none());
+        }
+        let now = START + Duration::from_secs(2);
         for address in [
-            [127, 0, 0, 1],
-            [169, 254, 1, 1],
-            [8, 8, 8, 8],
             [192, 168, 1, 15],
             [192, 168, 1, 0],
             [192, 168, 1, 255],
             [192, 168, 2, 1],
         ] {
-            let mut bad = bytes;
-            bad[17..].copy_from_slice(&address);
-            assert!(decode(&bad, TICKS).is_none());
+            let mut other = bytes;
+            other[17..].copy_from_slice(&address);
+            let mut scan = Scan::new(laptop());
+            assert!(scan.begin());
+            scan.complete(Ok(decode(&other, TICKS)));
+            assert_eq!(scan.finish(now), Err(WRONG_NETWORK));
         }
+    }
+
+    #[test]
+    fn unrelated_private_hints_never_hide_a_peer_or_outlive_freshness() {
+        let other = packet(lan(Ipv4Addr::new(192, 168, 2, 21)));
+        let now = START + Duration::from_secs(2);
+        let mut scan = Scan::new(laptop());
+        assert!(scan.begin());
+        scan.complete(Ok(decode(&other, TICKS)));
+        assert_eq!(scan.finish(now + FRESH), Err(NO_HINT));
+
+        let mut scan = Scan::new(laptop());
+        assert!(scan.begin() && scan.begin());
+        scan.complete(Ok(Some((PC, now))));
+        scan.complete(Ok(decode(&other, TICKS)));
+        assert_eq!(scan.finish(now), Ok((PC, now)));
     }
 
     #[test]
@@ -228,31 +292,44 @@ mod tests {
             assert!(decode(&bytes, ticks).is_none());
         }
         let now = START + Duration::from_secs(2);
-        let laptop = lan(Ipv4Addr::new(192, 168, 1, 15));
-        assert!(hint(laptop, &bytes, TICKS, now, now).is_none());
-        assert!(hint(laptop, &bytes, TICKS, START, now + FRESH).is_none());
-        let mut scan = Scan::new();
+        assert!(hint(&bytes, TICKS, now, now).is_none());
+        assert!(hint(&bytes, TICKS, START, now + FRESH).is_none());
+        let mut scan = Scan::new(laptop());
         assert!(scan.begin());
         scan.complete(Ok(decode(&bytes, TICKS)));
         assert_eq!(scan.finish(now + FRESH), Err(NO_HINT));
     }
 
     #[test]
+    fn teardown_cannot_extend_freshness_or_ignore_cancellation() {
+        let cancel = AtomicBool::new(false);
+        let mut scan = Scan::new(laptop());
+        assert!(scan.begin());
+        scan.complete(Ok(Some((PC, START))));
+        let now = START + FRESH;
+        let candidate = scan.finish(now).unwrap();
+        assert_eq!(after_stop(candidate, now, &cancel), Ok(PC));
+        assert_eq!(after_stop(candidate, now + POLL, &cancel), Err(NO_HINT));
+        cancel.store(true, Ordering::Release);
+        assert_eq!(after_stop(candidate, now, &cancel), Err(EXPIRED));
+    }
+
+    #[test]
     fn repeats_refresh_one_invitation_even_if_callbacks_complete_out_of_order() {
-        let mut scan = Scan::new();
+        let mut scan = Scan::new(laptop());
         let now = START + Duration::from_secs(5);
         assert!(scan.begin() && scan.begin() && scan.begin());
         scan.complete(Ok(Some((PC, now))));
         scan.complete(Ok(None));
         scan.complete(Ok(Some((PC, START))));
-        assert_eq!(scan.finish(now), Ok(PC));
+        assert_eq!(scan.finish(now), Ok((PC, now)));
         assert!(!scan.begin());
         assert!(scan.finish(now).is_err());
     }
 
     #[test]
     fn an_unresolved_callback_or_second_host_prevents_selection() {
-        let mut scan = Scan::new();
+        let mut scan = Scan::new(laptop());
         assert!(scan.begin() && scan.begin());
         scan.complete(Ok(Some((PC, START))));
         assert_eq!(scan.finish(START), Err(AMBIGUOUS));
@@ -260,7 +337,7 @@ mod tests {
         assert!(!scan.begin());
         assert!(scan.finish(START).is_err());
 
-        let mut scan = Scan::new();
+        let mut scan = Scan::new(laptop());
         assert!(scan.begin() && scan.begin() && scan.begin());
         scan.complete(Ok(Some((PC, START))));
         scan.complete(Ok(Some((Ipv4Addr::new(192, 168, 1, 22), START))));
@@ -270,8 +347,8 @@ mod tests {
 
     #[test]
     fn no_result_after_empty_scan_flood_or_read_failure() {
-        assert_eq!(Scan::new().finish(START), Err(NO_HINT));
-        let mut scan = Scan::new();
+        assert_eq!(Scan::new(laptop()).finish(START), Err(NO_HINT));
+        let mut scan = Scan::new(laptop());
         for _ in 0..EVENT_LIMIT {
             assert!(scan.begin());
             scan.complete(Ok(Some((PC, START))));
@@ -279,11 +356,11 @@ mod tests {
         assert!(!scan.begin());
         assert_eq!(scan.finish(START), Err(AMBIGUOUS));
 
-        let mut scan = Scan::new();
+        let mut scan = Scan::new(laptop());
         assert!(scan.begin() && scan.begin());
-        scan.complete(Err(UNAVAILABLE));
+        scan.complete(Err(READ_FAILED));
         scan.complete(Ok(Some((PC, START))));
-        assert_eq!(scan.finish(START), Err(UNAVAILABLE));
+        assert_eq!(scan.finish(START), Err(READ_FAILED));
     }
 
     #[test]
@@ -297,8 +374,35 @@ mod tests {
     }
 
     #[test]
+    fn startup_tolerates_only_temporary_delay_within_the_original_window() {
+        let cancel = AtomicBool::new(false);
+        let mut polls = 0;
+        assert_eq!(
+            await_start(Instant::now() + FRESH, &cancel, "failed", || {
+                polls += 1;
+                Ok(polls == 2)
+            }),
+            Ok(())
+        );
+        assert_eq!(polls, 2);
+        assert_eq!(
+            await_start(Instant::now(), &cancel, "failed", || panic!()),
+            Err("failed")
+        );
+        assert_eq!(
+            await_start(Instant::now() + FRESH, &cancel, "failed", || Err("denied")),
+            Err("denied")
+        );
+        cancel.store(true, Ordering::Release);
+        assert_eq!(
+            await_start(Instant::now() + FRESH, &cancel, "failed", || panic!()),
+            Err(EXPIRED)
+        );
+    }
+
+    #[test]
     fn watcher_loss_or_cancellation_discards_a_valid_report() {
-        let scan = Mutex::new(Scan::new());
+        let scan = Mutex::new(Scan::new(laptop()));
         let cancel = AtomicBool::new(false);
         assert!(scan.lock().unwrap().begin());
         scan.lock()
@@ -308,9 +412,9 @@ mod tests {
         assert_eq!(
             collect(&scan, Instant::now() + FRESH, &cancel, || {
                 polls += 1;
-                polls == 1
+                if polls == 1 { Ok(()) } else { Err("stopped") }
             }),
-            Err(UNAVAILABLE)
+            Err("stopped")
         );
         assert_eq!(polls, 2);
         cancel.store(true, Ordering::Release);

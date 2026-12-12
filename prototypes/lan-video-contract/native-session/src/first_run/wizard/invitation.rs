@@ -12,6 +12,7 @@ const INVITE: &[u8] = b"Stream IO pairing 1";
 const UDP: u16 = 49017;
 const TICK: Duration = Duration::from_millis(50);
 pub(super) const TCP: u16 = 49018;
+pub(super) const TIMEOUT: &str = "Found the gaming PC, but TCP 49018 timed out. If the code is still open, check the PC’s Private inbound rule for stream-io-first-run.exe on TCP 49018 and check for guest Wi-Fi or client isolation. Keep the firewall on.";
 pub(super) const EXPIRED: &str =
     "Pairing stopped or timed out. Check both devices before trying a new code.";
 
@@ -120,6 +121,7 @@ impl Lan {
         end: Instant,
         cancel: &AtomicBool,
         direct: impl Fn(Ipv4Addr) -> bool,
+        ready: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<TcpStream, &'static str> {
         const FAILED: &str = "Could not send an invitation on this network. Check the private network or choose Bluetooth on both devices.";
         let sender = UdpSocket::bind((self.ip, UDP)).map_err(|_| FAILED)?;
@@ -127,18 +129,66 @@ impl Lan {
         sender.set_ttl(1).map_err(|_| FAILED)?;
         sender.set_nonblocking(true).map_err(|_| FAILED)?;
         let mut next = Instant::now();
-        accept_once(listener, end, cancel, || {
-            if Instant::now() >= next {
-                next = Instant::now() + Duration::from_secs(1);
-                if !direct(self.broadcast) {
-                    return Err(FAILED);
+        accept_once(
+            listener,
+            end,
+            cancel,
+            || {
+                if Instant::now() >= next {
+                    next = Instant::now() + Duration::from_secs(1);
+                    if !direct(self.broadcast) {
+                        return Err(FAILED);
+                    }
+                    if sender
+                        .send_to(INVITE, (self.broadcast, UDP))
+                        .map_err(|_| FAILED)?
+                        != INVITE.len()
+                    {
+                        return Err(FAILED);
+                    }
                 }
-                sender
-                    .send_to(INVITE, (self.broadcast, UDP))
-                    .map_err(|_| FAILED)?;
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+            ready,
+        )
+    }
+}
+
+fn connect_wait(start: Instant, deadline: Instant, now: Instant) -> Result<Duration, &'static str> {
+    if now >= deadline {
+        return Err(EXPIRED);
+    }
+    let end = deadline.min(start + Duration::from_secs(10));
+    let left = end.saturating_duration_since(now);
+    if left.is_zero() {
+        return Err(TIMEOUT);
+    }
+    Ok(left.min(TICK))
+}
+
+// A single attempt for either discovery method. Only the completion
+// check repeats. Both callbacks report true only on a connected socket.
+pub(super) fn connect_once(
+    deadline: Instant,
+    cancel: &AtomicBool,
+    start: impl FnOnce() -> Result<bool, &'static str>,
+    mut completed: impl FnMut(Duration) -> Result<bool, &'static str>,
+) -> Result<(), &'static str> {
+    let started = Instant::now();
+    let remaining = || {
+        if cancel.load(Ordering::Acquire) {
+            return Err(EXPIRED);
+        }
+        connect_wait(started, deadline, Instant::now())
+    };
+    remaining()?;
+    let mut connected = start()?;
+    loop {
+        let left = remaining()?;
+        if connected {
+            return Ok(());
+        }
+        connected = completed(left)?;
     }
 }
 
@@ -149,9 +199,19 @@ pub(super) fn accept_once(
     end: Instant,
     cancel: &AtomicBool,
     mut announce: impl FnMut() -> Result<(), &'static str>,
+    ready: impl FnOnce() -> Result<(), &'static str>,
 ) -> Result<TcpStream, &'static str> {
+    let mut ready = Some(ready);
     while !cancel.load(Ordering::Acquire) && Instant::now() < end {
         announce()?;
+        // Never reveal a code before the first datagram was sent or a
+        // running Bluetooth publisher was confirmed on this listener.
+        if let Some(show) = ready.take() {
+            if cancel.load(Ordering::Acquire) || Instant::now() >= end {
+                return Err(EXPIRED);
+            }
+            show()?;
+        }
         match listener.accept() {
             Ok((socket, _)) => return Ok(socket),
             Err(e) if e.kind() == ErrorKind::WouldBlock => (),
@@ -255,6 +315,76 @@ mod tests {
     }
 
     #[test]
+    fn connect_uses_ten_seconds_capped_by_the_original_deadline() {
+        let start = Instant::now();
+        let limit = start + Duration::from_secs(10);
+        let deadline = start + Duration::from_secs(180);
+        let tail = Duration::from_millis(7);
+        assert_eq!(connect_wait(start, deadline, start), Ok(TICK));
+        assert_eq!(connect_wait(start, deadline, limit - tail), Ok(tail));
+        assert_eq!(connect_wait(start, deadline, limit), Err(TIMEOUT));
+        assert_eq!(connect_wait(start, start + tail, start), Ok(tail));
+        assert_eq!(
+            connect_wait(start, start + tail, start + tail),
+            Err(EXPIRED)
+        );
+    }
+
+    #[test]
+    fn one_connect_with_bounded_wait_and_no_retry() {
+        let end = Instant::now() + Duration::from_secs(180);
+        let cancel = AtomicBool::new(false);
+        let mut polls = 0;
+        connect_once(
+            end,
+            &cancel,
+            || Ok(false),
+            |wait| {
+                assert!(wait <= TICK);
+                polls += 1;
+                Ok(polls == 3)
+            },
+        )
+        .unwrap();
+        assert_eq!(polls, 3);
+        connect_once(end, &cancel, || Ok(true), |_| panic!()).unwrap();
+        assert_eq!(
+            connect_once(end, &cancel, || Err("refused"), |_| panic!()),
+            Err("refused")
+        );
+        assert_eq!(
+            connect_once(end, &cancel, || Ok(false), |_| Err("denied")),
+            Err("denied")
+        );
+    }
+
+    #[test]
+    fn cancellation_and_expiry_stop_connect_even_on_late_success() {
+        let end = Instant::now() + Duration::from_secs(180);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            connect_once(Instant::now(), &cancel, || panic!(), |_| panic!()),
+            Err(EXPIRED)
+        );
+        assert_eq!(
+            connect_once(
+                end,
+                &cancel,
+                || Ok(false),
+                |_| {
+                    cancel.store(true, Ordering::Release);
+                    Ok(true)
+                }
+            ),
+            Err(EXPIRED)
+        );
+        assert_eq!(
+            connect_once(end, &cancel, || panic!(), |_| panic!()),
+            Err(EXPIRED)
+        );
+    }
+
+    #[test]
     fn loopback_invite_failure_closes_listener_before_sending() {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         socket.set_nonblocking(true).unwrap();
@@ -266,6 +396,7 @@ mod tests {
             Instant::now() + Duration::from_secs(1),
             &AtomicBool::new(false),
             |_| false,
+            || panic!("invitation failed"),
         );
         assert!(result.is_err());
         assert!(TcpListener::bind(addr).is_ok());
@@ -285,6 +416,7 @@ mod tests {
                 assert!(!cancel.swap(true, Ordering::AcqRel));
                 Ok(())
             },
+            || panic!("invitation cancelled"),
         );
         assert!(cancel.load(Ordering::Acquire));
         assert_eq!(result.unwrap_err(), EXPIRED);
@@ -298,7 +430,13 @@ mod tests {
             socket.set_nonblocking(true).unwrap();
             let addr = socket.local_addr().unwrap();
             let end = Instant::now() + Duration::from_secs(u64::from(stopped));
-            let result = accept_once(socket, end, &AtomicBool::new(stopped), || panic!());
+            let result = accept_once(
+                socket,
+                end,
+                &AtomicBool::new(stopped),
+                || panic!(),
+                || panic!(),
+            );
             assert_eq!(result.unwrap_err(), EXPIRED);
             assert!(TcpListener::bind(addr).is_ok());
         }
@@ -306,13 +444,24 @@ mod tests {
         socket.set_nonblocking(true).unwrap();
         let addr = socket.local_addr().unwrap();
         let client = TcpStream::connect(addr).unwrap();
+        let announced = std::cell::Cell::new(false);
+        let mut ready = false;
         let server = accept_once(
             socket,
             Instant::now() + Duration::from_secs(1),
             &AtomicBool::new(false),
-            || Ok(()),
+            || {
+                announced.set(true);
+                Ok(())
+            },
+            || {
+                assert!(announced.get());
+                ready = true;
+                Ok(())
+            },
         )
         .unwrap();
+        assert!(ready);
         assert_eq!(client.local_addr().unwrap(), server.peer_addr().unwrap());
         assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_err());
     }

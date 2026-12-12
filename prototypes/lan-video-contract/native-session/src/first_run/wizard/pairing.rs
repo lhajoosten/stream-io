@@ -1,6 +1,6 @@
 use super::{
     CHANGED, Lan, Preparation, Role, STORAGE, SavedPc, Step, bluetooth, choose, device,
-    invitation::{EXPIRED, TCP, accept_once},
+    invitation::{self, EXPIRED, TCP, accept_once},
     network, private_directory, progress,
 };
 use crate::{
@@ -8,14 +8,16 @@ use crate::{
     first_run::{code, form, identity},
 };
 use std::{
-    net::{SocketAddr, TcpStream},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK};
 
 use zeroize::Zeroizing;
+
+mod tcp;
 
 const NETWORK: &str = "Check that both devices are still on the same private network. Cancel on both and try a fresh code.";
 const LIFETIME: Duration = Duration::from_secs(180);
@@ -109,33 +111,72 @@ fn read_code(mode: Discovery) -> Option<Zeroizing<String>> {
     }
 }
 
-fn connect(lan: Lan, mode: Discovery, deadline: Instant, cancel: &AtomicBool) -> Step<TcpStream> {
+fn connect(
+    lan: Lan,
+    mode: Discovery,
+    deadline: Instant,
+    ui: &progress::Controls,
+    winsock: &tcp::Winsock,
+) -> Step<TcpStream> {
     let end = deadline.min(Instant::now() + SEARCH);
+    let cancel = &ui.cancel;
     let pc = match mode {
         Discovery::Lan => lan.find(end, cancel).ok_or("Could not find just one gaming PC. Check that the code is open on one PC on the same network. Try a new code or choose Bluetooth on both devices.")?,
         Discovery::Bluetooth => bluetooth::find(lan, end, cancel)?,
     };
     if !lan.peer(pc) || !network::direct(lan, pc) {
-        return Err(NETWORK);
+        return Err(tcp::ROUTE);
     }
-    if cancel.load(Ordering::Acquire) {
-        return Err(EXPIRED);
-    }
-    let left = deadline
-        .checked_duration_since(Instant::now())
-        .ok_or(EXPIRED)?;
-    let address = SocketAddr::from((pc, TCP));
-    TcpStream::connect_timeout(&address, left.min(Duration::from_secs(2)))
-        .map_err(|_| "Could not reach the gaming PC on TCP 49018. Check the network and code window, then try a fresh code. Do not disable your firewall.")
+    ui.status(format!(
+        "Laptop   {}\nFound gaming PC   {pc}\n\nConnecting on TCP {TCP} for up to 10 seconds…\nKeep the code open. Both devices need the same private network, even with Bluetooth.",
+        lan.ip
+    ))?;
+    winsock.dial(
+        lan.ip,
+        lan.index,
+        SocketAddrV4::new(pc, TCP),
+        deadline,
+        cancel,
+    )
 }
 
-fn wait(lan: Lan, mode: Discovery, deadline: Instant, cancel: &AtomicBool) -> Step<TcpStream> {
+fn ready(ip: Ipv4Addr, mode: Discovery, pin: &str) -> String {
+    let steps = match mode {
+        Discovery::Lan => "Laptop → Enter code",
+        Discovery::Bluetooth => "Laptop → Bluetooth → Enter code",
+    };
+    format!(
+        "Gaming PC   {ip}     Ready · TCP {TCP}\n\nOne-time code     {pin}\n\nChoose {steps}.\nType all six digits and choose Find PC. Keep the code private.\n\nWaiting for one laptop. Cancel to stop inviting."
+    )
+}
+
+fn wait(
+    lan: Lan,
+    mode: Discovery,
+    deadline: Instant,
+    ui: &progress::Controls,
+    pin: &str,
+) -> Step<TcpStream> {
+    let cancel = &ui.cancel;
     let listener = lan.listen(deadline, cancel)?;
+    let show_code = || ui.status(ready(lan.ip, mode, pin));
     match mode {
-        Discovery::Lan => lan.broadcast(listener, deadline, cancel, |ip| network::direct(lan, ip)),
+        Discovery::Lan => lan.broadcast(
+            listener,
+            deadline,
+            cancel,
+            |ip| network::direct(lan, ip),
+            show_code,
+        ),
         Discovery::Bluetooth => {
             let advertisement = bluetooth::advertise(lan, deadline, cancel)?;
-            let stream = accept_once(listener, deadline, cancel, || advertisement.check())?;
+            let stream = accept_once(
+                listener,
+                deadline,
+                cancel,
+                || advertisement.check(),
+                show_code,
+            )?;
             advertisement.check()?;
             advertisement.stop()?;
             Ok(stream)
@@ -153,16 +194,16 @@ pub(super) fn enroll(dir: &Path, role: Role, revoked: bool) -> Step<Option<Saved
     }
     let draft = Preparation::begin(dir, role).map_err(|_| STORAGE)?;
     identity::check_draft(&draft).map_err(|_| CHANGED)?;
+    let method = match mode {
+        Discovery::Lan => "the private network",
+        Discovery::Bluetooth => "Bluetooth",
+    };
     let (pin, prompt) = match role {
         Role::Host => {
             let pin = code::generate()
                 .map_err(|_| "Could not generate a secure code. Close First run and try again.")?;
-            let steps = match mode {
-                Discovery::Lan => "Laptop → Enter code",
-                Discovery::Bluetooth => "Laptop → Bluetooth → Enter code",
-            };
             let prompt = format!(
-                "Gaming PC   {}\n\nOne-time code     {pin}\n\nOn the laptop choose {steps}. Type all six digits and choose Find PC. Keep the code private.\n\nWaiting for one laptop. Cancel to stop inviting.",
+                "Gaming PC   {}\n\nStarting the invitation on {method}…\nWait for Ready and a one-time code.",
                 lan.ip
             );
             (Zeroizing::new(pin), prompt)
@@ -171,10 +212,13 @@ pub(super) fn enroll(dir: &Path, role: Role, revoked: bool) -> Step<Option<Saved
             let Some(pin) = read_code(mode) else {
                 return Ok(None);
             };
-            (pin, "Looking for one invitation and connecting…\n\nKeep the code open on the gaming PC. The code expires when the gaming PC timer ends.".to_owned())
+            let prompt = format!(
+                "Laptop   {}\n\nFinding a gaming PC on {method} for 6 seconds…\nKeep the code open on the gaming PC.",
+                lan.ip
+            );
+            (pin, prompt)
         }
     };
-    let prompt = Zeroizing::new(prompt);
     let deadline = Instant::now() + LIFETIME;
     let paired = progress::run(&prompt, deadline, |ui| {
         if ui.cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
@@ -187,9 +231,10 @@ pub(super) fn enroll(dir: &Path, role: Role, revoked: bool) -> Step<Option<Saved
         {
             return Err(NETWORK);
         }
+        let winsock = tcp::Winsock::start()?;
         let stream = match role {
-            Role::Laptop => connect(lan, mode, deadline, &ui.cancel)?,
-            Role::Host => wait(lan, mode, deadline, &ui.cancel)?,
+            Role::Laptop => connect(lan, mode, deadline, ui, &winsock)?,
+            Role::Host => wait(lan, mode, deadline, ui, &pin)?,
         };
         let SocketAddr::V4(peer) = stream.peer_addr().map_err(|_| NETWORK)? else {
             return Err(NETWORK);
@@ -200,7 +245,13 @@ pub(super) fn enroll(dir: &Path, role: Role, revoked: bool) -> Step<Option<Saved
         {
             return Err(NETWORK);
         }
-        ui.checking()?;
+        let (host, laptop) = match role {
+            Role::Host => (lan.ip, *peer.ip()),
+            Role::Laptop => (*peer.ip(), lan.ip),
+        };
+        ui.status(format!(
+            "Gaming PC   {host}\nLaptop   {laptop}\n\nConnected. Checking the code and device credentials…\nKeep both windows open. Compare the next number before approving."
+        ))?;
         code::pair(&draft, stream, &pin, deadline, &ui.cancel, |s| {
             ui.approve(s)
         })

@@ -104,7 +104,8 @@ only, UDP 49017 on the laptop. Never forward a port or accept a broad prompt.
 1. Open **First Run** from the gaming PC’s Start menu folder. Choose
    **Gaming PC**. Check the home network and choose **Show code**.
    If several networks appear, use **Next network** to find yours and
-   confirm. Keep the six digits private. You have up to three minutes.
+   confirm. Wait for the six digits to appear once the PC is listening
+   and announcing. Keep them private. You have up to three minutes.
 2. On the laptop, open **First Run** and choose **Laptop → Enter code**.
    Check the network, enter all six digits and choose **Find PC**.
    The laptop looks for a single invitation for up to six seconds.
@@ -116,12 +117,35 @@ only, UDP 49017 on the laptop. Never forward a port or accept a broad prompt.
    temporary pairing rules. You can choose **Home** and stop here.
    Pairing grants no access to the display, sound or controls.
 
-Each code works once. On failure, cancel on both devices, wait for
-cleanup and reopen First Run on each PC. An interruption can leave
-only one side paired. Revoke any uncertain or one-sided approvals
-before trying a fresh code. If the laptop can’t find exactly one PC,
-check the network and method on both devices. Close other invitations.
-If Bluetooth is unavailable, use LAN discovery for the next attempt.
+### If pairing stops
+
+**No invitation or Bluetooth unavailable?** Match the discovery method
+and private subnet on both PCs. Keep one gaming PC nearby with a code
+open. For Bluetooth, check that both devices support Bluetooth LE and
+both radios are on. You can try LAN discovery on both with a fresh code.
+
+**PC found but TCP 49018 failed?** Even with Bluetooth, the laptop makes
+one LAN connection attempt lasting up to ten seconds. Check that the PC
+address the laptop found matches the gaming PC’s selected IPv4 address.
+A running timer can’t confirm the laptop can reach it. Ask the network owner
+to check for guest Wi-Fi or device isolation and review the First Run
+firewall rules above. Leave the firewall on.
+
+With permission, run this read-only PowerShell check on the **gaming PC**
+while the code is open and **before** choosing **Find PC**.
+
+```powershell
+Get-NetTCPConnection -LocalPort 49018 -State Listen
+```
+
+Look for the selected address under `LocalAddress`. This checks only
+for a local listener. If there’s no match, stop and recheck the selected
+network. Never probe the port with `Test-NetConnection` or another client.
+A connection can consume the single attempt.
+
+On failure, cancel on both devices, wait for cleanup and reopen First Run
+on each PC. An interruption can leave only one side paired. Revoke any
+uncertain or one-sided approvals before trying a fresh code.
 
 If already paired, choose **Review pairing**. Choose **No** to keep
 the approval. If you started setup on an earlier build, close both old

@@ -145,7 +145,7 @@ class Rehearsal(unittest.TestCase):
         self.cli("inspect", TAG=tag, SOURCE_SHA=self.main)
         with self.assertRaises(ValueError):
             self.publish()
-        head["ref"] = "o001/code-pairing"
+        head["ref"] = "o001/pairing-connection"
         with self.assertRaises(ValueError):
             self.cli("check")
         pr["base"]["ref"] = "main"
@@ -155,7 +155,8 @@ class Rehearsal(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.publish()
         for change in (dict(repo={"full_name": "fork/repo"}), dict(ref="o001/windows-hardware2"),
-                       dict(ref="o001/code-pairing2"), dict(ref="o001/Code-pairing"),
+                       dict(ref="o001/code-pairing"), dict(ref="o001/pairing-connection2"),
+                       dict(ref="o001/Pairing-connection"),
                        dict(sha=self.sha), dict(sha="main")):
             with patch.dict(head, change), self.assertRaises(ValueError):
                 self.cli("check")
