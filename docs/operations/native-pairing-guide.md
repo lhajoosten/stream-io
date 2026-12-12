@@ -21,7 +21,7 @@ Use the [physical test handoff](physical-test-handoff.md) before touching either
 
 On the laptop, choose **Connect to paired gaming PC** within 60 seconds. A failed attempt can offer one manual retry after a new host wait. No action retries automatically. Use **Cancel connection** while connecting or **Disconnect** when connected. The test ends within two minutes.
 
-On the PC, **Stop**, **Alt+S**, **Esc** or closing the active window interrupts the test. Wait for cleanup to finish. The laptop can report an interruption because the protocol cannot distinguish host Stop from a dropped connection. Stopping clears display approval and preserves pairing.
+On the PC, **Stop**, **Alt+S**, **Esc** or closing the active window interrupts the test. Wait for cleanup to finish. If the laptop verifies the Stop message for this connection, it reports **The gaming PC ended the test** and disables Retry. Ask the owner to start a new wait before connecting again. If the message never arrives, **Connection lost** means the cause is unknown. Stopping clears display approval and preserves pairing.
 
 **Rename this PC** changes only the laptop’s local name. To remove the pairing, disconnect first and confirm **Forget this PC**. This revokes local trust and removes the name and any saved playback preference. It does not revoke the PC’s own approval or restore older keys. Recovery requires a fresh peer key and certificate.
 
