@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/actions/native-cache/**"
+      - ".github/actions/wry-fixture-source/**"
       - ".github/workflows/hosted-wry-pane-clip.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-surface-clip-fixture/**"
@@ -18,6 +19,7 @@ on:
     branches: [main]
     paths:
       - ".github/actions/native-cache/**"
+      - ".github/actions/wry-fixture-source/**"
       - ".github/workflows/hosted-wry-pane-clip.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-surface-clip-fixture/**"
@@ -51,22 +53,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: ./.github/actions/wry-fixture-source
         with:
-          repository: tauri-apps/wry
-          ref: 77a538dbd176c31ea3f354ff0c80d1b698862106 # wry-v0.58.2
-          path: .wry-pane-source
-          persist-credentials: false
+          checkout-path: .wry-pane-source
       - name: Stage only the fixture over the existing Wry source and lock
         shell: pwsh
         run: |
           $wry = Join-Path $env:GITHUB_WORKSPACE '.wry-pane-source'
-          if ((git -C $wry rev-parse HEAD) -cne '77a538dbd176c31ea3f354ff0c80d1b698862106') {
-            throw 'Unexpected Wry source.'
-          }
-          if (!(Select-String -Path (Join-Path $wry 'Cargo.toml') -SimpleMatch 'version = "0.58.2"')) {
-            throw 'Unexpected Wry release.'
-          }
           $example = Join-Path $wry 'examples/stream_io_pane_clip'
           New-Item -ItemType Directory -Path $example | Out-Null
           Copy-Item -LiteralPath 'prototypes/windows-surface-clip-fixture/main.rs' -Destination $example
@@ -78,6 +71,7 @@ jobs:
           scope: wry-debug-1.100.1-x86_64-pc-windows-msvc
           key: >-
             ${{ hashFiles(
+              '.github/actions/wry-fixture-source/action.yml',
               '.github/workflows/hosted-wry-pane-clip.yml',
               '.github/workflows/hosted-wry-surface-fixture.yml',
               '.github/scripts/stream-io-msvc.cmd',
