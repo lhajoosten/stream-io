@@ -1,8 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { Session, type Kind, type Sample, type Summary } from "./history";
 
-// The player owns sampling and teardown. Opening the panel only starts a
-// display clock, so closing it cannot interrupt playback or change sampling.
+// The rehearsal owns each session. The player supplies local samples only
+// while mounted. Either role can confirm teardown, at most once.
 export function useInsights() {
   const current = useRef<Session | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -14,7 +14,7 @@ export function useInsights() {
         setSummary(null);
       },
       record(sample: Sample) {
-        current.current?.record(sample, performance.now());
+        current.current?.record(sample, performance.now(), "scene");
       },
       inspect() {
         return current.current?.inspect(performance.now());

@@ -12,7 +12,7 @@ export type Sample = {
 
 export const retentionMs = 600_000;
 
-const normal = ["Test complete", "Test cancelled", "Disconnected"];
+const normal = ["Test complete", "Test cancelled", "Disconnected", "PC forgotten"];
 const interrupted = [
   "Host unavailable",
   "Software fallback",
@@ -59,12 +59,14 @@ export class Session {
     private readonly startMs: number,
   ) {}
 
-  record(sample: Sample, now: number) {
+  record(sample: Sample, now: number, clock: "session" | "scene" = "session") {
     const { elapsedMs } = sample;
     if (!Number.isFinite(elapsedMs) || elapsedMs <= this.lastMs || elapsedMs > now - this.startMs) return;
 
+    // Scene reports are synchronous. Timestamp them on the session timeline,
+    // but measure coverage only between ticks of the scene's own clock.
     const interval: Interval = {
-      elapsedMs,
+      elapsedMs: clock === "scene" ? now - this.startMs : elapsedMs,
       durationMs: elapsedMs - this.lastMs,
       source: count(sample.source),
       encode: count(sample.encode),

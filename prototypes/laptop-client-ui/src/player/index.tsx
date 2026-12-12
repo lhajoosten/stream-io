@@ -36,24 +36,16 @@ export type State =
 
 export function Player(props: PlayerProps) {
   const { kind, insights, onExit, onRetry } = props;
-  const { start, end } = insights;
+  const { end } = insights;
   // Revocation forgets the bookmark immediately. Keep the affected device
   // name until its outcome is dismissed.
   const [pcName] = useState(props.pcName ?? "Gaming PC");
   const [state, setState] = useState<State>({ phase: "running" });
   const heading = useRef<HTMLHeadingElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
-  const started = useRef(false);
   const eligible =
     state.phase !== "running" &&
     (state.reason === "Connection lost" || state.reason === "Connection timed out");
-
-  useLayoutEffect(() => {
-    if (!started.current) {
-      started.current = true;
-      start(kind);
-    }
-  }, [start, kind]);
 
   // Each transition owns exactly one deadline. Reject expired callbacks if a
   // click, cleanup or cancellation has already consumed this state object.
