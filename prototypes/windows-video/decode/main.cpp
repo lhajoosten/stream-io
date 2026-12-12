@@ -708,10 +708,16 @@ int main(int argc, char** argv) {
                          present_reference::parse_duration(std::string_view(argv[3]), duration);
     const bool reference_bridge = argc == 3 && std::string_view(argv[1]) == "--reference-bgra60" &&
                                   parse_adapter_index(argv[2], index);
-    const bool received = argc == 3 && std::string_view(argv[1]) == "--show-received60" &&
-                          parse_adapter_index(argv[2], index);
-    const bool player = argc == 3 && std::string_view(argv[1]) == "--show-window60" &&
-                        parse_adapter_index(argv[2], index);
+    // The window choice changes presentation only. Both received modes
+    // require the authenticated receiver's pipe through the final EOF.
+    const bool received_window = argc == 3 && std::string_view(argv[1]) == "--show-received-window60" &&
+                                 parse_adapter_index(argv[2], index);
+    const bool received = received_window ||
+                          (argc == 3 && std::string_view(argv[1]) == "--show-received60" &&
+                           parse_adapter_index(argv[2], index));
+    const bool player = received_window ||
+                        (argc == 3 && std::string_view(argv[1]) == "--show-window60" &&
+                         parse_adapter_index(argv[2], index));
     const bool continuous = received || player ||
                             (argc == 3 && std::string_view(argv[1]) == "--show-continuous60" &&
                              parse_adapter_index(argv[2], index));
@@ -726,6 +732,7 @@ int main(int argc, char** argv) {
                    "--show-continuous60 <index> < pinned-synthetic60-regular-file | "
                    "--show-window60 <index> < pinned-synthetic60-regular-file | "
                    "--show-received60 <index> (setup-test byte pipe) | "
+                   "--show-received-window60 <index> (setup-test byte pipe) | "
                    "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
                    stderr);
         return static_cast<int>(Exit::usage);
@@ -785,7 +792,9 @@ int main(int argc, char** argv) {
                     if (Clock::now() >= pipe->deadline()) {
                         throw Failure{"received-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
                     }
-                    std::printf("status=received_complete frames=%zu\n", data.total());
+                    std::printf("status=%s frames=%zu\n",
+                                data.player ? "received_window_complete" : "received_complete",
+                                data.total());
                 } else if (player) {
                     std::printf("status=window_check_complete frames=%zu\n", data.total());
                 } else if (continuous) {

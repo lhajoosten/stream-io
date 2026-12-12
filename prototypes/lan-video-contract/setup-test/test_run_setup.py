@@ -22,6 +22,10 @@ SUMMARY = (
 TIMING = "received_timing=within_limits"
 COMPLETE = "status=received_complete frames=600"
 RECEIPT = f"{TIMING}\n{SUMMARY}\n{COMPLETE}"
+WINDOWED = "player_mode=windowed x=-1400 y=200 width=1120 height=700"
+FULLSCREEN = "player_mode=fullscreen x=-1920 y=0 width=1920 height=1080"
+WINDOW_COMPLETE = "status=received_window_complete frames=600"
+WINDOW_RECEIPT = f"{WINDOWED}\n{TIMING}\n{SUMMARY}\n{WINDOW_COMPLETE}"
 CONNECT = 'print("setup test connected", file=sys.stderr, flush=True)\n'
 SEND = """
 assert sys.stdin.buffer.read() == b''
@@ -50,7 +54,7 @@ def double(script):
 
 class ProcessTests(unittest.TestCase):
     def execute(self, laptop=LAPTOP, decoder=DECODER, *, limit=5, cancel_after=None,
-                launch_error=False):
+                launch_error=False, windowed=False):
         actual_popen = subprocess.Popen
         children = []
 
@@ -66,7 +70,7 @@ class ProcessTests(unittest.TestCase):
               patch.object(setup.subprocess, "Popen", side_effect=start),
               contextlib.redirect_stdout(capture), contextlib.redirect_stderr(capture)):
             code = setup.run(double(laptop), double(decoder),
-                             lambda: len(children) == cancel_after)
+                             lambda: len(children) == cancel_after, windowed=windowed)
         self.assertEqual(len(children), 1 if launch_error else (cancel_after or 2))
         for child in children:
             self.assertIsNotNone(child.returncode)
@@ -78,6 +82,9 @@ class ProcessTests(unittest.TestCase):
         self.assertLess(len(machine), 300)
         self.assertLess(len(player), 500)
         self.assertIn("Synthetic 1080p60 (600 pictures)", player)
+        view = "windowed" if windowed else "fixed"
+        self.assertIn(f"requested_view={view}", machine)
+        self.assertIn(f"{view} requested", player)
         self.assertIn("Unverified - host encoding, hardware use, physical refresh, network cause,"
                       " end-to-end latency.", player)
         return code, text
@@ -102,6 +109,55 @@ for stream in (sys.stderr, sys.stdout):
                            "Local playback (start to summary) - 60 distinct GDI blits/s over 10 s",
                            "Check the host result and visible playback separately."):
                 self.assertIn(marker, text)
+
+    def test_windowed_received_playback_and_local_toggles(self):
+        slow = WINDOW_RECEIPT.replace("within", "outside").replace(
+            "cadence_outliers=29", "cadence_outliers=30")
+        for prefix, receipt in (("", WINDOW_RECEIPT), (f"{WINDOWED}\n{FULLSCREEN}\n", slow)):
+            script = READ + f"print({prefix + receipt!r})"
+            code, text = self.execute(decoder=script, windowed=True)
+            self.assertEqual(code, 0, text)
+            self.assertIn("synthetic_setup=complete", text)
+            self.assertIn("received=600", text)
+            self.assertIn("distinct_gdi_blits=600", text)
+            self.assertIn("hardware_decode=unverified", text)
+            self.assertIn("physical_display=unverified", text)
+            self.assertNotIn("x=-", text)
+            if prefix:
+                self.assertIn("timing failure", text)
+
+    def test_wrong_mode_missing_and_mixed_receipts_fail(self):
+        for windowed, receipt in (
+            (True, RECEIPT),
+            (False, WINDOW_RECEIPT),
+            (True, WINDOW_RECEIPT.replace(WINDOW_COMPLETE, COMPLETE)),
+            (False, RECEIPT.replace(COMPLETE, WINDOW_COMPLETE)),
+            (False, f"{WINDOWED}\n{RECEIPT}"),
+            (True, WINDOW_RECEIPT.replace(WINDOWED, "")),
+            (True, WINDOW_RECEIPT.replace(WINDOWED, FULLSCREEN)),
+            (True, WINDOW_RECEIPT.replace(WINDOWED, WINDOWED + " private-suffix")),
+            (True, WINDOW_RECEIPT.replace(WINDOW_COMPLETE, "status=window_check_complete frames=600")),
+            (True, "window_timing=within_limits\n" + WINDOW_RECEIPT),
+            (True, WINDOW_RECEIPT.replace(TIMING, f"{TIMING}\n{FULLSCREEN}")),
+            (True, WINDOW_RECEIPT + "\n" + COMPLETE),
+            (True, WINDOW_RECEIPT.replace(SUMMARY, "")),
+            (True, WINDOW_RECEIPT.replace(TIMING, "")),
+            (True, WINDOW_RECEIPT.replace("frames=600", "frames=599")),
+        ):
+            with self.subTest(windowed=windowed, receipt=receipt):
+                code, text = self.execute(decoder=READ + f"print({receipt!r})", windowed=windowed)
+                self.assertEqual(code, 1, text)
+                self.assertNotIn("Playback complete", text)
+                self.assertIn("received_timing=unknown", text)
+
+    def test_window_interrupt_stops_receiver_and_cancel_reaps_both(self):
+        interrupted = f"print({WINDOWED!r}, flush=True)\nsys.exit(1)"
+        code, text = self.execute(STALL, interrupted, windowed=True)
+        self.assertEqual(code, 1, text)
+        self.assertIn("Decoder stopped", text)
+        code, text = self.execute(STALL, STALL, windowed=True, cancel_after=2)
+        self.assertEqual(code, 130, text)
+        self.assertIn("Cancelled", text)
 
     def test_timing_miss_independent_of_completion(self):
         code, text = self.execute(decoder=DECODER.replace("within", "outside").replace(
@@ -344,17 +400,20 @@ class CliTests(unittest.TestCase):
     def test_commands_and_interrupt(self):
         previous = signal.getsignal(signal.SIGINT)
 
-        def check(laptop, decoder, cancelled):
+        def check(laptop, decoder, cancelled, *, windowed):
             self.assertEqual(laptop, [str(self.laptop), "laptop", str(self.bundle)])
-            self.assertEqual(decoder, [str(self.decoder), "--show-received60", "0"])
+            self.assertEqual(windowed, bool(flags))
+            self.assertEqual(decoder, [str(self.decoder), expected, "0"])
             self.assertFalse(cancelled())
             signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
             self.assertTrue(cancelled())
             return 130
 
-        with patch.object(setup, "run", side_effect=check):
-            self.assertEqual(setup.main(self.args), 130)
-        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+        for flags, expected in (([], "--show-received60"), (["--windowed"], "--show-received-window60")):
+            with patch.object(setup, "run", side_effect=check) as run:
+                self.assertEqual(setup.main(self.args + flags), 130)
+                run.assert_called_once()
+            self.assertIs(signal.getsignal(signal.SIGINT), previous)
 
     @patch.object(setup.sys, "platform", "win32")
     def test_reject_unsafe_arguments_without_echo(self):
@@ -366,8 +425,9 @@ class CliTests(unittest.TestCase):
                 args = self.args.copy()
                 args[i] = bad
                 self.assertEqual(setup.main(args), 2)
-            with self.assertRaises(SystemExit):
-                setup.main(self.args + ["--private-secret"])
+            for flag in ("--private-secret", "--window", "--windowed=private-value", "--show-window60"):
+                with self.assertRaises(SystemExit):
+                    setup.main(self.args + [flag])
             run.assert_not_called()
         self.assertNotIn("private-", err.getvalue())
 

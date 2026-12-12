@@ -36,6 +36,17 @@ The client pulls one picture at a time into a 4,096-byte buffer. The next reques
 
 The test compares IDs, offsets, lengths and timestamps with the canonical CSV. It feeds FFmpeg in software, keeping stdin open and withholding picture 31 until the first decoded SHA-256 matches the offline reference. All 60 decoded hashes must match. The decoder has a 20-second watchdog and a 32 KiB receipt cap. A second session verifies fresh delivery. The harness also exercises cancellation, revocation on either side, interruption and stalled consumption. These are software checks only. Physical LAN delivery, live capture, hardware codecs, native presentation, cadence and latency remain unverified.
 
+### Separate paired synthetic setup test
+
+After enrollment and separate approval, follow the
+[Windows setup procedure](../setup-test/README.md) for a one-shot transfer
+of 600 synthetic pictures. Use its dedicated `setup-test` build and both
+local prompts. The optional laptop launcher flag `--windowed` enables
+local resize, fullscreen and exit on the received sequence. The fixed
+popup remains the default. Neither the loopback build nor a local replay
+can substitute for the paired test. Record visible behavior and cleanup
+separately from software counters. Physical acceptance remains open.
+
 ## Windows builds
 
 Device work requires [separate authorization and preflight](../../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above. Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
