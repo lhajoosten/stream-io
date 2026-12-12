@@ -1,8 +1,10 @@
 # Optional player accounts
 
-This browser prototype gives players a verified profile and account security settings on a server their household operates. The owner controls the HTTPS origin, SQLite file, backups and email delivery. A profile follows the player between browsers on that service. It grants no gaming PC access. Pairing, sharing approval, input, device preferences and the ordinary offline and Windows builds stay separate.
+The optional account service gives players a verified profile and account security settings on a server their household operates. The owner controls the HTTPS origin, SQLite file, backups and email delivery. A profile follows the player between browsers on that service.
 
-The server serves only the opt-in [laptop UI](../../apps/laptop/) build and a small same-origin JSON API. **Continue locally** needs no account request. Opening the website itself requires its web server. Use the existing offline build for play without that server.
+The service hosts the standalone account build and its same-origin JSON API. See the [account UI guide](../../apps/laptop/ACCOUNTS.md).
+
+View-only desktop sharing requires device pairing and approval in the installed Stream I/O apps. Those steps work without an account server. See [Windows First Run](../../crates/session/FIRST-RUN.md#pair-with-a-six-digit-code) and the [desktop sharing guide](../../docs/release/hardware-test-guide.md#share-your-desktop-from-the-app).
 
 ## Test without sending mail
 
