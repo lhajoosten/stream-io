@@ -67,6 +67,28 @@ test("explicit start, optional summary, clear and freshly confirmed repeat", asy
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
 });
 
+for (const key of ["Enter", "Space"]) {
+  test(`replay ignores held ${key} when tabbing to Stop, then accepts a fresh press`, async ({ page }) => {
+    const opening = Promise.withResolvers<Reply>();
+    const calls = await load(page, [opening.promise, ["cancelled", [false, true, false, null]]]);
+    await start(page);
+    await expect(page.getByRole("main")).toBeFocused();
+    await page.keyboard.down(key);
+    await page.keyboard.press("Tab");
+    const stop = button(page, "Stop test");
+    await expect(stop).toBeFocused();
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await expect(stop).toBeFocused();
+    expect(calls).toEqual([["setup_start"]]);
+
+    await page.keyboard.press(key);
+    await expect(page.getByRole("heading")).toHaveText("Test cancelled");
+    expect(calls).toEqual([["setup_start"], ["setup_stop"]]);
+    opening.resolve(["approval", null]);
+  });
+}
+
 test("stop waits for teardown and preserves a partial interval", async ({ page }) => {
   const delayed = Promise.withResolvers<Reply>();
   const calls = await load(page, [

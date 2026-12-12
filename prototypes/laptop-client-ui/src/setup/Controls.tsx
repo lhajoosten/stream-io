@@ -29,7 +29,15 @@ export function SetupWindow({ title, footer, children }: Content & { title: stri
 
 export function Screen({ ref, children }: Content & { ref?: Ref<HTMLElement> }) {
   return (
-    <main ref={ref} tabIndex={-1} className="space-y-4 py-6 outline-none">
+    <main
+      ref={ref}
+      tabIndex={-1}
+      className="space-y-4 py-6 outline-none"
+      onKeyDownCapture={(event) => {
+        // Holding Start must not activate Stop when focus moves to it.
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      }}
+    >
       {children}
     </main>
   );

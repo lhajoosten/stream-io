@@ -27,11 +27,15 @@ async function load(page: Page, role: string, replies: unknown[]) {
   return calls;
 }
 
-async function start(page: Page, preset = "Balanced") {
+async function review(page: Page, preset: string) {
   await page.getByRole("radio", { name: new RegExp(preset) }).check();
   await button(page, "Review test").click();
   await expect(button(page, "Start live test")).toBeDisabled();
   await consent(page).check();
+}
+
+async function start(page: Page, preset = "Balanced") {
+  await review(page, preset);
   await button(page, "Start live test").click();
 }
 
@@ -136,6 +140,27 @@ test("unavailable saved preference never downgrades or carries consent across re
   await expect(button(page, "Review test")).toBeDisabled();
   expect(calls).toEqual([["live_saved"]]);
 });
+
+for (const role of ["laptop", "host"]) {
+  test(`${role} · held Enter on Start cannot activate Stop after focus moves`, async ({ page }) => {
+    const opening = Promise.withResolvers<unknown>();
+    const calls = await load(page, role, [opening.promise, ["cancelled", null, null]]);
+    await review(page, "Balanced");
+    await button(page, "Start live test").focus();
+    await page.keyboard.down("Enter");
+    const stop = button(page, "Stop test");
+    await expect(stop).toBeFocused();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(stop).toBeFocused();
+    expect(calls).toEqual([["live_balanced"]]);
+
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading")).toHaveText("Test cancelled");
+    expect(calls).toEqual([["live_balanced"], ["live_stop"]]);
+    opening.resolve(run);
+  });
+}
 
 test("Stop supersedes a delayed poll and waits through teardown", async ({ page }) => {
   const poll = Promise.withResolvers<unknown>();
