@@ -1,4 +1,5 @@
 #include "continuous_contract.hpp"
+#include "received_contract.hpp"
 
 #include <iostream>
 
@@ -61,6 +62,91 @@ void exercise_memory_validator() {
     rejects<std::runtime_error>([&] { require_pre_eos_index(verified); });
     verified.frames.pop_back();
     rejects<std::runtime_error>([&] { require_pre_eos_index(verified); });
+}
+
+void exercise_received() {
+    // Replace the Windows pipe with short reads from a synthetic wire image.
+    const auto fixture = synthetic_index();
+    std::string wire = "SIOVID01";
+    auto append_be = [&](std::uint64_t value, int bytes) {
+        while (bytes) {
+            wire.push_back(static_cast<char>((value >> (8 * --bytes)) & 255));
+        }
+    };
+    for (std::size_t i = 0; i < continuous_frames; ++i) {
+        const auto& slot = fixture.frames[i % pre_eos_frame_count];
+        wire += "AU01";
+        append_be(i + 1, 4);
+        append_be(i * 10'000'000 / 60, 8);
+        append_be(slot.length, 4);
+        wire.append(fixture.annex_b.data() + slot.offset, slot.length);
+    }
+    wire += "SIOEND01";
+    auto consume = [&](std::string_view input) {
+        auto read = [&](std::uint8_t* output, std::size_t size) {
+            const auto count = std::min({size, input.size(), std::size_t{3}});
+            std::memcpy(output, input.data(), count);
+            input.remove_prefix(count);
+            return count;
+        };
+        received_marker(read, "SIOVID01");
+        for (std::size_t i = 0; i < continuous_frames; ++i) {
+            const auto& slot = fixture.frames[i % pre_eos_frame_count];
+            const auto* pinned = reinterpret_cast<const std::uint8_t*>(fixture.annex_b.data())
+                                 + slot.offset;
+            ReceivedUnit unit{};
+            receive_unit(read, i, pinned, slot.length, unit);
+            expect(std::memcmp(unit.data(), pinned, slot.length) == 0, "wrong received unit");
+        }
+        received_end(read);
+    };
+    consume(wire);
+    // Wrong magic, record tag, ID (including duplicate), PTS, oversized
+    // length, zero length, changed payload, and invalid authenticated end.
+    const auto length = fixture.frames.front().length;
+    auto corrupt_byte = [&](std::size_t offset, char value) {
+        auto corrupt = wire;
+        corrupt.at(offset) = value;
+        rejects<ReceivedMismatch>([&] { consume(corrupt); });
+    };
+    corrupt_byte(0, 'X');
+    corrupt_byte(8, 'X');
+    corrupt_byte(15, 2);
+    corrupt_byte(28 + length + 7, 1);
+    corrupt_byte(16, 1);
+    corrupt_byte(24, 1);
+    corrupt_byte(27, 0);
+    corrupt_byte(28, 1);
+    corrupt_byte(wire.size() - 1, 'X');
+    for (std::size_t size : std::array<std::size_t, 7>{
+             0, 7, 8, 27, 28 + length - 1, wire.size() - 8, wire.size() - 1}) {
+        rejects<ReceivedMismatch>([&] { consume(std::string_view(wire).substr(0, size)); });
+    }
+    rejects<ReceivedMismatch>([&] { consume(wire + "x"); });
+
+    // A read error after the marker is never a clean EOF.
+    auto failed_close = [](std::uint8_t* output, std::size_t size) -> std::size_t {
+        if (size != 8) {
+            throw std::runtime_error("pipe error");
+        }
+        std::memcpy(output, "SIOEND01", 8);
+        return 8;
+    };
+    rejects<std::runtime_error>([&] { received_end(failed_close); });
+
+    using namespace std::chrono_literals;
+    const auto start = ReceivedDeadlines::Clock::time_point{};
+    ReceivedDeadlines deadlines(start);
+    expect(!deadlines.expired(start + 59s) && deadlines.expired(start + 60s),
+           "initial approval timeout");
+    deadlines.progress(start + 59s);
+    expect(!deadlines.expired(start + 63s) && deadlines.expired(start + 64s),
+           "inactivity timeout");
+    for (int i = 1; i < 30; ++i) {
+        deadlines.progress(start + 59s + std::chrono::seconds(i));
+    }
+    expect(!deadlines.expired(start + 88s) && deadlines.expired(start + 89s),
+           "slow trickle advanced absolute deadline");
 }
 
 void exercise_early_output() {
@@ -181,12 +267,13 @@ void exercise_interruptions() {
 int main() {
     try {
         exercise_memory_validator();
+        exercise_received();
         exercise_early_output();
         exercise_drain_only(60);
         exercise_drain_only(6);
         exercise_continuous();
         exercise_interruptions();
-        std::cout << "pre-EOS fixture and phase checks passed\n";
+        std::cout << "pre-EOS fixture, received unit and phase checks passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "pre-EOS test failed: " << error.what() << '\n';

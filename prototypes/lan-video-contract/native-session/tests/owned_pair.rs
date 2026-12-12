@@ -13,6 +13,10 @@ use std::{
 };
 use stream_io_native_session::{Change, Role, connect, review};
 
+#[cfg(feature = "setup-test")]
+#[path = "owned_pair/setup.rs"]
+mod setup;
+
 #[path = "owned_pair/video.rs"]
 mod video;
 

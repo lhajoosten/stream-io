@@ -1,19 +1,23 @@
-//! Disposable loopback only. A single pinned Annex B clip, pulled one access
+//! Opt-in synthetic tests only. A single pinned Annex B clip, pulled one access
 //! unit at a time. No generic media input, decoder, retry or resynchronization.
 use super::{
-    IO_TIMEOUT, Result, SessionId, close_client, close_host, open_client, open_host, policy,
-    receive, record,
+    ClientStream, HostStream, IO_TIMEOUT, Profile, Result, SessionId, close_client, close_host,
+    open_client, open_host, policy, receive, record,
 };
 use std::{
     fs,
     io::{Read, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
 };
 
+#[cfg(feature = "setup-test")]
+pub mod setup;
+
+#[cfg(feature = "loopback-fixture")]
 const OPEN: &[u8; 4] = b"V601";
-const TRANSFER: Duration = Duration::from_secs(15);
+#[cfg(feature = "loopback-fixture")]
+const TRANSFER: std::time::Duration = std::time::Duration::from_secs(15);
 const CLIP_BYTES: usize = 21_243;
 const PICTURES: usize = 60;
 const MAX_PICTURE: usize = 4_096;
@@ -27,19 +31,23 @@ struct Clip {
     boundaries: Vec<usize>,
 }
 
+fn pinned(path: &Path, size: usize, hash: [u8; 32]) -> Result<Vec<u8>> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err("expected synthetic fixture file".into());
+    }
+    let mut bytes = Vec::with_capacity(size + 1);
+    fs::File::open(path)?
+        .take((size + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() != size || policy::sha256(&bytes) != hash {
+        return Err("unexpected synthetic fixture".into());
+    }
+    Ok(bytes)
+}
+
 impl Clip {
     fn load(bundle: &Path) -> Result<Self> {
-        let path = bundle.join("synthetic-60.h264");
-        if !path.symlink_metadata()?.is_file() {
-            return Err("expected synthetic fixture file".into());
-        }
-        let mut bytes = Vec::with_capacity(CLIP_BYTES + 1);
-        fs::File::open(path)?
-            .take((CLIP_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() != CLIP_BYTES || policy::sha256(&bytes) != SHA256 {
-            return Err("unexpected synthetic fixture".into());
-        }
+        let bytes = pinned(&bundle.join("synthetic-60.h264"), CLIP_BYTES, SHA256)?;
         // Only this exact generator output has been checked against the v1
         // index. Each picture starts with a four-byte start code and AUD.
         let mut boundaries: Vec<_> = bytes
@@ -57,9 +65,11 @@ impl Clip {
         Ok(Self { bytes, boundaries })
     }
 
-    fn pictures(&self) -> impl Iterator<Item = Picture<'_>> {
+    fn pictures(&self, count: usize) -> impl Iterator<Item = Picture<'_>> {
         self.boundaries
             .windows(2)
+            .cycle()
+            .take(count)
             .enumerate()
             .map(|(tick, p)| Picture {
                 id: tick as u32 + 1,
@@ -124,13 +134,25 @@ fn expect<const N: usize>(source: &mut impl Read, expected: [u8; N]) -> Result<(
     Ok(())
 }
 
+#[cfg(feature = "loopback-fixture")]
 /// Serve only when both the host flag and the exact opening record opt in.
-pub fn serve(dir: &Path, window: Duration, bundle: &Path) -> Result<()> {
+pub fn serve(dir: &Path, window: std::time::Duration, bundle: &Path) -> Result<()> {
     let clip = Clip::load(bundle)?;
-    let (profile, mut tls, session) = open_host(dir, window, OPEN)?;
+    let (profile, mut tls, session) = open_host(dir, window, OPEN, &mut std::io::stdout())?;
     tls.sock.tcp.set_nodelay(true)?;
     tls.sock.phase(TRANSFER, IO_TIMEOUT);
-    for picture in clip.pictures() {
+    send(&profile, tls, session, clip.pictures(PICTURES))?;
+    println!("disconnected");
+    Ok(())
+}
+
+fn send<'a>(
+    profile: &Profile,
+    mut tls: HostStream,
+    session: SessionId,
+    pictures: impl Iterator<Item = Picture<'a>>,
+) -> Result<()> {
+    for picture in pictures {
         expect(&mut tls, request(&session, picture.id))?;
         profile.authorized(|| {
             tls.sock.remaining(IO_TIMEOUT)?;
@@ -145,6 +167,7 @@ pub fn serve(dir: &Path, window: Duration, bundle: &Path) -> Result<()> {
     close_host(profile, tls, session)
 }
 
+#[cfg(feature = "loopback-fixture")]
 /// Pull one verified picture at a time. The test sink must bound its own
 /// work. It runs outside the policy lock and can cancel or revoke before
 /// the next request. Any failure tears down the entire dependent sequence.
@@ -152,12 +175,30 @@ pub fn subscribe(
     dir: &Path,
     cancel: &AtomicBool,
     bundle: &Path,
-    mut consume: impl FnMut(Picture<'_>) -> Result<()>,
+    consume: impl FnMut(Picture<'_>) -> Result<()>,
 ) -> Result<()> {
     let clip = Clip::load(bundle)?;
     let (profile, mut tls, session) = open_client(dir, cancel, OPEN)?;
     tls.sock.tcp.set_nodelay(true)?;
     tls.sock.phase(TRANSFER, IO_TIMEOUT);
+    pull(
+        &profile,
+        tls,
+        session,
+        clip.pictures(PICTURES),
+        cancel,
+        consume,
+    )
+}
+
+fn pull<'a>(
+    profile: &Profile,
+    mut tls: ClientStream,
+    session: SessionId,
+    pictures: impl Iterator<Item = Picture<'a>>,
+    cancel: &AtomicBool,
+    mut consume: impl FnMut(Picture<'_>) -> Result<()>,
+) -> Result<()> {
     let mut storage = [0; MAX_PICTURE];
     let active = || -> Result<()> {
         if cancel.load(Ordering::Acquire) {
@@ -165,7 +206,7 @@ pub fn subscribe(
         }
         Ok(())
     };
-    for expected in clip.pictures() {
+    for expected in pictures {
         profile.authorized(|| {
             active()?;
             tls.sock.remaining(IO_TIMEOUT)?;

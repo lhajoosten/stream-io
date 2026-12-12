@@ -7,7 +7,7 @@ mod key_usage;
 mod policy;
 #[cfg(windows)]
 mod private_storage;
-#[cfg(feature = "loopback-fixture")]
+#[cfg(any(feature = "loopback-fixture", feature = "setup-test"))]
 pub mod synthetic_video;
 pub use enrollment::{Change, Role, review};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -329,10 +329,10 @@ pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Res
         }
     }
     s.sock.tcp.set_nonblocking(false)?;
-    close_client(profile, s, id)
+    close_client(&profile, s, id)
 }
 
-fn close_client(profile: Profile, mut s: ClientStream, id: SessionId) -> Result<()> {
+fn close_client(profile: &Profile, mut s: ClientStream, id: SessionId) -> Result<()> {
     s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
     profile.authorized(|| write_record(&mut s, b"CLOS", &id))?;
     receive(&mut s, b"DONE", &id)?;
@@ -351,6 +351,7 @@ fn open_host(
     dir: &Path,
     window: Duration,
     opening: &[u8; 4],
+    status: &mut impl Write,
 ) -> Result<(Profile, HostStream, SessionId)> {
     if window.is_zero() || window > Duration::from_secs(300) {
         return Err("listener window must be 1..300 seconds".into());
@@ -359,8 +360,8 @@ fn open_host(
     let listener = profile.authorized(|| Ok(TcpListener::bind(profile.host)?))?;
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + window;
-    println!("listener open for {} seconds", window.as_secs());
-    io::stdout().flush()?;
+    writeln!(status, "listener open for {} seconds", window.as_secs())?;
+    status.flush()?;
     let (socket, peer) = loop {
         if Instant::now() >= deadline {
             return Err(Box::new(ListenerExpired));
@@ -375,7 +376,7 @@ fn open_host(
         }
     };
     drop(listener);
-    println!("connection received; authenticating");
+    writeln!(status, "connection received; authenticating")?;
     if peer.ip() != IpAddr::V4(profile.client_ip) {
         return Err("source address does not match enrolled client".into());
     }
@@ -408,7 +409,7 @@ fn open_host(
 
 /// One listener, one client, one bounded session. No retry or concurrent admission.
 pub fn serve(dir: &Path, window: Duration) -> Result<()> {
-    let (profile, mut s, id) = open_host(dir, window, b"OPEN")?;
+    let (profile, mut s, id) = open_host(dir, window, b"OPEN", &mut io::stdout())?;
     println!("connected (TLS 1.3, no media)");
     // Check policy while idle, including between fragments of a close record.
     s.sock.phase(MAX_SESSION + IO_TIMEOUT, IO_TIMEOUT);
@@ -430,10 +431,12 @@ pub fn serve(dir: &Path, window: Duration) -> Result<()> {
         return Err("unexpected session record".into());
     }
     s.sock.tcp.set_nonblocking(false)?;
-    close_host(profile, s, id)
+    close_host(&profile, s, id)?;
+    println!("disconnected");
+    Ok(())
 }
 
-fn close_host(profile: Profile, mut s: HostStream, id: SessionId) -> Result<()> {
+fn close_host(profile: &Profile, mut s: HostStream, id: SessionId) -> Result<()> {
     s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
     profile.authorized(|| write_record(&mut s, b"DONE", &id))?;
     let mut b = [0; 1];
@@ -443,7 +446,6 @@ fn close_host(profile: Profile, mut s: HostStream, id: SessionId) -> Result<()> 
     s.conn.send_close_notify();
     s.flush()?;
     s.sock.tcp.shutdown(Shutdown::Write)?;
-    println!("disconnected");
     Ok(())
 }
 

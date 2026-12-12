@@ -5,6 +5,7 @@
 #include "pre_eos_fixture.hpp"
 #include "presentation_bridge.hpp"
 #include "continuous_playback.hpp"
+#include "received_pipe.hpp"
 
 #include <d3d11_4.h>
 #include <mfapi.h>
@@ -187,6 +188,7 @@ struct DecodeInput {
     bool reference_bridge;
     Clock::time_point deadline = Clock::time_point::max();
     bool continuous = false;
+    fixture::ReceivedPipe* received = nullptr;
 
     std::size_t total() const { return continuous ? fixture::continuous_frames : count; }
     LONGLONG pts(std::size_t index) const {
@@ -197,8 +199,16 @@ struct DecodeInput {
     }
 };
 
-ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index) {
+ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index,
+                               fixture::ContinuousPlayback* playback) {
     const auto& entry = input.entries[index % input.count];
+    const auto* source = input.bytes + entry.offset;
+    fixture::ReceivedUnit unit;
+    if (input.received) {
+        auto read = input.received->reader(playback);
+        fixture::receive_unit(read, index, source, entry.length, unit);
+        source = unit.data();
+    }
     ComPtr<IMFMediaBuffer> buffer;
     check(MFCreateMemoryBuffer(entry.length, buffer.GetAddressOf()), "create-input-buffer");
     BYTE* bytes = nullptr;
@@ -207,7 +217,7 @@ ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index) {
     // All bounds are known after the exact fixture check. No throwing calls before Unlock.
     const bool copy = bytes && capacity >= entry.length;
     if (copy) {
-        std::memcpy(bytes, input.bytes + entry.offset, entry.length);
+        std::memcpy(bytes, source, entry.length);
     }
     check(buffer->Unlock(), "unlock-input-buffer");
     if (!copy) {
@@ -227,7 +237,8 @@ ComPtr<IMFSample> input_sample(const DecodeInput& input, std::size_t index) {
 
 class MappedRead {
 public:
-    MappedRead(const VideoDevice& graphics, ID3D11Texture2D& staging, Clock::time_point deadline)
+    MappedRead(const VideoDevice& graphics, ID3D11Texture2D& staging, Clock::time_point deadline,
+               fixture::ContinuousPlayback* playback)
         : context_(*graphics.context.Get()), staging_(staging) {
         for (;;) {
             if (Clock::now() >= deadline) {
@@ -238,6 +249,9 @@ public:
             if (hr != DXGI_ERROR_WAS_STILL_DRAWING) {
                 check(hr, "map-staging-nv12", graphics.device.Get());
                 return;
+            }
+            if (playback) {
+                playback->pump();
             }
             Sleep(1);
         }
@@ -299,7 +313,7 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
 
 void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame& pattern,
                     std::size_t index, LONGLONG pts, Clock::time_point deadline,
-                    fixture::PresentationBridge* bridge) {
+                    fixture::PresentationBridge* bridge, fixture::ContinuousPlayback* playback) {
     DWORD count = 0;
     check(sample.GetBufferCount(&count), "output-buffer-count");
     if (count != 1) {
@@ -362,7 +376,7 @@ void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame
     graphics.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(),
                                              subresource, nullptr);
     graphics.context->Flush();
-    const MappedRead mapping(graphics, *staging.Get(), deadline);
+    const MappedRead mapping(graphics, *staging.Get(), deadline, playback);
     const auto pitch = static_cast<std::size_t>(mapping.data.RowPitch);
     const auto span = bridge ? present_reference::nv12_span(pitch, desc.Height) : 0;
     if (bridge && (!span || !mapping.data.pData)) {
@@ -519,7 +533,8 @@ struct Decoder {
             }
             const auto index = frame_index(*sample.Get());
             verify_surface(*sample.Get(), graphics, pattern, index, input.pts(index),
-                           deadline, bridge ? &*bridge : nullptr);
+                           deadline, bridge ? &*bridge : nullptr,
+                           input.received ? &*playback : nullptr);
             progress.verified_one(index);
             if (input.require_pre_eos && !progress.draining() && progress.early() == 1) {
                 std::printf("first_verified_pre_eos frame_id=%zu pts=%lld after_inputs=%zu\n",
@@ -562,14 +577,15 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
         if (Clock::now() >= input.deadline) {
             throw Failure{"continuous-preparation-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
         }
-        decoder.playback.emplace(progress);
+        decoder.playback.emplace(progress, input.received ? input.received->deadline()
+                                                          : Clock::time_point::max());
         decoder.deadline = decoder.playback->deadline();
     }
     for (std::size_t i = 0; i < input.total(); ++i) {
         if (decoder.playback) {
             decoder.playback->pace(i);
         }
-        const auto sample = input_sample(input, i);
+        const auto sample = input_sample(input, i, decoder.playback ? &*decoder.playback : nullptr);
         const auto& entry = input.entries[i % input.count];
         check(transform.ProcessInput(streams.input, sample.Get(), 0), "process-input",
               graphics.device.Get());
@@ -580,6 +596,11 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
         std::printf("submitted frame_id=%zu offset=%zu bytes=%lu pts=%lld\n",
                     i + 1, entry.offset, entry.length, input.pts(i));
         decoder.pull();
+    }
+    if (input.received) {
+        // Never drain buffered pictures after a truncated or unclean close.
+        auto read = input.received->reader(&*decoder.playback);
+        fixture::received_end(read);
     }
     if (input.require_pre_eos) {
         std::printf("pre_eos_summary verified=%zu submitted=%zu eos_sent=0 drain_sent=0\n",
@@ -608,7 +629,7 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
         }
     }
     if (decoder.playback) {
-        decoder.playback->finish();
+        decoder.playback->finish(input.received != nullptr);
     }
 }
 
@@ -682,8 +703,11 @@ int main(int argc, char** argv) {
                          present_reference::parse_duration(std::string_view(argv[3]), duration);
     const bool reference_bridge = argc == 3 && std::string_view(argv[1]) == "--reference-bgra60" &&
                                   parse_adapter_index(argv[2], index);
-    const bool continuous = argc == 3 && std::string_view(argv[1]) == "--show-continuous60" &&
-                            parse_adapter_index(argv[2], index);
+    const bool received = argc == 3 && std::string_view(argv[1]) == "--show-received60" &&
+                          parse_adapter_index(argv[2], index);
+    const bool continuous = received ||
+                            (argc == 3 && std::string_view(argv[1]) == "--show-continuous60" &&
+                             parse_adapter_index(argv[2], index));
     const bool pre_eos = preview || reference_bridge || continuous ||
                          (argc == 3 && std::string_view(argv[1]) == "--pre-eos60" &&
                           parse_adapter_index(argv[2], index));
@@ -693,22 +717,32 @@ int main(int argc, char** argv) {
                    "--pre-eos60 <index> < pinned-synthetic60-csv-then-h264 | "
                    "--reference-bgra60 <index> < pinned-synthetic60-csv-then-h264 | "
                    "--show-continuous60 <index> < pinned-synthetic60-regular-file | "
+                   "--show-received60 <index> (setup-test byte pipe) | "
                    "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
                    stderr);
         return static_cast<int>(Exit::usage);
     }
     try {
+        // The separate owner approval wait precedes the preparation budget.
+        std::optional<fixture::ReceivedPipe> pipe;
+        std::optional<fixture::PreEosInput> early_input;
+        if (received) {
+            pipe.emplace();
+            early_input.emplace(pipe->reference());
+        }
         const bool showing = preview || continuous;
-        const auto prepare_by = showing ? Clock::now() + present_reference::preview_preparation_budget
-                                        : Clock::time_point::max();
+        auto prepare_by = showing ? Clock::now() + present_reference::preview_preparation_budget
+                                  : Clock::time_point::max();
+        if (pipe) {
+            prepare_by = std::min(prepare_by, pipe->deadline());
+        }
         const auto ensure_preview_budget = [&] {
             if (showing && !present_reference::preparation_open(Clock::now(), prepare_by)) {
                 throw Failure{"preview-preparation-timeout", Exit::error,
                               HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
             }
         };
-        std::optional<fixture::PreEosInput> early_input;
-        if (pre_eos) {
+        if (pre_eos && !received) {
             // Complete length/hash/metadata checks before any DXGI or device work.
             early_input.emplace(fixture::read_pre_eos(showing));
         }
@@ -736,9 +770,15 @@ int main(int argc, char** argv) {
                 const DecodeInput data{reinterpret_cast<const BYTE*>(early_input->annex_b.data()),
                                        early_input->entries.data(), early_input->entries.size(),
                                        static_cast<LONGLONG>(fixture::pre_eos_end_pts), true,
-                                       preview || reference_bridge, prepare_by, continuous};
+                                       preview || reference_bridge, prepare_by, continuous,
+                                       pipe ? &*pipe : nullptr};
                 run(selected, &data, preview ? &final_frame : nullptr);
-                if (continuous) {
+                if (received) {
+                    if (Clock::now() >= pipe->deadline()) {
+                        throw Failure{"received-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
+                    }
+                    std::printf("status=received_complete frames=%zu\n", data.total());
+                } else if (continuous) {
                     std::printf("status=continuous_reference_complete frames=%zu\n", data.total());
                 } else {
                     std::printf("status=decoded_pre_eos frames=%zu\n", data.count);
@@ -759,6 +799,9 @@ int main(int argc, char** argv) {
             std::puts("preview=one-owned-verified-final-frame");
         }
         return 0;
+    } catch (const fixture::ReceivedMismatch& error) {
+        std::fprintf(stderr, "category=%s stage=%s\n", category(Exit::mismatch), error.stage);
+        return static_cast<int>(Exit::mismatch);
     } catch (const Failure& error) {
         std::fprintf(stderr, "category=%s stage=%s hr=0x%08x removed_reason=0x%08x\n",
                      category(error.code), error.stage, static_cast<unsigned>(error.result),

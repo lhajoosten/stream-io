@@ -1,0 +1,136 @@
+# Synthetic LAN setup test
+
+Run this one-shot [#190](https://github.com/lhajoosten/stream-io/issues/190)
+test **only on the owner-approved Windows pair**. The gaming PC sends 600
+pictures over the pinned, mutually authenticated connection. The laptop
+checks the received bytes, decodes them with Media Foundation and paints a
+native window. Expect color bars and a changing counter repeating ten times
+at a nominal 1080p60. The first second is the same as the last.
+
+The host reads a pre-encoded fixture. This test exercises no capture, live
+encoder, audio, input, account service or default app mode. Native decode
+and GDI paint markers cannot establish dedicated hardware acceleration,
+physical scanout, playable latency or sustained frame rate.
+
+## Before either run
+
+1. Follow the [manual handoff](../../../docs/operations/physical-test-handoff.md).
+   Confirm the same reviewed commit, intended machines, private LAN route,
+   narrow temporary firewall scope and expiry, enrollment, local execution,
+   display and result sharing with the owner. Stop on any uncertainty.
+   Keep the profile, binaries and test inputs on trusted local drives.
+   Avoid shared, mapped or synchronized folders, junctions and aliases.
+2. Follow the [Windows enrollment guide](../native-session/WINDOWS-LAB.md)
+   for the pinned tools, owner-only credentials and **local pairing approval
+   on both devices**. Confirm that the pair and fingerprints still match.
+   A pairing approval alone does not grant permission for this test.
+   Close other session processes. Keep the approved port free.
+3. Build and verify the [offline fixture](../../windows-video/fixture-gen/README.md#build-generate-and-verify).
+   Put just the pinned `synthetic-60.csv` and `synthetic-60.h264` in a
+   dedicated directory on each device. Check both pins on both machines
+   using the [target check](../../../docs/research/004-native-decoder-target-check.md).
+   Use the same reviewed source revision throughout. Stop on mismatch.
+4. On the laptop, complete that separately approved target check, including
+   the x64 decoder build, adapter selection, probe and early-output test.
+   Require a primary display at least 1920 × 1080. Keep the absolute
+   `$decoder` path to `video-decode.exe` and the confirmed `$adapter` index.
+   Do not guess an index or switch adapters if anything fails.
+5. On **each device** use developer PowerShell at the repository root with
+   the same x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Set `$fixture`
+   to that device's absolute fixture directory. Use Python 3.10+ on the
+   laptop. Build the owner command separately from the shell and from
+   all disposable tests. Never enable `loopback-fixture` here.
+
+```powershell
+git rev-parse HEAD
+$env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-msvc'
+Push-Location prototypes/lan-video-contract/native-session
+cargo fetch --locked --target x86_64-pc-windows-msvc
+if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
+cargo build --frozen --release --target-dir target --target x86_64-pc-windows-msvc --features setup-test --bin stream-io-setup-test
+if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+$setup = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-setup-test.exe).Path
+Pop-Location
+Get-FileHash -LiteralPath $setup -Algorithm SHA256
+(Get-AuthenticodeSignature -LiteralPath $setup).Status
+```
+
+Record hashes and signing status for both programs locally. Follow local
+execution policy. The launcher checks paths and filenames, so independently
+verify the binaries and their locations before running them.
+
+## One attempt
+
+On the gaming PC start the host, confirm **Yes** only for this run and
+wait for `listener open for 60 seconds`.
+
+```powershell
+& $setup host $fixture
+"host exit=$LASTEXITCODE"
+```
+
+On the laptop, within that window, run the launcher from the repository
+root and confirm the separate laptop prompt. The receiving window opens
+at the top left of the primary display. Watch for the bars and changing
+counter, freezes or a blank window.
+
+```powershell
+python -I -B prototypes/lan-video-contract/setup-test/run_setup.py --laptop $setup --decoder $decoder --fixture-dir $fixture --adapter-index $adapter
+"laptop exit=$LASTEXITCODE"
+```
+
+The launcher starts `video-decode.exe --show-received60 <index>`, then
+`stream-io-setup-test.exe laptop <fixture-dir>`. A direct binary OS pipe
+carries the receiver's reference header and received pictures. Never use
+a PowerShell pipeline, save the pipe, or feed a local replay as a substitute.
+The launcher drains laptop stderr and decoder stdout concurrently with a
+4 MiB limit per stream and a 4096-byte line limit. It discards decoder
+stderr, adapter details and per-picture logs.
+
+**Cancel** by declining a prompt, using Esc, closing or minimizing the
+playback window, or pressing Ctrl+C in the launcher console. Stop the
+host with Ctrl+C if it is still waiting. The native receiver allows 60
+seconds for first data. The launcher has a 120-second watchdog for the
+two direct children including approvals, plus bounded cleanup. Let the
+launcher finish cleanup. Force-closing the console bypasses that cleanup.
+Check that both laptop children, window, host and listener are gone after
+every attempt. Remove temporary firewall access by the agreed expiry.
+Stop on any cleanup failure.
+
+## Read the result
+
+- Require host exit 0 with `setup test sent 600 pictures`, laptop exit 0,
+  `synthetic_setup=complete`, `connection=authenticated`, `received=600`,
+  `native_decoded=600`, `distinct_gdi_blits=600` and `drops=0`. Verify
+  the expected visible content separately and report any discrepancy.
+- Report `received_timing` separately. **outside_limits is a timing failure
+  even with both exits 0.** The [fixed diagnostic limits](../../windows-video/decode/README.md#fixed-diagnostic-limits)
+  include input deadlines, blit timing, cadence and stalls. Even
+  `within_limits` describes this synthetic software workload only.
+- Any nonzero exit, missing evidence or interrupted playback fails the
+  setup attempt. Partial counters describe only work observed. Launcher
+  exit 2 indicates usage or path errors, 124 a watchdog expiry, 130
+  Ctrl+C and 1 other failures. For an unconfirmed connection, check
+  approvals, pins and listener locally. For incomplete receipt, check
+  host outcome and both fixture copies. For missing decode or paint,
+  recheck the selected adapter and approved target check. Verify the
+  same reviewed binaries for invalid diagnostics. Preserve the failure
+  without changing address, profile, workload or decoder.
+- For a separately approved repeat start fresh processes and confirm both
+  prompts again. Check that the counter restarts and the entire sequence
+  completes. In a separate cancellation trial interrupt mid-playback,
+  require nonzero launcher exit and confirm teardown before another run.
+  There is no automatic reconnect or fallback.
+
+Return only the [sanitized handoff](../../../docs/operations/physical-test-handoff.md#pasteable-result)
+with commit, role-based environment, coarse stage outcomes, timing result,
+visible behavior and cleanup. Keep command lines, addresses, local paths,
+certificates, identifiers, logs and images private.
+
+## Portable checks
+
+From the repository root run `python3 -B prototypes/lan-video-contract/setup-test/test_run_setup.py`.
+Only isolated Python child processes stand in for the two executables.
+These checks cover binary pipe behavior, backpressure, privacy, invalid
+evidence, timing classification and cleanup. They exercise no network,
+certificates, display or native codecs.

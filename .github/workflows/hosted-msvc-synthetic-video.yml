@@ -184,3 +184,42 @@ jobs:
                   raise SystemExit(f"unexpected early preview rejection: {duration}, {child.returncode}")
               print(f"preview duration={duration}: pre-device guard passed")
           '@ | python -B - $bin
+
+      - name: Reject malformed or stalled setup pipes before device selection
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/decode/video-decode.exe'
+          @'
+          import subprocess
+          import sys
+          import tempfile
+
+          command = [sys.argv[1], "--show-received60", "4294967295"]
+          def check(child, code, stage):
+              if child.returncode != code or child.stdout or b"stage=" + stage not in child.stderr:
+                  raise SystemExit(f"unexpected setup result for {stage}: {child.returncode}")
+              print(f"setup guard {stage.decode()} passed")
+
+          with tempfile.TemporaryFile() as disk:
+              check(subprocess.run(command, stdin=disk, capture_output=True, timeout=5),
+                    2, b"received-requires-byte-pipe")
+          for data, stage in ((b"invalid!", b"received-marker"),
+                              (b"SIOVID01" + bytes(1926), b"received-truncated"),
+                              (b"SIOVID01" + bytes(23169), b"fixture-index-sha256")):
+              check(subprocess.run(command, input=data, capture_output=True, timeout=5),
+                    4, stage)
+
+          # Keep the writer open after a single byte. This must not wait for EOF.
+          with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE) as child:
+              try:
+                  child.stdin.write(b"S")
+                  child.stdin.flush()
+                  child.wait(timeout=12)
+                  check(subprocess.CompletedProcess(command, child.returncode,
+                                                    child.stdout.read(), child.stderr.read()),
+                        1, b"received-timeout")
+              finally:
+                  if child.poll() is None:
+                      child.kill()
+          '@ | python -B - $bin

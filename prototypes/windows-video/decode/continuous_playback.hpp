@@ -14,7 +14,9 @@ class ContinuousPlayback {
 public:
     using Clock = std::chrono::steady_clock;
 
-    explicit ContinuousPlayback(const ReplayProgress& progress) : progress_(progress) {}
+    explicit ContinuousPlayback(const ReplayProgress& progress,
+                                Clock::time_point cutoff = Clock::time_point::max())
+        : progress_(progress), cutoff_(cutoff) {}
 
     static void describe() {
         std::printf("continuous_profile fixture=synthetic-60 rate=60/1 frames=%zu "
@@ -47,7 +49,14 @@ public:
     }
 
     Clock::time_point deadline() const {
-        return start_ + std::chrono::seconds(continuous_seconds + 10);
+        return std::min(cutoff_, start_ + std::chrono::seconds(continuous_seconds + 10));
+    }
+
+    void pump() const {
+        if (window_) {
+            window_->pump();
+        }
+        check_deadline();
     }
 
     void pace(std::size_t index) const {
@@ -55,10 +64,7 @@ public:
             throw Failure{"continuous-pending-limit", Exit::error};
         }
         for (;;) {
-            if (window_) {
-                window_->pump();
-            }
-            check_deadline();
+            pump();
             if (elapsed() >= synthetic_pts(index)) {
                 return;
             }
@@ -88,12 +94,20 @@ public:
                     verified_at, now, stats_.pending(progress_));
     }
 
-    void finish() {
+    void finish(bool received) {
         if (window_) {
             window_->finish();
         }
         check_deadline();
-        if (!stats_.within_limits()) {
+        if (received) {
+            // Setup completion still requires every marker. Report timing
+            // separately so callers cannot confuse it with qualification.
+            if (stats_.blits != continuous_frames || !stats_.pre_eos_blits) {
+                throw Failure{"received-incomplete-blits", Exit::mismatch};
+            }
+            const auto* timing = stats_.within_limits() ? "within_limits" : "outside_limits";
+            std::printf("received_timing=%s\n", timing);
+        } else if (!stats_.within_limits()) {
             throw Failure{"continuous-diagnostic-limits", Exit::mismatch};
         }
     }
@@ -111,6 +125,7 @@ private:
     }
 
     const ReplayProgress& progress_;
+    const Clock::time_point cutoff_;
     const Clock::time_point start_ = Clock::now();
     ContinuousStats stats_;
     std::optional<ContinuousWindow> window_;

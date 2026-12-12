@@ -189,3 +189,51 @@ python3 -B "$src/test_run_target.py"
 These tests replace the native timing and presentation events with supplied
 values. Real decoder, window, device-loss and teardown behavior still require
 the approved Windows runs.
+
+## Received setup test for [#190](https://github.com/lhajoosten/stream-io/issues/190)
+
+On an approved Windows laptop, follow the
+[setup supervisor procedure](../../lan-video-contract/setup-test/README.md).
+It runs `video-decode --show-received60 <index>` with the Rust laptop
+process as the sole writer and the decoder as the sole reader of a binary
+byte pipe. The supervisor must drain decoder diagnostics and enforce its
+child watchdog. The decoder owns no network connection or credentials.
+A standalone pipe can reproduce the fixed input, so decoder output alone
+cannot attest to a paired session or network delivery.
+
+The pipe starts with ASCII `SIOVID01` and the two exact synthetic-60 files
+above, CSV first. Both SHA-256 pins and canonical metadata must pass before
+adapter selection. The decoder then reads 600 records in order, one at a
+time. Each starts with ASCII `AU01`, a 32-bit frame ID, 64-bit global PTS
+in 100 ns units and 32-bit payload length, all unsigned and big-endian.
+IDs and timestamps follow the continuous profile. The 1–4096 payload
+bytes must exactly match the pinned range at slot `(id - 1) % 60`.
+Only those **received** bytes enter the Media Foundation input buffer.
+The decoder requires ASCII `SIOEND01` and immediate EOF before drain.
+A truncated record, changed byte, extra data or missing close fails the
+run. No local replay fills a gap.
+
+The first byte has a 60-second allowance for owner approval. After it,
+the receiver checks a five-second inactivity limit and a 30-second
+absolute budget, including startup. The existing preparation and playback
+limits also apply. The window pumps messages while waiting for pipe input
+and staging readback. Escape, close or minimize interrupts the run.
+Synchronous native calls can overrun local checks. An interrupted writer
+can leave bounded pipe and decoder work in flight. Once a failure is
+detected, the decoder aborts without draining remaining pictures.
+
+Require both children to exit successfully. Decoder success means all 600
+ordered, validated GDI markers including pre-EOS output, clean input
+termination, `continuous_summary` and `status=received_complete frames=600`.
+`received_timing=within_limits` or `received_timing=outside_limits` reports
+the continuous diagnostic limits separately. A slow complete setup test
+can exit zero. The timing starts locally after decoder preparation and
+includes waits for records. It cannot establish physical latency, display
+scanout or gameplay readiness. Use the separate continuous reference
+procedure for its strict timing gate.
+
+`bash tools/check-portable.sh` exercises short reads, wire validation,
+deadlines and EOF using synthetic records. Hosted Windows checks rejection
+of disk input, malformed and stalled pipes before device selection.
+Successful native playback and interruption still require the approved
+target run.

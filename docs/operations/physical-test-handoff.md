@@ -30,6 +30,7 @@ usable by itself.
 | --- | --- | --- |
 | Read-only Windows inventory and display routing | [Windows feasibility preflight](../research/002-windows-feasibility-preflight.md), then the [metadata-only host routing check](../../prototypes/windows-dxgi-capture/README.md#metadata-only-nvidia-host-routing-check) | Confirms or rejects the intended adapter/output route. Does not open Desktop Duplication or establish actual capture, encode, or display. |
 | Approved laptop-only synthetic decoder check | [Native decoder target check](../research/004-native-decoder-target-check.md) | Reports the fixed local fixture/software-versus-hardware observations on that target. Does not establish host capture, LAN or end-to-end latency. |
+| Approved synthetic LAN setup test | [Owner setup test](../../prototypes/lan-video-contract/setup-test/README.md) | Checks one paired transfer, native decode and distinct GDI paints. Record diagnostic timing and visible behavior separately. Leaves host capture, encoding, hardware acceleration and physical latency unverified. |
 | Separately authorized physical LAN playback | [Playable LAN acceptance](../spec/001-playable-lan.md), then [measurement protocol](../measurement/001-capture-to-presentation.md) | Requires both intended Windows devices, explicit capture/encoder approval, paired transport and actual measurements. Report 1080p60 and 1440p60 as separate observations; a missing prerequisite is not a lower-resolution fallback pass. |
 
 A private fixed-clip playback build or a hosted/synthetic CI receipt
@@ -41,7 +42,7 @@ completed Switchboard task is evidence that hardware was exercised.
 
 ```text
 Exact PR / commit:
-Action: read-only metadata | laptop synthetic decoder | physical LAN playback
+Action: read-only metadata | laptop synthetic decoder | synthetic LAN setup | physical LAN playback
 Approved scope: confirmed for this action | absent / unclear
 Environment: intended physical targets | hosted Windows | synthetic / offline
 Status: PASS | FAIL | NOT RUN

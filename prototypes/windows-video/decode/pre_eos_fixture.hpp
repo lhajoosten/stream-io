@@ -20,28 +20,8 @@ struct PreEosInput {
     std::array<Sample, pre_eos_frame_count> entries{};
 };
 
-inline PreEosInput read_pre_eos(bool disk_only = false) {
-    // Borrow stdin. The original six-frame command retains its own pinned reader.
-    const auto input = GetStdHandle(STD_INPUT_HANDLE);
-    if (!input || input == INVALID_HANDLE_VALUE) {
-        throw Failure{"fixture-stdin", Exit::usage};
-    }
-    const auto type = GetFileType(input);
-    if (disk_only && type != FILE_TYPE_DISK) {
-        throw Failure{"preview-requires-disk-stdin", Exit::usage};
-    }
-    if (type != FILE_TYPE_PIPE && type != FILE_TYPE_DISK) {
-        throw Failure{"fixture-stdin", Exit::usage};
-    }
-
-    std::array<BYTE, pre_eos_index_size> index{};
-    std::array<BYTE, pre_eos_stream_size> stream{};
-    read_exact(input, index);
-    read_exact(input, stream);
-    BYTE extra = 0;
-    if (read_input(input, &extra, 1)) {
-        throw Failure{"fixture-length", Exit::mismatch};
-    }
+inline PreEosInput verify_pre_eos(std::array<BYTE, pre_eos_index_size>& index,
+                                 std::array<BYTE, pre_eos_stream_size>& stream) {
     const Sha256 hash;
     if (!hash.matches(index, pre_eos_index_sha)) {
         throw Failure{"fixture-index-sha256", Exit::mismatch};
@@ -66,6 +46,31 @@ inline PreEosInput read_pre_eos(bool disk_only = false) {
     std::printf("fixture=index_sha256:%s stream_sha256:%s bytes=%zu samples=%zu\n",
                 pre_eos_index_sha, pre_eos_stream_sha, result.annex_b.size(), result.entries.size());
     return result;
+}
+
+inline PreEosInput read_pre_eos(bool disk_only = false) {
+    // Borrow stdin. The original six-frame command retains its own pinned reader.
+    const auto input = GetStdHandle(STD_INPUT_HANDLE);
+    if (!input || input == INVALID_HANDLE_VALUE) {
+        throw Failure{"fixture-stdin", Exit::usage};
+    }
+    const auto type = GetFileType(input);
+    if (disk_only && type != FILE_TYPE_DISK) {
+        throw Failure{"preview-requires-disk-stdin", Exit::usage};
+    }
+    if (type != FILE_TYPE_PIPE && type != FILE_TYPE_DISK) {
+        throw Failure{"fixture-stdin", Exit::usage};
+    }
+
+    std::array<BYTE, pre_eos_index_size> index{};
+    std::array<BYTE, pre_eos_stream_size> stream{};
+    read_exact(input, index);
+    read_exact(input, stream);
+    BYTE extra = 0;
+    if (read_input(input, &extra, 1)) {
+        throw Failure{"fixture-length", Exit::mismatch};
+    }
+    return verify_pre_eos(index, stream);
 }
 
 } // namespace windows_video::decode_fixture
