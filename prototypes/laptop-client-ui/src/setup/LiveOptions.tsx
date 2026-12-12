@@ -82,12 +82,14 @@ export function Presets({
 export function Review({
   role,
   choice,
+  retry,
   back,
   start,
   change,
 }: {
   role: Role;
   choice: Choice;
+  retry: boolean;
   back: () => void;
   start: () => void;
   change: (choice: Choice) => void;
@@ -96,15 +98,18 @@ export function Review({
   const laptop = role === "laptop";
   return (
     <>
-      <p className="font-semibold text-teal-700 dark:text-teal-300">2 of 2 · Review test</p>
+      <p className="font-semibold text-teal-700 dark:text-teal-300">
+        {retry ? "One retry · Same paired devices" : "2 of 2 · Review test"}
+      </p>
       <Heading>{laptop ? "Receive the test pattern" : "Send the test pattern"}</Heading>
       <p>
         <strong>{requestLabel(choice.preset)}</strong> · 1920 × 1080 at 60 pictures/s requested
       </p>
       <Steps>
         <span>
-          Confirm approval for this pair, private LAN, reviewed programs and adapters. Close other sessions on
-          both devices.
+          {retry
+            ? "Check that both tests, the player and listener have closed. Confirm the same pairing and get fresh permission on both devices."
+            : "Confirm approval for this pair, private LAN, reviewed programs and adapters. Close other sessions on both devices."}
         </span>
         <span>
           {laptop
@@ -116,20 +121,21 @@ export function Review({
           automatic retry.
         </span>
       </Steps>
-      {laptop && choice.preset !== "Saved" && (
+      {laptop && !retry && choice.preset !== "Saved" && (
         <Check checked={choice.save} change={(save) => change({ ...choice, save })}>
           Replace this pair’s saved preset only if this test succeeds.
         </Check>
       )}
+      {retry && <Note>Both devices must authenticate again. This test won’t replace a saved preset.</Note>}
       <Check checked={ready} change={setReady}>
         I have permission for this synthetic test and completed the checks.
       </Check>
       <Actions>
         <Button disabled={!ready} onClick={start}>
-          Start live test
+          {retry ? "Start retry" : "Start live test"}
         </Button>
         <Button variant="secondary" onClick={back}>
-          Change preset
+          {retry ? "Cancel retry" : "Change preset"}
         </Button>
       </Actions>
     </>

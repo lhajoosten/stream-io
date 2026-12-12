@@ -94,6 +94,8 @@ fn only_fixed_role_specific_requests_reach_the_worker() {
         for name in [
             "setup_start",
             "live_start",
+            "live_retry",
+            "live_retry_saved",
             "live_save_saved",
             "live_balanced other",
             "live_status()",
@@ -116,18 +118,19 @@ fn only_fixed_role_specific_requests_reach_the_worker() {
             let Controller::Live(live) = &mut controller else {
                 panic!()
             };
-            live.command(action, move |request, _| {
+            live.command(action, move |request, retry, _| {
+                assert!(retry.is_none());
                 assert!(request.role == role);
                 assert_eq!(request.preset, preset);
                 assert_eq!(request.save_working, save);
                 assert_eq!(request.expected_sha256, [0xab; 32]);
                 assert_eq!(request.adapter, 3);
                 assert_eq!(request.executable.as_os_str(), args(role)[3]);
-                Err(Failure::At(Stage::Connection))
+                (Err(Failure::At(Stage::Connection)), Recovery::None)
             });
             assert_eq!(
                 finish(&mut controller),
-                ("failed", Some("connection"), None)
+                ("failed", Some(("connection", "none")), None)
             );
             assert_eq!(send(&mut controller, "live_clear").0, "idle");
         }
@@ -142,11 +145,11 @@ fn close_or_stop_waits_for_join_before_a_new_run() {
             panic!()
         };
         let (release, wait) = mpsc::sync_channel(0);
-        live.command("live_balanced", move |request, stop| {
+        live.command("live_balanced", move |request, retry, stop| {
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
             // The real API must cancel before reading a profile or prompting.
             assert!(stop.load(Ordering::Acquire));
-            request.run(|| stop.load(Ordering::Acquire))
+            request.run_reviewed(retry, || stop.load(Ordering::Acquire))
         });
         assert_eq!(send(&mut controller, "live_status").0, "running");
         if close {
@@ -176,9 +179,9 @@ fn early_stop_panic_and_uncertain_teardown_never_rearm() {
             let Controller::Live(live) = &mut controller else {
                 panic!()
             };
-            live.command("live_balanced", move |_, _| {
+            live.command("live_balanced", move |_, _, _| {
                 assert_ne!(reason, "panic");
-                Err(Failure::Cleanup)
+                (Err(Failure::Cleanup), Recovery::None)
             });
         }
         let label = if reason == "early" {
@@ -187,6 +190,8 @@ fn early_stop_panic_and_uncertain_teardown_never_rearm() {
             "cleanup"
         };
         assert_eq!(finish(&mut controller).0, label);
+        assert!(controller.command("live_retry").is_none());
+        assert!(controller.command("live_retry_saved").is_none());
         for action in ["live_clear", "live_balanced", "live_stop"] {
             assert_eq!(send(&mut controller, action), (label, None, None));
         }
@@ -237,11 +242,11 @@ fn aggregates_only_local_paints_over_the_whole_laptop_interval() {
     }
     assert_eq!(
         snapshot(Role::Laptop, Err(Failure::Timeout(Stage::Decode))),
-        ("timeout", Some("decode"), None)
+        ("timeout", Some(("decode", "none")), None)
     );
     assert_eq!(
         snapshot(Role::Laptop, Err(Failure::At(Stage::Save))),
-        ("failed", Some("save"), None)
+        ("failed", Some(("save", "none")), None)
     );
     assert_eq!(
         snapshot(Role::Laptop, Err(Failure::ViewerClosed)),
@@ -249,7 +254,29 @@ fn aggregates_only_local_paints_over_the_whole_laptop_interval() {
     );
 }
 
-// Use the production dispatch through Request::run. Non-Windows builds
+#[test]
+fn unavailable_access_is_advisory_and_never_arms_a_retry() {
+    for (access, label) in [
+        (Recovery::Unverified, "unverified"),
+        (Recovery::Revoked, "revoked"),
+    ] {
+        let mut controller = window(Role::Laptop);
+        let Controller::Live(live) = &mut controller else {
+            panic!()
+        };
+        live.command("live_balanced", move |_, _, _| {
+            (Err(Failure::Timeout(Stage::Transfer)), access)
+        });
+        let result = ("timeout", Some(("transfer", label)), None);
+        assert_eq!(finish(&mut controller), result);
+        assert!(controller.command("live_retry").is_none());
+        assert!(controller.command("live_retry_saved").is_none());
+        assert_eq!(send(&mut controller, "live_balanced"), result);
+        assert_eq!(send(&mut controller, "live_clear").0, "idle");
+    }
+}
+
+// Use production dispatch through Request::run_reviewed. Non-Windows builds
 // cannot load the desktop approval directory or perform a private LAN run.
 #[cfg(not(windows))]
 #[test]
@@ -258,7 +285,10 @@ fn native_dispatch_requires_windows_approval_on_every_attempt() {
         let mut controller = window(role);
         for action in ["live_balanced", "live_high_quality"] {
             send(&mut controller, action);
-            assert_eq!(finish(&mut controller), ("failed", Some("approval"), None));
+            assert_eq!(
+                finish(&mut controller),
+                ("failed", Some(("approval", "none")), None)
+            );
             assert_eq!(send(&mut controller, "live_clear").0, "idle");
         }
     }

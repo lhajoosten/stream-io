@@ -1,22 +1,27 @@
-import { Heading, Note, Measurements, Actions, Button } from "./Controls";
+import type { Ref } from "react";
+import { Note, Measurements, Actions, Button } from "./Controls";
 import { type Choice, type LiveResult, type Role } from "./live";
-import { liveMeasurements, liveOutcome } from "./liveEvidence";
+import { liveMeasurements } from "./liveEvidence";
 
 type Props = {
   role: Role;
   choice: Choice;
   result: LiveResult;
-  clear: (restore: boolean) => void;
+  advice: string;
+  primary: Ref<HTMLButtonElement>;
+  review: (mode: "same" | "saved") => void;
+  clear: () => void;
 };
 
-export function LiveResultView({ role, choice, result, clear }: Props) {
-  const [title, advice] = liveOutcome(result);
+export function LiveResultView({ role, choice, result, advice, primary, review, clear }: Props) {
   const blocked = result.reason === "cleanup" || result.reason === "halted";
   const complete = result.reason === "complete";
   const laptop = role === "laptop";
+  const recovery = "recovery" in result ? result.recovery : "none";
+  const repeat = recovery === "retry";
+  const restore = (repeat || recovery === "saved") && laptop && choice.preset !== "Saved";
   return (
     <>
-      <Heading>{title}</Heading>
       <p>{advice}</p>
       {complete && laptop && (
         <p>
@@ -26,13 +31,37 @@ export function LiveResultView({ role, choice, result, clear }: Props) {
       {!blocked && (
         <>
           <p>Verify the encoder, player and listener have closed on both devices before a new test.</p>
+          {(repeat || restore) && (
+            <Note>
+              {repeat
+                ? `You can try ${choice.preset} once more with fresh approval for this pair.`
+                : `The ${choice.preset} test failed.`}
+              {restore &&
+                " Saved looks up this pair’s last working preset when you start. If unavailable, the test stops."}
+            </Note>
+          )}
           <Actions>
-            <Button onClick={() => clear(false)}>Back to presets</Button>
-            {!complete && laptop && choice.preset !== "Saved" && (
-              <Button variant="secondary" onClick={() => clear(true)}>
+            {repeat && (
+              <Button ref={primary} onClick={() => review("same")}>
+                Review retry
+              </Button>
+            )}
+            {restore && (
+              <Button
+                ref={repeat ? undefined : primary}
+                variant={repeat ? "secondary" : "primary"}
+                onClick={() => review("saved")}
+              >
                 Review saved choice
               </Button>
             )}
+            <Button
+              ref={repeat || restore ? undefined : primary}
+              variant={repeat || restore ? "secondary" : "primary"}
+              onClick={clear}
+            >
+              Back to presets
+            </Button>
           </Actions>
         </>
       )}

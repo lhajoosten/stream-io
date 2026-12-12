@@ -25,6 +25,8 @@ export type Choice = { preset: Profile; save: boolean } | { preset: "Saved"; sav
 export type LiveAction =
   | (typeof profiles)[Profile]["start" | "save"]
   | "live_saved"
+  | "live_retry"
+  | "live_retry_saved"
   | "live_status"
   | "live_stop"
   | "live_clear";
@@ -72,6 +74,7 @@ export const stages = {
 } as const;
 
 type Stage = keyof typeof stages;
+type Recovery = "none" | "retry" | "saved" | "revoked" | "unverified";
 export type LiveResult =
   | {
       reason: "complete";
@@ -82,11 +85,11 @@ export type LiveResult =
       paints: number | null;
       elapsedUs: number | null;
     }
-  | { reason: "failed" | "timeout"; stage: Stage }
+  | { reason: "failed" | "timeout"; stage: Stage; recovery: Recovery }
   | { reason: "cleanup" | "cancelled" | "viewer" | "launch" | "halted" };
 
 export type LiveSession =
-  | { kind: "idle" | "unknown" }
+  | { kind: "idle" | "unknown" | "clearing" }
   | { kind: "active"; stopping: boolean }
   | { kind: "ended"; result: LiveResult };
 
@@ -96,11 +99,20 @@ function count(value: unknown, max: number): value is number {
 
 // Match only the fixed tuples in setup_window/control.rs. Reject extra
 // fields and never render bridge text, diagnostics or command names.
-export function readLive(reply: unknown, action: LiveAction, role: Role, choice: Choice): LiveSession {
+export function readLive(
+  reply: unknown,
+  action: LiveAction,
+  role: Role,
+  choice: Choice,
+  recoveryBlocked = false,
+): LiveSession {
   if (!Array.isArray(reply) || reply.length !== 3) throw new Error();
-  const [reason, stage, data] = reply;
-  if (stage === null && data === null) {
-    if (reason === "idle" && action === "live_clear") return { kind: "idle" };
+  const [reason, detail, data] = reply;
+  if (action === "live_clear") {
+    if (reason === "idle" && detail === null && data === null) return { kind: "idle" };
+    throw new Error();
+  }
+  if (detail === null && data === null) {
     if (reason === "stopping" || (reason === "running" && action !== "live_stop")) {
       return { kind: "active", stopping: reason === "stopping" };
     }
@@ -117,15 +129,35 @@ export function readLive(reply: unknown, action: LiveAction, role: Role, choice:
   if (
     (reason === "failed" || reason === "timeout") &&
     data === null &&
-    typeof stage === "string" &&
-    Object.hasOwn(stages, stage) &&
-    (stage !== "save" || (role === "laptop" && choice.save && reason === "failed")) &&
-    (stage !== "decode" || role === "laptop") &&
-    (stage !== "encode" || role === "host")
+    Array.isArray(detail) &&
+    detail.length === 2
   ) {
-    return { kind: "ended", result: { reason, stage: stage as Stage } };
+    const [stage, recovery] = detail;
+    const mayReview =
+      !recoveryBlocked &&
+      action !== "live_stop" &&
+      action !== "live_retry" &&
+      action !== "live_retry_saved" &&
+      stage !== "approval" &&
+      stage !== "save";
+    const repeat = reason === "timeout" || stage === "connection" || stage === "transfer";
+    if (
+      typeof stage === "string" &&
+      Object.hasOwn(stages, stage) &&
+      (stage !== "save" || (role === "laptop" && choice.save && reason === "failed")) &&
+      (stage !== "decode" || role === "laptop") &&
+      (stage !== "encode" || role === "host") &&
+      (stage !== "approval" || reason === "failed") &&
+      (recovery === "none" ||
+        recovery === "revoked" ||
+        recovery === "unverified" ||
+        (mayReview && repeat && recovery === "retry") ||
+        (mayReview && !repeat && recovery === "saved" && role === "laptop" && choice.preset !== "Saved"))
+    ) {
+      return { kind: "ended", result: { reason, stage: stage as Stage, recovery } };
+    }
   }
-  if (reason === "complete" && stage === null && Array.isArray(data) && data.length === 6) {
+  if (reason === "complete" && detail === null && Array.isArray(data) && data.length === 6) {
     const [preset, saved, frames, bytes, paints, elapsedUs] = data;
     if (
       typeof preset === "string" &&

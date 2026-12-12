@@ -12,21 +12,27 @@ import {
 } from "./live";
 import { Presets, Review } from "./LiveOptions";
 import { LiveResultView } from "./LiveResultView";
+import { liveOutcome } from "./liveEvidence";
 
 const lost = { kind: "unknown" } as const;
 const idle = { kind: "idle" } as const;
 
+type Selection = { choice: Choice; reviewing: boolean; retry?: "same" | "saved"; stopped?: boolean };
+
 function Trial({ role }: { role: Role }) {
-  const [choice, setChoice] = useState<Choice>();
-  const [review, setReview] = useState(false);
+  const [selection, setSelection] = useState<Selection>();
+  const choice = selection?.choice;
+  const retry = selection?.retry;
+  const reviewing = selection?.reviewing;
+  const recoveryBlocked = !!retry || !!selection?.stopped;
   const main = useRef<HTMLElement>(null);
-  const stop = useRef<HTMLButtonElement>(null);
+  const primary = useRef<HTMLButtonElement>(null);
   const read = useCallback(
     (reply: unknown, action: LiveAction) => {
       if (!choice) throw new Error();
-      return readLive(reply, action, role, choice);
+      return readLive(reply, action, role, choice, recoveryBlocked);
     },
-    [choice, role],
+    [choice, role, recoveryBlocked],
   );
   const { session, request } = useSetup<LiveAction, LiveSession>({
     status: "live_status",
@@ -37,51 +43,65 @@ function Trial({ role }: { role: Role }) {
   });
   const laptop = role === "laptop";
 
+  const stopping = session.kind === "active" && session.stopping;
   useEffect(() => {
     window.scrollTo(0, 0);
-    if (session.kind === "active") stop.current?.focus();
-    else main.current?.focus();
-  }, [session.kind, review]);
+    const action = primary.current;
+    (action && !action.disabled ? action : main.current)?.focus();
+  }, [session.kind, reviewing, stopping]);
 
-  function choose(next: Choice) {
-    setChoice(next);
-    setReview(true);
+  function choose(next: Choice, mode?: Selection["retry"]) {
+    setSelection({ choice: next, reviewing: true, retry: mode });
   }
 
-  async function clear(restore: boolean) {
-    const next = await request("live_clear");
-    if (next?.kind !== "idle") return;
-    setChoice(restore ? { preset: "Saved", save: false } : undefined);
-    setReview(restore);
+  async function clear() {
+    if (selection?.reviewing) setSelection({ ...selection, reviewing: false });
+    const next = await request("live_clear", { kind: "clearing" });
+    if (next?.kind === "idle") setSelection(undefined);
   }
 
   function cancel() {
+    if (selection) setSelection({ ...selection, stopped: true });
     void request("live_stop", { kind: "active", stopping: true });
   }
 
+  const summary = session.kind === "ended" && !reviewing ? liveOutcome(session.result) : undefined;
+  const title =
+    session.kind === "active" ? (stopping ? "Stopping the test" : "Live test in progress") : summary?.[0];
+
   return (
     <Screen ref={main}>
-      {session.kind === "idle" &&
-        (review && choice ? (
-          <Review
-            role={role}
-            choice={choice}
-            back={() => setReview(false)}
-            change={setChoice}
-            start={() => {
-              void request(startAction(choice), { kind: "active", stopping: false });
-            }}
-          />
-        ) : (
-          <Presets role={role} initial={choice} choose={choose} />
-        ))}
+      <div role="status" aria-atomic="true" className={title ? undefined : "sr-only"}>
+        {title && <Heading>{title}</Heading>}
+      </div>
+      {session.kind === "clearing" && <Heading>Clearing result</Heading>}
+      {session.kind === "idle" && !reviewing && <Presets role={role} initial={choice} choose={choose} />}
+      {selection && reviewing && (session.kind === "idle" || session.kind === "ended") && (
+        <Review
+          role={role}
+          choice={selection.choice}
+          retry={!!retry}
+          back={() => {
+            if (retry) void clear();
+            else setSelection({ ...selection, reviewing: false });
+          }}
+          change={(next) => choose(next)}
+          start={() => {
+            setSelection({ ...selection, reviewing: false });
+            const action =
+              retry === "same"
+                ? "live_retry"
+                : retry === "saved"
+                  ? "live_retry_saved"
+                  : startAction(selection.choice);
+            void request(action, { kind: "active", stopping: false });
+          }}
+        />
+      )}
       {session.kind === "active" && choice && (
         <>
-          <div role="status">
-            <Heading>{session.stopping ? "Stopping the test" : "Live test in progress"}</Heading>
-          </div>
           <p>Requested {requestLabel(choice.preset)} · 1080p60</p>
-          <Button ref={stop} disabled={session.stopping} onClick={cancel}>
+          <Button ref={primary} disabled={session.stopping} onClick={cancel}>
             {session.stopping ? "Stopping…" : "Stop test"}
           </Button>
           {session.stopping ? (
@@ -113,15 +133,25 @@ function Trial({ role }: { role: Role }) {
             listener have closed.
           </p>
           <Actions>
-            <Button onClick={cancel}>Stop test</Button>
+            <Button ref={primary} onClick={cancel}>
+              Stop test
+            </Button>
             <Button variant="secondary" onClick={() => void request("live_status")}>
               Check status
             </Button>
           </Actions>
         </>
       )}
-      {session.kind === "ended" && choice && (
-        <LiveResultView role={role} choice={choice} result={session.result} clear={clear} />
+      {session.kind === "ended" && summary && choice && (
+        <LiveResultView
+          role={role}
+          choice={choice}
+          result={session.result}
+          advice={summary[1]}
+          clear={clear}
+          primary={primary}
+          review={(mode) => choose({ preset: mode === "same" ? choice.preset : "Saved", save: false }, mode)}
+        />
       )}
     </Screen>
   );

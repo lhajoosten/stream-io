@@ -386,3 +386,178 @@ fn full_tick_range_and_maximum_access_unit() {
     assert!(sent.contains("pictures=900"));
     released();
 }
+
+use stream_io_native_session::live::{Failure, Preset, Recovery, Request, Retry, Stage};
+
+fn trial(dir: &Path, preset: Option<Preset>) -> Request {
+    local_trial(Role::Laptop, dir, preset)
+}
+
+fn local_trial(role: Role, dir: &Path, preset: Option<Preset>) -> Request {
+    let executable = codecs().join(match role {
+        Role::Host => "video-encode.exe",
+        Role::Laptop => "video-decode.exe",
+    });
+    let digest = ring::digest::digest(&ring::digest::SHA256, &fs::read(&executable).unwrap());
+    Request {
+        role,
+        adapter: 0,
+        preset,
+        executable,
+        expected_sha256: digest.as_ref().try_into().unwrap(),
+        save_working: false,
+        fixture: dir.to_owned(),
+    }
+}
+
+fn interrupted(dir: &Path, preset: Option<Preset>) -> Retry {
+    let mut request = trial(dir, preset);
+    request.save_working = preset.is_some();
+    let (result, recovery) = request.run_reviewed(None, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    let Recovery::Review(retry) = recovery else {
+        panic!("no review available");
+    };
+    assert_eq!(retry.requested(), preset);
+    assert!(retry.can_repeat());
+    assert_eq!(retry.can_restore(), preset.is_some());
+    retry
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn one_reviewed_retry_authenticates_again_without_carrying_save_permission() {
+    let (host, laptop) = pair("retry-once");
+    let balanced = Some(Preset::Balanced);
+    let retry = interrupted(&laptop, balanced);
+    let server = start(&host, "Balanced", 0);
+    let (result, recovery) = trial(&laptop, balanced).run_reviewed(Some(retry), || false);
+    server.finish(true);
+    let report = result.unwrap();
+    assert_eq!(report.preset, Preset::Balanced);
+    assert!(!report.saved && !laptop.join("live.quality").exists());
+    assert!(matches!(recovery, Recovery::None));
+    released();
+
+    let retry = interrupted(&laptop, balanced);
+    let (result, recovery) = trial(&laptop, balanced).run_reviewed(Some(retry), || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    assert!(matches!(recovery, Recovery::None));
+
+    let retry = interrupted(&laptop, balanced);
+    let (result, recovery) = trial(&laptop, balanced).run_reviewed(Some(retry), || true);
+    assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    assert!(matches!(recovery, Recovery::None));
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn fresh_review_refuses_replaced_revoked_or_unreadable_pair_before_connecting() {
+    let balanced = Some(Preset::Balanced);
+    for case in ["replaced", "revoked", "unreadable", "save", "preset"] {
+        let (_, laptop) = pair(&format!("retry-{case}"));
+        let retry = interrupted(&laptop, balanced);
+        let mut next = trial(&laptop, balanced);
+        match case {
+            "replaced" | "revoked" => {
+                assert_eq!(
+                    review(&laptop, Role::Laptop, |_| true).unwrap(),
+                    Change::Revoked
+                );
+                if case == "replaced" {
+                    fs::copy(
+                        fixtures().join("alternate-host.der"),
+                        laptop.join("peer.der"),
+                    )
+                    .unwrap();
+                    approve(&laptop, Role::Laptop);
+                }
+            }
+            "unreadable" => fs::write(laptop.join("peer.der"), b"broken").unwrap(),
+            "save" => next.save_working = true,
+            "preset" => next.preset = Some(Preset::LowLatency),
+            _ => unreachable!(),
+        }
+        let listener =
+            TcpListener::bind(fs::read_to_string(laptop.join("host-address.txt")).unwrap())
+                .unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (result, recovery) = next.run_reviewed(Some(retry), || false);
+        assert_eq!(result.unwrap_err(), Failure::At(Stage::Approval));
+        assert!(matches!(recovery, Recovery::Revoked) == (case == "revoked"));
+        assert!(!matches!(recovery, Recovery::Review(_)));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn explicit_restore_is_distinct_from_repeating_a_saved_trial() {
+    let (host, laptop) = pair("retry-saved");
+    complete(&host, &laptop, "Balanced", false, 8_000_000);
+    let retry = interrupted(&laptop, Some(Preset::LowLatency));
+    let server = start(&host, "Balanced", 0);
+    let (result, recovery) = trial(&laptop, None).run_reviewed(Some(retry), || false);
+    server.finish(true);
+    assert_eq!(result.unwrap().preset, Preset::Balanced);
+    assert!(matches!(recovery, Recovery::None));
+
+    let retry = interrupted(&laptop, None);
+    complete(&host, &laptop, "High Quality", false, 12_000_000);
+    let (result, recovery) = trial(&laptop, None).run_reviewed(Some(retry), || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Approval));
+    assert!(matches!(recovery, Recovery::Unverified));
+    released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn host_retry_reauthenticates_and_reports_local_revocation_during_transfer() {
+    clear();
+    let (host, laptop) = pair("retry-host");
+    let balanced = Some(Preset::Balanced);
+    let endpoint = fs::read_to_string(host.join("host-address.txt")).unwrap();
+    let occupied = TcpListener::bind(&endpoint).unwrap();
+    let request = || {
+        let mut host_trial = local_trial(Role::Host, &host, balanced);
+        host_trial.adapter = 7; // Synthetic encoder pauses between frames.
+        host_trial
+    };
+    let (result, recovery) = request().run_reviewed(None, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    let Recovery::Review(retry) = recovery else {
+        panic!("no host retry");
+    };
+    assert!(retry.can_repeat() && !retry.can_restore());
+    drop(occupied);
+
+    let next = request();
+    let until = Instant::now() + Duration::from_secs(8);
+    let server = thread::spawn(move || next.run_reviewed(Some(retry), || Instant::now() >= until));
+    // The test client can race listener startup. A refused local connect
+    // must not take the only authenticated connection from the server.
+    let peer = thread::spawn(move || {
+        loop {
+            let result = trial(&laptop, balanced).run(|| false);
+            if !matches!(result, Err(Failure::At(Stage::Connection))) || Instant::now() >= until {
+                return result;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+    while !codecs().join("encoded").exists() {
+        assert!(!server.is_finished() && Instant::now() < until);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        review(&host, Role::Host, |_| true).unwrap(),
+        Change::Revoked
+    );
+    let (result, recovery) = server.join().unwrap();
+    assert!(result.is_err() && matches!(recovery, Recovery::Revoked));
+    assert!(peer.join().unwrap().is_err());
+    released();
+}
