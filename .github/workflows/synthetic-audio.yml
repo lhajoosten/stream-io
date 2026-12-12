@@ -9,6 +9,7 @@ on:
       - prototypes/lan-video-contract/native-session/src/live/gameplay*
       - prototypes/lan-video-contract/native-session/src/live/gameplay/**
       - prototypes/lan-video-contract/native-session/tests/audio_trial*
+      - prototypes/lan-video-contract/native-session/tests/owned_pair/live_codec.rs
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
   push:
@@ -20,6 +21,7 @@ on:
       - prototypes/lan-video-contract/native-session/src/live/gameplay*
       - prototypes/lan-video-contract/native-session/src/live/gameplay/**
       - prototypes/lan-video-contract/native-session/tests/audio_trial*
+      - prototypes/lan-video-contract/native-session/tests/owned_pair/live_codec.rs
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
 
@@ -64,6 +66,7 @@ jobs:
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           cargo clippy --frozen --all-targets -- -D warnings
           cargo test --frozen --bin stream-io-audio-output
+          python3 -B tests/gameplay.py
 
   windows-output:
     runs-on: windows-2022

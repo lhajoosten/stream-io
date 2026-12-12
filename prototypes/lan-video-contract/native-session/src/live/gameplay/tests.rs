@@ -363,3 +363,90 @@ fn stop_and_drop_are_terminal_for_every_handle() {
         assert!(!handle.pad_event(PadEvent::Focus));
     }
 }
+
+#[test]
+fn withdrawal_before_final_grant_echo_also_invalidates_the_pending_route() {
+    let mut p = Pair::new();
+    p.step();
+    for h in [&p.h, &p.l] {
+        assert!(h.set_audio(true));
+        assert!(h.set_input(true));
+    }
+    p.step();
+    // The host received both approvals but has not echoed the laptop's
+    // request back. A local host failure now must retire both routes.
+    assert!(p.h.poll().audio && p.h.poll().input);
+    assert!(!p.l.poll().audio && !p.l.poll().input);
+    assert!(p.h.set_audio(false) && p.h.set_input(false));
+    p.step();
+    assert!(p.h.set_audio(true) && p.h.set_input(true));
+    p.step();
+    p.step();
+    for h in [&p.h, &p.l] {
+        assert!(!h.poll().audio && !h.poll().input);
+    }
+    assert!(p.l.poll().audio_revoked && p.l.poll().input_revoked);
+}
+
+#[test]
+fn transport_age_and_laptop_backlog_expire_the_route_without_freezing_video() {
+    let mut p = Pair::active();
+    assert!(p.h.push_audio_at(p.h.poll().audio_epoch, [0; 480]));
+    p.exchange(
+        |wire| wire[81..85].copy_from_slice(&120_000u32.to_be_bytes()),
+        |_| {},
+    )
+    .unwrap();
+    p.step();
+    assert!(p.h.poll().input && p.l.poll().audio_revoked);
+
+    let mut p = Pair::active();
+    let epoch = p.l.poll().audio_epoch;
+    assert!(p.h.push_audio_at(p.h.poll().audio_epoch, [0; 480]));
+    p.step();
+    p.l.lock().blocks.front_mut().unwrap().0 -= AUDIO_AGE;
+    assert!(p.l.pull_audio_at(epoch).is_none());
+    p.step();
+    assert!(p.h.poll().audio_revoked && p.h.poll().input);
+
+    let mut p = Pair::active();
+    for _ in 0..BLOCKS {
+        assert!(p.h.push_audio_at(p.h.poll().audio_epoch, [0; 480]));
+    }
+    p.step();
+    assert!(p.h.push_audio_at(p.h.poll().audio_epoch, [0; 480]));
+    p.step();
+    assert!(p.h.poll().audio_revoked && p.l.poll().audio_revoked);
+}
+
+#[test]
+fn only_a_complete_stop_for_this_authenticated_frame_stream_identifies_the_host() {
+    use crate::{live::Timing, record};
+    let stop = record(b"STOP", &ID);
+    let p = Pair::active();
+    for n in 0..stop.len() {
+        assert!(
+            Timing::default()
+                .begin(&mut &stop[..n], &ID, b"FRM1", Some(&p.laptop))
+                .is_err()
+        );
+    }
+    for (id, tag) in [([0; 16], b"FRM1"), (ID, b"PRE1"), (ID, b"POST")] {
+        assert!(
+            Timing::default()
+                .begin(&mut stop.as_slice(), &id, tag, Some(&p.laptop))
+                .is_err()
+        );
+    }
+    assert!(p.l.poll().input && p.l.poll().audio);
+    assert_eq!(p.l.reason(), None);
+    assert!(
+        Timing::default()
+            .begin(&mut stop.as_slice(), &ID, b"FRM1", Some(&p.laptop))
+            .unwrap_err()
+            .is::<crate::HostStopped>()
+    );
+    assert_eq!(p.l.reason(), Some(Reason::HostStopped));
+    assert_eq!(p.l.poll().phase, Phase::Ended);
+    assert!(!p.l.poll().input && !p.l.poll().audio);
+}

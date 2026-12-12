@@ -217,12 +217,13 @@ impl State {
         {
             return Err("expired gameplay exchange".into());
         }
-        // A new remote generation invalidates any active local grant.
-        // This includes rapid off/on changes while the packet was in flight.
-        if self.status.audio && self.peer.audio != peer.audio {
+        // Invalidate even a pending grant on a peer withdrawal. The two
+        // peers can become active one frame apart. A quick off/on change
+        // while in flight must never reactivate a previously selected route.
+        if self.peer.audio() && self.peer.audio != peer.audio {
             self.set_audio(false);
         }
-        if self.status.input && self.peer.input != peer.input {
+        if self.peer.input() && self.peer.input != peer.input {
             self.set_input(false);
         }
         self.status.phase = Phase::Live;
@@ -262,9 +263,9 @@ impl Session {
             s.peer.encode(&mut bytes[64..]);
             wire.extend_from_slice(&bytes);
             wire.push(s.blocks.len() as u8);
-            let oldest = s.blocks.front().map_or(0, |b| age(b.arrived));
+            let oldest = s.blocks.front().map_or(0, |(start, _)| age(*start));
             wire.extend_from_slice(&oldest.to_be_bytes());
-            for block in s.blocks.drain(..) {
+            for (_, block) in s.blocks.drain(..) {
                 wire.extend_from_slice(&block.pts.to_be_bytes());
                 wire.extend_from_slice(&block.captured_us.unwrap_or(0).to_be_bytes());
                 for sample in block.pcm {
@@ -306,20 +307,24 @@ impl Session {
             )?;
             // Previous reply precedes this host transmission. Conservatively
             // bound network + pipe time without assuming synchronized clocks.
-            if !packet.blocks.is_empty()
-                && (s.last_round.elapsed() + packet.age >= AUDIO_AGE
+            let oldest = s.last_round.checked_sub(packet.age);
+            if s.status.audio
+                && !packet.blocks.is_empty()
+                && (oldest.is_none_or(|t| t.elapsed() >= AUDIO_AGE)
                     || s.blocks.len() + packet.blocks.len() > BLOCKS)
             {
                 s.set_audio(false);
             }
-            if s.status.audio {
+            if s.status.audio
+                && let Some(start) = oldest
+            {
                 for block in packet.blocks {
                     if block.pts != s.next_pts || !valid_time(s.last_capture, block.captured_us) {
                         return Err("unexpected audio time".into());
                     }
                     s.next_pts += 480;
                     s.last_capture = block.captured_us;
-                    s.blocks.push_back(block);
+                    s.blocks.push_back((start, block));
                 }
             }
             let mut local = [0; 16];

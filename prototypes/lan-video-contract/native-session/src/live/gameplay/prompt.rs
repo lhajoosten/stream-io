@@ -32,8 +32,8 @@ fn template() -> Template {
         3,
         0,
         0,
-        350,
-        235,
+        368,
+        255,
         0,
         0,
     ];
@@ -53,15 +53,15 @@ fn template() -> Template {
         words.extend([id as u16, 0xffff, class]);
         words.extend(text.encode_utf16().chain([0, 0]));
     };
-    item(0x82, 100, 0, [10, 9, 330, 185], "");
+    item(0x82, 100, 0, [10, 9, 348, 205], "");
     item(
         0x80,
         IDCANCEL,
         WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-        [177, 205, 70, 19],
+        [195, 225, 70, 19],
         "Cancel",
     );
-    item(0x80, IDOK, WS_TABSTOP, [254, 205, 86, 19], "&Approve once");
+    item(0x80, IDOK, WS_TABSTOP, [272, 225, 86, 19], "&Approve once");
     let mut result = Template([0; 192]);
     result.0[..words.len()].copy_from_slice(&words);
     result
@@ -94,7 +94,7 @@ impl Drop for Window {
     }
 }
 
-pub(super) fn confirm(message: &str, stopped: &dyn Fn() -> bool, started: Instant) -> bool {
+fn create(message: &str) -> Option<Window> {
     let template = template();
     let text: Vec<u16> = message
         .replace('\n', "\r\n")
@@ -114,17 +114,27 @@ pub(super) fn confirm(message: &str, stopped: &dyn Fn() -> bool, started: Instan
         )
     };
     if hwnd == 0 {
-        return false;
+        return None;
     }
-    let _window = Window(hwnd);
+    let window = Window(hwnd);
     // SAFETY: the live dialog owns the static control. User32 copies the
     // NUL-terminated UTF-16 prompt synchronously before showing the window.
-    unsafe {
-        if SetDlgItemTextW(hwnd, 100, text.as_ptr()) == 0 {
-            return false;
-        }
-        ShowWindow(hwnd, SW_SHOW);
+    if unsafe { SetDlgItemTextW(hwnd, 100, text.as_ptr()) } == 0 {
+        return None;
     }
+    Some(window)
+}
+
+pub(super) fn confirm(message: &str, stopped: &dyn Fn() -> bool, started: Instant) -> bool {
+    let Some(window) = create(message) else {
+        return false;
+    };
+    let hwnd = window.0;
+    if stopped() {
+        return false;
+    }
+    // SAFETY: this thread owns the live dialog through the polling loop.
+    unsafe { ShowWindow(hwnd, SW_SHOW) };
     while !stopped() && started.elapsed() < Duration::from_secs(60) {
         if let Some(result) = DECISION.take() {
             return result;
@@ -152,4 +162,22 @@ pub(super) fn confirm(message: &str, stopped: &dyn Fn() -> bool, started: Instan
         }
     }
     false
+}
+
+#[test]
+fn hidden_review_defaults_to_cancel_and_closes_without_approval() {
+    let window = create("Example review").unwrap();
+    // SAFETY: only this thread's hidden test dialog. Pointer-free queries
+    // and close message. WM_CLOSE records a decline, Drop owns teardown.
+    unsafe {
+        assert_eq!(IsWindowVisible(window.0), 0);
+        assert_eq!(GetWindowTextLengthW(GetDlgItem(window.0, 100)), 14);
+        assert_eq!(
+            SendMessageW(window.0, DM_GETDEFID, 0, 0) as u16,
+            IDCANCEL as u16
+        );
+        assert_eq!(DECISION.get(), None);
+        SendMessageW(window.0, WM_CLOSE, 0, 0);
+        assert_eq!(DECISION.get(), Some(false));
+    }
 }
