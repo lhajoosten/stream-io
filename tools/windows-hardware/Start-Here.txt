@@ -6,12 +6,15 @@ a private LAN. Each test is optional and needs fresh approval on both PCs.
 
 1. Install one role on each PC. Use the same reviewed release on both.
 
-   Gaming PC   %LOCALAPPDATA%\Programs\Stream IO Host
-   Laptop      %LOCALAPPDATA%\Programs\Stream IO Laptop
+   Gaming PC   Stream-IO-Desktop.exe installs Host
+               %LOCALAPPDATA%\Programs\Stream IO Host
+   Laptop      Stream-IO-Laptop.exe installs Laptop
+               %LOCALAPPDATA%\Programs\Stream IO Laptop
 
-   Both installers are unsigned. Before proceeding, verify the revision
-   and installer SHA-256 against independent records. Stop on any mismatch
-   or security warning. Never disable a safeguard.
+   Both installers are unsigned. Their names stay the same across builds.
+   Check the tag and source commit in INVENTORY.txt on both PCs. Verify
+   the inventory and installer SHA-256 hashes against independent build
+   records. Stop on any mismatch or warning. Never disable a safeguard.
 
    After installation, paste your path in File Explorer. Open
    Hardware-Test-Guide.txt for the PowerShell commands. Verify the files

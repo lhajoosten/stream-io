@@ -9,7 +9,13 @@ AppId=StreamIOHardware{#KitRole}
 AppName=Stream IO {#KitRole}
 AppVersion={#KitTag}
 AppVerName=Stream IO {#KitRole} {#KitTag} (unsigned hardware preview)
-OutputBaseFilename=Stream-IO-Installer-{#KitRole}-{#KitTag}-windows-x64
+#if KitRole == "Host"
+OutputBaseFilename=Stream-IO-Desktop
+#elif KitRole == "Laptop"
+OutputBaseFilename=Stream-IO-Laptop
+#else
+  #error Unknown hardware kit role
+#endif
 VersionInfoDescription=Stream-IO Installer ({#KitRole})
 SetupIconFile=icon.ico
 UninstallDisplayName=Stream-IO {#KitRole} {#KitTag} (unsigned hardware preview)
@@ -73,6 +79,11 @@ UninstalledMost=Some %1 files could not be removed. Local pairing credentials an
 [Files]
 ; Only literal Source entries generated from the validated role inventory.
 #include "payload.iss"
+
+; Before the branded launcher, this role's Start shortcut went straight
+; to Inno's uninstaller. Leave the other role and all other files alone.
+[InstallDelete]
+Type: files; Name: "{userprograms}\Stream IO {#KitRole}\Uninstall Stream IO {#KitRole}.lnk"
 
 [Icons]
 Name: "{userprograms}\Stream IO {#KitRole}\First Run"; Filename: "{app}\stream-io-first-run.exe"; WorkingDir: "{app}"

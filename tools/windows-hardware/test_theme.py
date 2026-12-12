@@ -54,3 +54,19 @@ class InstallerTheme(unittest.TestCase):
         self.assertIn("%1", prompt)  # Name of the role being removed
         self.assertIn("credentials and approvals will stay", prompt)
         self.assertIn("revoke pairing on both PCs", prompt)
+
+    def test_native_navigation_and_contrast_defaults(self):
+        # Keep instructions and navigation in Windows controls. Inno drops
+        # custom styles in high contrast. Use its scalable modern fallback
+        # on compilers predating the dynamic theme.
+        lines = SCRIPT.splitlines()
+        start = lines.index("#if VER >= EncodeVer(6, 6, 0)")
+        end = lines.index("#endif", start)
+        self.assertEqual(lines[start + 1], "WizardStyle=modern dynamic polar excludelightbuttons")
+        self.assertEqual(lines[end - 2:end], ["#else", "WizardStyle=modern"])
+        self.assertIn("DialogFontName=Segoe UI", lines)
+        self.assertIn("WelcomeFontName=Segoe UI", lines)
+        self.assertIn("WelcomeLabel1=Install Stream I/O {#KitRole}", lines)
+        self.assertIn("WizardReady=Install {#KitRole} for this account?", lines)
+        self.assertIn("InfoBeforeFile=Start-Here.txt", lines)
+        self.assertNotRegex(SCRIPT, r"(?mi)^(?:Button\w+|WizardSizePercent|WizardResizable)=")
