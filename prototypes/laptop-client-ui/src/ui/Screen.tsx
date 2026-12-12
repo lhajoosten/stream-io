@@ -40,9 +40,9 @@ export function Brand() {
   return (
     <span className="brand" data-slot="brand">
       <span className="brand-mark" aria-hidden="true">
-        <i />
-        <i />
-        <i />
+        <i className="h-4" />
+        <i className="h-[26px]" />
+        <i className="h-5" />
       </span>
       Stream I/O
     </span>

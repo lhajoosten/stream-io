@@ -13,39 +13,49 @@ const login = { email, password, rememberMe: false };
 
 type Call = { path: string; fields?: object; response?: object; code?: string };
 const test = base.extend<{ mock: (call: Call) => void }>({
-  mock: async ({ page, baseURL }, use) => {
-    const queue: Call[] = [];
-    const errors: string[] = [];
-    await page.route("**/*", async (route) => {
-      const request = route.request();
-      const url = new URL(request.url());
-      if (url.origin !== baseURL) {
-        errors.push("unexpected external request");
-        return route.abort();
-      }
-      if (!url.pathname.startsWith("/api/")) return route.continue();
-      const next = queue.shift();
-      if (!next || url.pathname !== "/api/auth/" + next.path || url.search) {
-        errors.push("unexpected account request");
-        return route.abort();
-      }
-      const fields = next.fields;
-      const body = request.postData() && request.postDataJSON();
-      if (fields ? request.method() !== "POST" || !body || Object.keys(body).length !== Object.keys(fields).length ||
-          !Object.entries(fields).every(([key, value]) => body[key] === value)
-        : request.method() !== "GET") errors.push("incorrect request for " + next.path);
-      if (next.code === "OFFLINE") return route.abort();
-      return route.fulfill({
-        status: next.code ? 400 : 200,
-        json: next.code ? { code: next.code } : next.response ?? { status: true },
+  // Keep the request and storage guards active even for tests without a queued API call.
+  mock: [
+    async ({ page, baseURL }, provide) => {
+      const queue: Call[] = [];
+      const errors: string[] = [];
+      await page.route("**/*", async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== baseURL) {
+          errors.push("unexpected external request");
+          return route.abort();
+        }
+        if (!url.pathname.startsWith("/api/")) return route.continue();
+        const next = queue.shift();
+        if (!next || url.pathname !== "/api/auth/" + next.path || url.search) {
+          errors.push("unexpected account request");
+          return route.abort();
+        }
+        const fields = next.fields;
+        const body = request.postData() && request.postDataJSON();
+        if (
+          fields
+            ? request.method() !== "POST" ||
+              !body ||
+              Object.keys(body).length !== Object.keys(fields).length ||
+              !Object.entries(fields).every(([key, value]) => body[key] === value)
+            : request.method() !== "GET"
+        )
+          errors.push("incorrect request for " + next.path);
+        if (next.code === "OFFLINE") return route.abort();
+        return route.fulfill({
+          status: next.code ? 400 : 200,
+          json: next.code ? { code: next.code } : (next.response ?? { status: true }),
+        });
       });
-    });
-    await use((call) => queue.push(call));
-    expect(errors).toEqual([]);
-    expect(queue.length).toBe(0);
-    const persisted = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
-    expect([name, email, password, userId].some((value) => persisted.includes(value))).toBe(false);
-  },
+      await provide((call) => queue.push(call));
+      expect(errors).toEqual([]);
+      expect(queue.length).toBe(0);
+      const persisted = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+      expect([name, email, password, userId].some((value) => persisted.includes(value))).toBe(false);
+    },
+    { auto: true },
+  ],
 });
 
 function button(page: Page, name: string) {
@@ -73,33 +83,64 @@ async function noOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 }
 
-test("Continue locally, both roles and all preferences work offline, including enlarged keyboard navigation", async ({ page, mock }) => {
+test("Continue locally, both roles and all preferences work offline, including enlarged keyboard navigation", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto("/");
   await expect(button(page, "Continue locally")).toBeInViewport({ ratio: 1 });
-  const widths = await page.locator(".account-page > *").evaluateAll((els) => els.map(el => el.getBoundingClientRect().width));
+  const widths = await page
+    .locator(".account-page > *")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
   expect(Math.abs(widths[0]! - widths[1]!)).toBeLessThanOrEqual(1);
   await page.context().setOffline(true);
   await button(page, "Continue locally").press("Enter");
-  await go(page, "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop", "Return home", "Preferences");
+  await go(
+    page,
+    "Pair a PC",
+    "Continue on gaming PC",
+    "Compare on laptop",
+    "Confirm PC",
+    "Switch to gaming PC",
+    "Confirm laptop",
+    "Return home",
+    "Preferences",
+  );
   await expect(page.getByText("Local profile")).toBeVisible();
   await expect(page.getByRole("tab")).toHaveCount(9);
-  await page.evaluate(() => { document.documentElement.style.zoom = "200%"; });
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "200%";
+  });
   await tab(page, "General").click();
   await tab(page, "General").press("ArrowDown");
   await expect(tab(page, "Streaming")).toBeFocused();
   await expect(tab(page, "Streaming")).toBeInViewport({ ratio: 1 });
-  await page.evaluate(() => { document.documentElement.style.zoom = "100%"; });
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "100%";
+  });
   await go(page, "Back", "Host center", "Preferences");
   await page.setViewportSize({ width: 320, height: 640 });
-  for (const label of ["Security", "Devices", "General", "Streaming", "Audio", "Input", "Appearance", "Diagnostics", "Account"]) {
+  for (const label of [
+    "Security",
+    "Devices",
+    "General",
+    "Streaming",
+    "Audio",
+    "Input",
+    "Appearance",
+    "Diagnostics",
+    "Account",
+  ]) {
     await field(page, "Preferences section").selectOption(label);
     await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
     await noOverflow(page);
   }
 });
 
-test("narrow registration validates input, supports resend and cancellation, and keeps sign-in optional during an outage", async ({ page, mock }) => {
+test("narrow registration validates input, supports resend and cancellation, and keeps sign-in optional during an outage", async ({
+  page,
+  mock,
+}) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto("/");
   await go(page, "Create an account");
@@ -130,7 +171,10 @@ test("narrow registration validates input, supports resend and cancellation, and
   await expect(button(page, "Pair a PC")).toBeVisible();
 });
 
-test("mail tokens are cleared before confirmation, expired links can be re-requested and reset requires matching passwords", async ({ page, mock }) => {
+test("mail tokens are cleared before confirmation, expired links can be re-requested and reset requires matching passwords", async ({
+  page,
+  mock,
+}) => {
   const token = randomUUID();
   await page.goto("/#verify=" + token);
   await expect(button(page, "Verify email")).toBeVisible();
@@ -160,7 +204,10 @@ test("mail tokens are cleared before confirmation, expired links can be re-reque
   await expect(field(page, "Password")).toBeEmpty();
 });
 
-test("expired authenticator and used recovery codes stay retryable, loss of both methods offers only local play", async ({ page, mock }) => {
+test("expired authenticator and used recovery codes stay retryable, loss of both methods offers only local play", async ({
+  page,
+  mock,
+}) => {
   await page.goto("/");
   await credentials(page);
   mock({ path: "sign-in/email", fields: login, response: { twoFactorRedirect: true } });
@@ -184,10 +231,25 @@ test("expired authenticator and used recovery codes stay retryable, loss of both
   await expect(page.getByText("Local profile")).toBeVisible();
 });
 
-test("host profile failures and cancellation keep the previous name, sign-out leaves local pairing and preferences intact", async ({ page, mock }) => {
+test("host profile failures and cancellation keep the previous name, sign-out leaves local pairing and preferences intact", async ({
+  page,
+  mock,
+}) => {
   await page.goto("/");
-  await go(page, "Continue locally", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop", "Return home",
-    "Host center", "Preferences", "Sign in");
+  await go(
+    page,
+    "Continue locally",
+    "Pair a PC",
+    "Continue on gaming PC",
+    "Compare on laptop",
+    "Confirm PC",
+    "Switch to gaming PC",
+    "Confirm laptop",
+    "Return home",
+    "Host center",
+    "Preferences",
+    "Sign in",
+  );
   await credentials(page);
   mock({ path: "sign-in/email", fields: login, response: signedIn });
   await go(page, "Sign in", "Edit name");
@@ -213,7 +275,10 @@ test("host profile failures and cancellation keep the previous name, sign-out le
   await expect(button(page, "Connect")).toBeVisible();
 });
 
-test("two-factor setup, cancellation and sensitive changes require verification and one-time code acknowledgement", async ({ page, mock }) => {
+test("two-factor setup, cancellation and sensitive changes require verification and one-time code acknowledgement", async ({
+  page,
+  mock,
+}) => {
   await page.goto("/");
   await credentials(page);
   mock({ path: "sign-in/email", fields: login, response: signedIn });
@@ -264,11 +329,17 @@ test("two-factor setup, cancellation and sensitive changes require verification 
   mock({ path: "two-factor/disable", fields });
   await go(page, "Turn off 2FA");
   await expect(button(page, "Set up 2FA")).toBeVisible();
-  expect(await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage))
-    .then(storage => [secret, ...backupCodes].some(value => storage.includes(value)))).toBe(false);
+  expect(
+    await page
+      .evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage))
+      .then((storage) => [secret, ...backupCodes].some((value) => storage.includes(value))),
+  ).toBe(false);
 });
 
-test("explicit session resume and cross-tab sign-out discard the profile and unfinished edits", async ({ page, mock }) => {
+test("explicit session resume and cross-tab sign-out discard the profile and unfinished edits", async ({
+  page,
+  mock,
+}) => {
   await page.goto("/");
   mock({ path: "get-session", response: signedIn });
   await go(page, "Continue locally", "Preferences", "Resume a session", "Check session", "Edit name");
@@ -283,7 +354,9 @@ test("explicit session resume and cross-tab sign-out discard the profile and unf
   await expect(page.getByRole("status")).toContainText("expired");
 });
 
-test("keyboard focus and local entry remain visible across themes, enlarged layouts and forced colors", async ({ page, mock }) => {
+test("keyboard focus and local entry remain visible across themes, enlarged layouts and forced colors", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto("/");
   const emailField = field(page, "Email address");
@@ -294,11 +367,13 @@ test("keyboard focus and local entry remain visible across themes, enlarged layo
     await page.keyboard.press("Escape");
     await page.keyboard.press("Tab");
     await expect(emailField).toBeFocused();
-    expect(await emailField.evaluate(el => getComputedStyle(el.parentElement!).outlineStyle)).toBe("solid");
+    expect(await emailField.evaluate((el) => getComputedStyle(el.parentElement!).outlineStyle)).toBe("solid");
     await expect(page.locator(".account-art p")).toHaveCSS("color", "rgb(225, 236, 245)");
     await noOverflow(page);
   }
-  await page.evaluate(() => { document.documentElement.style.zoom = "200%"; });
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "200%";
+  });
   await expect(page.locator(".account-art strong")).toBeHidden();
   await noOverflow(page);
   await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });

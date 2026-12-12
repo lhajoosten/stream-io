@@ -11,7 +11,16 @@ async function choose(page: Page, ...actions: string[]) {
 
 async function pair(page: Page) {
   await page.goto("./");
-  await choose(page, "Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop");
+  await choose(
+    page,
+    "Everyday play",
+    "Pair a PC",
+    "Continue on gaming PC",
+    "Compare on laptop",
+    "Confirm PC",
+    "Switch to gaming PC",
+    "Confirm laptop",
+  );
 }
 
 async function play(page: Page) {
@@ -49,7 +58,9 @@ test("setup test and play without permission have no input surface", async ({ pa
   await choose(page, "Test your setup");
   await expect(button(page, "Start practice")).toHaveCount(0);
   await expect(target(page)).toHaveCount(0);
-  const widths = await page.locator(".sp-test > *").evaluateAll(items => items.map(item => item.clientWidth));
+  const widths = await page
+    .locator(".sp-test > *")
+    .evaluateAll((items) => items.map((item) => item.clientWidth));
   expect(widths[0]).toBe(widths[1]);
   await choose(page, "Cancel test", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop");
   await expect(page.getByText("Input off at host")).toBeVisible();
@@ -59,7 +70,9 @@ test("setup test and play without permission have no input surface", async ({ pa
   await expect(marker(page)).toHaveCount(0);
 });
 
-test("explicit entry, only plain arrow presses and primary clicks, local Escape and stop", async ({ page }) => {
+test("explicit entry, only plain arrow presses and primary clicks, local Escape and stop", async ({
+  page,
+}) => {
   await play(page);
   const localData = () => page.evaluate(() => JSON.stringify(localStorage));
   const before = await localData();
@@ -71,8 +84,8 @@ test("explicit entry, only plain arrow presses and primary clicks, local Escape 
   await button(page, "Start practice").press("Enter");
   await expect(target(page)).toBeFocused();
   const center = await position(page);
-  expect(center.x).toBeCloseTo(.5);
-  expect(center.y).toBeCloseTo(.5);
+  expect(center.x).toBeCloseTo(0.5);
+  expect(center.y).toBeCloseTo(0.5);
   await page.keyboard.press("w");
   await page.keyboard.press("Shift+ArrowUp");
   await target(page).click({ button: "right", position: { x: 30, y: 30 } });
@@ -101,7 +114,9 @@ test("explicit entry, only plain arrow presses and primary clicks, local Escape 
   expect(requests).toBe(0);
 });
 
-test("blur, Tab, menus and document changes release practice without automatic re-entry", async ({ page }) => {
+test("blur, Tab, menus and document changes release practice without automatic re-entry", async ({
+  page,
+}) => {
   await play(page);
   await start(page);
   await page.keyboard.down("ArrowUp");
@@ -110,7 +125,7 @@ test("blur, Tab, menus and document changes release practice without automatic r
   await start(page);
   await page.keyboard.down("ArrowUp");
   await page.keyboard.up("ArrowUp");
-  expect((await position(page)).y).toBeCloseTo(.5);
+  expect((await position(page)).y).toBeCloseTo(0.5);
   await page.keyboard.press("Tab");
   await expect(target(page)).toHaveCount(0);
   await start(page);
@@ -134,7 +149,7 @@ test("disconnect, loss, retry and revocation never carry approval or position fo
   await play(page);
   for (const reason of ["Disconnect", "Lost connection", "Revoke access"]) {
     await start(page);
-    expect((await position(page)).x).toBeCloseTo(.5);
+    expect((await position(page)).x).toBeCloseTo(0.5);
     await page.keyboard.down("ArrowRight");
     if (reason !== "Disconnect") await choose(page, "Simulate");
     await choose(page, reason);
@@ -156,11 +171,17 @@ test("disconnect, loss, retry and revocation never carry approval or position fo
   }
 });
 
-test("marker stays on the 16:9 picture across resizing, forced colors and fullscreen", async ({ page }, testInfo) => {
+test("marker stays on the 16:9 picture across resizing, forced colors and fullscreen", async ({
+  page,
+}, testInfo) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await play(page);
   await start(page);
-  for (const [width, height] of [[1280, 720], [320, 750], [960, 1000]] as const) {
+  for (const [width, height] of [
+    [1280, 720],
+    [320, 750],
+    [960, 1000],
+  ] as const) {
     await page.setViewportSize({ width, height });
     if (width === 320) await page.emulateMedia({ reducedMotion: "reduce", forcedColors: "active" });
     await expect(target(page)).toBeFocused();
@@ -168,10 +189,10 @@ test("marker stays on the 16:9 picture across resizing, forced colors and fullsc
     const box = (await picture(page).boundingBox())!;
     expect(await target(page).boundingBox()).toEqual(box);
     expect(box.width / box.height).toBeCloseTo(16 / 9);
-    await target(page).click({ position: { x: box.width * .75, y: box.height * .25 } });
+    await target(page).click({ position: { x: box.width * 0.75, y: box.height * 0.25 } });
     const moved = await position(page);
-    expect(moved.x).toBeCloseTo(.75);
-    expect(moved.y).toBeCloseTo(.25);
+    expect(moved.x).toBeCloseTo(0.75);
+    expect(moved.y).toBeCloseTo(0.25);
     if (width !== 960) await page.screenshot({ path: testInfo.outputPath(`practice-${width}.png`) });
     // Stay inside the rounded corners, then step to the extreme edge.
     await target(page).click({ position: { x: 12, y: 12 } });
@@ -186,7 +207,7 @@ test("marker stays on the 16:9 picture across resizing, forced colors and fullsc
   await expect(button(page, "Exit fullscreen")).toBeFocused();
   await expect(target(page)).toHaveCount(0);
   await start(page);
-  await expect(target(page)).toBeInViewport({ ratio: .99 });
+  await expect(target(page)).toBeInViewport({ ratio: 0.99 });
   await page.screenshot({ path: testInfo.outputPath("practice-fullscreen.png") });
   expect(await target(page).boundingBox()).toEqual(await picture(page).boundingBox());
   await page.keyboard.press("Escape");
@@ -204,7 +225,7 @@ test("changing themes exits practice and all palettes keep the ring visible", as
     await expect(page.getByRole("radio", { name })).toBeChecked();
     await page.keyboard.press("Escape");
     await start(page);
-    const colors = await marker(page).evaluate(item => {
+    const colors = await marker(page).evaluate((item) => {
       const css = getComputedStyle(item);
       return [css.backgroundColor, css.borderColor];
     });

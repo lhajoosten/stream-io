@@ -39,16 +39,12 @@
 .account-symbol svg { width: 25px; height: 25px; }
 :is(.account-page, .account-settings) [data-variant="link"] {
   padding: 0;
-  border: none;
   border-radius: 4px;
-  background: transparent;
-  color: var(--accent);
   min-height: 28px;
   font-weight: 580;
   justify-self: center;
   font-size: 15px;
 }
-:is(.account-page, .account-settings) [data-variant="link"]:hover { text-decoration: underline; text-underline-offset: .2em; }
 
 .account-center { text-align: center; font-size: 15px; }
 .account-or { display: flex; gap: 17px; align-items: center; color: var(--muted); font-size: 14px; }
@@ -116,7 +112,7 @@
   mask-image: linear-gradient(90deg, transparent, #0002 56%, #000 88%);
 }
 .account-profile strong { font-size: 22px; letter-spacing: -.025em; }
-.account-group .account-row:not(:first-child) { border-top: 1px solid var(--line); }
+.account-row + .account-row { border-top: 1px solid var(--line); }
 .account-row > svg { color: var(--muted); }
 .account-row .action { min-height: 40px; padding: 8px 12px; }
 .account-note { background: var(--selected); }

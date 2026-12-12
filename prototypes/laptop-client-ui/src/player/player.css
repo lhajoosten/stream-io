@@ -12,7 +12,7 @@
   min-height: 44px;
   font-size: .875rem;
 }
-.sp :is(.sp-top, .sp-row, .sp-cadence, .sp-cases) .action.secondary {
+.sp :is(.sp-top, .sp-row, .sp-cadence, .sp-cases) [data-variant="secondary"] {
   background: var(--surface);
 }
 .sp-play:not(:fullscreen) {
@@ -23,12 +23,12 @@
 .sp h1:focus { outline: none; }
 .sp-view {
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 16px 16px 0 0;
+  border-bottom: none;
   overflow: hidden;
   background: var(--panel);
   box-shadow: 0 16px 36px var(--shadow);
 }
-.sp-view { border-radius: 16px 16px 0 0; border-bottom: none; }
 .sp-screen {
   container-type: size;
   min-height: clamp(200px, 100dvh - 338px, 680px);
@@ -118,7 +118,7 @@
   .sp-play:not(:fullscreen) .sp-top h1 { width: 100%; }
   .sp-play .sp-top .action { padding-inline: 8px; }
   .sp .sp-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sp-row > :is(.sp-readout, .sp-cadence, .action:not(.secondary)) { grid-column: 1 / -1; }
+  .sp-row > :is(.sp-readout, .sp-cadence, [data-variant="primary"]) { grid-column: 1 / -1; }
   .sp .sp-row .action { padding-inline: 8px; gap: 5px; }
   .sp-cadence { min-width: 0; }
   .sp-tag { top: 6px; left: 6px; }

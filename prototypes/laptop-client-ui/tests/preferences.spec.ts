@@ -17,7 +17,16 @@ function volume(page: Page) {
 }
 
 async function pair(page: Page) {
-  await go(page, "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop", "Return home");
+  await go(
+    page,
+    "Pair a PC",
+    "Continue on gaming PC",
+    "Compare on laptop",
+    "Confirm PC",
+    "Switch to gaming PC",
+    "Confirm laptop",
+    "Return home",
+  );
 }
 
 async function play(page: Page, audio = false) {
@@ -35,7 +44,9 @@ test("enlarged keyboard focus stays visible when the paired Streaming panel grow
   await go(page, "Everyday play");
   await pair(page);
   await go(page, "Preferences");
-  await page.evaluate(() => { document.documentElement.style.zoom = "200%"; });
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "200%";
+  });
   await tab(page, "General").press("ArrowDown");
   await expect(tab(page, "Streaming")).toBeFocused();
   await expect(tab(page, "Streaming")).toBeInViewport({ ratio: 1 });
@@ -93,7 +104,9 @@ test("keyboard navigation, preview and reset affect only the current role", asyn
   await expect(volume(page)).toHaveCount(0);
 });
 
-test("saved quality survives restart, rejects incompatible choices and only restores by confirmation", async ({ page }) => {
+test("saved quality survives restart, rejects incompatible choices and only restores by confirmation", async ({
+  page,
+}) => {
   await page.goto("/");
   await go(page, "Everyday play", "Preferences");
   await tab(page, "Streaming").click();
@@ -183,7 +196,11 @@ test("output recovery preserves mute, video and volume without automatic rerouti
 
 test("storage errors keep safe defaults available without pairing or enabling anything", async ({ page }) => {
   await page.addInitScript(() => {
-    Object.defineProperty(window, "localStorage", { get() { throw new Error("blocked"); } });
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new Error("blocked");
+      },
+    });
   });
   await page.goto("/");
   await go(page, "Everyday play", "Preferences");
@@ -201,7 +218,9 @@ test("storage errors keep safe defaults available without pairing or enabling an
   await expect(button(page, "Pair a PC")).toBeVisible();
 });
 
-test("preferences and keyboard focus fit narrow windows, reduced motion and forced colors", async ({ page }) => {
+test("preferences and keyboard focus fit narrow windows, reduced motion and forced colors", async ({
+  page,
+}) => {
   await page.emulateMedia({ reducedMotion: "reduce", forcedColors: "active" });
   await page.goto("/");
   await go(page, "Everyday play", "Preferences");
@@ -220,7 +239,10 @@ test("preferences and keyboard focus fit narrow windows, reduced motion and forc
 test("bad values and rejected writes cannot unmute playback or restore a stale profile", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("stream-io.laptop.audio.v1", JSON.stringify({ volume: 101, muted: false }));
-    localStorage.setItem("stream-io.laptop.quality.v1", JSON.stringify({ pairId: 1, quality: "High Quality" }));
+    localStorage.setItem(
+      "stream-io.laptop.quality.v1",
+      JSON.stringify({ pairId: 1, quality: "High Quality" }),
+    );
     const write = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {
       if (key.startsWith("stream-io.laptop.")) throw new Error("quota");

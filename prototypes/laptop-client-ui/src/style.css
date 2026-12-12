@@ -37,9 +37,9 @@ body { min-width: 280px; overflow-wrap: anywhere; }
 @layer base {
   body, h1, h2, p { margin: 0; }
   button, a { color: inherit; font: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
 }
-button { cursor: pointer; }
-button:disabled { cursor: default; }
 button:focus-visible, a:focus-visible, #themes label:has(:focus-visible) {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
@@ -52,9 +52,7 @@ svg { flex: none; width: 18px; height: 18px; }
 .topbar { min-height: 80px; gap: 20px; border-bottom: 1px solid var(--line); }
 .brand { gap: 13px; font-size: 22px; font-weight: 720; letter-spacing: -.04em; text-decoration: none; }
 .brand-mark { display: flex; align-items: center; gap: 4px; transform: skewX(-15deg); }
-.brand-mark i { width: 5px; height: 16px; border-radius: 4px; background: var(--accent); }
-.brand-mark i:nth-child(2) { height: 26px; }
-.brand-mark i:nth-child(3) { height: 20px; }
+.brand-mark i { width: 5px; border-radius: 4px; background: var(--accent); }
 .mode, .client { gap: 8px; color: var(--muted); font-size: 14px; font-weight: 500; }
 .client { padding-left: 20px; border-left: 1px solid var(--line); }
 .mode { margin-left: auto; }
@@ -178,27 +176,8 @@ h1 { font-size: clamp(30px, 3.2vw, 42px); line-height: 1.16; letter-spacing: -.0
 /* Connection controls */
 .status { font-weight: 650; font-size: 16px; letter-spacing: -.02em; }
 .summary p { margin-top: 4px; line-height: 1.4; font-size: 13px; color: var(--muted); }
-.action {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  max-width: 100%;
-  min-height: 46px;
-  padding: 10px 16px;
-  border-radius: 10px;
-  border: 1px solid transparent;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: 14px;
-  font-weight: 650;
-}
-.action:hover:enabled { background: var(--hover); }
-.action.secondary { color: var(--text); border-color: var(--line); background: var(--panel); font-weight: 560; }
-.action.secondary:hover { background: var(--surface); border-color: var(--muted); }
 .action svg { width: 16px; height: 16px; }
-.action:disabled { background: var(--surface); color: var(--muted); cursor: not-allowed; }
-.action[aria-expanded="true"] svg { transform: rotate(180deg); }
+.action[aria-expanded="true"] [data-slot="trailing"] { transform: rotate(180deg); }
 
 @media (max-width: 1120px) {
   :root { --gutter: 28px; }
@@ -260,8 +239,7 @@ h1 { font-size: clamp(30px, 3.2vw, 42px); line-height: 1.16; letter-spacing: -.0
   .empty-view p { font-size: 13px; text-wrap: balance; }
   .summary p { margin-top: 2px; }
   .status { font-size: 15px; }
-  .action { width: 100%; }
-  .action { min-height: 44px; }
+  .action { width: 100%; min-height: 44px; }
 }
 @media (forced-colors: active) {
   :root { --focus: Highlight; }

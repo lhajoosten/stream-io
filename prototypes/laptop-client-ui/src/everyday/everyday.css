@@ -6,13 +6,10 @@
   gap: 10px;
 }
 .practice-entry button, .ep-tabs button, .ep-link, .ep-fixtures summary {
-  background: none;
-  border: none;
   padding: 8px;
   min-height: 44px;
   font-size: 14px;
   font-weight: 600;
-  color: var(--muted);
   border-radius: 8px;
 }
 .practice-entry button:hover:enabled, .ep-link:hover, .ep-tabs button:hover, .ep-fixtures summary:hover {
@@ -20,7 +17,6 @@
   color: var(--text);
 }
 .practice-entry button:disabled { opacity: .6; }
-.practice-entry button:first-child, .ep-link { color: var(--accent); }
 .ep-banner {
   margin: 14px 0;
   color: var(--muted);
@@ -87,8 +83,8 @@
 .ep-stats dt { font-size: 13px; }
 .ep-stats dd { margin: 4px 0 0; font-size: 16px; font-weight: 650; }
 .ep-actions { gap: 12px; }
-.ep p + .ep-actions { margin-top: 6px; }
-.ep-hero p + .ep-actions, .ep-aside p + .ep-actions { margin-top: 22px; }
+:where(.ep) p + .ep-actions { margin-top: 6px; }
+.ep-hero .ep-actions, .ep-aside .ep-actions { margin-top: 22px; }
 .ep-field {
   font-size: 14px;
   font-weight: 600;
@@ -113,7 +109,7 @@
 .ep-samples strong { font-size: 13px; color: var(--muted); }
 .ep-samples code { display: block; max-width: 40ch; margin-top: 4px; font-size: 14px; line-height: 1.4; }
 .ep-fixtures { grid-column: 1 / -1; border-top: 1px dashed var(--line); padding-top: 8px; }
-.ep-fixtures summary { cursor: pointer; line-height: 28px; }
+.ep-fixtures summary { cursor: pointer; color: var(--muted); line-height: 28px; }
 .ep-fixtures button { display: inline-flex; margin: 8px 8px 0 0; }
 .ep-confirm { max-width: min(440px, 100% - 32px); }
 .ep-confirm:not([open]) { display: none; }

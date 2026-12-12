@@ -11,7 +11,16 @@ async function setup(page: Page, kind: "test" | "play" = "play", audio = false) 
   await page.clock.install({ time: new Date("2026-01-02T00:00:00Z") });
   await page.goto("./");
   if (kind === "test") await page.clock.pauseAt(new Date("2026-01-02T00:00:10Z"));
-  await select(page, "Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop");
+  await select(
+    page,
+    "Everyday play",
+    "Pair a PC",
+    "Continue on gaming PC",
+    "Compare on laptop",
+    "Confirm PC",
+    "Switch to gaming PC",
+    "Confirm laptop",
+  );
   if (kind === "test") await select(page, "Test your setup");
   else {
     await select(page, "Return home", "Connect", "Review on gaming PC");
@@ -62,7 +71,9 @@ test("a bounded local scene neither passes a LAN test nor starts play", async ({
   await expect(scene(page)).toHaveCount(0);
 });
 
-test("simulated failure results distinguish missing host, software fallback and a stall", async ({ page }) => {
+test("simulated failure results distinguish missing host, software fallback and a stall", async ({
+  page,
+}) => {
   await setup(page, "test");
   for (const [cause, stage, remaining] of [
     ["Missing host", "Connection", 3],
@@ -92,10 +103,12 @@ test("controls survive idle, fullscreen, resizing and keyboard navigation", asyn
     await page.clock.fastForward(5500);
     await expect(button(page, "Exit fullscreen")).toBeVisible();
     await expect(button(page, "Show controls")).toBeVisible();
-    await expect.poll(async () => {
-      const picture = await scene(page).boundingBox();
-      return picture && picture.width / picture.height;
-    }).toBeCloseTo(16 / 9, 2);
+    await expect
+      .poll(async () => {
+        const picture = await scene(page).boundingBox();
+        return picture && picture.width / picture.height;
+      })
+      .toBeCloseTo(16 / 9, 2);
     await page.keyboard.press("Escape");
     await expect(button(page, "Fullscreen")).toBeFocused();
   }
@@ -204,7 +217,9 @@ test("leaving uncertain cleanup exits the simulation without starting a retry", 
   await expect(scene(page)).toHaveCount(0);
 });
 
-test("losing the connection in fullscreen clears the picture and restores recovery focus", async ({ page }) => {
+test("losing the connection in fullscreen clears the picture and restores recovery focus", async ({
+  page,
+}) => {
   await setup(page);
   await select(page, "Fullscreen");
   await expect(button(page, "Exit fullscreen")).toBeVisible();
