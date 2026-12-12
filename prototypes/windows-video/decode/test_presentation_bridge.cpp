@@ -37,8 +37,8 @@ void check_synthetic_bars(std::size_t height, std::size_t pitch) {
     }
 
     // Neither the moving box nor the counter has fixed colors.
-    std::fill_n(pixels.data() + pitch * 810, pitch * 108, 0);
-    std::fill_n(pixels.data() + pitch * 327, pitch * 297, 0);
+    std::fill_n(pixels.data() + pitch * 810, pitch * 108, std::uint8_t{0});
+    std::fill_n(pixels.data() + pitch * 327, pitch * 297, std::uint8_t{0});
     const auto error = [&](bool live) { return bar_error(pixels.data(), pitch, height, live); };
     require(error(true) == 0 && error(false) == 0);
     for (const auto& bar : windows_video::bar_samples) {
