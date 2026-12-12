@@ -86,17 +86,19 @@ struct Playback {
         return stream.next(read);
     }
 
-    void present(std::uint32_t tick, std::uint64_t decoded) {
+    void present(std::uint32_t tick, std::uint64_t decoded, Clock::time_point decoded_at) {
         pump();
         // Catch up without replaying obsolete drain/backlog frames. Keep
         // verifying reference pictures and reporting all identities.
-        const bool stale = obsolete(tick, stream.tick);
+        bool stale = obsolete(tick, stream.tick);
         std::uint64_t paint = 0;
         if (!stale) {
             if (!window) {
                 window.emplace(pixels, deadline, &stream, &progress);
             }
-            if (window->present()) {
+            const auto result = window->present(tick, decoded_at);
+            stale = result == Presentation::superseded;
+            if (result == Presentation::painted) {
                 paint = qpc_us();
                 if (paint < decoded) {
                     throw Failure{"live-clock-regression", Exit::error};

@@ -1,6 +1,5 @@
 #include "continuous_contract.hpp"
-#include "live_contract.hpp"
-#include "player_contract.hpp"
+#include "live_controls.hpp"
 #include "received_contract.hpp"
 
 #include <cstdlib>
@@ -353,6 +352,7 @@ void exercise_live_controls() {
     state.resize(false, true);
     expect(state.display_changed && !state.minimized && !state.interruption,
            "restore skipped geometry recheck");
+    state.request_toggle();
     state.stop();
     state.resize(false, true);
     expect(state.interruption && !state.toggle, "restore undid stop");
@@ -374,6 +374,136 @@ void exercise_live_controls() {
     expect(!overlay.expire(start + std::chrono::seconds(3)), "active diagnostics expired");
     overlay.diagnostics = false;
     expect(overlay.expire(start + std::chrono::seconds(3)), "idle controls retained");
+}
+
+void exercise_live_displays() {
+    using namespace player;
+    constexpr Bounds left{-2560, -160, 0, 1440};
+    constexpr Bounds work{-2560, -160, 0, 1380};
+    constexpr Bounds window{-2100, 40, -900, 790};
+    constexpr Bounds right{0, 0, 1920, 1080};
+    constexpr Bounds smaller{0, 40, 1920, 1080};
+    WindowState state;
+    state.request_toggle();
+    const auto full = state.update(window, left, work, 144, 144);
+    const auto fit = fit_picture(full.width(), full.height());
+    expect(full.left == -2560 && full.top == -160 && fit.top == 80 && fit.bottom == 1520,
+           "16:10 monitor scaled the origin or lost the entire picture");
+    // The left monitor disappears while minimized. The restored fullscreen
+    // geometry must not replace the original window or its 150% scale.
+    state.resize(true, true);
+    state.resize(false, true);
+    expect(state.update(full, right, smaller, 96, 96).width() == 1920 &&
+               state.fullscreen && state.saved_dpi == 144 && state.saved.left == window.left,
+           "removal changed the fullscreen restore point");
+    state.request_toggle();
+    const auto placed = state.update(right, right, smaller, 96, 96);
+    expect(!state.fullscreen && placed.left == 0 && placed.top == 40 &&
+               placed.width() == 800 && placed.height() == 500,
+           "restore lost logical size or crossed the taskbar");
+    expect(usable_window(placed, smaller) && !usable_window(right, smaller) &&
+               !usable_window({50, 50, 200, 200}, smaller) && !usable_window(window, smaller),
+           "accepted unreachable window after system placement");
+    for (int repeat = 0; repeat < 20; ++repeat) {
+        state.request_toggle();
+        state.update(placed, right, smaller, 96, 96);
+        state.request_toggle();
+        const auto again = state.update(right, right, smaller, 96, 96);
+        expect(again.width() == 800 && again.height() == 500 && again.top == 40,
+               "repeated fullscreen transitions accumulated drift");
+    }
+    const auto enlarged = restore(placed, work, 96, 192, 192);
+    expect(enlarged.left == -1600 && enlarged.top == 40 && enlarged.right == 0 &&
+               enlarged.height() == 1000, "restore failed to upscale or clamp to negative monitor");
+    const auto limit = (std::numeric_limits<int>::max)();
+    expect(scaled(401, 144) == 602 && scaled(limit, 384) == limit &&
+               !scaled(limit, 144, 0), "invalid rounding or overflow in monitor conversion");
+    expect(live::control_scale(96, 24, right) == 192 &&
+               live::control_scale(192, 24, {0, 0, 600, 360}) == 144,
+           "text enlargement or small display ignored");
+    for (unsigned dpi : {96u, 120u, 144u, 168u, 192u, 240u, 384u}) {
+        for (int width : {scaled(384, dpi), scaled(640, dpi), scaled(1920, dpi)}) {
+            int previous = 0;
+            for (auto action : {Button::windowed, Button::diagnostics, Button::exit}) {
+                const auto box = button_bounds(action, width, true, dpi);
+                expect(box.valid() && box.left > previous && box.right <= width &&
+                           box.height() == scaled(36, dpi) &&
+                           hit_test(width, box.left, box.top, true, dpi) == action &&
+                           hit_test(width, box.right - 1, box.bottom - 1, true, dpi) == action &&
+                           hit_test(width, box.right, box.top, true, dpi) == Button::none,
+                       "scaled control overlap or stale pointer mapping");
+                previous = box.right;
+            }
+        }
+    }
+}
+
+void exercise_live_stalls() {
+    using namespace std::chrono_literals;
+    live::Picture frame;
+    const live::Picture::Time start{};
+    expect(!frame.visible, "new viewer exposed a previous frame");
+    frame.show(11, start, start);
+    expect(!frame.expire(17, start + 499ms) && frame.visible &&
+               frame.expire(18, start + 499ms) && !frame.visible,
+           "source skipped ahead without clearing the picture");
+    frame.show(22, start + 1s, start + 1s);
+    expect(!frame.expire(22, start + 1499ms) && frame.expire(22, start + 1500ms) &&
+               !frame.visible && !frame.expire(22, start + 2s),
+           "silent pipe retained the frame or triggered repeated transitions");
+    expect(!frame.show(23, start + 2s, start + 2500ms) && !frame.visible,
+           "late output survived a modal resize");
+    frame.restore(start + 3s);
+    expect(!frame.show(24, start + 2999ms, start + 3s) && !frame.visible,
+           "pre-restore picture appeared after minimize");
+    expect(frame.show(25, start + 3s, start + 3250ms) && frame.visible &&
+               !frame.expire(25, start + 3499ms) && frame.expire(25, start + 3500ms),
+           "fresh picture stayed blank or restarted its lifetime after staging");
+
+    live::Stream stream;
+    live::Progress progress;
+    live::Panel panel;
+    const auto has = [&](std::wstring_view part) {
+        return std::wstring_view(panel.text).find(part) != std::wstring_view::npos;
+    };
+    expect(!panel.format(stream, progress, false, true), "invented a preset");
+    for (unsigned bitrate : {5'000'000u, 8'000'000u, 12'000'000u}) {
+        stream.bitrate = bitrate;
+        expect(panel.format(stream, progress, false, true) &&
+                   has(live::preset(bitrate)) && has(L"Mbps requested") &&
+                   has(L"H.264 Main") && has(L"1920 × 1080") &&
+                   has(L"Mute and remote input unavailable") && has(L"leaves the game open"),
+               "live bar misrepresented format, bitrate or permissions");
+    }
+    stream.count = 5;
+    stream.payload_bytes = 12 * 1024;
+    stream.gaps = 3;
+    for (unsigned tick : {0, 1, 2, 6, 7}) {
+        progress.submit(tick);
+    }
+    progress.verified(true, false, false);
+    progress.verified(false, false, false);
+    progress.verified(false, true, false);
+    expect(panel.format(stream, progress, true, true) &&
+               has(L"Received 5") && has(L"Verified 3") && has(L"GDI paints 1") &&
+               has(L"Hidden 1") && has(L"Superseded 1") && has(L"Source skips 3") &&
+               has(L"Pending 2") && has(L"Peak 5") && has(L"12 KiB") && has(L"Display FPS unknown"),
+           "diagnostics mixed incompatible observations");
+    for (bool expanded : {false, true}) {
+        expect(panel.format(stream, progress, expanded, false) && has(L"Waiting for video") &&
+                   !has(L"Verified") && !has(L"GDI") && !has(L"Mbps") && !has(L"FPS"),
+               "stalled viewer retained the old health panel");
+    }
+    player::Overlay overlay;
+    overlay.tab(true, start, true);
+    overlay.on_paint(true);
+    overlay.layout_changed();
+    expect(overlay.activate(start) == player::Button::none, "stale keyboard action armed");
+    constexpr player::Bounds client{0, 0, 800, 600};
+    overlay.on_paint(player::complete_paint(client, client, true));
+    expect(overlay.activate(start) == player::Button::exit &&
+               !player::complete_blit(client, client, true, 0),
+           "blank paint counted as video or blocked local disconnect");
 }
 
 void exercise_player_geometry() {
@@ -603,6 +733,8 @@ int main() {
         exercise_interruptions();
         exercise_live_stream();
         exercise_live_controls();
+        exercise_live_displays();
+        exercise_live_stalls();
         exercise_player_geometry();
         exercise_player_controls();
         exercise_fullscreen_overlay();

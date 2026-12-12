@@ -386,7 +386,11 @@ The reader holds one compressed unit at a time. At most 16 inputs may await
 output. Reaching that limit blocks further submission by failing the trial.
 Verify reference pictures even when a newer submission is more than six
 source ticks ahead. In that case skip the obsolete picture's BGRA copy
-and paint. A single owned BGRA frame backs the HWND.
+and paint. A single owned BGRA frame backs the HWND. A picture also becomes
+ineligible for presentation 500 ms after decoder output on the laptop clock.
+This limit prevents a delayed staging read or a native move loop from
+reviving old video. It neither measures source latency nor declares a
+connection timeout.
 
 Stdout contains only ASCII records with LF terminators in source order.
 
@@ -410,27 +414,60 @@ nonzero exits and missing or incomplete reports as interrupted or failed.
 
 The live window uses a local overlay in both modes. Move the pointer or press
 Tab to reveal it. Tab and Shift+Tab select controls. Enter and Space activate
-a painted selection. F11 toggles fullscreen. Escape, Disconnect or closing
-the window ends this trial. The controls identify the requested preset,
-explain why mute and input are unavailable and show the effect of disconnect.
-Diagnostics displays observed unit, paint, skip, backlog and payload counts.
+a painted selection. F11 toggles fullscreen even with hidden controls.
+Escape, Disconnect or closing the window ends this trial. The bar shows
+the checked H.264 Main picture format and dimensions separately from the
+requested preset and bitrate. This synthetic trial has no audio or remote
+input channel. There is no local grant action or game pointer mapping.
+Diagnostics shows received units, verified pictures, GDI paints, hidden and
+superseded outputs, source skips, current and peak pending pictures and
+compressed payload size. These are snapshots of counters before the
+in-progress paint is credited. Choose Back to return to the profile.
 Idle controls hide after two seconds unless hovered, pressed, focused or
 showing Diagnostics. A first click on hidden controls only reveals them.
 
+The picture uses the entire native client area with centered black borders.
+Controls overlay it without changing the fit. The live window follows the
+suggested windowed rectangle during a DPI change. Fullscreen follows the
+current monitor and preserves the previous window size and DPI. Leaving
+fullscreen scales that size to the current DPI and clamps the rectangle to
+the nearest remaining work area. Button drawing and pointer hit testing
+use the same scale, based on monitor DPI and the Windows message font,
+bounded by the work area. The controls use system colors.
+
 Minimizing this **live** mode keeps decoding while the trial lasts. Restore
-checks placement against the current monitor and waits for a new frame.
-The player closes and clears the HWND before decoder flush on a detected
-interruption. The supervisor owns cause reporting, confirmed cleanup and any
-fresh authorized connection. A broken pipe alone cannot distinguish a host
-stop, permission change or lost connection. No automatic reconnect occurs.
+checks placement and requires a picture decoded after restore. A superseded
+or expired picture also clears on the next message pump or paint. A
+window-owned 100 ms timer checks for expiration during native move and
+menu loops that dispatch timer messages. While waiting, the player
+withholds the previous profile and counters and keeps local controls
+available. A blank repaint can arm controls but earns no video credit.
+Blocked native calls can still delay updates or trigger the supervisor's
+deadline.
+
+On detected interruption the player clears the picture and controls, requests
+a final status repaint and checks window closure before decoder flush.
+The status can be brief. Local Disconnect requests **Disconnecting…** and
+returns exit 5 on confirmed window cleanup. Other interruptions do not
+count as local disconnect. The supervisor owns cause reporting, confirmed
+session cleanup and any fresh authorized connection. A broken pipe alone
+cannot distinguish a host stop, permission change or lost connection.
+No automatic reconnect occurs.
 
 `bash tools/check-portable.sh` runs the mocked short reader, H.264 prefix,
 sequence, saturation, hidden-paint accounting, geometry and navigation tests.
+Portable tests also simulate losing a 150% display during fullscreen,
+returning to 100%, repeated transitions, larger text, a stalled pipe and
+late output crossing minimize and restore.
 For Windows checks follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
 and use the approved synthetic supervisor only. Check both aspect ratios,
 small windows, forced colors, enlarged text, per-monitor v2 DPI changes,
-display removal, fullscreen transitions, minimize and restore. Verify no
-hidden credit, no stale picture on restore, immediate cleanup on interruption,
-local disconnect and a new trial after confirmed child exit. Confirm paths
-and timings separately on target hardware. Neither cross-compilation nor the
+display removal, fullscreen transitions, minimize and restore. Check F11
+with the bar hidden and Tab, Shift+Tab, Enter and Space with the bar shown.
+During a short pause verify that the picture and counts disappear, the
+bar can still be opened and a new picture resumes playback. Verify no
+hidden credit, no stale picture on restore, prompt cleanup on interruption,
+local Escape and Disconnect in separate runs, and a new trial only after
+confirmed child exit. Confirm paths and timings separately on target
+hardware. Neither cross-compilation nor the
 portable tests verify Windows behavior or meet physical acceptance gates.

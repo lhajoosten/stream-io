@@ -682,6 +682,7 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
     const auto pull = [&] {
         while (auto output = outputs.next(playback.deadline)) {
             const auto decoded = fixture::live::qpc_us();
+            const auto decoded_at = Clock::now();
             LONGLONG pts = 0;
             check(output->GetSampleTime(&pts), "live-output-pts");
             const auto tick = progress.expected(pts);
@@ -689,7 +690,7 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
                            nullptr, &playback, &playback.pixels,
                            fixture::live::obsolete(tick, stream.tick));
             output.Reset();
-            playback.present(tick, decoded);
+            playback.present(tick, decoded, decoded_at);
         }
     };
     streaming.start();
@@ -711,7 +712,10 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
         pull();
         playback.finish();
     } catch (...) {
-        playback.window.reset(); // clear media and controls before potentially slow MFT cleanup
+        if (playback.window) {
+            playback.window->interrupt(); // clear and check closure before slow MFT cleanup
+            playback.window.reset();
+        }
         throw;
     }
     streaming.finish();
