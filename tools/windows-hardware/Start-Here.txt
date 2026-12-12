@@ -1,0 +1,43 @@
+Stream I/O  |  Windows x64 hardware preview
+
+Start with generated motion. It shows moving bars on the laptop without
+sharing your desktop. Only the owners operate these tests, in person, on
+a private LAN. Each test is optional and needs fresh approval on both PCs.
+
+1. Install one role on each PC. Use the same reviewed release on both.
+
+   Gaming PC   %LOCALAPPDATA%\Programs\Stream IO Host
+   Laptop      %LOCALAPPDATA%\Programs\Stream IO Laptop
+
+   Both installers are unsigned. Before proceeding, verify the revision
+   and installer SHA-256 against independent records. Stop on any mismatch
+   or security warning. Never disable a safeguard.
+
+   After installation, paste your path in File Explorer. Open
+   Hardware-Test-Guide.txt for the PowerShell commands. Verify the files
+   against the approved INVENTORY.txt and identify your graphics adapter
+   before launching First Run.
+
+   Both machines need Evergreen WebView2, Media Foundation and supported
+   graphics. New keys need a separately reviewed native OpenSSL 3 and
+   its executable hash. Installation sets up no pairing or firewall rule,
+   starts no listener or capture and provides no automatic updates.
+
+2. Open First Run from the Start menu on the laptop, then the gaming PC.
+
+   Choose your role and Create or resume. Follow the guide to exchange
+   only the requested public files and compare every fingerprint group.
+   Keep private keys on their own machines. Check "Paired here" on both.
+
+3. Choose Motion test, then Balanced on both. Approve on the gaming PC
+   first, then on the laptop within 60 seconds. Compare both results.
+
+   Stop test ends motion. Read the separate display and gameplay steps
+   before sharing anything real. Sharing covers the whole chosen desktop.
+   Optional audio includes all playback on one output. Input moves only
+   the built-in test target. It cannot play your game or control Windows.
+
+Stop sharing or Disconnect ends a display test. Check both machines have
+stopped. Before retiring a device, revoke pairing on both via Review
+pairing. Uninstall the role from Windows Settings > Apps. Removing software
+leaves local credentials and approvals in place.
