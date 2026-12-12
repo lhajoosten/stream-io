@@ -68,7 +68,16 @@ impl Request {
         let preset = profile.try_authorized(|| match self.preset {
             Some(p) => Ok(p),
             None => Preset::restore(&profile.dir, &profile.binding()),
-        })?;
+        });
+        if preset.is_err()
+            && let Mode::Display(_, _, Some(session)) = &mode
+            && crate::SavedPc::for_role(&dir, self.role).status() == crate::LaptopPairing::Revoked
+        {
+            session
+                .handle()
+                .set_reason(Some(super::gameplay::Reason::Revoked));
+        }
+        let preset = preset?;
         let binding = profile.binding();
         #[cfg(all(windows, not(feature = "loopback-fixture")))]
         if let Mode::Display(endpoint, length, channels) = &mode {
@@ -76,7 +85,7 @@ impl Request {
                 &profile,
                 &self.expected_sha256,
                 *length,
-                channels.is_some(),
+                channels.as_ref(),
                 _stopped,
             )?;
         } else {

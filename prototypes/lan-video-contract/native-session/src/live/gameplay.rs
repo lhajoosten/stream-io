@@ -156,7 +156,9 @@ struct State {
     sent: Grants,
     last_poll: Instant,
     last_round: Instant,
-    blocks: VecDeque<TimedBlock>,
+    // Bound the age from host submission through laptop dequeue. Keep the
+    // conservative local origin separate from the actual arrival marker.
+    blocks: VecDeque<(Instant, TimedBlock)>,
     next_pts: u64,
     last_capture: Option<u64>,
     actions: VecDeque<(Instant, Action)>,
@@ -209,8 +211,8 @@ impl State {
         }
         if self
             .blocks
-            .front()
-            .is_some_and(|b| b.arrived.elapsed() >= AUDIO_AGE)
+            .iter()
+            .any(|(start, _)| start.elapsed() >= AUDIO_AGE)
         {
             self.set_audio(false);
         }
@@ -385,14 +387,18 @@ impl Handle {
             return false;
         }
         let pts = state.next_pts;
-        state.blocks.push_back(TimedBlock {
-            pts,
-            pcm,
-            captured_us,
-            tick: 0,
-            source_us: 0,
-            arrived: Instant::now(),
-        });
+        let queued = Instant::now();
+        state.blocks.push_back((
+            queued,
+            TimedBlock {
+                pts,
+                pcm,
+                captured_us,
+                tick: 0,
+                source_us: 0,
+                arrived: queued,
+            },
+        ));
         state.last_capture = captured_us;
         state.next_pts += 480;
         true
@@ -405,7 +411,7 @@ impl Handle {
         if self.role != Role::Laptop || !state.status.audio || state.status.audio_epoch != epoch {
             return None;
         }
-        state.blocks.pop_front()
+        state.blocks.pop_front().map(|(_, block)| block)
     }
 
     pub fn pad_event(&self, event: PadEvent) -> bool {

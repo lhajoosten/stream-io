@@ -159,7 +159,7 @@ impl Endpoint {
         profile: &Profile,
         pin: &[u8; 32],
         length: ShareLength,
-        gameplay: bool,
+        channels: Option<&Session>,
         stopped: &dyn Fn() -> bool,
     ) -> Result<()> {
         use std::time::Instant;
@@ -182,17 +182,26 @@ impl Endpoint {
             .map(|b| format!("{b:02X}"))
             .collect();
         let executable: String = pin.iter().map(|b| format!("{b:02X}")).collect();
-        let mode = if gameplay {
-            "Starts view only. Both owners must separately approve sharing ALL playback on one selected host output or controlling the built-in test pad. No microphone or system input. Stop in the controls window."
+        let mode = if channels.is_some() {
+            format!(
+                "1080p60 · 8 Mbps · {duration}. Starts view only. Both owners must separately approve sharing ALL playback on one selected host output or controlling the built-in test pad. No microphone or system input. Stop in the controls window."
+            )
         } else {
-            "View only. No audio or remote input. Stop with Ctrl+C in this console."
+            format!(
+                "View only · 1080p60 · 8 Mbps · {duration}. No audio or remote input. Stop with Ctrl+C in this console."
+            )
         };
         let prompt = format!(
-            "{action}\n\n1080p60 · 8 Mbps · {duration}. {mode}\n\nCheck the enrolled peer certificate SHA-256\n{peer}\n\nCheck the reviewed local codec SHA-256\n{executable}\n\nApprove only this attempt within 60 seconds."
+            "{action}\n\n{mode}\n\nCheck the enrolled peer certificate SHA-256\n{peer}\n\nCheck the reviewed local codec SHA-256\n{executable}\n\nApprove only this attempt within 60 seconds."
         );
         let started = Instant::now();
-        let approved = if gameplay {
-            prompt::confirm(&prompt, stopped, started)
+        let approved = if let Some(session) = channels {
+            let yes = prompt::confirm(&prompt, stopped, started);
+            if !stopped() && started.elapsed() >= Duration::from_secs(60) {
+                session.handle().set_reason(Some(Reason::Timeout));
+                return Err("display approval expired".into());
+            }
+            yes
         } else {
             crate::desktop::confirm(&prompt)
         };
@@ -271,7 +280,13 @@ impl Share {
         if stopped() {
             return Err(Failure::Cancelled);
         }
-        let approved = approval.map_err(|_| Failure::At(Stage::Approval))?;
+        let approved = approval.map_err(|_| {
+            if handle.as_ref().and_then(Handle::reason) == Some(Reason::Timeout) {
+                Failure::Timeout(Stage::Approval)
+            } else {
+                Failure::At(Stage::Approval)
+            }
+        })?;
         // Exclude overlapping attempts without holding the enrollment lock.
         // Leave an empty fence after a crash or unconfirmed cleanup. A later
         // process cannot prove that the previous encoder/viewer has stopped.

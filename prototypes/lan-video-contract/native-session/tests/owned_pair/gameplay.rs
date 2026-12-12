@@ -278,5 +278,14 @@ fn local_cancel_and_role_confusion_do_not_admit() {
     let result =
         request(&laptop, Role::Laptop, "20").run_gameplay(ShareLength::Trial, session, || false);
     assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    assert_eq!(
+        review(&host, Role::Host, |_| true).unwrap(),
+        Change::Revoked
+    );
+    let (session, handle) = Session::new(Role::Host);
+    let result =
+        request(&host, Role::Host, "20").run_gameplay(ShareLength::Trial, session, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Approval));
+    assert_eq!(handle.reason(), Some(Reason::Revoked));
     clean(&host, &laptop);
 }
