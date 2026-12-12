@@ -1,6 +1,7 @@
 //! Windows-only disposable native pane acceptance fixture. No WebView or media files.
 use std::{fs::{self, File, OpenOptions}, io::Write, os::windows::fs::MetadataExt,
           path::PathBuf, thread, time::{Duration, Instant}};
+#[path = "../../../tests/fixtures/windows-pane/pane_support.rs"]
 mod pane_support;
 use pane_support::*;
 

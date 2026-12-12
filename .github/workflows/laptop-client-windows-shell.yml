@@ -9,7 +9,7 @@ on:
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"
-      - "prototypes/windows-video/native-pane-four/pane_support.rs"
+      - "tests/fixtures/windows-pane/pane_support.rs"
       - "prototypes/windows-video/pattern/pattern.*"
   push:
     branches: [main]
@@ -19,7 +19,7 @@ on:
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"
-      - "prototypes/windows-video/native-pane-four/pane_support.rs"
+      - "tests/fixtures/windows-pane/pane_support.rs"
       - "prototypes/windows-video/pattern/pattern.*"
 
 concurrency:
