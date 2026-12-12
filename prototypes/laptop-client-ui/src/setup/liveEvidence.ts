@@ -1,4 +1,12 @@
-import { requestLabel, stages, type Choice, type LiveResult, type Operation, type Role } from "./live";
+import {
+  presenters,
+  requestLabel,
+  stages,
+  type Choice,
+  type LiveResult,
+  type Operation,
+  type Role,
+} from "./live";
 
 export const interruptedSteps = {
   encoder_read: "reading from the encoder",
@@ -91,6 +99,12 @@ export function liveOutcome(result: LiveResult): [string, string] {
       }
       return [interrupted, advice];
     }
+    case "d3d11_unavailable":
+    case "d3d11_device_lost":
+      return [
+        result.reason === "d3d11_device_lost" ? "D3D11 device lost" : "D3D11 playback unavailable",
+        "Check the laptop’s graphics adapter and driver. The player did not switch modes. To test GDI, go back to presets and start a new test with fresh approval on both devices.",
+      ];
     case "viewer":
       return ["Player disconnected", "The laptop player ended the test. Check the gaming PC result."];
     case "cancelled":
@@ -129,9 +143,12 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
     save: "Save preset",
   } as const;
   const seconds = report?.elapsedUs ? report.elapsedUs / 1_000_000 : 0;
+  const count = report?.presentation?.count;
+  const gpu = (report?.presentation?.presenter ?? choice.presenter) === "d3d11";
   return [
     ["Requested preset", requestLabel(report?.preset ?? choice.preset)],
     ["Requested video", "1920 × 1080 · 60 pictures/s"],
+    ...(laptop ? [["Requested player", presenters[choice.presenter]] as const] : []),
     ...(observation
       ? ([
           [
@@ -149,10 +166,13 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
       "Decode",
       stage("decode", laptop ? `${report?.frames} verified · 1920 × 1080` : "Laptop acknowledged completion"),
     ],
-    ["Software presentation", report && laptop ? `${report.paints} of ${report.frames} painted` : unknown],
     [
-      "Distinct paint rate",
-      report?.paints && seconds ? `${(report.paints / seconds).toFixed(2)} paints/s` : unknown,
+      !laptop ? "Laptop presentation" : gpu ? "DXGI submissions" : "Software presentation",
+      report && count ? `${count} of ${report.frames} ${gpu ? "accepted" : "painted"}` : unknown,
+    ],
+    [
+      !laptop ? "Presentation rate" : gpu ? "Distinct submission rate" : "Distinct paint rate",
+      count && seconds ? `${(count / seconds).toFixed(2)} ${gpu ? "submissions" : "paints"}/s` : unknown,
     ],
     [
       "Measured payload rate",

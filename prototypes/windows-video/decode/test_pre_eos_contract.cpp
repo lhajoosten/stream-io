@@ -290,6 +290,15 @@ void exercise_live_stream() {
                verified.gaps == 898 && verified.payload_bytes == first.size() + p.size() &&
                std::wstring_view(live::preset(verified.bitrate)) == L"Balanced",
            "live wire identity lost");
+    constexpr auto gpu = live::Source::synthetic_d3d11;
+    const auto motion = parse(trial, gpu);
+    expect(live::parse_source("--live-synthetic-d3d11") == gpu &&
+               !live::parse_source("--live-display-d3d11") &&
+               !live::parse_source("--live-synthetic-d3d11 ") &&
+               motion.source_kind == gpu && !live::is_display(gpu) &&
+               motion.count == verified.count && motion.ended &&
+               std::wstring_view(live::window_title(gpu)).find(L"D3D11") != std::wstring_view::npos,
+           "opt-in GPU mode changed source or framing");
     const auto display = parse(trial, live::Source::display);
     expect(verified.source_kind == live::Source::synthetic &&
                display.source_kind == live::Source::display && display.ended &&
@@ -345,11 +354,11 @@ void exercise_live_stream() {
         decoded.submit(tick);
         expect(decoded.expected(static_cast<std::int64_t>(synthetic_pts(tick))) == tick,
                "session PTS overflow");
-        decoded.verified(true, false, false);
+        decoded.verified(live::Presentation::accepted, false);
     }
     expect(!feed("END1" + be(234'000)) && extended.ended && extended.count == 234'000 &&
                extended.tick == 233'999 && decoded.complete(extended) &&
-               decoded.peak == 1 && decoded.paints == 234'000 &&
+               decoded.peak == 1 && decoded.accepted == 234'000 &&
                synthetic_pts(session_ticks) == 39'000'000'000ULL, "session drain or limits");
     expect(parse(unit(0, first, 5'000'000) + "END1" + be(1)).idr &&
                parse(unit(0, first, 12'000'000) + "END1" + be(1)).count == 1,
@@ -374,12 +383,14 @@ void exercise_live_stream() {
             one + unit(1, std::string(live::byte_limit + 1, 'x')) + end}) {
         rejects<ReceivedMismatch>([&] { parse(bad); });
         rejects<ReceivedMismatch>([&] { parse(bad, live::Source::display); });
+        rejects<ReceivedMismatch>([&] { parse(bad, gpu); });
     }
     for (auto offset : {0, 19, 32 + 5, 32 + 10, 32 + 25, 32 + 34, 32 + 42}) {
         auto bad = trial;
         bad[offset] ^= 0x10;
         rejects<ReceivedMismatch>([&] { parse(bad); });
         rejects<ReceivedMismatch>([&] { parse(bad, live::Source::display); });
+        rejects<ReceivedMismatch>([&] { parse(bad, gpu); });
     }
     auto backward = unit(1, p);
     backward.replace(12, 8, be(99, 8));
@@ -393,18 +404,18 @@ void exercise_live_stream() {
     progress.submit(899);
     rejects<ReceivedMismatch>([&] { progress.expected(synthetic_pts(899)); });
     expect(progress.expected(0) == 0, "missing first output");
-    progress.verified(false, false, false); // minimized
+    progress.verified(live::Presentation::hidden, false); // minimized
     rejects<ReceivedMismatch>([&] { progress.expected(0); });
     expect(progress.expected(synthetic_pts(899)) == 899, "source gap lost");
-    progress.verified(true, false, true);
-    expect(progress.hidden == 1 && progress.paints == 1 && !progress.complete(verified),
+    progress.verified(live::Presentation::accepted, true);
+    expect(progress.hidden == 1 && progress.accepted == 1 && !progress.complete(verified),
            "hidden or drain-only run credited");
     live::Progress restored;
     restored.submit(0);
-    restored.verified(true, false, false);
+    restored.verified(live::Presentation::accepted, false);
     restored.submit(899);
-    restored.verified(false, true, true);
-    expect(restored.complete(verified) && restored.paints == 1 && restored.superseded == 1,
+    restored.verified(live::Presentation::superseded, true);
+    expect(restored.complete(verified) && restored.accepted == 1 && restored.superseded == 1,
            "failed to account for superseded picture");
     live::Progress full;
     for (unsigned i = 0; i < live::pending_limit; ++i) {
@@ -413,7 +424,7 @@ void exercise_live_stream() {
     rejects<ReceivedMismatch>([&] { full.submit(99); });
     for (unsigned i = 0; i < 50; ++i) {
         expect(full.expected(synthetic_pts(i)) == i, "pending order corrupted");
-        full.verified(true, false, false);
+        full.verified(live::Presentation::accepted, false);
         full.submit(static_cast<std::uint32_t>(i + live::pending_limit));
     }
 }
@@ -570,14 +581,22 @@ void exercise_live_stalls() {
     for (unsigned tick : {0, 1, 2, 6, 7}) {
         progress.submit(tick);
     }
-    progress.verified(true, false, false);
-    progress.verified(false, false, false);
-    progress.verified(false, true, false);
+    progress.verified(live::Presentation::accepted, false);
+    progress.verified(live::Presentation::hidden, false);
+    progress.verified(live::Presentation::superseded, false);
     expect(panel.format(stream, progress, true, true) &&
                has(L"Received 5") && has(L"Verified 3") && has(L"GDI paints 1") &&
                has(L"Hidden 1") && has(L"Superseded 1") && has(L"Source skips 3") &&
                has(L"Pending 2") && has(L"Peak 5") && has(L"12 KiB") && has(L"Display FPS unknown"),
            "diagnostics mixed incompatible observations");
+    live::Stream gpu(live::Source::synthetic_d3d11);
+    gpu.bitrate = stream.bitrate;
+    gpu.count = stream.count;
+    progress.verified(live::Presentation::skipped, false);
+    expect(panel.format(gpu, progress, true, true) &&
+               has(L"Verified 4") && has(L"DXGI accepts 1") && !has(L"GDI") &&
+               has(L"Hidden 1") && has(L"Skipped 1") && has(L"Display FPS unknown"),
+           "GPU diagnostics mixed distinct submits and skipped pictures");
     for (bool expanded : {false, true}) {
         expect(panel.format(stream, progress, expanded, false) && has(L"Waiting for video") &&
                    !has(L"Verified") && !has(L"GDI") && !has(L"Mbps") && !has(L"FPS"),

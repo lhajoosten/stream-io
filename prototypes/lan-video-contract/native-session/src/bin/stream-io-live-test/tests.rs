@@ -19,6 +19,7 @@ fn trial() -> Report {
         bytes: 42,
     };
     Report {
+        presenter: Presenter::Reference,
         preset: Preset::Balanced,
         saved: false,
         frames: vec![
@@ -72,6 +73,26 @@ fn joins_by_packet_position_and_accounts_for_both_edges() {
         "payload_bytes=126 missing_source_ticks=897 longest_paint_gap_us=100001",
     ] {
         assert!(text.lines().any(|s| s == line), "missing {line}\n{text}");
+    }
+}
+
+#[cfg(not(feature = "loopback-fixture"))]
+#[test]
+fn dxgi_markers_count_accepts_only_and_have_distinct_timing_keys() {
+    let mut report = trial();
+    report.presenter = Presenter::D3d11;
+    let text = output(Role::Laptop, &report);
+    assert!(!text.contains("paint"), "{text}");
+    for fields in [
+        "decoded_pictures=3 withheld_dxgi_accepts=1",
+        "stage=decoded_to_dxgi_accept samples=2 p95_us=99000",
+        "dxgi_accept_window_us=350000 dxgi_accepts_per_s=5.714 dxgi_accept_intervals=1 dxgi_accept_gap_p95_us=100001",
+        "dxgi_accept_second=0 dxgi_accepts=2",
+        "source_to_dxgi_accept=diagnostic emitted=3 matched=2 unbracketed_dxgi_accepts=0 unknown=1",
+        "longest_dxgi_accept_gap_us=100001",
+        "pictures=3 local_dxgi_accepts=2",
+    ] {
+        assert!(text.contains(fields), "missing {fields}\n{text}");
     }
 }
 
@@ -161,6 +182,7 @@ fn sparse_seconds_include_the_end_and_compare_exact_periods() {
     let gaps: Vec<_> = paints.windows(2).map(|p| p[1] - p[0]).collect();
     cadence(
         &mut out,
+        GDI,
         Window {
             start: 0,
             end: 3_000_000,
@@ -179,7 +201,7 @@ fn sparse_seconds_include_the_end_and_compare_exact_periods() {
 fn nearest_rank_counts_unknowns_and_ranks_endpoints_independently() {
     let summarize = |bounds: &[Option<Bounds>]| {
         let mut out = Vec::new();
-        latency(&mut out, bounds, bounds.len()).unwrap();
+        latency(&mut out, GDI, bounds, bounds.len()).unwrap();
         String::from_utf8(out).unwrap()
     };
     let mut rows = [Some((45, 49)); 100];
@@ -203,6 +225,7 @@ fn full_duration_numeric_report_stays_compact_and_brackets_every_paint() {
     let n = length.ticks();
     let stamp = |i: u32| 1_000_000 + u64::from(i) * 1_000_000 / 60;
     let report = Report {
+        presenter: Presenter::Reference,
         preset: Preset::Balanced,
         saved: false,
         frames: (0..n)

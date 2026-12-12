@@ -1,7 +1,7 @@
 //! The caller owns the only child. The I/O worker can block on pipes or
 //! TLS but cannot launch, save or retry independently after cancellation.
 use super::{
-    Approved, Failure, IO_TIMEOUT, LISTEN, Profile, Report, Result, Role, Stage, Step,
+    Approved, Failure, IO_TIMEOUT, LISTEN, Presenter, Profile, Report, Result, Role, Stage, Step,
     diagnostics::Progress, pending,
 };
 use crate::{DeadlineSocket, host::Control};
@@ -98,6 +98,7 @@ pub(super) fn run(
     let save = trial.request.save_working;
     let host = trial.request.role == Role::Host;
     let display = trial.display();
+    let d3d11 = trial.request.presenter == Presenter::D3d11;
     let channels = trial.channels().map(|session| session.handle());
     let started = Instant::now();
     let transfer = trial.length().transfer();
@@ -219,8 +220,8 @@ pub(super) fn run(
     }
     let cleanup = Instant::now();
     if let Some(process) = child.as_mut() {
-        // Broken pipe may race a local viewer Disconnect or encoder Stop.
-        // Only a confirmed local code 5 identifies it. Never infer peer intent.
+        // A pipe error can race a local exit. Inspect only the supervised
+        // child's confirmed status, before issuing our own kill.
         if (!host || display) && matches!(status, Ok(()) | Err(Failure::At(_))) {
             loop {
                 match process.try_wait() {
@@ -230,6 +231,14 @@ pub(super) fn run(
                         } else {
                             Failure::ViewerClosed
                         });
+                        break;
+                    }
+                    Ok(Some(exit)) if d3d11 => {
+                        match exit.code() {
+                            Some(6) => status = Err(Failure::D3d11Unavailable),
+                            Some(7) => status = Err(Failure::D3d11DeviceLost),
+                            _ => (),
+                        }
                         break;
                     }
                     Ok(None) if cleanup.elapsed() < Duration::from_millis(100) => {

@@ -1,4 +1,4 @@
-// Windows-only presentation smoke. Substitute decoded BGRA pixels, never
+// Windows-only presentation smoke. Substitute decoded pixels and DXGI, never
 // enumerate adapters, open a capture source or send input outside this HWND.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -10,15 +10,67 @@
 
 namespace windows_video::decode_fixture {
 
+// Exercise the real HWND, timers, controls, report pipe and cleanup with
+// deterministic accepted, busy and lost-device responses. No GPU is opened.
+struct MockPresenter {
+    HWND owner = nullptr;
+    unsigned video_draws = 0;
+    unsigned blanks = 0;
+    bool skip = false;
+    bool skip_blank_once = false;
+    bool lose_device = false;
+    bool lost = false;
+    bool closed = false;
+    bool closed_before_hwnd = false;
+
+    bool failed() const noexcept { return lost; }
+    const GpuError loss{"mock-device-loss", DXGI_ERROR_DEVICE_RESET};
+    const GpuError& failure() const noexcept { return loss; }
+    void close() noexcept {
+        if (closed) return;
+        closed_before_hwnd = owner && IsWindow(owner);
+        closed = true;
+    }
+
+    template<class Overlay, class Current>
+    bool draw(HWND hwnd, RECT client, player::Bounds fit, bool video,
+              Overlay overlay, bool needs_overlay, Current current) noexcept {
+        if (closed || lost || !current() || !fit.valid() ||
+            fit.width() > client.right || fit.height() > client.bottom) return false;
+        owner = hwnd;
+        if (video) {
+            ++video_draws;
+            if (lose_device) {
+                lost = true;
+                return false;
+            }
+            if (skip) return false;
+        } else {
+            ++blanks;
+            if (skip_blank_once) {
+                skip_blank_once = false;
+                return false;
+            }
+        }
+        if (!needs_overlay) return true;
+        const auto dc = GetDC(hwnd);
+        if (!dc) return false;
+        const bool ok = overlay(dc);
+        return ReleaseDC(hwnd, dc) && ok;
+    }
+};
+
+using TestWindow = PlayerWindowFor<MockPresenter>;
 struct PlayerWindowProbe {
-    PlayerWindow& player;
+    TestWindow& player;
     HWND handle() const { return player.window_.handle; }
     bool diagnostics() const { return player.overlay_.diagnostics; }
     bool visible() const { return player.picture_.visible; }
+    live::Picture picture() const { return player.picture_; }
     bool blitted() const { return player.frame_.blitted; }
     bool layout_pending() const { return player.state_.display_changed; }
     bool borders(HDC dc, RECT client, player::Bounds fit) const {
-        return PlayerWindow::draw_borders(dc, client, fit);
+        return TestWindow::draw_borders(dc, client, fit);
     }
     bool draw(HDC dc, RECT client, bool controls) const {
         player.overlay_.visible = controls;
@@ -36,7 +88,7 @@ namespace {
 
 using namespace windows_video;
 using namespace windows_video::decode_fixture;
-using live::Playback;
+using Playback = live::PlaybackFor<MockPresenter>;
 using Clock = Playback::Clock;
 
 void require(bool ok, const char* stage) {
@@ -49,6 +101,7 @@ void sample(Playback& playback, Clock::time_point decoded = Clock::now()) {
     auto& stream = playback.stream;
     stream.tick = static_cast<std::uint32_t>(stream.count++);
     playback.progress.submit(stream.tick);
+    if (playback.gpu && playback.window) playback.window->replacing();
     playback.present(stream.tick, live::qpc_us(), decoded);
 }
 
@@ -248,14 +301,18 @@ void check_stall(Playback& playback, PlayerWindowProbe probe) {
 
     // Only dispatch real HWND timer messages. Calling playback.pump() or
     // forcing a paint here would mask a missing timer or missing repaint.
+    const auto blanks = playback.gpu ? playback.gpu->blanks : 0u;
+    if (playback.gpu) playback.gpu->skip_blank_once = true;
     const auto deadline = decoded + std::chrono::seconds(4);
     for (;;) {
         require(Clock::now() < deadline, "stall-timeout");
         MSG msg{};
         if (PeekMessageW(&msg, probe.handle(), WM_TIMER, WM_TIMER, PM_REMOVE)) {
-            require(probe.visible() && probe.stall_timer(msg), "stall-message");
+            require(probe.stall_timer(msg), "stall-message");
             DispatchMessageW(&msg);
-            if (!probe.visible()) {
+            // The first stale clear hits simulated backpressure. The next
+            // real timer must retry it even with no incoming motion.
+            if (!probe.visible() && (!playback.gpu || playback.gpu->blanks >= blanks + 2)) {
                 break;
             }
         } else {
@@ -269,7 +326,7 @@ void check_stall(Playback& playback, PlayerWindowProbe probe) {
     key(playback, VK_SPACE);
     require(probe.diagnostics() && !probe.visible() && !probe.blitted(), "waiting-controls");
     sample(playback);
-    require(probe.visible() && probe.blitted() && playback.progress.paints == 4, "stall-recovery");
+    require(probe.visible() && probe.blitted() && playback.progress.accepted == 4, "stall-recovery");
     std::fputs("timer expiry, blank repaint, waiting controls and fresh picture passed\n", stderr);
 }
 
@@ -301,26 +358,68 @@ void check_interrupt(Playback& playback, HWND hwnd, std::string_view mode) {
     throw Failure{"missing-interruption", Exit::error};
 }
 
+void check_gpu_drop(Playback& playback, PlayerWindowProbe probe) {
+    auto& gpu = *playback.gpu;
+    const auto previous = probe.picture();
+    gpu.skip = true;
+    sample(playback);
+    const auto dropped = gpu.video_draws;
+    require(RedrawWindow(probe.handle(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW) &&
+            previous.visible && probe.visible() && probe.picture().tick == previous.tick &&
+            probe.picture().expires == previous.expires && gpu.video_draws == dropped &&
+            !gpu.blanks && playback.progress.skipped == 1 && playback.progress.accepted == 1,
+            "busy-redraw");
+    gpu.skip = false;
+    sample(playback);
+    require(probe.visible() && probe.picture().tick == 2 && playback.progress.accepted == 2,
+            "busy-recovery");
+    require(RedrawWindow(probe.handle(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW) &&
+            gpu.video_draws > dropped + 1 && playback.progress.accepted == 2,
+            "incidental-credit");
+    sample(playback, Clock::now() - live::Picture::lifetime);
+    require(playback.progress.superseded == 1 && playback.progress.accepted == 2, "stale-credit");
+}
+
+void check_gpu_loss(Playback& playback) {
+    playback.gpu->lose_device = true;
+    try {
+        sample(playback);
+    } catch (const GpuError& error) {
+        require(error.device_lost() && playback.progress.accepted == 1 &&
+                playback.progress.decoded == 1, "loss-credit");
+        playback.interrupt();
+        return;
+    }
+    throw Failure{"missing-device-loss", Exit::error};
+}
+
 void run(std::string_view mode) {
+    const bool gpu = mode.substr(0, 4) == "gpu-";
+    if (gpu) mode.remove_prefix(4);
     const bool session = mode == "display-session";
     const bool display = session || mode == "display";
-    Playback playback(session ? live::Source::display_session :
+    Playback playback(gpu ? live::Source::synthetic_d3d11 :
+                      session ? live::Source::display_session :
                       display ? live::Source::display : live::Source::synthetic);
     Playback::configure_dpi();
     playback.stream.bitrate = 8'000'000;
-    playback.pixels.assign(present_reference::bgra_size, 0x80);
+    if (!gpu) playback.pixels.assign(present_reference::bgra_size, 0x80);
     sample(playback);
     require(playback.window.has_value(), "initial-window");
     const PlayerWindowProbe probe{*playback.window};
     const auto hwnd = probe.handle();
     require(IsWindowVisible(hwnd) && probe.visible() && probe.blitted(), "initial-paint");
     wchar_t title[128]{};
-    const auto expected = session ? L"Stream I/O shared display (up to 65 minutes)"
+    const auto expected = gpu ? L"Stream I/O synthetic player (D3D11)"
+        : session ? L"Stream I/O shared display (up to 65 minutes)"
         : display ? L"Stream I/O shared display" : L"Stream I/O synthetic player";
     require(GetWindowTextW(hwnd, title, ARRAYSIZE(title)) > 0 &&
             std::wstring_view(title) == expected, "window-title");
-    if (mode == "recover" || display || mode == "bars") {
-        if (mode == "bars") {
+    if (mode == "recover" || display || mode == "bars" || mode == "drop") {
+        if (mode == "drop") {
+            require(gpu, "drop-mode");
+            check_gpu_drop(playback, probe);
+        } else if (mode == "bars") {
             check_bars(playback, probe);
         } else {
             check_layout(playback, probe);
@@ -328,8 +427,14 @@ void run(std::string_view mode) {
         }
         require(!playback.next(), "expected-end");
         playback.finish();
+    } else if (gpu && mode == "loss") {
+        check_gpu_loss(playback);
     } else {
         check_interrupt(playback, hwnd, mode);
+    }
+    if (gpu) {
+        require(playback.gpu->closed && playback.gpu->closed_before_hwnd &&
+                playback.pixels.empty(), "gpu-teardown");
     }
     WNDCLASSW cls{};
     require(!playback.window && !IsWindow(hwnd) &&
@@ -344,6 +449,8 @@ int main(int argc, char** argv) {
         require(argc == 2, "expected-mode");
         run(argv[1]);
         return 0;
+    } catch (const windows_video::decode_fixture::GpuError& error) {
+        std::fprintf(stderr, "window smoke GPU failed at %s\n", error.what());
     } catch (const windows_video::Failure& error) {
         std::fprintf(stderr, "window smoke failed at %s\n", error.stage);
     } catch (const windows_video::decode_fixture::ReceivedMismatch& error) {

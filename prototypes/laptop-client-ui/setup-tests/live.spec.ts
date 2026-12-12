@@ -4,7 +4,8 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const consent = (page: Page) => page.getByRole("checkbox", { name: /permission/ });
 const run = ["running", null, null];
 const idle = ["idle", null, null];
-const complete = ["complete", null, ["Balanced", false, 880, 14_000_000, 810, 15_000_000]];
+const complete = ["complete", null, ["Balanced", false, 880, 14_000_000, ["gdi", 810], 15_000_000]];
+const gpuComplete = ["complete", null, ["Balanced", false, 880, 14_000_000, ["d3d11", 810], 15_000_000]];
 
 async function load(page: Page, role: string, replies: unknown[]) {
   const calls: unknown[][] = [];
@@ -51,7 +52,7 @@ for (const [size, width, scheme] of [
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width, height: 720 });
     const calls = await load(page, "laptop", [
-      ["complete", null, ["Low Latency", true, 880, 10_000_000, 810, 15_000_000]],
+      ["complete", null, ["Low Latency", true, 880, 10_000_000, ["gdi", 810], 15_000_000]],
       idle,
     ]);
     await expect(page.locator("body")).toHaveCSS("color-scheme", scheme);
@@ -76,6 +77,10 @@ for (const [size, width, scheme] of [
     await expect(page.getByRole("main")).toBeFocused();
     await expect(page.getByRole("main")).toContainText("Low Latency · 5 Mbps");
     await fits(page);
+    await page.keyboard.press("Tab");
+    const reference = page.getByRole("radio", { name: /GDI/ });
+    await expect(reference).toBeChecked();
+    await expect(reference).toBeFocused();
     for (const checkbox of [page.getByRole("checkbox", { name: /Replace/ }), consent(page)]) {
       await page.keyboard.press("Tab");
       await expect(checkbox).toBeFocused();
@@ -108,12 +113,87 @@ test("gaming PC has no local save, restore or invented display measurement", asy
   await page.getByRole("radio", { name: /High Quality/ }).check();
   await button(page, "Review test").click();
   await expect(page.getByRole("checkbox")).toHaveCount(1);
+  await expect(page.getByRole("radio")).toHaveCount(0);
   await expect(page.getByRole("main")).toContainText("60 seconds");
   await consent(page).check();
   await button(page, "Start live test").click();
   await expect(page.locator("dl")).toContainText("Laptop acknowledged completion");
-  await expect(page.locator("dl")).not.toContainText("paints/s");
+  await expect(page.locator("dl")).not.toContainText(/paint|GDI|D3D11|DXGI/);
   expect(calls).toEqual([["live_high_quality"]]);
+});
+
+test("laptop · D3D11 requires consent after selection, then counts only accepted submissions", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 860, height: 720 });
+  const calls = await load(page, "laptop", [gpuComplete, idle]);
+  await review(page, "Balanced");
+  await page.getByRole("radio", { name: /GDI/ }).focus();
+  await page.keyboard.press("ArrowRight");
+  const gpu = page.getByRole("radio", { name: /D3D11/ });
+  await expect(gpu).toBeFocused();
+  await expect(gpu).toBeChecked();
+  await page.screenshot({ path: test.info().outputPath("d3d11-review.png"), fullPage: true });
+  await expect(consent(page)).not.toBeChecked();
+  await expect(button(page, "Start live test")).toBeDisabled();
+  expect(calls).toEqual([]);
+  await consent(page).check();
+  await button(page, "Start live test").click();
+  await expect(page.locator("dl")).toContainText("DXGI submissions810 of 880 accepted");
+  await expect(page.locator("dl")).toContainText("54.00 submissions/s");
+  await expect(page.getByRole("main")).not.toContainText(/paint/i);
+  await expect(page.getByRole("main")).toContainText("Acceptance does not confirm");
+  await page.screenshot({ path: test.info().outputPath("d3d11-result.png"), fullPage: true });
+  await button(page, "Back to presets").click();
+  await review(page, "Saved");
+  await expect(page.getByRole("radio", { name: /GDI/ })).toBeChecked();
+  expect(calls).toEqual([["live_balanced_d3d11"], ["live_clear"]]);
+});
+
+for (const [reason, title] of [
+  ["d3d11_unavailable", "D3D11 playback unavailable"],
+  ["d3d11_device_lost", "D3D11 device lost"],
+] as const) {
+  test(`laptop · ${title} requires a new test to switch to GDI`, async ({ page }) => {
+    await page.emulateMedia({ forcedColors: "active" });
+    await page.setViewportSize({ width: 320, height: 480 });
+    const calls = await load(page, "laptop", [[reason, null, null], idle, complete]);
+    const chromium = await page.context().newCDPSession(page);
+    await chromium.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
+    await review(page, "Saved");
+    await page.getByRole("radio", { name: /D3D11/ }).check();
+    await fits(page);
+    await consent(page).check();
+    await button(page, "Start live test").click();
+    await expect(page.getByRole("status")).toHaveText(title);
+    await expect(button(page, "Back to presets")).toBeFocused();
+    await expect(page.getByRole("button")).toHaveCount(1);
+    await expect(page.getByRole("main")).toContainText("fresh approval on both devices");
+    await expect(page.locator("dl")).not.toContainText(/accepted|paint|submissions\/s/);
+    await fits(page);
+    expect(calls).toEqual([["live_saved_d3d11"]]);
+    await button(page, "Back to presets").click();
+    await start(page);
+    await expect(page.locator("dl")).toContainText("54.00 paints/s");
+    expect(calls).toEqual([["live_saved_d3d11"], ["live_clear"], ["live_balanced"]]);
+  });
+}
+
+test("laptop · review of a saved preset keeps D3D11 pinned through the retry", async ({ page }) => {
+  const calls = await load(page, "laptop", [["failed", ["transfer", "retry"], null], gpuComplete]);
+  await review(page, "High Quality");
+  await page.getByRole("radio", { name: /D3D11/ }).check();
+  await page.getByRole("checkbox", { name: /Replace/ }).check();
+  await consent(page).check();
+  await button(page, "Start live test").click();
+  await button(page, "Review saved choice").click();
+  await expect(page.getByRole("main")).toContainText("D3D11 (experimental)");
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(consent(page)).not.toBeChecked();
+  await consent(page).check();
+  await button(page, "Start retry").click();
+  await expect(page.locator("dl")).toContainText("54.00 submissions/s");
+  expect(calls).toEqual([["live_save_high_quality_d3d11"], ["live_retry_saved"]]);
 });
 
 test("incompatible request offers an explicit restore without automatic fallback", async ({ page }) => {
@@ -396,7 +476,7 @@ for (const role of ["host", "laptop"]) {
     late.resolve([
       "complete",
       null,
-      ["Balanced", false, 880, 14_000_000, role === "laptop" ? 810 : null, 15_000_000],
+      ["Balanced", false, 880, 14_000_000, role === "laptop" ? ["gdi", 810] : null, 15_000_000],
     ]);
     await expect(button(page, "Stop test")).toBeFocused();
     next.resolve(run);

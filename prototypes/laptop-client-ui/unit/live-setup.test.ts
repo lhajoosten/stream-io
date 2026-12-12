@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { readLive, startAction, requestLabel, type Choice, type Role } from "../src/setup/live";
 import { interruptedSteps, liveMeasurements, liveOutcome } from "../src/setup/liveEvidence";
 
-const balanced: Choice = { preset: "Balanced", save: false };
-const counts = ["Balanced", false, 880, 15_000_000, 810, 15_000_000];
+const balanced: Choice = { preset: "Balanced", save: false, presenter: "gdi" };
+const gpu: Choice = { ...balanced, presenter: "d3d11" };
+const counts = ["Balanced", false, 880, 15_000_000, ["gdi", 810], 15_000_000];
 function result(reply: unknown, role: Role = "laptop", choice: Choice = balanced) {
   const session = readLive(reply, "live_status", role, choice);
   if (session.kind !== "ended") throw new Error();
@@ -18,10 +19,50 @@ describe("live setup", () => {
       ["High Quality", 12, "high_quality"],
     ] as const) {
       expect(requestLabel(preset)).toBe(`${preset} · ${rate} Mbps`);
-      expect(startAction({ preset, save: false })).toBe("live_" + action);
-      expect(startAction({ preset, save: true })).toBe("live_save_" + action);
+      expect(startAction({ ...balanced, preset, save: false })).toBe("live_" + action);
+      expect(startAction({ ...balanced, preset, save: true })).toBe("live_save_" + action);
+      expect(startAction({ ...gpu, preset, save: false })).toBe(`live_${action}_d3d11`);
+      expect(startAction({ ...gpu, preset, save: true })).toBe(`live_save_${action}_d3d11`);
     }
-    expect(startAction({ preset: "Saved", save: false })).toBe("live_saved");
+    expect(startAction({ ...balanced, preset: "Saved", save: false })).toBe("live_saved");
+    expect(startAction({ ...gpu, preset: "Saved", save: false })).toBe("live_saved_d3d11");
+  });
+
+  it("only credits the presenter that the laptop chose and the native result confirmed", () => {
+    const reply = (local: unknown, time: number | null = 15_000_000) => [
+      "complete",
+      null,
+      [...counts.slice(0, 4), local, time],
+    ];
+    const dxgi = reply(["d3d11", 810]);
+    const rows = liveMeasurements("laptop", gpu, result(dxgi, "laptop", gpu));
+    expect(rows).toContainEqual(["DXGI submissions", "810 of 880 accepted"]);
+    expect(rows).toContainEqual(["Distinct submission rate", "54.00 submissions/s"]);
+    expect(rows).toContainEqual(["Hardware, display rate and latency", "Unverified"]);
+    expect(JSON.stringify(rows)).not.toContain("paint");
+    const untimed = result(reply(["d3d11", 810], null), "laptop", gpu);
+    expect(liveMeasurements("laptop", gpu, untimed)).toContainEqual([
+      "Distinct submission rate",
+      "Unverified",
+    ]);
+    expect(() => result(dxgi)).toThrow();
+    expect(() => result(dxgi, "host")).toThrow();
+    for (const local of [810, null, ["gdi", 810], ["d3d11", 0], ["d3d11", 881], ["d3d11", 1, "private"]]) {
+      expect(() => result(reply(local), "laptop", gpu)).toThrow();
+    }
+  });
+
+  it("limits GPU failure codes to opted-in tests without counts, retry or diagnostics", () => {
+    for (const reason of ["d3d11_unavailable", "d3d11_device_lost"]) {
+      const failure = [reason, null, null];
+      expect(() => result(failure)).toThrow();
+      expect(() => result(failure, "host", gpu)).toThrow();
+      expect(() => result([reason, ["decode", "retry"], null], "laptop", gpu)).toThrow();
+      expect(() => result([reason, null, counts], "laptop", gpu)).toThrow();
+      const report = result(failure, "laptop", gpu);
+      expect(liveMeasurements("laptop", gpu, report)).toContainEqual(["DXGI submissions", "Unverified"]);
+      expect(liveOutcome(report)[1]).toContain("fresh approval");
+    }
   });
 
   it("reports distinct software paints and payload, separate from the requested rates", () => {
@@ -42,7 +83,7 @@ describe("live setup", () => {
     expect(rows).toContainEqual(["Distinct paint rate", "Unverified"]);
     expect(rows).toContainEqual(["Measured payload rate", "Unverified"]);
     const host = result(["complete", null, [...counts.slice(0, 4), null, 15_000_000]], "host");
-    expect(liveMeasurements("host", balanced, host)).toContainEqual(["Software presentation", "Unverified"]);
+    expect(liveMeasurements("host", balanced, host)).toContainEqual(["Laptop presentation", "Unverified"]);
   });
 
   it("rejects extra fields, stale results and impossible approvals or counters", () => {
@@ -69,10 +110,10 @@ describe("live setup", () => {
         ["High Quality", ...counts.slice(1)],
         ["__proto__", ...counts.slice(1)],
         ["Balanced", true, ...counts.slice(2)],
-        ["Balanced", false, 901, 10_000, 1, 1],
-        ["Balanced", false, 1, 1_048_577, 1, 1],
-        ["Balanced", false, 1, 1, 2, 1],
-        ...[null, 0, 1.5, Infinity].map((paint) => ["Balanced", false, 2, 2, paint, 1]),
+        ["Balanced", false, 901, 10_000, ["gdi", 1], 1],
+        ["Balanced", false, 1, 1_048_577, ["gdi", 1], 1],
+        ["Balanced", false, 1, 1, ["gdi", 2], 1],
+        ...[null, 0, 1.5, Infinity].map((paint) => ["Balanced", false, 2, 2, ["gdi", paint], 1]),
         ...[0, 120_000_001, NaN, ""].map((time) => [...counts.slice(0, 5), time]),
       ].map((value) => ["complete", null, value]),
     ];
@@ -87,7 +128,7 @@ describe("live setup", () => {
     const transfer = result(["timeout", ["transfer", "retry"], null]);
     expect(liveOutcome(transfer)[0]).toContain("Time limit");
     expect(liveMeasurements("laptop", balanced, transfer)).toContainEqual(["Transfer", "Timed out"]);
-    const save = result(["failed", ["save", "none"], null], "laptop", { preset: "Balanced", save: true });
+    const save = result(["failed", ["save", "none"], null], "laptop", { ...balanced, save: true });
     expect(liveOutcome(save)[0]).toBe("Test finished without saving");
     expect(liveMeasurements("laptop", balanced, save)).toContainEqual(["Distinct paint rate", "Unverified"]);
   });
@@ -115,8 +156,8 @@ describe("live setup", () => {
       expect(rows["Transfer"]).toBe(stage === "transfer" ? "Timed out" : "Unverified");
       expect(rows["Decode"]).toBe(stage === "decode" ? "Timed out" : "Unverified");
       for (const label of [
-        "Software presentation",
-        "Distinct paint rate",
+        role === "host" ? "Laptop presentation" : "Software presentation",
+        role === "host" ? "Presentation rate" : "Distinct paint rate",
         "Measured payload rate",
         "Laptop test interval",
         "Hardware, display rate and latency",
@@ -192,7 +233,7 @@ describe("live setup", () => {
     }
     expect(result(restore)).toMatchObject({ recovery: "saved" });
     expect(() => result(restore, "host")).toThrow();
-    expect(() => result(restore, "laptop", { preset: "Saved", save: false })).toThrow();
+    expect(() => result(restore, "laptop", { ...balanced, preset: "Saved", save: false })).toThrow();
     expect(() => readLive(["complete", null, counts], "live_clear", "laptop", balanced)).toThrow();
   });
 

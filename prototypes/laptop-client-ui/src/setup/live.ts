@@ -21,10 +21,16 @@ export const profiles = {
 
 export type Role = "host" | "laptop";
 export type Profile = keyof typeof profiles;
-export type Choice = { preset: Profile; save: boolean } | { preset: "Saved"; save: false };
+export const presenters = { gdi: "GDI (reference)", d3d11: "D3D11 (experimental)" } as const;
+type Presenter = keyof typeof presenters;
+export type Choice = { presenter: Presenter } & (
+  | { preset: Profile; save: boolean }
+  | { preset: "Saved"; save: false }
+);
+type Start = (typeof profiles)[Profile]["start" | "save"] | "live_saved";
 export type LiveAction =
-  | (typeof profiles)[Profile]["start" | "save"]
-  | "live_saved"
+  | Start
+  | `${Start}_d3d11`
   | "live_retry"
   | "live_retry_saved"
   | "live_status"
@@ -32,9 +38,9 @@ export type LiveAction =
   | "live_clear";
 
 export function startAction(choice: Choice): LiveAction {
-  if (choice.preset === "Saved") return "live_saved";
-  const profile = profiles[choice.preset];
-  return choice.save ? profile.save : profile.start;
+  const action =
+    choice.preset === "Saved" ? "live_saved" : profiles[choice.preset][choice.save ? "save" : "start"];
+  return choice.presenter === "d3d11" ? `${action}_d3d11` : action;
 }
 
 export function requestLabel(preset: Choice["preset"]) {
@@ -129,11 +135,20 @@ export type LiveResult =
       saved: boolean;
       frames: number;
       bytes: number;
-      paints: number | null;
+      presentation: { presenter: Presenter; count: number } | null;
       elapsedUs: number | null;
     }
   | { reason: "failed" | "timeout"; stage: Stage; recovery: Recovery; observation: Observation | null }
-  | { reason: "cleanup" | "cancelled" | "viewer" | "launch" | "halted" };
+  | {
+      reason:
+        | "cleanup"
+        | "cancelled"
+        | "viewer"
+        | "launch"
+        | "halted"
+        | "d3d11_unavailable"
+        | "d3d11_device_lost";
+    };
 
 export type LiveSession =
   | { kind: "idle" | "unknown" | "clearing" }
@@ -168,6 +183,9 @@ export function readLive(
       reason === "cancelled" ||
       reason === "launch" ||
       reason === "halted" ||
+      ((reason === "d3d11_unavailable" || reason === "d3d11_device_lost") &&
+        role === "laptop" &&
+        choice.presenter === "d3d11") ||
       (reason === "viewer" && role === "laptop")
     ) {
       return { kind: "ended", result: { reason } };
@@ -212,7 +230,7 @@ export function readLive(
     }
   }
   if (reason === "complete" && detail === null && Array.isArray(data) && data.length === 6) {
-    const [preset, saved, frames, bytes, paints, elapsedUs] = data;
+    const [preset, saved, frames, bytes, local, elapsedUs] = data;
     if (
       typeof preset === "string" &&
       Object.hasOwn(profiles, preset) &&
@@ -222,12 +240,23 @@ export function readLive(
       count(frames, 900) &&
       count(bytes, frames * 1_048_576) &&
       bytes >= frames &&
-      (role === "laptop" ? count(paints, frames) : paints === null) &&
       (elapsedUs === null || count(elapsedUs, 120_000_000))
     ) {
+      let presentation = null;
+      if (role === "laptop") {
+        if (
+          !Array.isArray(local) ||
+          local.length !== 2 ||
+          local[0] !== choice.presenter ||
+          !count(local[1], frames)
+        ) {
+          throw new Error();
+        }
+        presentation = { presenter: choice.presenter, count: local[1] };
+      } else if (local !== null) throw new Error();
       return {
         kind: "ended",
-        result: { reason, preset: preset as Profile, saved, frames, bytes, paints, elapsedUs },
+        result: { reason, preset: preset as Profile, saved, frames, bytes, presentation, elapsedUs },
       };
     }
   }

@@ -1,4 +1,4 @@
-use super::{Endpoint, Profile, Result, Role, ShareLength, gameplay::Session};
+use super::{Endpoint, Presenter, Profile, Result, Role, ShareLength, gameplay::Session};
 pub use crate::Preset;
 use crate::{local, playback, policy};
 use ring::digest::{Context, SHA256};
@@ -11,6 +11,7 @@ use std::{
 
 pub struct Request {
     pub role: Role,
+    pub presenter: Presenter,
     pub adapter: u32,
     /// None means explicitly restore the last locally saved request.
     pub preset: Option<Preset>,
@@ -60,6 +61,11 @@ impl Request {
     }
 
     pub(super) fn approve_mode(self, mode: Mode, _stopped: &dyn Fn() -> bool) -> Result<Approved> {
+        if self.presenter == Presenter::D3d11
+            && (self.role != Role::Laptop || !matches!(mode, Mode::Synthetic))
+        {
+            return Err("D3D11 presentation requires a synthetic laptop test".into());
+        }
         if self.role == Role::Host && (self.preset.is_none() || self.save_working) {
             return Err("only a laptop can save or restore a preset".into());
         }
@@ -91,8 +97,10 @@ impl Request {
         } else {
             let action = if self.role == Role::Host {
                 "Listen for up to 60 seconds, then generate, encode and send moving test pictures to the paired laptop"
+            } else if self.presenter == Presenter::D3d11 {
+                "Connect to the paired PC, decode and show moving test pictures with experimental D3D11 presentation (no automatic fallback)"
             } else {
-                "Connect to the paired PC, decode and show moving test pictures"
+                "Connect to the paired PC, decode and show moving test pictures with the GDI reference player"
             };
             let tradeoff = match preset {
                 Preset::Balanced => "Medium bandwidth.",
@@ -102,7 +110,7 @@ impl Request {
                 Preset::HighQuality => "More bandwidth for detail. May congest this link.",
             };
             let save = if self.save_working {
-                " Save this request locally only on success."
+                " Save only the quality preset locally on success."
             } else {
                 ""
             };
@@ -209,7 +217,10 @@ impl Approved {
         match &self.mode {
             Mode::Synthetic => {
                 command
-                    .arg("--live-synthetic")
+                    .arg(match self.request.presenter {
+                        Presenter::Reference => "--live-synthetic",
+                        Presenter::D3d11 => "--live-synthetic-d3d11",
+                    })
                     .arg(self.request.adapter.to_string());
                 if host {
                     command

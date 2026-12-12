@@ -1,6 +1,8 @@
 //! A setup window may offer one reviewed retry after confirmed local teardown.
 //! The token identifies the original target. It never grants permission.
-use super::{Approved, Failure, Preset, Profile, Report, Request, Role, Stage, supervisor};
+use super::{
+    Approved, Failure, Presenter, Preset, Profile, Report, Request, Role, Stage, supervisor,
+};
 use crate::{LaptopPairing, SavedPc};
 use std::path::PathBuf;
 
@@ -16,12 +18,18 @@ pub struct Retry {
     binding: [u8; 32],
     dir: PathBuf,
     role: Role,
+    presenter: Presenter,
     requested: Option<Preset>,
     resolved: Preset,
     saved_only: bool,
 }
 
 impl Retry {
+    /// A presenter change requires a new trial, even for Saved.
+    pub fn presenter(&self) -> Presenter {
+        self.presenter
+    }
+
     /// None means look up Saved again. A changed value must fail review.
     pub fn requested(&self) -> Option<Preset> {
         self.requested
@@ -39,6 +47,7 @@ impl Retry {
         let request = &approved.request;
         self.binding == approved.binding
             && self.role == request.role
+            && self.presenter == request.presenter
             && self.dir == approved.dir
             && !request.save_working
             && ((self.can_repeat()
@@ -67,6 +76,9 @@ impl Retry {
         let stage = match failed {
             Failure::At(at) | Failure::Timeout(at) => at,
             Failure::Interrupted(observation) => observation.step.stage(),
+            Failure::D3d11Unavailable | Failure::D3d11DeviceLost => {
+                return self.local_access().err().unwrap_or(Recovery::None);
+            }
             Failure::Cancelled | Failure::ViewerClosed | Failure::Cleanup => return Recovery::None,
         };
         if let Err(access) = self.local_access() {
@@ -125,6 +137,7 @@ impl Request {
             binding: approved.binding,
             dir: approved.dir.clone(),
             role: approved.request.role,
+            presenter: approved.request.presenter,
             requested: approved.request.preset,
             resolved: approved.preset,
             saved_only: false,

@@ -221,6 +221,7 @@ impl Share {
     ) -> Result<super::Approved> {
         let request = Request {
             role: self.endpoint.role(),
+            presenter: super::Presenter::Reference,
             adapter: match &self.endpoint {
                 Endpoint::Host(display) => display.adapter,
                 Endpoint::Laptop(adapter) => *adapter,

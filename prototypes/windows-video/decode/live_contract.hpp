@@ -11,10 +11,12 @@ namespace windows_video::decode_fixture::live {
 
 // Only the explicit local launch selects a shared display. Wire data cannot
 // relax the synthetic color and counter checks.
-enum class Source { synthetic, display, display_session };
+enum class Source { synthetic, synthetic_d3d11, display, display_session };
+enum class Presentation { accepted, hidden, superseded, skipped };
 
 constexpr std::optional<Source> parse_source(std::string_view command) {
     if (command == "--live-synthetic") return Source::synthetic;
+    if (command == "--live-synthetic-d3d11") return Source::synthetic_d3d11;
 #ifndef STREAM_IO_SYNTHETIC_KIT
     if (command == "--live-display") return Source::display;
     if (command == "--live-display-session") return Source::display_session;
@@ -37,6 +39,7 @@ constexpr ShareDuration duration(Source source) {
 }
 
 constexpr const wchar_t* window_title(Source source) {
+    if (source == Source::synthetic_d3d11) return L"Stream I/O synthetic player (D3D11)";
     if (!is_display(source)) return L"Stream I/O synthetic player";
     return duration(source) == ShareDuration::session
         ? L"Stream I/O shared display (up to 65 minutes)" : L"Stream I/O shared display";
@@ -135,8 +138,9 @@ struct Progress {
     std::array<std::uint32_t, pending_limit> ticks{};
     std::size_t submitted = 0;
     std::size_t decoded = 0;
-    std::size_t paints = 0;
-    std::size_t early_paints = 0;
+    std::size_t skipped = 0;
+    std::size_t accepted = 0;
+    std::size_t early_accepted = 0;
     std::size_t hidden = 0;
     std::size_t superseded = 0;
     std::size_t peak = 0;
@@ -157,17 +161,19 @@ struct Progress {
         return tick;
     }
 
-    void verified(bool painted, bool obsolete, bool draining) {
-        if (decoded >= submitted || (painted && obsolete)) {
+    void verified(Presentation result, bool draining) {
+        if (decoded >= submitted) {
             throw ReceivedMismatch{"live-unexpected-output"};
         }
         ++decoded;
-        if (painted) {
-            ++paints;
+        if (result == Presentation::accepted) {
+            ++accepted;
             if (!draining) {
-                ++early_paints;
+                ++early_accepted;
             }
-        } else if (obsolete) {
+        } else if (result == Presentation::skipped) {
+            ++skipped;
+        } else if (result == Presentation::superseded) {
             ++superseded;
         } else {
             ++hidden;
@@ -175,7 +181,7 @@ struct Progress {
     }
 
     bool complete(const Stream& stream) const {
-        return stream.ended && stream.count == submitted && submitted == decoded && early_paints;
+        return stream.ended && stream.count == submitted && submitted == decoded && early_accepted;
     }
 };
 

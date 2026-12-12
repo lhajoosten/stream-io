@@ -27,6 +27,18 @@ on a fresh attempt. There is no automatic fallback. **Stop test** requests
 cancellation. Decline any pending Windows prompt and wait for cleanup on
 both devices. The player runs separately from the controls.
 
+On the laptop, **Review test** offers **GDI (reference)** by default. Choose
+**D3D11 (experimental)** to try GPU presentation for generated motion.
+Changing the player clears consent. A retry keeps the reviewed player.
+Saving a preset never saves the player. If D3D11 is unavailable or the
+device is lost, check the laptop adapter and driver. After cleanup, choose
+**Back to presets** for a new GDI test with fresh approval on both devices.
+
+The laptop counts at most one GDI paint or accepted DXGI submission per
+verified picture. Rates cover the full laptop test interval, including
+waits. Neither count confirms what reached the display. The gaming PC
+cannot report the laptop’s presentation method or counts.
+
 After an interruption, check both results. A timeout or interrupted
 connection or transfer may offer **Review retry** for one more test with
 the same pair and preset. On the laptop, **Review saved choice** can use

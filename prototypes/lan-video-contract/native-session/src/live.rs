@@ -29,6 +29,15 @@ pub use wire::Frame;
 
 const LISTEN: Duration = Duration::from_secs(60);
 
+/// Local to one trial. Never negotiated over the wire or saved with a preset.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Presenter {
+    #[default]
+    Reference,
+    /// Opt-in DXGI presentation for synthetic laptop playback only.
+    D3d11,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Approval,
@@ -47,12 +56,19 @@ pub enum Failure {
     Interrupted(Interruption),
     Cancelled,
     ViewerClosed,
+    /// The local D3D11 test decoder explicitly reported a presenter failure.
+    D3d11Unavailable,
+    /// The local D3D11 test decoder confirmed device loss.
+    D3d11DeviceLost,
     Cleanup,
 }
 
 #[derive(Debug)]
 pub struct Report {
     pub preset: Preset,
+    /// Interprets frame markers on the laptop. The host has no local markers
+    /// and always uses Reference, independent of the laptop's selection.
+    pub presenter: Presenter,
     pub saved: bool,
     pub frames: Vec<Frame>,
     pub timing: Timing,
@@ -351,6 +367,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
         profile,
         Report {
             preset: trial.preset,
+            presenter: trial.request.presenter,
             saved: false,
             frames: stream.frames,
             timing,

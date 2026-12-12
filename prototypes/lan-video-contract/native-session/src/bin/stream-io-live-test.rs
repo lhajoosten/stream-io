@@ -1,7 +1,7 @@
 use std::{io, process::ExitCode};
 use stream_io_native_session::{
     Role,
-    live::{Failure, Limit, Request, Stage, Step},
+    live::{Failure, Limit, Presenter, Request, Stage, Step},
 };
 
 #[path = "stream-io-live-test/diagnostics.rs"]
@@ -38,15 +38,21 @@ fn request() -> Option<Request> {
         }
         args.next()?.into()
     };
-    let save_working = match args.next() {
-        None => false,
-        Some(flag) if role == Role::Laptop && flag == "--save-working" && args.next().is_none() => {
-            true
+    let mut save_working = false;
+    let mut presenter = Presenter::Reference;
+    for flag in args {
+        if role != Role::Laptop {
+            return None;
         }
-        _ => return None,
-    };
+        match flag.to_str()? {
+            "--save-working" if !save_working => save_working = true,
+            "--d3d11" if presenter == Presenter::Reference => presenter = Presenter::D3d11,
+            _ => return None,
+        }
+    }
     Some(Request {
         role,
+        presenter,
         adapter,
         preset,
         executable,
@@ -59,7 +65,9 @@ fn request() -> Option<Request> {
 
 fn main() -> ExitCode {
     let Some(request) = request() else {
-        eprintln!("Expected host|laptop ADAPTER PRESET ABSOLUTE_EXE SHA256 [--save-working]");
+        eprintln!(
+            "Expected host|laptop ADAPTER PRESET ABSOLUTE_EXE SHA256 [--save-working] [--d3d11] (both flags laptop only)"
+        );
         return ExitCode::from(2);
     };
     if !console::install() {
@@ -78,6 +86,12 @@ fn main() -> ExitCode {
                 }
                 Failure::ViewerClosed => {
                     "Disconnected in the local viewer. Both approvals are required to restart."
+                }
+                Failure::D3d11Unavailable => {
+                    "D3D11 presentation failed or is unsupported. For a new GDI reference test, omit --d3d11 and approve again on both devices."
+                }
+                Failure::D3d11DeviceLost => {
+                    "D3D11 device lost. Check the laptop adapter. For a new GDI reference test, omit --d3d11 and approve again on both devices."
                 }
                 Failure::Cancelled => "Stopped. A new attempt needs both approvals.",
                 Failure::Interrupted(observation) => match observation.step {
@@ -114,10 +128,11 @@ fn main() -> ExitCode {
                 Failure::Timeout(stage) => eprintln!("Live test timed out at {stage:?}. {advice}"),
                 _ => eprintln!("Live test {reason:?}. {advice}"),
             }
-            if reason == Failure::ViewerClosed {
-                ExitCode::from(5)
-            } else {
-                ExitCode::FAILURE
+            match reason {
+                Failure::ViewerClosed => ExitCode::from(5),
+                Failure::D3d11Unavailable => ExitCode::from(6),
+                Failure::D3d11DeviceLost => ExitCode::from(7),
+                _ => ExitCode::FAILURE,
             }
         }
     }

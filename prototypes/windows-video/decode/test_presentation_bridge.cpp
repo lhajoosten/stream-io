@@ -1,5 +1,5 @@
 #include "presentation_bridge.hpp"
-#include "synthetic_bars.hpp"
+#include "sparse_validation.hpp"
 #include "../present/preview_policy.hpp"
 
 #include <algorithm>
@@ -18,6 +18,58 @@ void require_at(bool condition, int line) {
 }
 
 #define require(condition) require_at((condition), __LINE__)
+
+void check_sparse(std::vector<std::uint8_t>& pixels, std::size_t pitch, std::size_t height) {
+    using namespace windows_video::decode_fixture;
+    static_assert(sparse::points == 101 && sparse::width == 202 && sparse::height == 2);
+    std::vector<std::uint32_t> pattern(frame_width * visible_rows);
+    // Tick 871 exercises odd and even Y rows in three distinct digits.
+    constexpr unsigned masks[] = {0x06, 0x07, 0x7f};
+    visit_digits(true, [&](int x, int y, std::size_t bit) {
+        const bool white = (masks[bit / 7] & (1u << (bit % 7))) != 0;
+        pattern[y * frame_width + x] = white ? 0x00ffffffu : 0u;
+        pixels[y * pitch + x] = static_cast<std::uint8_t>(white ? 235 : 16);
+    });
+    const auto probes = sparse::make_probes(pattern.data());
+    for (std::size_t stride : {std::size_t{sparse::width}, std::size_t{256}}) {
+        std::vector<std::uint8_t> atlas(3 * stride, 0xff);
+        for (std::size_t i = 0; i < probes.size(); ++i) {
+            const auto x = probes[i].x & ~1u;
+            const auto y = probes[i].y & ~1u;
+            require(x + 2 <= frame_width && y + 2 <= visible_rows);
+            auto* target = atlas.data() + 2 * i;
+            std::copy_n(pixels.data() + pitch * y + x, 2, target);
+            std::copy_n(pixels.data() + pitch * (y + 1) + x, 2, target + stride);
+            std::copy_n(pixels.data() + pitch * (height + y / 2) + x, 2, target + stride * 2);
+        }
+        const auto error = [&] { return sparse::max_error(probes, atlas.data(), stride); };
+        require(error() == 0);
+        require(sparse::max_error(probes, nullptr, stride) > pixel_tolerance);
+        require(sparse::max_error(probes, atlas.data(), sparse::width - 1) > pixel_tolerance);
+        require(sparse::max_error(probes, atlas.data(), SIZE_MAX) > pixel_tolerance);
+        const auto perturb = [&](std::uint8_t& value) {
+            const auto original = value;
+            const int direction = original >= 128 ? -1 : 1;
+            value = static_cast<std::uint8_t>(original + direction * pixel_tolerance);
+            require(error() == pixel_tolerance);
+            value = static_cast<std::uint8_t>(value + direction);
+            require(error() > pixel_tolerance);
+            value = original;
+        };
+        for (std::size_t i = 0; i < probes.size(); ++i) {
+            require(probes[i].counter == (i >= 80));
+            perturb(atlas[2 * i + stride * (probes[i].y & 1u) + (probes[i].x & 1u)]);
+            if (!probes[i].counter) {
+                perturb(atlas[2 * i + 2 * stride]);
+                perturb(atlas[2 * i + 2 * stride + 1]);
+            }
+        }
+        auto wrong = pattern;
+        wrong[376 * frame_width + 1454] ^= 0x00ffffffu;
+        require(sparse::max_error(sparse::make_probes(wrong.data()), atlas.data(), stride)
+                > pixel_tolerance);
+    }
+}
 
 void check_synthetic_bars(std::size_t height, std::size_t pitch) {
     using namespace windows_video::decode_fixture;
@@ -58,6 +110,7 @@ void check_synthetic_bars(std::size_t height, std::size_t pitch) {
         perturb(uv[0]);
         perturb(uv[1]);
     }
+    check_sparse(pixels, pitch, height);
     pixels[pitch * 32 + windows_video::bar_samples.front().x] = 0;
     require(error(true) > pixel_tolerance && error(false) > pixel_tolerance);
 }
@@ -134,5 +187,5 @@ int main() {
                                   visible.data(), visible.size(), frame_width, visible_rows));
     }
     require(continuous.count() == 61 && continuous.frame().size() == bgra_size);
-    std::cout << "reference bridge layout, ownership and ordered frame contract passed\n";
+    std::cout << "sparse NV12 validation, reference bridge layout, ownership and ordered frame contract passed\n";
 }
