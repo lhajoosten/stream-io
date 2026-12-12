@@ -328,6 +328,78 @@ for (const host of [false, true]) {
     await expectRemovedAfterRestart(page);
   });
 
+  test(`${remove} clears an obsolete preset belonging to this pairing`, async ({ page }) => {
+    await start(page);
+    await choose(page, ...pairSteps, "Return home");
+    if (host) await choose(page, "Host center");
+    await page.evaluate(
+      ({ practiceKey, qualityKey }) => {
+        const pairId = JSON.parse(localStorage.getItem(practiceKey)!).attempt;
+        localStorage.setItem(qualityKey, JSON.stringify({ pairId, quality: "Obsolete" }));
+      },
+      { practiceKey, qualityKey },
+    );
+    await choose(page, remove, confirm);
+    await expect(page.getByRole("status")).toContainText(success);
+    expect(await saved(page, qualityKey)).toBeNull();
+  });
+
+  for (const change of ["same pairing", "new pairing", "both writes replaced"] as const) {
+    test(`${remove} checks ownership after concurrent quality changes · ${change}`, async ({ page }) => {
+      await start(page);
+      await choose(page, ...pairSteps, "Return home");
+      await connect(page);
+      await choose(page, "Approve sharing");
+      if (!host) await choose(page, "Laptop");
+      const replacement = await page.evaluate(
+        ({ practiceKey, qualityKey, change }) => {
+          const pairId = JSON.parse(localStorage.getItem(practiceKey)!).attempt;
+          localStorage.setItem(qualityKey, JSON.stringify({ pairId, quality: "Low Latency" }));
+          const other = pairId === 1 ? 2 : 1;
+          const updated = JSON.stringify({
+            pairId: change === "new pairing" ? other : pairId,
+            quality: "High Quality",
+          });
+          // Interleave a second writer after deletion and, optionally, after the fallback.
+          const { removeItem, setItem } = Storage.prototype;
+          Storage.prototype.removeItem = function (key) {
+            removeItem.call(this, key);
+            if (key !== qualityKey) return;
+            Storage.prototype.removeItem = removeItem;
+            setItem.call(this, key, updated);
+          };
+          if (change === "both writes replaced") {
+            Storage.prototype.setItem = function (key, value) {
+              setItem.call(this, key, value);
+              if (key !== qualityKey) return;
+              Storage.prototype.setItem = setItem;
+              setItem.call(this, key, JSON.stringify({ pairId, quality: "Balanced" }));
+            };
+          }
+          return updated;
+        },
+        { practiceKey, qualityKey, change },
+      );
+      await choose(page, remove, confirm);
+      await page.clock.runFor(751);
+      expect(await saved(page)).toBeNull();
+      if (change === "both writes replaced") {
+        await expect(page.getByRole("alert")).toContainText("Removal incomplete");
+        await expect(page.getByRole("status")).not.toContainText(success);
+        await expect(button(page, "Connect")).toHaveCount(0);
+        await expect(button(page, "Last session")).toHaveCount(0);
+        await choose(page, "Retry removal");
+        expect(await saved(page, qualityKey)).toBeNull();
+        if (host) await choose(page, "Laptop");
+        await choose(page, "Last session");
+        await expect(page.locator(".ins-card h2")).toHaveText(host ? "Host stopped sharing" : "Disconnected");
+      } else {
+        await expect(page.getByRole("status")).toContainText(success);
+        expect(await saved(page, qualityKey)).toBe(change === "new pairing" ? replacement : "null");
+      }
+    });
+  }
+
   test(`${remove} verifies silent deletion failure through delayed cleanup`, async ({ page }) => {
     await start(page);
     await choose(page, ...pairSteps, "Return home");
