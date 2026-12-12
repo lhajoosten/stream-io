@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace windows_video {
@@ -81,13 +82,29 @@ struct Cadence {
     void add(std::uint64_t relative, std::uint64_t frequency) {
         ++bins[relative / frequency];
         ++count;
-        largest_gap = std::max(largest_gap, relative - last);
+        // A backwards clock still fails the gap limit, without unsigned wrap.
+        const auto delta = relative >= last ? relative - last : measured_seconds * frequency;
+        largest_gap = std::max(largest_gap, delta);
         last = relative;
     }
 
     std::uint64_t gap(std::uint64_t window) const {
         return std::max(largest_gap, window - last);
     }
+};
+
+struct TurnaroundTicks {
+    std::uint64_t p50;
+    std::uint64_t p95;
+    std::uint64_t maximum;
+};
+
+struct Turnaround {
+    unsigned eligible;
+    unsigned count;
+    std::optional<TurnaroundTicks> ticks;
+
+    unsigned missing() const { return eligible - count; }
 };
 
 // One event-loop owner. All times are monotonic QPC ticks from stream start.
@@ -113,6 +130,7 @@ public:
     // Return true exactly once, immediately before sending EOS.
     template <typename Submit>
     bool advance(std::uint64_t now, Submit submit) {
+        observe(now);
         if (draining()) {
             return false;
         }
@@ -123,7 +141,10 @@ public:
             const unsigned slot = submitted() % slots;
             const auto accepted = submit(tick, slot);
             --credits_;
-            ids_[slot] = tick;
+            in_flight_[slot] = {tick, std::nullopt};
+            if (observe(accepted) && tick >= warmup_seconds * pattern_rate) {
+                in_flight_[slot].accepted = accepted;
+            }
             peak_pending_ = std::max(peak_pending_, pending() + 1);
             record(inputs_, tick, accepted);
         });
@@ -143,6 +164,11 @@ public:
     bool output(std::int64_t timestamp, bool idr, std::uint64_t now, std::uint32_t bytes) {
         if (!matches(timestamp)) {
             return false;
+        }
+        const auto accepted = in_flight_[output_slot()].accepted;
+        if (observe(now) && accepted && now >= *accepted) {
+            // Each measured ID can consume its slot only once, including drain.
+            turnaround_[sample_count_++] = now - *accepted;
         }
         if (idr) {
             last_idr_ = received_;
@@ -186,7 +212,7 @@ public:
     unsigned drain_outputs() const { return drain_outputs_; }
     unsigned overdue_idrs() const { return overdue_idrs_; }
     unsigned output_slot() const { return received_ % slots; }
-    std::uint32_t expected_id() const { return ids_[output_slot()]; }
+    std::uint32_t expected_id() const { return in_flight_[output_slot()].id; }
     const Cadence& inputs() const { return inputs_; }
     const Cadence& outputs() const { return outputs_; }
     std::uint64_t measured_payload_bytes() const { return measured_payload_bytes_; }
@@ -194,7 +220,33 @@ public:
         return measured_payload_bytes_ * 8 / measured_seconds;
     }
 
+    std::uint64_t frequency() const { return frequency_; }
+
+    Turnaround turnaround() const {
+        Turnaround result{measured().drawn, sample_count_, std::nullopt};
+        if (!sample_count_) return result;
+        auto sorted = turnaround_;
+        std::sort(sorted.begin(), sorted.begin() + sample_count_);
+        const auto nearest_rank = [&](unsigned percent) {
+            return sorted[(percent * sample_count_ + 99) / 100 - 1];
+        };
+        result.ticks = TurnaroundTicks{nearest_rank(50), nearest_rank(95), sorted[sample_count_ - 1]};
+        return result;
+    }
+
 private:
+    struct InFlight {
+        std::uint32_t id;
+        std::optional<std::uint64_t> accepted;
+    };
+
+    // Keep clock regressions out of turnaround without rejecting a matched ID.
+    bool observe(std::uint64_t now) {
+        if (now < latest_) return false;
+        latest_ = now;
+        return true;
+    }
+
     bool record(Cadence& cadence, std::uint32_t tick, std::uint64_t now) const {
         if (tick >= warmup_seconds * pattern_rate && now >= warmup_seconds * frequency_ &&
             now < schedule_.duration()) {
@@ -206,7 +258,10 @@ private:
 
     const std::uint64_t frequency_;
     PatternSchedule schedule_;
-    std::array<std::uint32_t, slots> ids_{};
+    std::array<InFlight, slots> in_flight_{};
+    std::uint64_t latest_ = 0;
+    std::array<std::uint64_t, measured_ticks> turnaround_{};
+    unsigned sample_count_ = 0;
     Cadence inputs_;
     Cadence outputs_;
     unsigned credits_ = 0;

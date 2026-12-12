@@ -555,7 +555,11 @@ struct SustainedReport {
     }
 
     std::uint64_t now() {
-        elapsed = qpc() - epoch;
+        const auto counter = qpc();
+        if (counter < epoch) {
+            throw Failure{"qpc-counter", Exit::error};
+        }
+        elapsed = counter - epoch;
         return elapsed;
     }
 
@@ -571,6 +575,17 @@ struct SustainedReport {
                     "measured_skipped=%u measured_submitted=%u measured_pre_eos=%u\n",
                     p.warmup().drawn, p.warmup().skipped, sustained::measured_ticks,
                     p.measured().skipped, p.inputs().count, p.outputs().count);
+        const auto turnaround = p.turnaround();
+        std::printf("turnaround_eligible=%u turnaround_count=%u turnaround_missing=%u "
+                    "turnaround_unit=qpc_ticks turnaround_resolution_ticks=1 "
+                    "turnaround_frequency_hz=%llu width=%d height=%d",
+                    turnaround.eligible, turnaround.count, turnaround.missing(),
+                    p.frequency(), pattern_width, pattern_height);
+        if (turnaround.ticks) {
+            std::printf(" turnaround_p50_qpc=%llu turnaround_p95_qpc=%llu turnaround_max_qpc=%llu",
+                        turnaround.ticks->p50, turnaround.ticks->p95, turnaround.ticks->maximum);
+        }
+        std::putchar('\n');
         if (p.draining()) {
             std::printf("measured_payload_bytes=%llu measured_payload_bps=%llu\n",
                         p.measured_payload_bytes(), p.measured_payload_bps());
