@@ -99,6 +99,35 @@ test("approved controls overlay the entire picture in compact windows and fullsc
   }
 });
 
+test("delayed fullscreen entry and exit preserve a newer mark focus", async ({ page }) => {
+  await play(page);
+  const mark = button(page, "Mark a stutter");
+  for (const entering of [true, false]) {
+    // Let Chromium switch modes but hold the notification until the player marks a stutter.
+    const pending = await page.evaluateHandle(() => ({
+      change: new Promise<Event>((resolve) => {
+        window.addEventListener(
+          "fullscreenchange",
+          (event) => {
+            event.stopImmediatePropagation();
+            resolve(event);
+          },
+          { capture: true, once: true },
+        );
+      }),
+    }));
+    if (entering) await button(page, "Fullscreen").click();
+    else await page.keyboard.press("Escape");
+    await mark.press("Enter");
+    await expect(mark).toBeFocused();
+    await expect(mark).toHaveAttribute("data-marked", "true");
+    await pending.evaluate(async ({ change }) => document.dispatchEvent(await change));
+    await pending.dispose();
+    await expect(button(page, entering ? "Exit fullscreen" : "Fullscreen")).toBeVisible();
+    await expect(mark).toBeFocused();
+  }
+});
+
 test("mouse fullscreen releases both bars, keyboard focus and menus keep them open", async ({
   page,
 }, testInfo) => {

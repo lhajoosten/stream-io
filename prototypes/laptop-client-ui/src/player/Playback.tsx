@@ -24,7 +24,7 @@ export function Playback({
   notices,
   stop,
 }: PlayerProps & { stop: (reason: Reason) => void }) {
-  const { player, fullscreenButton, fullscreen, denied, toggleFullscreen } = useFullscreen();
+  const { player, fullscreen, denied, toggleFullscreen } = useFullscreen();
   const motion = useMotion(insights.record);
   const { audioStatus, settings, warnings } = usePlaybackOptions(prefs, audioAllowed);
   const readings = useDiagnostics(insights.inspect);
@@ -33,6 +33,7 @@ export function Playback({
   const practiceButton = useRef<HTMLButtonElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const simulateButton = useRef<HTMLButtonElement>(null);
+  const fullscreenButton = useRef<HTMLButtonElement>(null);
   const disconnectButton = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const touchStartedIdle = useRef(false);
@@ -115,7 +116,8 @@ export function Playback({
         event.preventDefault();
         if (menu) closeMenu();
         else if (fullscreen) {
-          reveal();
+          // A delayed fullscreenchange must not override the next focus choice.
+          focusOnReveal(fullscreenButton.current);
           void toggleFullscreen();
         } else {
           screen.current?.focus();
