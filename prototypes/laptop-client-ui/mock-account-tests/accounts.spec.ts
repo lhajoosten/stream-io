@@ -86,16 +86,42 @@ async function noOverflow(page: Page) {
 const invalidOtp = "That code is incorrect, expired or already used. Try the next code from your app.";
 const invalidBackup = "That recovery code is incorrect or already used. Try another code.";
 
+async function watchRetries(page: Page) {
+  const live = page.locator("form [aria-live]");
+  await expect(live).toHaveAttribute("aria-live", "polite");
+  await expect(live).toHaveAttribute("aria-atomic", "true");
+  await expect(live).toBeEmpty();
+  const original = await live.elementHandle();
+  let attempt = 0;
+  return async (input: Locator, detail: string) => {
+    const message = `Attempt ${++attempt}. ${detail}`;
+    await expect(live).toHaveText(message);
+    expect(await live.evaluate((node, initial) => node === initial, original)).toBe(true);
+    await expectRetry(input, message);
+  };
+}
+
 async function expectRetry(input: Locator, message: string) {
   const page = input.page();
   await expect(input).toHaveAttribute("aria-invalid", "true");
   await expect(input).toBeFocused();
   await expect(input).toBeInViewport({ ratio: 1 });
   expect((await input.inputValue()) === "").toBe(true);
-  await expect(input).toHaveAccessibleDescription(message);
-  await expect(page.getByText(message, { exact: true })).toBeInViewport({ ratio: 0.99 });
+  const hint = page.getByText(message, { exact: true });
+  await expect(hint).toBeInViewport({ ratio: 0.99 });
+  await expect(input).toHaveAttribute("aria-details", /.+/);
+  expect(await input.getAttribute("aria-details")).toBe(await hint.getAttribute("id"));
+  await expect(input).not.toHaveAttribute("aria-errormessage");
+  await expect(input).toHaveAccessibleDescription("");
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByRole("status")).toHaveCount(0);
+
+  // The live message should not compete with the initial focus announcement.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(input).toBeFocused();
+  await expect(input).not.toHaveAttribute("aria-details");
+  await expect(input).toHaveAccessibleDescription(message);
 
   // Inspect only the empty retry field, never capture the page's accessibility tree.
   const session = await page.context().newCDPSession(page);
@@ -121,8 +147,10 @@ async function expectRetry(input: Locator, message: string) {
 
 async function expectClear(input: Locator) {
   await expect(input).not.toHaveAttribute("aria-invalid");
+  await expect(input).not.toHaveAttribute("aria-details");
   await expect(input).not.toHaveAttribute("aria-describedby");
   await expect(input).toHaveAccessibleDescription("");
+  await expect(input.page().locator("form [aria-live]")).toBeEmpty();
 }
 
 test("Continue locally, both roles and all preferences work offline, including enlarged keyboard navigation", async ({
@@ -258,30 +286,34 @@ test("expired authenticator and used recovery codes stay retryable, loss of both
   await expect(page.getByRole("heading", { name: "Two-factor verification" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(otp).toBeFocused();
+  const otpRetry = await watchRetries(page);
   for (let attempt = 0; attempt < 2; attempt++) {
     await page.keyboard.insertText("123 456");
     await expectClear(otp);
     mock({ path: "two-factor/verify-totp", fields: { code: "123456" }, code: "INVALID_CODE" });
     await page.keyboard.press("Enter");
-    await expectRetry(otp, invalidOtp);
+    await otpRetry(otp, invalidOtp);
   }
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await expect(button(page, "Use a recovery code")).toBeFocused();
   await page.keyboard.press("Enter");
   const backup = field(page, "Recovery code");
+  const backupRetry = await watchRetries(page);
   await expectClear(backup);
   await expect(page.getByText(invalidOtp)).toHaveCount(0);
   await backup.fill(" ");
   await backup.press("Enter");
-  await expectRetry(backup, "Enter an unused recovery code, including the hyphen.");
-  const code = randomUUID().slice(0, 11);
-  await page.keyboard.insertText(code);
-  await expectClear(backup);
-  mock({ path: "two-factor/verify-backup-code", fields: { code }, code: "INVALID_BACKUP_CODE" });
-  await go(page, "Show recovery code", "Verify and sign in");
-  await expectRetry(backup, invalidBackup);
-  await expect(backup).toHaveAttribute("type", "password");
+  await backupRetry(backup, "Enter an unused recovery code, including the hyphen.");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const code = randomUUID().slice(0, 11);
+    await page.keyboard.insertText(code);
+    await expectClear(backup);
+    mock({ path: "two-factor/verify-backup-code", fields: { code }, code: "INVALID_BACKUP_CODE" });
+    await go(page, "Show recovery code", "Verify and sign in");
+    await backupRetry(backup, invalidBackup);
+    await expect(backup).toHaveAttribute("type", "password");
+  }
   await go(page, "Use my authenticator");
   await expectClear(otp);
   await expect(page.getByText(invalidBackup)).toHaveCount(0);
@@ -304,9 +336,10 @@ test("code entry distinguishes a service outage from a rejected code and allows 
   await page.evaluate(() => {
     document.documentElement.style.zoom = "200%";
   });
+  const otpRetry = await watchRetries(page);
   await otp.fill("12");
   await otp.press("Enter");
-  await expectRetry(otp, "Enter all six digits from your app.");
+  await otpRetry(otp, "Enter all six digits from your app.");
   await noOverflow(page);
   await page.keyboard.insertText("654321");
   await expectClear(otp);
@@ -396,10 +429,14 @@ test("two-factor setup, cancellation and sensitive changes require verification 
   expect((await page.locator("code").textContent()) === secret).toBe(true);
   await go(page, "Continue");
   const otp = page.getByRole("textbox", { name: "Authenticator code" });
-  await otp.fill("123456");
-  mock({ path: "two-factor/verify-totp", fields: { userId, code: "123456" }, code: "INVALID_CODE" });
-  await go(page, "Enable 2FA");
-  await expectRetry(otp, invalidOtp);
+  const otpRetry = await watchRetries(page);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await otp.fill("123456");
+    await expectClear(otp);
+    mock({ path: "two-factor/verify-totp", fields: { userId, code: "123456" }, code: "INVALID_CODE" });
+    await go(page, "Enable 2FA");
+    await otpRetry(otp, invalidOtp);
+  }
   await noOverflow(page);
   await page.keyboard.insertText("654321");
   await expectClear(otp);
