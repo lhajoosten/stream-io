@@ -20,6 +20,8 @@ fn trial() -> Report {
     };
     Report {
         presenter: Presenter::Reference,
+        gpu_misses: None,
+        retransmitted_bytes: None,
         preset: Preset::Balanced,
         saved: false,
         frames: vec![
@@ -81,8 +83,16 @@ fn joins_by_packet_position_and_accounts_for_both_edges() {
 fn dxgi_markers_count_accepts_only_and_have_distinct_timing_keys() {
     let mut report = trial();
     report.presenter = Presenter::D3d11;
+    report.gpu_misses = Some(stream_io_native_session::live::GpuMisses {
+        hidden: 1,
+        ..Default::default()
+    });
     let text = output(Role::Laptop, &report);
     assert!(!text.contains("paint"), "{text}");
+    assert_eq!(
+        text.contains("gpu_miss_readiness=0 gpu_miss_busy=0 gpu_miss_occluded=0 gpu_miss_hidden=1 gpu_miss_superseded=0 gpu_miss_other=0"),
+        TRIAL == "live_synthetic"
+    );
     for fields in [
         "decoded_pictures=3 withheld_dxgi_accepts=1",
         "stage=decoded_to_dxgi_accept samples=2 p95_us=99000",
@@ -226,6 +236,8 @@ fn full_duration_numeric_report_stays_compact_and_brackets_every_paint() {
     let stamp = |i: u32| 1_000_000 + u64::from(i) * 1_000_000 / 60;
     let report = Report {
         presenter: Presenter::Reference,
+        gpu_misses: None,
+        retransmitted_bytes: None,
         preset: Preset::Balanced,
         saved: false,
         frames: (0..n)

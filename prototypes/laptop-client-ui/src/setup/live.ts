@@ -128,6 +128,25 @@ function readObservation(value: unknown, role: Role, stage: Stage, timeout: bool
   throw new Error();
 }
 
+// Order matches the aggregate counters in setup_window/control.rs.
+export const gpuMissLabels = [
+  "Readiness timeout",
+  "DXGI busy",
+  "Occluded",
+  "Hidden",
+  "Superseded",
+  "Other",
+] as const;
+
+type Presentation = {
+  presenter: Presenter;
+  count: number;
+  activeUs: number | null;
+  misses: number[] | null;
+};
+
+type Network = { exchangeUs: number; jitterUs: number | null; samples: number };
+
 export type LiveResult =
   | {
       reason: "complete";
@@ -135,8 +154,10 @@ export type LiveResult =
       saved: boolean;
       frames: number;
       bytes: number;
-      presentation: { presenter: Presenter; count: number } | null;
+      presentation: Presentation | null;
       elapsedUs: number | null;
+      network: Network | null;
+      retransmittedBytes: number | null;
     }
   | { reason: "failed" | "timeout"; stage: Stage; recovery: Recovery; observation: Observation | null }
   | {
@@ -157,6 +178,40 @@ export type LiveSession =
 
 function count(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max;
+}
+
+function readNetwork(value: unknown, frames: number): Network | null {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length !== 3) throw new Error();
+  const [exchangeUs, jitterUs, samples] = value;
+  if (
+    samples !== frames ||
+    (exchangeUs !== 0 && !count(exchangeUs, 120_000_000)) ||
+    (samples === 1 ? jitterUs !== null : jitterUs !== 0 && !count(jitterUs, 120_000_000))
+  ) {
+    throw new Error();
+  }
+  return { exchangeUs, jitterUs, samples };
+}
+
+function readPresentation(value: unknown, presenter: Presenter, frames: number): Presentation {
+  if (!Array.isArray(value) || value.length !== 4 || value[0] !== presenter) throw new Error();
+  const [, successes, activeUs, misses] = value;
+  if (!count(successes, frames) || (activeUs !== null && (successes < 2 || !count(activeUs, 120_000_000)))) {
+    throw new Error();
+  }
+  if (misses !== null) {
+    if (presenter !== "d3d11" || !Array.isArray(misses) || misses.length !== gpuMissLabels.length) {
+      throw new Error();
+    }
+    let remaining = frames - successes;
+    for (const missed of misses) {
+      if (missed !== 0 && !count(missed, remaining)) throw new Error();
+      remaining -= missed;
+    }
+    if (remaining !== 0) throw new Error();
+  }
+  return { presenter, count: successes, activeUs, misses };
 }
 
 // Match only the fixed tuples in setup_window/control.rs. Reject extra
@@ -229,8 +284,8 @@ export function readLive(
       return { kind: "ended", result: { reason, stage: stage as Stage, recovery, observation } };
     }
   }
-  if (reason === "complete" && detail === null && Array.isArray(data) && data.length === 6) {
-    const [preset, saved, frames, bytes, local, elapsedUs] = data;
+  if (reason === "complete" && detail === null && Array.isArray(data) && data.length === 8) {
+    const [preset, saved, frames, bytes, local, elapsedUs, metrics, retransmittedBytes] = data;
     if (
       typeof preset === "string" &&
       Object.hasOwn(profiles, preset) &&
@@ -240,23 +295,29 @@ export function readLive(
       count(frames, 900) &&
       count(bytes, frames * 1_048_576) &&
       bytes >= frames &&
-      (elapsedUs === null || count(elapsedUs, 120_000_000))
+      (elapsedUs === null || count(elapsedUs, 120_000_000)) &&
+      (retransmittedBytes === null || retransmittedBytes === 0 || count(retransmittedBytes, 0xffff_ffff))
     ) {
       let presentation = null;
       if (role === "laptop") {
-        if (
-          !Array.isArray(local) ||
-          local.length !== 2 ||
-          local[0] !== choice.presenter ||
-          !count(local[1], frames)
-        ) {
+        presentation = readPresentation(local, choice.presenter, frames);
+        if (elapsedUs !== null && presentation.activeUs !== null && presentation.activeUs > elapsedUs) {
           throw new Error();
         }
-        presentation = { presenter: choice.presenter, count: local[1] };
       } else if (local !== null) throw new Error();
       return {
         kind: "ended",
-        result: { reason, preset: preset as Profile, saved, frames, bytes, presentation, elapsedUs },
+        result: {
+          reason,
+          preset: preset as Profile,
+          saved,
+          frames,
+          bytes,
+          presentation,
+          elapsedUs,
+          network: readNetwork(metrics, frames),
+          retransmittedBytes,
+        },
       };
     }
   }

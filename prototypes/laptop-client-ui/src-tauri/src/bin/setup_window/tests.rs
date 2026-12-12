@@ -3,7 +3,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use stream_io_native_session::live::{Frame, Probe, Timing};
+use stream_io_native_session::live::{Frame, GpuMisses, Probe, Timing};
 
 fn args(role: Role) -> Vec<OsString> {
     let (role, file) = if role == Role::Host {
@@ -28,7 +28,7 @@ fn send(controller: &mut Controller, action: &str) -> Snapshot {
     let Some(Reply::Live(reply)) = controller.command(action) else {
         panic!()
     };
-    reply
+    *reply
 }
 
 fn finish(controller: &mut Controller) -> Snapshot {
@@ -227,57 +227,113 @@ fn early_stop_panic_and_uncertain_teardown_never_rearm() {
 }
 
 #[test]
-fn distinguishes_local_paints_and_dxgi_submissions_over_the_whole_laptop_interval() {
+fn reports_local_active_span_and_gpu_misses_separately_from_the_laptop_interval() {
     let report = |hz, presenter| Report {
         presenter,
+        retransmitted_bytes: Some(0),
+        gpu_misses: (presenter == Presenter::D3d11).then_some(GpuMisses {
+            readiness: 1,
+            busy: 2,
+            occluded: 3,
+            hidden: 4,
+            superseded: 5,
+            other: 6,
+        }),
         preset: Preset::LowLatency,
         saved: false,
-        frames: (0..3)
+        frames: (0..23)
             .map(|tick| Frame {
                 tick,
                 source_us: 0,
                 encoded_us: 0,
                 bytes: 11,
-                decoded_us: Some(5),
-                paint_us: (tick != 1).then_some(6),
+                decoded_us: Some(83_000 + u64::from(tick) * 80_000),
+                paint_us: matches!(tick, 1 | 21).then_some(84_000 + u64::from(tick) * 80_000),
             })
             .collect(),
         timing: Timing {
             laptop_hz: hz,
-            host_hz: 123,
-            probes: (0..6)
+            host_hz: 1_000_000,
+            probes: (0..26)
                 .map(|i| Probe {
-                    h1: 0,
-                    h4: 0,
-                    c2: i * 4 + 10,
-                    c3: i * 4 + 11,
+                    h1: i * 80_000,
+                    h4: i * 80_000 + 4_000,
+                    c2: i * 80_000 + 1_000,
+                    c3: i * 80_000 + 2_000,
                 })
                 .collect(),
         },
     };
     use Presenter::*;
-    for (role, hz, presenter, presentation, elapsed) in [
+    let gdi = Some(("gdi", 2, Some(1_600_000), None));
+    let gpu = Some(("d3d11", 2, Some(1_600_000), Some([1, 2, 3, 4, 5, 6])));
+    let network = Some((4_000, Some(0), 23));
+    let duration = Some(2_000_000);
+    let clock = 1_000_000;
+    for (role, hz, presenter, presentation, elapsed, exchanges, bytes) in [
         (
             Role::Laptop,
-            10,
+            clock,
             Reference,
-            Some(("gdi", 2)),
-            Some(2_000_000),
+            gdi,
+            duration,
+            network,
+            Some(0),
         ),
-        (Role::Host, 10, Reference, None, Some(2_000_000)),
-        (Role::Laptop, 0, Reference, Some(("gdi", 2)), None),
-        (Role::Laptop, 10, D3d11, Some(("d3d11", 2)), Some(2_000_000)),
-        (Role::Laptop, 0, D3d11, Some(("d3d11", 2)), None),
+        (
+            Role::Host,
+            clock,
+            Reference,
+            None,
+            duration,
+            network,
+            Some(1430),
+        ),
+        (Role::Host, clock, D3d11, None, duration, network, None),
+        (Role::Laptop, 0, Reference, gdi, None, None, Some(0)),
+        (Role::Laptop, clock, D3d11, gpu, duration, network, None),
+        (Role::Laptop, 0, D3d11, gpu, None, None, None),
     ] {
-        assert_eq!(
-            snapshot(role, Ok(report(hz, presenter))),
-            (
-                "complete",
-                None,
-                Some(("Low Latency", false, 3, 33, presentation, elapsed))
-            )
+        let mut sample = report(hz, presenter);
+        sample.retransmitted_bytes = bytes;
+        let counts = (
+            "Low Latency",
+            false,
+            23,
+            253,
+            presentation,
+            elapsed,
+            exchanges,
+            bytes,
         );
+        assert_eq!(snapshot(role, Ok(sample)), ("complete", None, Some(counts)));
     }
+    for (stamps, misses, expected) in [
+        (vec![8], None, ("d3d11", 1, None, None)),
+        (
+            vec![8, 8],
+            Some(GpuMisses::default()),
+            ("d3d11", 2, None, Some([0; 6])),
+        ),
+        (
+            vec![8, 9, 18],
+            Some(GpuMisses::default()),
+            ("d3d11", 3, Some(10), Some([0; 6])),
+        ),
+    ] {
+        let mut sample = report(clock, D3d11);
+        sample.gpu_misses = misses;
+        sample.frames.truncate(stamps.len());
+        for (frame, stamp) in sample.frames.iter_mut().zip(stamps) {
+            frame.paint_us = Some(stamp);
+        }
+        let (_, _, counts) = snapshot(Role::Laptop, Ok(sample));
+        assert_eq!(counts.unwrap().4, Some(expected));
+    }
+}
+
+#[test]
+fn failures_never_report_counts() {
     assert_eq!(
         snapshot(Role::Laptop, Err(Failure::Timeout(Stage::Decode))),
         ("timeout", Some(("decode", "none", None)), None)

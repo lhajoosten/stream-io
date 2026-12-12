@@ -187,17 +187,29 @@ checks the setup window and your local codec against hashes built into
 the kit. There are no hashes to type. Stop if verification fails.
 
 Confirm opening the controls. Both choose **Balanced** then **Review test**.
-If the laptop shows **Player for this test only**, leave **GDI (reference)**
-selected for the first run. **D3D11 (experimental)** is optional for
-generated motion. RC.3 uses GDI and has no player selector.
+On the laptop, leave **Player for this test only** set to **GDI (reference)**
+for the first run. **D3D11 (experimental)** is optional for generated motion.
 
 Confirm on both sides. Choose **Start live test** and approve
 on the gaming PC first, then on the laptop within 60 seconds. Look for
-moving bars and a changing counter. Compare both results. **Stop test**
-cancels. Close the setup windows before another test.
+steady color bars, a moving box and a changing counter. Compare both
+results. **Stop test** cancels. Close the setup windows before another test.
 
-For a separate [player comparison](../measurement/d3d11-player.md),
-use the console tests below to get timing details.
+After a successful test, check the [connection results](../measurement/d3d11-player.md#check-the-connection)
+on both PCs. **Picture exchange latency p95** includes waiting for the
+laptop’s reply. **Arrival jitter p95** measures how much the time between
+pictures changes during transfer. At least 95% of samples fall at or below
+the p95 value. Neither timing measures delay to the screen. Each PC reports
+how many bytes it resent over TCP when available. Packet loss percentage
+remains unknown even if that count is zero.
+
+To [compare players](../measurement/d3d11-player.md) in RC.5, repeat step 4
+with **High Quality** on both PCs for two fresh tests. Use GDI first, then
+D3D11. Keep the player visible at the same size. Note any stutter, the
+laptop’s full test and active rates, and the **D3D11 misses** breakdown
+where available. Active rates cover the time between the first and last
+paint or accepted submission. Neither rate measures screen FPS.
+For detailed timings, follow the console steps in the comparison guide.
 
 ### Console settings for the optional tests
 

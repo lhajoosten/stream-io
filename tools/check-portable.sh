@@ -41,6 +41,10 @@ printf '\n== Pre-EOS fixture and phase accounting ==\n'
   "$build/fixture_index.o" -o "$build/pre-eos-contract-test"
 "$build/pre-eos-contract-test"
 
+printf '\n== Synthetic GPU presentation pacing ==\n'
+"$cxx" "${flags[@]}" "$video/decode/test_gpu_pacing.cpp" -o "$build/gpu-pacing-test"
+"$build/gpu-pacing-test"
+
 printf '\n== Latency scoring CLI ==\n'
 python3 -B "$root/tools/latency-score/test_score.py"
 

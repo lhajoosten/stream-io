@@ -143,8 +143,10 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
     save: "Save preset",
   } as const;
   const seconds = report?.elapsedUs ? report.elapsedUs / 1_000_000 : 0;
-  const count = report?.presentation?.count;
+  const { count, activeUs } = report?.presentation ?? {};
   const gpu = (report?.presentation?.presenter ?? choice.presenter) === "d3d11";
+  const rate = (pictures: number, span: number) =>
+    `${(pictures / span).toFixed(2)} ${gpu ? "submissions" : "paints"}/s`;
   return [
     ["Requested preset", requestLabel(report?.preset ?? choice.preset)],
     ["Requested video", "1920 × 1080 · 60 pictures/s"],
@@ -171,14 +173,35 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
       report && count ? `${count} of ${report.frames} ${gpu ? "accepted" : "painted"}` : unknown,
     ],
     [
-      !laptop ? "Presentation rate" : gpu ? "Distinct submission rate" : "Distinct paint rate",
-      count && seconds ? `${(count / seconds).toFixed(2)} ${gpu ? "submissions" : "paints"}/s` : unknown,
+      !laptop ? "Presentation rate" : gpu ? "Submission rate · full test" : "Paint rate · full test",
+      count && seconds ? rate(count, seconds) : unknown,
     ],
+    ...(laptop && report
+      ? [
+          [
+            gpu ? "Active submission rate" : "Active paint rate",
+            count && activeUs ? rate(count - 1, activeUs / 1_000_000) : "Unavailable",
+          ] as const,
+        ]
+      : []),
     [
       "Measured payload rate",
       report && seconds ? `${((report.bytes * 8) / seconds / 1_000_000).toFixed(3)} Mbps` : unknown,
     ],
     ["Laptop test interval", seconds ? `${seconds} s` : unknown],
-    ["Hardware, display rate and latency", "Unverified"],
+    ["Hardware, screen FPS and display latency", "Unverified"],
+  ] as const;
+}
+
+export function connectionMeasurements({
+  network,
+  retransmittedBytes,
+}: Extract<LiveResult, { reason: "complete" }>) {
+  const ms = (us: number | null | undefined) => (us == null ? "Unavailable" : `${(us / 1000).toFixed(3)} ms`);
+  return [
+    ["Picture exchange latency p95", ms(network?.exchangeUs)],
+    ["Arrival jitter p95", ms(network?.jitterUs)],
+    ["Local TCP bytes retransmitted", retransmittedBytes?.toString() ?? "Unavailable"],
+    ["Packet loss (%)", "Unavailable"],
   ] as const;
 }

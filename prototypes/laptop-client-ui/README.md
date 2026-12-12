@@ -35,9 +35,29 @@ device is lost, check the laptop adapter and driver. After cleanup, choose
 **Back to presets** for a new GDI test with fresh approval on both devices.
 
 The laptop counts at most one GDI paint or accepted DXGI submission per
-verified picture. Rates cover the full laptop test interval, including
-waits. Neither count confirms what reached the display. The gaming PC
-cannot report the laptop’s presentation method or counts.
+verified picture. The full test rate includes waits from the opening to
+the final probe. The active rate uses the number of intervals between
+successes (count minus one) divided by the time from the first to the last
+success. It is unavailable without two successes separated in time. Neither
+rate confirms what reached the display.
+
+On a completed D3D11 test, **D3D11 misses** breaks down verified pictures
+without an accepted submission by reason. Zero means no misses were
+recorded. **Unavailable** means the breakdown is missing. The gaming PC
+cannot report the laptop’s presentation method, counts or active rate.
+
+On both devices, **Connection** shows the 95th percentile (p95) of two
+measurements from the completed picture exchanges. **Picture exchange
+latency** runs from the gaming PC sending a picture to reading its
+acknowledgement. It includes decoder handoff and any wait to read an
+overlapping reply. Screen latency remains unverified. **Arrival jitter**
+measures how much the spacing of consecutive pictures changed between
+send and receipt. One picture alone cannot establish jitter.
+
+**Local TCP bytes retransmitted** counts bytes resent by this device on
+the test connection when its TCP stack provides the counter. Zero and
+**Unavailable** are distinct. These bytes cannot establish a packet loss
+percentage. All results stay local.
 
 After an interruption, check both results. A timeout or interrupted
 connection or transfer may offer **Review retry** for one more test with

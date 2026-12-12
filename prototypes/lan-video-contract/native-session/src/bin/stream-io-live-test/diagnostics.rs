@@ -332,6 +332,18 @@ pub(super) fn write_for(
             out,
             "presenter={presenter} marker={full} scanout=unverified"
         )?;
+        if let Some(misses) = report.gpu_misses {
+            writeln!(
+                out,
+                "gpu_miss_readiness={} gpu_miss_busy={} gpu_miss_occluded={} gpu_miss_hidden={} gpu_miss_superseded={} gpu_miss_other={}",
+                misses.readiness,
+                misses.busy,
+                misses.occluded,
+                misses.hidden,
+                misses.superseded,
+                misses.other
+            )?;
+        }
     }
     let paints: Vec<_> = report.frames.iter().filter_map(|f| f.paint_us).collect();
     let window = window(role, report, &paints);

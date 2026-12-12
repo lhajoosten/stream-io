@@ -401,8 +401,12 @@ the player submits the picture. The selected device's video processor
 converts limited-range BT.709 NV12 for the fitted picture. On a 1440 × 900
 client this centers a 1440 × 810 image between 45-pixel black borders.
 The local controls use GDI on the swap-chain surface. A two-buffer flip
-chain with maximum frame latency one uses a nonblocking gate and Present.
-On backpressure the previous submission keeps its original expiry.
+chain limits frame latency to one. Only a new picture can wait for
+swap-chain readiness. The wait budget is 4 ms at most, capped by picture
+expiry and the playback deadline. Window messages wake the wait so the
+player can handle Disconnect. Redraws poll immediately. `Present` remains
+nonblocking. A busy return ends that attempt and the previous submission
+keeps its original expiry.
 Incidental repaints cannot display a dropped frame. The next accepted
 picture or stale clear refreshes the controls. A busy blank repaint can
 retry on the window timer. No application presentation queue is retained.
@@ -461,24 +465,31 @@ This limit prevents a delayed staging read or a native move loop from
 reviving old video. It neither measures source latency nor declares a
 connection timeout.
 
-Stdout contains only ASCII records with LF terminators in source order.
+The local stdout pipe uses LF-terminated ASCII. Emit one line per verified
+tick in source order, then one `DONE` line. Only `--live-synthetic-d3d11`
+uses `GPU`. All other live modes use `FRAME`. The network format is unchanged.
 
 ```text
 FRAME <tick> <decoded_qpc_us> <present_qpc_us_or_zero>
+GPU <tick> <decoded_qpc_us> <present_qpc_us_or_zero> <reason>
 DONE <actual_au_count>
 ```
 
-The first time samples laptop QPC after MFT output. Emit a record only
-after verification. A positive second time samples QPC after the first
-explicit full-client GDI blit and flush or, when selected, DXGI acceptance.
-Hidden, skipped and superseded pictures get zero. Incidental repaints earn no additional records. Never subtract
-a host timestamp from a laptop timestamp without calibration. These markers
-do not establish scanout, observed display FPS, hardware performance or
-end-to-end latency. Require matching records, `DONE` and exit 0. Success
-also requires exact EOF, every output verified, at least one distinct
-submission before drain and successful player closure. Invalid media or a
-pixel mismatch exits 4 and local disconnect exits 5. The D3D11 option
-uses exit 6 for an unavailable path and 7 for confirmed device loss.
+The first time samples laptop QPC after MFT output. A positive second time
+samples QPC after the explicit full-client GDI blit and flush or DXGI
+acceptance. Otherwise it is zero. A `GPU` line uses `accepted` exactly when
+the marker is positive. A zero marker requires one of `readiness`, `busy`,
+`occluded`, `hidden`, `superseded` or `other`. See the
+[miss categories](../../../docs/measurement/d3d11-player.md#compare-the-results).
+Redraws and overlays never earn extra records.
+
+Never subtract a host timestamp from a laptop timestamp without calibration.
+These markers do not establish scanout, observed display FPS, hardware
+performance or end-to-end latency. Require matching records, `DONE` and
+exit 0. Success also requires exact EOF, every output verified, at least
+one distinct submission before drain and successful player closure.
+Invalid media or a pixel mismatch exits 4 and local disconnect exits 5.
+The D3D11 option uses exit 6 for an unavailable path and 7 for device loss.
 Treat all nonzero exits and missing or incomplete reports as interrupted
 or failed. Select the GDI reference explicitly on a fresh authorized trial
 to compare results.
@@ -489,9 +500,9 @@ to compare results.
 builds a separate test executable with the decoder's live playback, DPI
 setup and interruption code. The test substitutes synthetic BGRA frames
 for MFT output. A dedicated Python child watchdog allows 15 seconds per
-case and checks the production FRAME pipe. The job logs the revision,
-executable hash, Windows build, VM model, processor count and reported
-graphics driver. Reproduce on a dedicated Windows test desktop from the
+case and checks the production `FRAME` and `GPU` receipts. The job logs the
+revision, executable hash, Windows build, VM model, processor count and
+reported graphics driver. Reproduce on a dedicated Windows test desktop from the
 repository root in an x64 MSVC 14.44 command prompt with SDK 10.0.26100.0.
 
 ```bat
@@ -604,12 +615,13 @@ portable tests verify Windows behavior or meet physical acceptance gates.
 
 For a physical comparison on the approved laptop, use the same paired
 1080p60 generated motion, preset, adapter, monitor, power settings, client
-size and trial duration with the RC.3 reference and D3D11. Record build,
-driver, hardware, process CPU, distinct markers and inter-marker times,
-queue bounds and observed depth, missed frames, stalls, hardware attribution
-and uncertainty. Repeat resize, fullscreen, minimize, loss, local and host
-stop, revocation and fresh-session restart. Separate these software markers
-from physical latency qualification.
+size and trial duration for [GDI and D3D11](../../../docs/measurement/d3d11-player.md)
+on the same build. Record build, driver, hardware, process CPU, distinct
+markers, inter-marker times, missed frames, stalls and queue bounds. Mark
+unobserved queue depth and hardware attribution unknown.
+Repeat resize, fullscreen, minimize, loss, local and host stop, revocation
+and fresh-session restart. Separate these software markers from physical
+latency qualification.
 
 For the flicker retest, start with Low Latency and the generated pattern
 only. Let the controls hide. Watch the lower interior of each stripe

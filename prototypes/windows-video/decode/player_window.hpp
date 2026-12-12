@@ -113,21 +113,43 @@ public:
         }
     }
 
-    live::Presentation present(std::uint32_t tick = 0, Clock::time_point decoded = {}) {
+    PresentOutcome present(std::uint32_t tick = 0, Clock::time_point decoded = {}) {
         pump();
-        const auto previous = picture_;
         if (gpu_ && !gpu_started_) {
             gpu_started_ = true;
             gpu_retry_ = true;
         }
-        if (stream_) {
-            if (minimized() || decoded < picture_.resumed ||
-                (gpu_ && !IsWindowVisible(window_.handle))) {
-                return live::Presentation::hidden;
+        const auto hidden = [&] {
+            return minimized() || decoded < picture_.resumed ||
+                   (gpu_ && !IsWindowVisible(window_.handle));
+        };
+        if (stream_ && hidden()) return PresentOutcome::hidden;
+        if (gpu_) {
+            // Leave the compositor's previous picture on its original lease
+            // while pumping. replacing() has already disabled texture replay.
+            const auto expires = decoded + live::Picture::lifetime;
+            const auto stale = [&] {
+                return Clock::now() >= expires || live::obsolete(tick, stream_->tick);
+            };
+            if (stale()) return PresentOutcome::superseded;
+            const auto ready = wait_for_gpu(std::min(deadline_, expires),
+                [&](auto timeout) { return gpu_->wait_for_slot(timeout); },
+                [&] { pump(); return !hidden() && !stale(); },
+                [] { return Clock::now(); });
+            check();
+            if (hidden()) return PresentOutcome::hidden;
+            if (stale()) return PresentOutcome::superseded;
+            if (!ready) {
+                frame_.blitted = false;
+                gpu_retry_ = !picture_.visible;
+                return PresentOutcome::readiness;
             }
+        }
+        const auto previous = picture_;
+        if (stream_) {
             const bool waiting = !picture_.visible;
             if (!picture_.show(tick, decoded, Clock::now())) {
-                return live::Presentation::superseded;
+                return PresentOutcome::superseded;
             }
             if (waiting) {
                 overlay_.layout_changed();
@@ -140,16 +162,16 @@ public:
             if (!GetClientRect(window_.handle, &client)) {
                 throw Failure{"player-client", Exit::error};
             }
-            const bool accepted = draw_gpu(window_.handle, client);
+            const auto outcome = draw_gpu(window_.handle, client);
             check();
-            if (minimized() || !IsWindowVisible(window_.handle) || decoded < picture_.resumed) {
-                return live::Presentation::hidden;
+            if (hidden()) {
+                return PresentOutcome::hidden;
             }
             expire_picture(window_.handle);
             if (!picture_.visible) {
-                return live::Presentation::superseded;
+                return PresentOutcome::superseded;
             }
-            if (!accepted) {
+            if (outcome != PresentOutcome::accepted) {
                 // The compositor retains the previous submission. Preserve
                 // its original expiry without redrawing the dropped texture
                 // or flashing a blank between consecutive video frames.
@@ -157,10 +179,10 @@ public:
                 gpu_current_ = false;
                 gpu_retry_ = !picture_.visible;
                 expire_picture(window_.handle);
-                return live::Presentation::skipped;
+                return outcome;
             }
             gpu_current_ = true;
-            return live::Presentation::accepted;
+            return PresentOutcome::accepted;
         }
         // Ignore incidental/partial repaints, even if they drew the same
         // bridge pixels during the pump. Require our own full synchronous paint.
@@ -169,15 +191,15 @@ public:
                            UpdateWindow(window_.handle) && frame_.blitted && GdiFlush();
         check();
         if (stream_ && (minimized() || decoded < picture_.resumed)) {
-            return live::Presentation::hidden;
+            return PresentOutcome::hidden;
         }
         if (stream_ && !picture_.visible) {
-            return live::Presentation::superseded;
+            return PresentOutcome::superseded;
         }
         if (!drawn || !IsWindowVisible(window_.handle)) {
             throw Failure{"player-incomplete-paint", Exit::error};
         }
-        return live::Presentation::accepted;
+        return PresentOutcome::accepted;
     }
 
     void finish() {
@@ -514,9 +536,10 @@ private:
                                 : draw_notice(dc, client, L"Waiting for video");
     }
 
-    bool draw_gpu(HWND hwnd, RECT client) noexcept {
+    PresentOutcome draw_gpu(HWND hwnd, RECT client) noexcept {
         frame_.blitted = false;
-        if (minimized() || !IsWindowVisible(hwnd) || IsRectEmpty(&client)) return false;
+        if (minimized() || !IsWindowVisible(hwnd)) return PresentOutcome::hidden;
+        if (IsRectEmpty(&client)) return PresentOutcome::other;
         const bool video = picture_.visible && !closing_ && !state_.interruption;
         const bool controls = overlay_.visible;
         const auto focus = overlay_.focus;
@@ -532,13 +555,14 @@ private:
                             !live::obsolete(picture_.tick, stream_->tick)));
         };
         const auto fit = player::fit_picture(client.right, client.bottom);
-        const bool accepted = gpu_->draw(hwnd, client, fit, video, overlay,
-                                         !video || controls, current);
+        const auto outcome = gpu_->draw(hwnd, client, fit, video, overlay,
+                                        !video || controls, current);
+        const bool accepted = outcome == PresentOutcome::accepted;
         gpu_retry_ = !accepted;
         frame_.blitted = accepted && video;
         // A reentrant key or resize must not arm a selection that was never drawn.
         overlay_.on_paint(accepted && controls && focus == overlay_.focus && current());
-        return accepted;
+        return outcome;
     }
 
     void paint(HWND hwnd) noexcept {

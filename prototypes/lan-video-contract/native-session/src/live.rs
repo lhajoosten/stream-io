@@ -3,6 +3,7 @@ mod approval;
 mod decoder;
 mod diagnostics;
 pub mod gameplay;
+mod network;
 mod pending;
 mod recovery;
 mod share;
@@ -17,6 +18,7 @@ use super::{
 };
 pub use approval::{Preset, Request};
 pub use diagnostics::{Interruption, Limit, Step};
+pub use network::NetworkMetrics;
 pub use recovery::{Recovery, Retry};
 pub use share::{Display, Endpoint, Share, ShareLength};
 use std::{
@@ -63,12 +65,28 @@ pub enum Failure {
     Cleanup,
 }
 
+/// Decoded pictures without a DXGI acceptance, counted once by local reason.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub struct GpuMisses {
+    pub readiness: usize,
+    pub busy: usize,
+    pub occluded: usize,
+    pub hidden: usize,
+    pub superseded: usize,
+    pub other: usize,
+}
+
 #[derive(Debug)]
 pub struct Report {
     pub preset: Preset,
     /// Interprets frame markers on the laptop. The host has no local markers
     /// and always uses Reference, independent of the laptop's selection.
     pub presenter: Presenter,
+    /// Only available on the laptop after a successful D3D11 trial.
+    pub gpu_misses: Option<GpuMisses>,
+    /// Local outgoing TCP bytes retransmitted during a synthetic trial.
+    /// None for display sharing, unavailable samples or a counter decrease.
+    pub retransmitted_bytes: Option<u32>,
     pub saved: bool,
     pub frames: Vec<Frame>,
     pub timing: Timing,
@@ -93,10 +111,30 @@ impl Request {
     }
 }
 
+fn retransmitted_delta(before: Option<u32>, after: Option<u32>) -> Option<u32> {
+    after?.checked_sub(before?)
+}
+
+#[test]
+fn retransmission_samples_distinguish_zero_from_unknown() {
+    assert_eq!(retransmitted_delta(Some(42), Some(42)), Some(0));
+    assert_eq!(retransmitted_delta(Some(42), Some(1042)), Some(1000));
+    assert_eq!(retransmitted_delta(Some(u32::MAX), Some(0)), None);
+    assert_eq!(retransmitted_delta(None, Some(42)), None);
+    assert_eq!(retransmitted_delta(Some(42), None), None);
+}
+
 fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     let (command, _pin) = trial.command()?;
     let opening = trial.opening();
     let display = trial.display();
+    let sample = |socket: &crate::DeadlineSocket| {
+        if display {
+            None
+        } else {
+            network::retransmitted_bytes(&socket.tcp)
+        }
+    };
     let channels = trial.channels();
     // Bound a blocking Winsock read below the supervisor cleanup budget.
     // During the potentially much longer consent prompt we poll instead.
@@ -122,7 +160,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
         profile.try_authorized(|| Ok(()))
     };
     watch.admit()?;
-    let profile = match trial.request.role {
+    let (profile, gpu_misses, retransmitted_bytes) = match trial.request.role {
         Role::Host => {
             let (profile, mut tls, id) = open_host_while(
                 &trial.dir,
@@ -136,6 +174,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             watch.connected(&mut tls.sock, display)?;
             tls.sock.phase(initial, IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
+            let before = sample(&tls.sock);
             timing.exchange(&profile, &mut tls, &id, b"PRE1", &[], None)?;
             watch.progress(Stage::Encode)?;
             let mut pipes = profile.try_authorized(|| watch.start(command))?;
@@ -226,6 +265,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 watch.observe(Step::Close)?;
             }
             timing.exchange(&profile, &mut tls, &id, b"POST", &[], None)?;
+            let retransmitted = retransmitted_delta(before, sample(&tls.sock));
             if !display && !timing.ordered(true) {
                 return Err("invalid synthetic timing".into());
             }
@@ -244,7 +284,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             })?;
             receive(&mut tls, b"CLOS", &id)?;
             close_host_inner(&profile, tls, id, &control)?;
-            profile
+            (profile, None, retransmitted)
         }
         Role::Laptop => {
             let profile = Profile::load(&trial.dir, Role::Laptop)?;
@@ -255,14 +295,16 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             watch.connected(&mut tls.sock, display)?;
             tls.sock.phase(initial, IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
+            let before = sample(&tls.sock);
             let h1 = timing.begin(&mut tls, &id, b"PRE1", None)?;
             let c2 = timing.received()?;
             watch.progress(Stage::Decode)?;
             let pipes = profile.try_authorized(|| watch.start(command))?;
             let mut pipe = pipes.input.ok_or("missing decoder pipe")?;
             let (mut window, progress) = (!display).then(decoder::window).unzip();
+            let presenter = trial.request.presenter;
             let reader = thread::Builder::new()
-                .spawn(move || Receipt::read(pipes.output, length, progress))?;
+                .spawn(move || Receipt::read(pipes.output, length, presenter, progress))?;
             // On failure signal the supervisor before joining the reader.
             // Terminating the decoder also releases its stdout writer.
             let delivery = (|| -> Result<(u64, u64)> {
@@ -334,7 +376,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             let receipt = reader.join().map_err(|_| "decoder reader stopped")?;
             let (h1, c2) = delivery?;
             let receipt = receipt?;
-            receipt.verify(&mut stream.frames)?;
+            let gpu_misses = receipt.verify(&mut stream.frames)?;
             // Disposable codecs model deterministic timestamps and have
             // no shared clock with the process running the transport.
             if !cfg!(feature = "loopback-fixture") {
@@ -355,11 +397,12 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             timing.ack(&profile, &mut tls, &id, h1, c2, None)?;
             receive(&mut tls, b"LAST", &id)?;
             timing.previous(&mut tls, u64::MAX)?;
+            let retransmitted = retransmitted_delta(before, sample(&tls.sock));
             if !display && !timing.ordered(true) {
                 return Err("invalid synthetic timing".into());
             }
             close_client_inner(&profile, tls, id, &control)?;
-            profile
+            (profile, gpu_misses, retransmitted)
         }
     };
     check(&profile)?;
@@ -368,6 +411,8 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
         Report {
             preset: trial.preset,
             presenter: trial.request.presenter,
+            gpu_misses,
+            retransmitted_bytes,
             saved: false,
             frames: stream.frames,
             timing,

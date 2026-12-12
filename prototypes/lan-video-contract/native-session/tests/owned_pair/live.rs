@@ -89,6 +89,7 @@ fn complete(host: &Path, laptop: &Path, preset: &str, saved: bool, rate: u32) {
     let received = String::from_utf8(output.stdout).unwrap();
     for report in [&sent, &received] {
         assert!(report.contains("live_synthetic=complete"));
+        assert!(!report.contains("gpu_miss_"));
         assert!(report.contains(&format!("requested_bps={rate} ")));
         assert!(report.contains("hardware=unverified display=unverified latency=unverified"));
     }
@@ -209,9 +210,11 @@ fn d3d11_is_explicit_local_only_and_never_saved_or_inferred_from_the_peer() {
         .unwrap();
     server.finish(true);
     assert!(!sent.contains("presenter=") && !sent.contains("dxgi"));
+    assert!(!sent.contains("gpu_miss_"));
     let report = String::from_utf8(output.stdout).unwrap();
     assert!(report.contains("presenter=d3d11 marker=dxgi_accept scanout=unverified"));
     assert!(report.contains("decoded_pictures=2 withheld_dxgi_accepts=1"));
+    assert!(report.contains("gpu_miss_readiness=1 gpu_miss_busy=0 gpu_miss_occluded=0 gpu_miss_hidden=0 gpu_miss_superseded=0 gpu_miss_other=0"));
     assert!(report.contains("pictures=2 local_dxgi_accepts=1"));
     assert!(
         report.contains("saved=true hardware=unverified display=unverified latency=unverified")
@@ -226,7 +229,16 @@ fn d3d11_is_explicit_local_only_and_never_saved_or_inferred_from_the_peer() {
 #[ignore = "uses disposable approved loopback pair and codec stand-ins"]
 fn only_confirmed_gpu_errors_get_gpu_diagnostics_and_neither_saves_nor_falls_back() {
     let (host, laptop) = pair("live-d3d11-failures");
-    for (case, expected) in [(28, 6), (29, 7), (30, 1), (31, 1), (32, 5), (33, 1)] {
+    for (case, expected) in [
+        (28, 6),
+        (29, 7),
+        (30, 1),
+        (31, 1),
+        (32, 5),
+        (33, 1),
+        (34, 1),
+        (35, 1),
+    ] {
         let server = start(&host, "Balanced", 0);
         let mut client = command("laptop", &laptop, "Balanced", case);
         client.arg("--save-working");
@@ -744,7 +756,18 @@ fn gpu_retries_pin_the_presenter_and_device_failures_end_review() {
     let server = start(&host, "Balanced", 0);
     let (result, recovery) = request(27).run_reviewed(Some(retry), || false);
     server.finish(true);
-    assert_eq!(result.unwrap().presenter, Presenter::D3d11);
+    let report = result.unwrap();
+    assert_eq!(report.presenter, Presenter::D3d11);
+    assert_eq!(report.network_metrics().unwrap().samples, 2);
+    #[cfg(not(windows))]
+    assert_eq!(report.retransmitted_bytes, None);
+    assert_eq!(
+        report.gpu_misses,
+        Some(stream_io_native_session::live::GpuMisses {
+            readiness: 1,
+            ..Default::default()
+        })
+    );
     assert!(matches!(recovery, Recovery::None));
     for (case, expected) in [
         (28, Failure::D3d11Unavailable),
@@ -770,6 +793,8 @@ fn one_reviewed_retry_authenticates_again_without_carrying_save_permission() {
     server.finish(true);
     let report = result.unwrap();
     assert_eq!(report.preset, Preset::Balanced);
+    assert_eq!(report.gpu_misses, None);
+    assert_eq!(report.network_metrics().unwrap().samples, 2);
     assert!(!report.saved && !laptop.join("live.quality").exists());
     assert!(matches!(recovery, Recovery::None));
     released();
