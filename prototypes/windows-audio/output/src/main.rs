@@ -1,11 +1,15 @@
 use std::process::ExitCode;
 
 #[cfg(any(windows, test))]
+pub mod game;
+#[cfg(any(windows, test))]
 mod paired;
 #[cfg(any(windows, test))]
 mod trial;
 #[cfg(windows)]
 mod wasapi;
+#[cfg(windows)]
+pub use wasapi::run_audio;
 
 #[cfg(not(windows))]
 fn main() -> ExitCode {
