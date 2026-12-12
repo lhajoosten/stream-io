@@ -73,7 +73,13 @@ class ProcessTests(unittest.TestCase):
             self.assertTrue((child.stdout or child.stderr).closed)
         text = capture.getvalue()
         self.assertNotIn("private-", text)
-        self.assertLess(len(text), 600)
+        machine, player = text.split("\n\n")
+        self.assertEqual(len(machine.splitlines()), 3)
+        self.assertLess(len(machine), 300)
+        self.assertLess(len(player), 500)
+        self.assertIn("Synthetic 1080p60 (600 pictures)", player)
+        self.assertIn("Unverified - host encoding, hardware use, physical refresh, network cause,"
+                      " end-to-end latency.", player)
         return code, text
 
     def test_binary_pipe_backpressure_privacy_and_repeat(self):
@@ -89,7 +95,12 @@ for stream in (sys.stderr, sys.stdout):
             self.assertEqual(code, 0, text)
             for marker in ("synthetic_setup=complete", "connection=authenticated", "received=600",
                            "native_decoded=600", "distinct_gdi_blits=600", "drops=0",
-                           TIMING, "hardware_decode=unverified", "host_encoding=unverified"):
+                           TIMING, "hardware_decode=unverified", "host_encoding=unverified",
+                           "Playback complete", "Authentication confirmed | Transfer 600/600",
+                           "Native decode 600 | Distinct GDI blits 600 | Drops 0",
+                           "Timing within limits | Stalls 0",
+                           "Local playback (start to summary) - 60 distinct GDI blits/s over 10 s",
+                           "Check the host result and visible playback separately."):
                 self.assertIn(marker, text)
 
     def test_timing_miss_independent_of_completion(self):
@@ -97,6 +108,7 @@ for stream in (sys.stderr, sys.stdout):
             "cadence_outliers=29", "cadence_outliers=30"))
         self.assertEqual(code, 0)
         self.assertIn("received_timing=outside_limits", text)
+        self.assertIn("Timing outside limits | Stalls 0", text)
         self.assertIn("timing failure", text)
 
     def test_impossible_counters_never_pass_setup(self):
@@ -113,6 +125,9 @@ for stream in (sys.stderr, sys.stdout):
             (dict(late_inputs=601), "outside"),
             (dict(max_gap_100ns=0), "within"),
             (dict(elapsed_100ns=1 << 64), "within"),
+            # Preserve the last paint timestamp while inflating the tail.
+            (dict(elapsed_100ns=2**64 - 1, since_last_blit_100ns=2**64 - 1 - 99_999_500), "within"),
+            (dict(elapsed_100ns=1_200_000_001, since_last_blit_100ns=1_100_000_501), "within"),
             (dict(since_last_blit_100ns=100_000_001), "within"),
         ):
             with self.subTest(counters=counters):
@@ -120,6 +135,8 @@ for stream in (sys.stderr, sys.stdout):
                 code, text = self.execute(decoder=script)
                 self.assertEqual(code, 1, text)
                 self.assertIn("received_timing=unknown", text)
+                self.assertIn("Distinct GDI blits/s unknown", text)
+                self.assertIn("Verify the reviewed binaries", text)
 
     def test_queue_and_stall_boundaries(self):
         for counters, timing in (
@@ -131,12 +148,14 @@ for stream in (sys.stderr, sys.stdout):
                   missed_blit_deadlines=54, cadence_outliers=59), "outside"),
             # Time after the final marker is excluded from playback stalls.
             (dict(elapsed_100ns=102_000_000, since_last_blit_100ns=2_000_500), "within"),
+            (dict(elapsed_100ns=1_200_000_000, since_last_blit_100ns=1_100_000_500), "within"),
         ):
             with self.subTest(counters=counters):
                 script = DECODER.replace(SUMMARY, summary(**counters)).replace("within", timing)
                 code, text = self.execute(decoder=script)
                 self.assertEqual(code, 0, text)
                 self.assertIn(f"received_timing={timing}_limits", text)
+                self.assertIn(f"Stalls {counters.get('stalls', 0)}", text)
 
     def test_early_failure_stops_other_child(self):
         for role, laptop, decoder in (
@@ -147,6 +166,12 @@ for stream in (sys.stderr, sys.stdout):
             code, text = self.execute(laptop, decoder)
             self.assertEqual(code, 1)
             self.assertIn(role + "_failed", text)
+            if role == "decoder":
+                self.assertIn("Decoder stopped", text)
+                self.assertIn("Confirm the selected adapter", text)
+            else:
+                self.assertIn("Receiver stopped", text)
+                self.assertIn("Check the host result", text)
 
     def test_premature_clean_exit_stops_other_child(self):
         for laptop, decoder in ((CONNECT, STALL), (STALL, "")):
@@ -155,21 +180,50 @@ for stream in (sys.stderr, sys.stdout):
             self.assertIn("inconsistent_or_missing_evidence", text)
             if laptop == CONNECT:
                 self.assertIn("connection=authenticated received=incomplete_or_unconfirmed", text)
+                self.assertIn("Authentication confirmed | Transfer unconfirmed", text)
+                self.assertIn("Check the host result and both fixture copies.", text)
+            else:
+                self.assertIn("Authentication unconfirmed | Transfer unconfirmed", text)
+                self.assertIn("Check approvals, pairing pins and the host listener", text)
 
     def test_launch_failure_after_sink_starts(self):
         code, text = self.execute(decoder=STALL, launch_error=True)
         self.assertEqual(code, 1)
         self.assertIn("launch_failed", text)
+        self.assertIn("Verify the approved executable paths", text)
 
     def test_timeout_and_cancellation_reap_both_children(self):
         # A partial line at kill must not mask timeout as invalid diagnostics.
         code, text = self.execute(decoder='print("half", end="", flush=True)\n' + STALL, limit=0.25)
         self.assertEqual(code, 124)
         self.assertIn("timeout", text)
+        self.assertIn("Timed out", text)
+        self.assertIn("Confirm the host and listener have stopped.", text)
         for count in (1, 2):
             code, text = self.execute(decoder=STALL, cancel_after=count)
             self.assertEqual(code, 130)
             self.assertIn("cancelled", text)
+            self.assertIn("Cancelled", text)
+            self.assertIn("Confirm the host and listener have stopped.", text)
+            self.assertIn("Timing unknown | Stalls unknown", text)
+            self.assertIn("Distinct GDI blits/s unknown", text)
+
+    def test_unconfirmed_cleanup_withholds_all_observations(self):
+        capture = io.StringIO()
+        with (patch.object(setup.subprocess, "Popen") as start,
+              contextlib.redirect_stdout(capture)):
+            child = start.return_value
+            child.stdout = io.BytesIO((RECEIPT + "\n").encode())
+            child.wait.side_effect = subprocess.TimeoutExpired("private-child", 2)
+            code = setup.run([], [], lambda: start.called)
+        self.assertEqual(code, 1)
+        text = capture.getvalue()
+        self.assertNotIn("private-", text)
+        self.assertIn("Cleanup unconfirmed", text)
+        self.assertIn("Stop both setup processes and verify listener closure.", text)
+        self.assertIn("Native decode unknown", text)
+        self.assertIn("Distinct GDI blits/s unknown", text)
+        self.assertNotIn("synthetic_setup=complete", text)
 
     def test_connection_and_partial_playback_are_distinct(self):
         # On abort the unfinished tail participates in max_gap and stalls.
@@ -179,8 +233,73 @@ for stream in (sys.stderr, sys.stdout):
         code, text = self.execute(LAPTOP, READ + f"print({partial!r})")
         self.assertEqual(code, 1)
         for marker in ("connection=authenticated", "received=600",
-                       "native_decoded=600", "distinct_gdi_blits=599", "drops=1"):
+                       "native_decoded=600", "distinct_gdi_blits=599", "drops=1",
+                       "Playback incomplete", "Native decode 600 | Distinct GDI blits 599 | Drops 1",
+                       "Timing unknown | Stalls 1", "58.7255 distinct GDI blits/s over 10.2 s",
+                       "Confirm the selected adapter"):
             self.assertIn(marker, text)
+
+    def test_zero_work_and_zero_duration(self):
+        for elapsed, rate in ((0, "Distinct GDI blits/s unknown"),
+                              (500_000, "0 distinct GDI blits/s over 0.05 s")):
+            empty = dict.fromkeys(setup.SUMMARY_FIELDS, 0)
+            empty.update(elapsed_100ns=elapsed, since_last_blit_100ns=elapsed,
+                         max_gap_100ns=elapsed, unsubmitted=600)
+            code, text = self.execute(decoder=READ + f"print({summary(**empty)!r})")
+            self.assertEqual(code, 1)
+            self.assertIn("Native decode 0 | Distinct GDI blits 0 | Drops 0", text)
+            self.assertIn("Timing unknown | Stalls 0", text)
+            self.assertIn(rate, text)
+
+    def test_partial_paint_and_deadline_boundaries(self):
+        first = dict.fromkeys(setup.SUMMARY_FIELDS, 0)
+        first.update(elapsed_100ns=500_000, submitted=1, unsubmitted=599, verified=1,
+                     pre_eos_verified=1, distinct_gdi_blits=1, pre_eos_blits=1,
+                     peak_pending=1, max_gap_100ns=500_000)
+        for changes, rate in (
+            ({}, "20"),
+            # One failed presentation may end playback after verification.
+            (dict(submitted=2, unsubmitted=598, verified=2, pre_eos_verified=2,
+                  peak_pending=2, drops=1), "20"),
+            (dict(submitted=3, unsubmitted=597, verified=3, pre_eos_verified=3,
+                  drops=2), None),
+            (dict(submitted=3, unsubmitted=597, verified=2, pre_eos_verified=2,
+                  drops=2, pending=1), None),  # peak must include the final failed paint
+            (dict(missed_blit_deadlines=1), None),
+            (dict(missed_blit_deadlines=1, elapsed_100ns=1_500_000,
+                  since_last_blit_100ns=1_000_000, max_gap_100ns=1_000_000), None),
+            (dict(elapsed_100ns=1_000_000, max_gap_100ns=1_000_000), "10"),
+            (dict(elapsed_100ns=1_000_000, max_gap_100ns=1_000_000,
+                  missed_blit_deadlines=1), None),
+            (dict(elapsed_100ns=1_000_001, max_gap_100ns=1_000_001,
+                  missed_blit_deadlines=1, stalls=1), "9.99999"),
+            (dict(elapsed_100ns=166_665, max_gap_100ns=166_665, late_inputs=1), None),
+            (dict(elapsed_100ns=166_666, max_gap_100ns=166_666, late_inputs=1), "60.0002"),
+        ):
+            with self.subTest(changes=changes):
+                partial = summary(**(first | changes))
+                code, text = self.execute(decoder=READ + f"print({partial!r})")
+                self.assertEqual(code, 1)
+                if rate is None:
+                    self.assertIn("Invalid diagnostics", text)
+                    self.assertIn("Distinct GDI blits/s unknown", text)
+                else:
+                    self.assertIn("Playback incomplete", text)
+                    self.assertIn(f"- {rate} distinct GDI blits/s", text)
+
+    def test_draining_after_a_failed_pre_eos_paint_is_impossible(self):
+        partial = summary(distinct_gdi_blits=599, pre_eos_blits=597, drops=1)
+        code, text = self.execute(decoder=READ + f"print({partial!r})")
+        self.assertEqual(code, 1)
+        self.assertIn("Invalid diagnostics", text)
+        self.assertIn("Distinct GDI blits/s unknown", text)
+
+    def test_conflicting_timing_never_produces_a_rate(self):
+        code, text = self.execute(decoder=DECODER.replace("late_inputs=0", "late_inputs=1"))
+        self.assertEqual(code, 1)
+        self.assertIn("Invalid diagnostics", text)
+        self.assertIn("Distinct GDI blits/s unknown", text)
+        self.assertIn("Verify the reviewed binaries", text)
 
     def test_corrupt_or_missing_evidence(self):
         for laptop, decoder in (

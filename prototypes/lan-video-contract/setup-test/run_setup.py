@@ -11,6 +11,7 @@ import threading
 import time
 
 WATCHDOG_SECONDS = 120
+MAX_ELAPSED_100NS = WATCHDOG_SECONDS * 10_000_000
 MAX_DIAGNOSTICS = 4 * 1024 * 1024  # per stream, including discarded lines
 # ContinuousStats in windows-video/decode/continuous_contract.hpp
 PENDING_LIMIT = 60
@@ -28,11 +29,16 @@ def synthetic_pts(index):
 
 
 def check_timing(stats):
+    # Local playback is nested inside the launcher's watchdog interval.
+    # Bound the summary itself, including time after the last paint.
+    elapsed = stats["elapsed_100ns"]
+    if elapsed > MAX_ELAPSED_100NS:
+        raise ValueError
     # The final gap counts only on incomplete playback. After blit 600,
     # teardown time is reported separately and cannot introduce a stall.
     blits = stats["distinct_gdi_blits"]
     since = stats["since_last_blit_100ns"]
-    last = stats["elapsed_100ns"] - since
+    last = elapsed - since
     tail = since if blits < 600 else 0
     longest = stats["max_gap_100ns"]
     stalls = stats["stalls"]
@@ -49,9 +55,15 @@ def check_timing(stats):
     missed = stats["missed_blit_deadlines"]
     last_due = synthetic_pts(blits - 1) if blits else 0
     submitted = stats["submitted"]
-    if ((submitted and stats["elapsed_100ns"] < synthetic_pts(submitted - 1))
+    if ((submitted and elapsed < synthetic_pts(submitted - 1))
             or last < last_due or (not missed and last > last_due + DEADLINE_SLACK)
             or stats["peak_pending"] > 7 + missed + stats["drops"]):
+        raise ValueError
+
+    # Even the earliest possible N misses require the Nth deadline to
+    # have passed. Only actual paints can miss, never the unfinished tail.
+    if ((missed and last <= synthetic_pts(missed - 1) + DEADLINE_SLACK)
+            or elapsed < synthetic_pts(stats["late_inputs"])):
         raise ValueError
 
     # Only the first blit lacks a cadence interval. Every subsequent
@@ -78,6 +90,11 @@ def parse_summary(line):
     submitted = stats["submitted"]
     verified = stats["verified"]
     blits = stats["distinct_gdi_blits"]
+    # Each verified output is presented synchronously before the next
+    # output. A failed paint ends playback, including before drain.
+    if verified > blits + 1 or (stats["drain_verified"]
+                               and stats["pre_eos_verified"] != stats["pre_eos_blits"]):
+        raise ValueError
     if not (blits <= verified <= submitted <= 600
             and stats["unsubmitted"] == 600 - submitted
             and stats["pending"] == submitted - verified
@@ -89,12 +106,23 @@ def parse_summary(line):
             and (not stats["drain_verified"] or submitted == 600)):
         raise ValueError
     # A submission enters the queue before any output is pulled. All
-    # drain outputs were still pending when the final input was accepted.
-    minimum_peak = max(int(submitted > 0), stats["pending"] + stats["drain_verified"])
+    # drain outputs and any final failed paint were pending when the
+    # final input was accepted. A failed drain paint counts only once.
+    final_outputs = max(stats["drain_verified"], verified - blits)
+    minimum_peak = max(int(submitted > 0), stats["pending"] + final_outputs)
     if not minimum_peak <= stats["peak_pending"] <= min(submitted, PENDING_LIMIT):
         raise ValueError
     check_timing(stats)
     return stats
+
+
+def playback_rate(stats):
+    elapsed = stats.get("elapsed_100ns")
+    if not elapsed:
+        return "Distinct GDI blits/s unknown"
+    seconds = elapsed / 10_000_000
+    rate = stats["distinct_gdi_blits"] / seconds
+    return f"{rate:.6g} distinct GDI blits/s over {seconds:.6g} s"
 
 
 @dataclass
@@ -138,16 +166,52 @@ class Evidence:
                 raise ValueError
             self.complete = True
 
-    def valid(self):
-        if not (self.received and self.complete and self.timing != "unknown"):
-            return False
+    def consistent_summary(self):
+        # A controlled abort can report partial work. A timing verdict or
+        # completion marker, however, requires all 600 distinct paints.
         s = self.stats
+        if s is None:
+            return False
+        if not self.complete and self.timing == "unknown":
+            return True
         if s["distinct_gdi_blits"] != 600 or not s["pre_eos_blits"]:
             return False
         # Mirror ContinuousStats::within_limits to reject conflicting receipts.
         within = (s["late_inputs"] == s["missed_blit_deadlines"] == s["stalls"] == 0
                   and s["cadence_outliers"] * 20 <= 599)
-        return within == (self.timing == "within_limits")
+        return self.timing == "unknown" or within == (self.timing == "within_limits")
+
+    def valid(self):
+        return (self.received and self.complete and self.timing != "unknown"
+                and self.consistent_summary())
+
+    def result_and_action(self, reason):
+        if reason == "cleanup_unconfirmed":
+            return "Cleanup unconfirmed", "Stop both setup processes and verify listener closure."
+        if reason == "complete":
+            if self.timing == "outside_limits":
+                return "Playback complete", "Record this as a timing failure."
+            return "Playback complete", "Check the host result and visible playback separately."
+        if reason == "cancelled":
+            return "Cancelled", "Confirm the host and listener have stopped."
+        if reason == "timeout":
+            return "Timed out", "Confirm the host and listener have stopped."
+        if reason == "launch_failed":
+            return "Launch failed", "Verify the approved executable paths locally."
+        if reason == "invalid_diagnostics" or (self.stats and not self.consistent_summary()):
+            return "Invalid diagnostics", "Verify the reviewed binaries on both PCs."
+        decoder_check = "Confirm the selected adapter passed the approved decoder check."
+        if reason == "decoder_failed":
+            return "Decoder stopped", decoder_check
+        if not self.connected:
+            return "Setup incomplete", "Check approvals, pairing pins and the host listener locally."
+        if reason == "laptop_failed":
+            return "Receiver stopped", "Check the host result and both fixture copies."
+        if not self.received:
+            return "Setup incomplete", "Check the host result and both fixture copies."
+        if self.stats and self.stats["distinct_gdi_blits"] < 600:
+            return "Playback incomplete", decoder_check
+        return "Missing evidence", "Verify the reviewed binaries on both PCs."
 
     def report(self, reason):
         print(f"synthetic_setup={reason}",
@@ -161,8 +225,24 @@ class Evidence:
             print("native_decoded=unknown distinct_gdi_blits=unknown")
         print("received_timing=" + (self.timing if reason == "complete" else "unknown"),
               "hardware_decode=unverified host_encoding=unverified physical_display=unverified")
-        if reason == "complete" and self.timing == "outside_limits":
-            print("Playback completed but missed timing limits. Record this as a timing failure.")
+        print()
+        self.player_report(reason)
+
+    def player_report(self, reason):
+        stats = self.stats if self.consistent_summary() else {}
+        result, action = self.result_and_action(reason)
+        timing = self.timing.replace("_", " ") if reason == "complete" else "unknown"
+        print(f"Synthetic 1080p60 (600 pictures) - {result}")
+        print("Authentication", "confirmed" if self.connected else "unconfirmed",
+              "| Transfer", "600/600" if self.received else "unconfirmed")
+        print("Native decode", stats.get("verified", "unknown"),
+              "| Distinct GDI blits", stats.get("distinct_gdi_blits", "unknown"),
+              "| Drops", stats.get("drops", "unknown"))
+        print("Timing", timing, "| Stalls", stats.get("stalls", "unknown"))
+        print("Local playback (start to summary) -", playback_rate(stats))
+        print("Unverified - host encoding, hardware use, physical refresh, network cause,"
+              " end-to-end latency.")
+        print(action)
 
 
 def drain(stream, consume, invalid):
@@ -252,7 +332,8 @@ def run(laptop, decoder, cancelled):
                 (child.stdout or child.stderr).close()
 
     if not cleaned:
-        print("Cleanup unconfirmed. Stop both setup processes and verify listener closure.")
+        # A reader might still own its fields. Use no observations from it.
+        Evidence().player_report("cleanup_unconfirmed")
         return 1
     if cancelled():
         reason, code = "cancelled", 130
