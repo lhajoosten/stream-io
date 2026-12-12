@@ -192,9 +192,9 @@ struct WindowState {
         }
     }
 
-    void stop(bool minimized = false) noexcept {
+    void stop(bool due_to_minimize = false) noexcept {
         if (!interruption) {
-            interruption = minimized ? "player-minimized" : "player-cancelled";
+            interruption = due_to_minimize ? "player-minimized" : "player-cancelled";
         }
     }
 
