@@ -130,6 +130,7 @@ dependencies = [
  "stream-io-audio-clock",
  "stream-io-native-session",
  "windows",
+ "windows-sys",
 ]
 
 [[package]]

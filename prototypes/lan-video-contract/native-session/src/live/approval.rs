@@ -1,4 +1,4 @@
-use super::{Endpoint, Profile, Result, Role, ShareLength};
+use super::{Endpoint, Profile, Result, Role, ShareLength, gameplay::Session};
 pub use crate::Preset;
 use crate::{local, playback, policy};
 use ring::digest::{Context, SHA256};
@@ -34,7 +34,7 @@ pub(super) fn save(profile: &Profile, preset: Preset) -> Result<()> {
 
 pub(super) enum Mode {
     Synthetic,
-    Display(Endpoint, ShareLength),
+    Display(Endpoint, ShareLength, Option<Session>),
 }
 
 pub(super) struct Approved {
@@ -56,10 +56,10 @@ fn directory(_request: &Request) -> Result<PathBuf> {
 
 impl Request {
     pub(super) fn approve(self) -> Result<Approved> {
-        self.approve_mode(Mode::Synthetic)
+        self.approve_mode(Mode::Synthetic, &|| false)
     }
 
-    pub(super) fn approve_mode(self, mode: Mode) -> Result<Approved> {
+    pub(super) fn approve_mode(self, mode: Mode, _stopped: &dyn Fn() -> bool) -> Result<Approved> {
         if self.role == Role::Host && (self.preset.is_none() || self.save_working) {
             return Err("only a laptop can save or restore a preset".into());
         }
@@ -68,11 +68,26 @@ impl Request {
         let preset = profile.try_authorized(|| match self.preset {
             Some(p) => Ok(p),
             None => Preset::restore(&profile.dir, &profile.binding()),
-        })?;
+        });
+        if preset.is_err()
+            && let Mode::Display(_, _, Some(session)) = &mode
+            && crate::SavedPc::for_role(&dir, self.role).status() == crate::LaptopPairing::Revoked
+        {
+            session
+                .handle()
+                .set_reason(Some(super::gameplay::Reason::Revoked));
+        }
+        let preset = preset?;
         let binding = profile.binding();
         #[cfg(all(windows, not(feature = "loopback-fixture")))]
-        if let Mode::Display(endpoint, length) = &mode {
-            endpoint.confirm(&profile, &self.expected_sha256, *length)?;
+        if let Mode::Display(endpoint, length, channels) = &mode {
+            endpoint.confirm(
+                &profile,
+                &self.expected_sha256,
+                *length,
+                channels.as_ref(),
+                _stopped,
+            )?;
         } else {
             let action = if self.role == Role::Host {
                 "Listen for up to 60 seconds, then generate, encode and send moving test pictures to the paired laptop"
@@ -124,15 +139,24 @@ impl Approved {
     pub fn length(&self) -> ShareLength {
         match self.mode {
             Mode::Synthetic => ShareLength::Trial,
-            Mode::Display(_, length) => length,
+            Mode::Display(_, length, _) => length,
+        }
+    }
+
+    pub fn channels(&self) -> Option<&Session> {
+        match &self.mode {
+            Mode::Display(_, _, channels) => channels.as_ref(),
+            Mode::Synthetic => None,
         }
     }
 
     pub fn opening(&self) -> &'static [u8; 4] {
         match self.mode {
             Mode::Synthetic => self.preset.opening(),
-            Mode::Display(_, ShareLength::Trial) => b"DSP1",
-            Mode::Display(_, ShareLength::UpTo65Minutes) => b"DSP2",
+            Mode::Display(_, ShareLength::Trial, None) => b"DSP1",
+            Mode::Display(_, ShareLength::UpTo65Minutes, None) => b"DSP2",
+            Mode::Display(_, ShareLength::Trial, Some(_)) => b"PLY1",
+            Mode::Display(_, ShareLength::UpTo65Minutes, Some(_)) => b"PLY2",
         }
     }
 
@@ -191,7 +215,7 @@ impl Approved {
                     command.stdin(Stdio::piped());
                 }
             }
-            Mode::Display(endpoint, length) => endpoint.configure(&mut command, *length),
+            Mode::Display(endpoint, length, _) => endpoint.configure(&mut command, *length),
         }
         #[cfg(windows)]
         {

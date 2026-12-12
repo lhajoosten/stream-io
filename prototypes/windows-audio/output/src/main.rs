@@ -1,6 +1,12 @@
 use std::process::ExitCode;
 
 #[cfg(any(windows, test))]
+mod deck;
+#[cfg(any(windows, test))]
+mod game;
+#[cfg(any(windows, test))]
+mod launch;
+#[cfg(any(windows, test))]
 mod paired;
 #[cfg(any(windows, test))]
 mod trial;
@@ -26,12 +32,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let args = || std::env::args_os().skip(1);
+    if let Some(request) = launch::mode(args()) {
+        return launch::run(request);
+    }
     let result = if let Some(mode) = trial::mode(args()) {
         wasapi::run(mode).map(|()| "Shared render stream drained and closed.")
     } else if let Some(mode) = paired::mode(args()) {
         wasapi::paired(mode).map(|()| "Audio trial complete. Session closed.")
     } else {
-        eprintln!("Use --owner-approved with a documented audio mode and profile if paired.");
+        eprintln!(
+            "Use --owner-approved with a documented audio mode or --play and a reviewed display route."
+        );
         return ExitCode::FAILURE;
     };
     match result {

@@ -105,13 +105,30 @@ fn read(
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+    fetch(input, packet, first, None)
+}
+
+fn fetch(
+    input: &IAudioCaptureClient,
+    packet: &mut Vec<i16>,
+    first: bool,
+    qpc: Option<&mut u64>,
+) -> Result {
     packet.reserve(MAX_PACKET);
     let mut data = std::ptr::null_mut();
     let mut count = 0;
     let mut flags = 0;
-    // SAFETY: all out-pointers live for this call. No timestamp requested.
+    // SAFETY: all out-pointers, including optional QPC, live for this call.
     // AUDCLNT_S_BUFFER_EMPTY returns count zero without granting a buffer.
-    unsafe { input.GetBuffer(&mut data, &mut count, &mut flags, None, None)? };
+    unsafe {
+        input.GetBuffer(
+            &mut data,
+            &mut count,
+            &mut flags,
+            None,
+            qpc.map(std::ptr::from_mut),
+        )?
+    };
     if count == 0 {
         return Err(Error::Capture);
     }
@@ -146,4 +163,32 @@ fn read(
         return Err(Error::Capture);
     }
     Ok(())
+}
+
+// The gameplay worker polls one packet at a time without the paired
+// fixture's duration and blocking wait. The same Drop guard owns cleanup.
+impl crate::game::Capture for Loopback {
+    fn start(&mut self) -> Result {
+        // SAFETY: initialized, not started. Sole owner on this apartment.
+        unsafe { self.client.Start()? };
+        self.running = true;
+        Ok(())
+    }
+
+    fn packet(&mut self, pcm: &mut Vec<i16>) -> Result<Option<u64>> {
+        // SAFETY: started client on this thread with no outstanding packet.
+        if unsafe { self.input.GetNextPacketSize()? } == 0 {
+            return Ok(None);
+        }
+        let mut stamp = 0;
+        fetch(&self.input, pcm, self.blocks == 0, Some(&mut stamp))?;
+        self.blocks += 1;
+        // IAudioCaptureClient::GetBuffer converts QPC to 100 ns units.
+        // fetch rejects timestamp errors and midstream discontinuities.
+        Ok(Some(stamp / 10))
+    }
+
+    fn close(&mut self) -> Result {
+        Loopback::close(self)
+    }
 }

@@ -1,6 +1,7 @@
-//! Single-use synthetic trials and separately authorized view-only sharing.
+//! Single-use synthetic trials and separately authorized display sharing.
 mod approval;
 mod decoder;
+pub mod gameplay;
 mod pending;
 mod recovery;
 mod share;
@@ -19,7 +20,7 @@ pub use share::{Display, Endpoint, Share, ShareLength};
 use std::{
     io::{self, Read, Write},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 pub use timing::{Probe, Timing};
 pub use wire::Frame;
@@ -77,6 +78,14 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     let (command, _pin) = trial.command()?;
     let opening = trial.opening();
     let display = trial.display();
+    let channels = trial.channels();
+    // Bound a blocking Winsock read below the supervisor cleanup budget.
+    // During the potentially much longer consent prompt we poll instead.
+    let read_cap = if channels.is_some() {
+        Duration::from_secs(1)
+    } else {
+        IO_TIMEOUT
+    };
     let length = trial.length();
     let initial = if display {
         pending::FIRST
@@ -108,7 +117,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             watch.connected(&mut tls.sock, display)?;
             tls.sock.phase(initial, IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
-            timing.exchange(&profile, &mut tls, &id, b"PRE1", &[])?;
+            timing.exchange(&profile, &mut tls, &id, b"PRE1", &[], None)?;
             watch.progress(Stage::Encode)?;
             let mut pipes = profile.try_authorized(|| watch.start(command))?;
             let mut pipe = pipes.output;
@@ -129,15 +138,34 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 })?;
                 pending::host(&watch, &profile, &mut tls, &id, || stream.next(&mut pipe))?;
                 watch.streaming(&mut tls.sock)?;
-                tls.sock.phase(length.transfer(), IO_TIMEOUT);
-                // The first validated packet is still buffered. Wait for
-                // its acknowledgment before reading another frame.
-                watch.progress(Stage::Transfer)?;
-                timing.exchange(&profile, &mut tls, &id, b"FRM1", &stream.packet)?;
+                tls.sock.phase(length.transfer(), read_cap);
             }
+            // Display approval has already read one validated frame. Never
+            // queue another frame until this one has been acknowledged.
+            let mut buffered = display;
             loop {
-                watch.progress(Stage::Encode)?;
-                let end = stream.next(&mut pipe)?;
+                let read = if buffered {
+                    buffered = false;
+                    Ok(false)
+                } else {
+                    watch
+                        .progress(Stage::Encode)
+                        .and_then(|_| stream.next(&mut pipe))
+                };
+                if let Some(session) = channels {
+                    session.check_stop(&profile, &mut tls, &id)?;
+                }
+                let end = read?;
+                let extension = match (end, channels) {
+                    (false, Some(session)) => {
+                        Some((session, *stream.frames.last().ok_or("missing frame")?))
+                    }
+                    (true, Some(session)) => {
+                        session.finish();
+                        None
+                    }
+                    (_, None) => None,
+                };
                 if end {
                     if pipe.read(&mut [0])? != 0 {
                         return Err("encoder trailing data".into());
@@ -145,13 +173,13 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                     watch.wait()?;
                 }
                 watch.progress(Stage::Transfer)?;
-                timing.exchange(&profile, &mut tls, &id, b"FRM1", &stream.packet)?;
+                timing.exchange(&profile, &mut tls, &id, b"FRM1", &stream.packet, extension)?;
                 if end {
                     break;
                 }
             }
             watch.progress(Stage::Completion)?;
-            timing.exchange(&profile, &mut tls, &id, b"POST", &[])?;
+            timing.exchange(&profile, &mut tls, &id, b"POST", &[], None)?;
             profile.try_authorized(|| {
                 tls.write_all(&record(b"LAST", &id))?;
                 tls.write_all(
@@ -178,7 +206,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             watch.connected(&mut tls.sock, display)?;
             tls.sock.phase(initial, IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
-            let h1 = timing.begin(&mut tls, &id, b"PRE1")?;
+            let h1 = timing.begin(&mut tls, &id, b"PRE1", None)?;
             let c2 = timing.received()?;
             watch.progress(Stage::Decode)?;
             let pipes = profile.try_authorized(|| watch.start(command))?;
@@ -188,17 +216,30 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             // On failure signal the supervisor before joining the reader.
             // Terminating the decoder also releases its stdout writer.
             let delivery = (|| -> Result<(u64, u64)> {
-                timing.ack(&profile, &mut tls, &id, h1, c2)?;
+                timing.ack(&profile, &mut tls, &id, h1, c2, None)?;
                 if display {
                     pending::laptop(&watch, &profile, &mut tls, &id)?;
                     watch.streaming(&mut tls.sock)?;
-                    tls.sock.phase(length.transfer(), IO_TIMEOUT);
+                    tls.sock.phase(length.transfer(), read_cap);
                 }
                 loop {
                     watch.progress(Stage::Transfer)?;
-                    let h1 = timing.begin(&mut tls, &id, b"FRM1")?;
+                    let h1 = timing.begin(&mut tls, &id, b"FRM1", channels)?;
                     let end = stream.next(&mut tls)?;
                     let c2 = timing.received()?;
+                    let extension = match (end, channels) {
+                        (false, Some(session)) => {
+                            let arrived = Instant::now();
+                            let frame = *stream.frames.last().ok_or("missing frame")?;
+                            let packet = gameplay::Packet::read(&mut tls, &id, frame, arrived)?;
+                            Some((session, packet))
+                        }
+                        (true, Some(session)) => {
+                            session.finish();
+                            None
+                        }
+                        (_, None) => None,
+                    };
                     watch.progress(Stage::Decode)?;
                     profile.try_authorized(|| {
                         pipe.write_all(&stream.packet)?;
@@ -209,14 +250,15 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                         watch.wait()?;
                         return Ok((h1, c2));
                     }
-                    timing.ack(&profile, &mut tls, &id, h1, c2)?;
+                    timing.ack(&profile, &mut tls, &id, h1, c2, extension)?;
                 }
             })();
             if delivery.is_err() {
                 watch.abort();
             }
-            let receipt = reader.join().map_err(|_| "decoder reader stopped")??;
+            let receipt = reader.join().map_err(|_| "decoder reader stopped")?;
             let (h1, c2) = delivery?;
+            let receipt = receipt?;
             receipt.verify(&mut stream.frames)?;
             // Disposable codecs model deterministic timestamps and have
             // no shared clock with the process running the transport.
@@ -224,11 +266,11 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 let drained = timing.received()?;
                 timing.check_markers(&stream.frames, drained)?;
             }
-            timing.ack(&profile, &mut tls, &id, h1, c2)?;
+            timing.ack(&profile, &mut tls, &id, h1, c2, None)?;
             watch.progress(Stage::Completion)?;
-            let h1 = timing.begin(&mut tls, &id, b"POST")?;
+            let h1 = timing.begin(&mut tls, &id, b"POST", None)?;
             let c2 = timing.received()?;
-            timing.ack(&profile, &mut tls, &id, h1, c2)?;
+            timing.ack(&profile, &mut tls, &id, h1, c2, None)?;
             receive(&mut tls, b"LAST", &id)?;
             timing.previous(&mut tls)?;
             close_client_inner(&profile, tls, id, &control)?;

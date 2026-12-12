@@ -1,0 +1,291 @@
+//! Two isolated processes exercise the public API on the disposable
+//! enrolled pair. No device callbacks, UI automation or real codecs.
+use super::*;
+use std::cell::RefCell;
+use stream_io_native_session::live::{
+    Display, Endpoint, Failure, Share, ShareLength, Stage,
+    gameplay::{Action, Handle, PadEvent, Phase, Reason, Session},
+};
+
+fn request(dir: &Path, role: Role, adapter: &str) -> Share {
+    let host = role == Role::Host;
+    let binary = codecs().join(if host {
+        "video-share.exe"
+    } else {
+        "video-decode.exe"
+    });
+    if host && !binary.exists() {
+        fs::copy(codecs().join("video-encode.exe"), &binary).unwrap();
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, &fs::read(&binary).unwrap());
+    Share {
+        endpoint: if host {
+            Endpoint::Host(
+                Display::parse(adapter, "2", "0x2704", "00000000:0000ABCD", "DISPLAY3").unwrap(),
+            )
+        } else {
+            Endpoint::Laptop(adapter.parse().unwrap())
+        },
+        executable: binary,
+        expected_sha256: digest.as_ref().try_into().unwrap(),
+        fixture: dir.to_owned(),
+    }
+}
+
+#[derive(Default)]
+struct Owner {
+    approved: bool,
+    active: bool,
+    observed: bool,
+    released: bool,
+    lost_audio: bool,
+    revoked_input: bool,
+    interrupted: bool,
+}
+
+impl Owner {
+    fn poll(&mut self, case: &str, role: Role, dir: &Path, handle: &Handle) {
+        let status = handle.poll();
+        let host = role == Role::Host;
+        if case == "pending" && host && codecs().join("encoded").exists() {
+            handle.stop();
+            return;
+        }
+        if status.phase != Phase::Live {
+            return;
+        }
+        if !self.approved {
+            assert!(!status.audio && !status.input && !status.local_input && !status.local_audio);
+            assert!(!handle.pad_event(PadEvent::Focus));
+            if host && status.tick < 2 {
+                return;
+            }
+            self.approved = handle.set_audio(true) && handle.set_input(true);
+            return;
+        }
+        if !self.active && status.input && status.audio {
+            self.active = if host {
+                handle.push_timed_audio_at(status.audio_epoch, [7; 480], 1_000)
+                    && handle.push_timed_audio_at(status.audio_epoch, [-3; 480], 11_000)
+            } else {
+                handle.pad_event(PadEvent::Focus)
+                    && handle.pad_event(PadEvent::Pointer(1919, 1079))
+                    && handle.pad_event(PadEvent::Input(Action::Right))
+                    && handle.pad_event(PadEvent::Input(Action::A(true)))
+            };
+            return;
+        }
+        if host && status.a && status.pointer == Some((1919, 1079)) && status.position == 1 {
+            self.observed = true;
+        }
+        if !host
+            && !self.observed
+            && let Some(first) = handle.pull_audio_at(status.audio_epoch)
+        {
+            let next = handle.pull_audio_at(status.audio_epoch).unwrap();
+            assert_eq!((first.pts, next.pts), (0, 480));
+            assert_eq!(
+                (first.captured_us, next.captured_us),
+                (Some(1_000), Some(11_000))
+            );
+            assert_eq!(first.pcm, [7; 480]);
+            assert_eq!(next.pcm, [-3; 480]);
+            assert_eq!(first.tick, next.tick);
+            assert_eq!(first.source_us, 1_000 + u64::from(first.tick));
+            self.observed = true;
+        }
+        if self.observed && !self.interrupted && status.tick >= 7 {
+            match (case, host) {
+                ("host-stop", true) | ("laptop-stop", false) => handle.stop(),
+                ("revoke", true) => {
+                    assert_eq!(review(dir, role, |_| true).unwrap(), Change::Revoked)
+                }
+                ("trial" | "long", false) => {
+                    // Local device failure while still holding A.
+                    assert!(handle.set_audio(false));
+                }
+                _ => (),
+            }
+            self.interrupted = true;
+        }
+        if status.audio_revoked && status.input && status.a {
+            self.lost_audio = true;
+        }
+        if status.tick >= 15 && !host && self.lost_audio && !self.released {
+            self.released = handle.pad_event(PadEvent::Blur);
+        }
+        if host && self.observed && !status.a && !status.pad_focused && status.pointer.is_none() {
+            self.released = true;
+        }
+        if host && status.tick >= 24 && self.released && status.input {
+            assert!(handle.set_input(false));
+        }
+        self.revoked_input |= status.input_revoked;
+    }
+}
+
+fn endpoint(case: &str, host: bool) {
+    let role = if host { Role::Host } else { Role::Laptop };
+    let suffix = if host { "server" } else { "client" };
+    let dir = fixtures().join(format!("play-{case}-{suffix}"));
+    let length = if case == "long" || (host && case == "wrong-length") {
+        ShareLength::UpTo65Minutes
+    } else {
+        ShareLength::Trial
+    };
+    let adapter = match case {
+        "pending" if host => "13",
+        "timeout" => "21",
+        _ => "20",
+    };
+    let request = request(&dir, role, adapter);
+    if case == "view-only" && host {
+        assert!(request.run(|| false).is_err());
+        return;
+    }
+    let (session, handle) = Session::new(role);
+    let owner = RefCell::new(Owner::default());
+    assert!(!handle.set_audio(true) && !handle.set_input(true));
+    let result = request.run_gameplay(length, session, || {
+        owner.borrow_mut().poll(case, role, &dir, &handle);
+        false
+    });
+    let owner = owner.into_inner();
+    let status = handle.poll();
+    assert_eq!(status.phase, Phase::Ended);
+    assert!(!status.input && !status.audio && !status.pad_focused && !status.a && !status.b);
+    assert_eq!(status.pointer, None);
+    assert!(!handle.set_input(true) && !handle.set_audio(true));
+    if matches!(case, "trial" | "long") {
+        let report = result.unwrap();
+        assert_eq!(report.frames.len(), 48);
+        assert_eq!(report.timing.probes.len(), 51);
+        assert_eq!(status.tick, if case == "trial" { 47 } else { 233_999 });
+        assert!(status.roundtrip_us.is_some());
+        assert!(owner.active && owner.observed && owner.lost_audio && owner.released);
+        assert!(owner.revoked_input);
+        assert_eq!(handle.reason(), None);
+        if host {
+            assert_eq!((status.position, status.events), (1, 2));
+        }
+        return;
+    }
+    let failure = result.unwrap_err();
+    assert_ne!(failure, Failure::Cleanup);
+    if matches!(case, "wrong-length" | "view-only" | "pending") {
+        assert!(!owner.approved);
+    } else {
+        assert!(owner.approved && owner.active && owner.observed);
+    }
+    let expected = match (case, host) {
+        ("pending" | "host-stop", true) | ("laptop-stop", false) => {
+            assert_eq!(failure, Failure::Cancelled);
+            None
+        }
+        ("host-stop", false) => Some(Reason::HostStopped),
+        ("revoke", true) => Some(Reason::Revoked),
+        ("timeout", false) => Some(Reason::Timeout),
+        _ => None,
+    };
+    assert_eq!(handle.reason(), expected, "{case} {host} {failure:?}");
+}
+
+fn launch(case: &str, host: bool, dir: &Path) -> Command {
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    let hash = ring::digest::digest(
+        &ring::digest::SHA256,
+        &fs::read(dir.join("peer.der")).unwrap(),
+    );
+    let hint: String = hash.as_ref()[..8]
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    child
+        .args([
+            "--exact",
+            "live::share::gameplay::one_authenticated_display_and_optional_channels",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("STREAM_IO_GAMEPLAY_CASE", case)
+        .env(
+            "STREAM_IO_GAMEPLAY_ROLE",
+            if host { "host" } else { "laptop" },
+        )
+        .env("STREAM_IO_FIXTURE_HINT", hint)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if case == "long" {
+        child.env("STREAM_IO_FIXTURE_SESSION", "1");
+    }
+    child
+}
+
+#[test]
+#[ignore = "uses only the disposable loopback pair and generated codecs"]
+fn one_authenticated_display_and_optional_channels() {
+    if let Ok(case) = std::env::var("STREAM_IO_GAMEPLAY_CASE") {
+        endpoint(
+            &case,
+            std::env::var("STREAM_IO_GAMEPLAY_ROLE").unwrap() == "host",
+        );
+        return;
+    }
+    for case in [
+        "trial",
+        "long",
+        "wrong-length",
+        "view-only",
+        "pending",
+        "host-stop",
+        "laptop-stop",
+        "revoke",
+        "timeout",
+    ] {
+        clear();
+        let (host, laptop) = pair(&format!("play-{case}"));
+        let mut server = listening(launch(case, true, &host));
+        let client = launch(case, false, &laptop).output().unwrap();
+        assert!(
+            client.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&client.stderr)
+        );
+        let mut errors = server.0.stderr.take().unwrap();
+        let status = server.0.wait().unwrap();
+        let mut reported = String::new();
+        errors.read_to_string(&mut reported).unwrap();
+        assert!(status.success(), "{case}: {reported}");
+        if matches!(case, "wrong-length" | "view-only") {
+            assert!(!codecs().join("encoded").exists());
+            assert!(!codecs().join("decoded").exists());
+        }
+        clean(&host, &laptop);
+    }
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair only"]
+fn local_cancel_and_role_confusion_do_not_admit() {
+    let (host, laptop) = pair("play-local");
+    let (session, handle) = Session::new(Role::Laptop);
+    let result =
+        request(&host, Role::Host, "20").run_gameplay(ShareLength::Trial, session, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Approval));
+    assert_eq!(handle.poll().phase, Phase::Ended);
+    let (session, handle) = Session::new(Role::Laptop);
+    handle.stop();
+    let result =
+        request(&laptop, Role::Laptop, "20").run_gameplay(ShareLength::Trial, session, || false);
+    assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    assert_eq!(
+        review(&host, Role::Host, |_| true).unwrap(),
+        Change::Revoked
+    );
+    let (session, handle) = Session::new(Role::Host);
+    let result =
+        request(&host, Role::Host, "20").run_gameplay(ShareLength::Trial, session, || false);
+    assert_eq!(result.unwrap_err(), Failure::At(Stage::Approval));
+    assert_eq!(handle.reason(), Some(Reason::Revoked));
+    clean(&host, &laptop);
+}

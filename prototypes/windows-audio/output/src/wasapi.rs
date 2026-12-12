@@ -34,14 +34,16 @@ unsafe extern "system" fn cancel(event: u32) -> BOOL {
 }
 
 mod channel;
+mod gameplay;
 mod loopback;
 pub use channel::paired;
+pub use gameplay::run_audio;
 
 pub fn run(mode: Mode) -> Result {
     apartment(|| trial::run(&mut LocalConsole, mode))
 }
 
-fn apartment(run: impl FnOnce() -> Result) -> Result {
+fn apartment<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -51,7 +53,7 @@ fn apartment(run: impl FnOnce() -> Result) -> Result {
         }
     }
 
-    // SAFETY: first COM use on the main thread, reserved pointer is null.
+    // SAFETY: first COM use on this thread, reserved pointer is null.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let _apartment = Apartment;
     run()
@@ -59,39 +61,46 @@ fn apartment(run: impl FnOnce() -> Result) -> Result {
 
 struct LocalConsole;
 
+fn enumerate_render() -> Result<Vec<(String, IMMDevice)>> {
+    // SAFETY: initialized apartment, system enumerator class, no aggregation.
+    // The returned interfaces never leave this thread.
+    let endpoints = unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+        enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?
+    };
+    // SAFETY: live collection in the same apartment.
+    let count = unsafe { endpoints.GetCount()? };
+    if count == 0 {
+        return Err(Error::NoOutput);
+    }
+    if count > 64 {
+        return Err(Error::Device);
+    }
+
+    let mut devices = Vec::new();
+    for index in 0..count {
+        // SAFETY: index is within the snapshot, property key is static and
+        // the owned PROPVARIANT and BSTR release their storage via Drop.
+        let (device, name) = unsafe {
+            let device = endpoints.Item(index)?;
+            let properties = device.OpenPropertyStore(STGM_READ)?;
+            let value = properties.GetValue(&PKEY_Device_FriendlyName)?;
+            (device, BSTR::try_from(&value)?)
+        };
+        let name = String::from_utf16(&name).map_err(|_| Error::Device)?;
+        devices.push((name, device));
+    }
+    Ok(devices)
+}
+
 impl Console for LocalConsole {
     type Device = IMMDevice;
 
     fn enumerate(&mut self) -> Result<Vec<(String, IMMDevice)>> {
-        // SAFETY: initialized apartment, system enumerator class, no aggregation.
-        // The returned interfaces never leave this thread.
-        let endpoints = unsafe {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
-            enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?
-        };
-        // SAFETY: live collection in the same apartment.
-        let count = unsafe { endpoints.GetCount()? };
-        if count == 0 {
-            return Err(Error::NoOutput);
-        }
-        if count > 64 {
-            return Err(Error::Device);
-        }
-
-        let mut devices = Vec::new();
-        for index in 0..count {
-            // SAFETY: index is within the snapshot, property key is static and
-            // the owned PROPVARIANT and BSTR release their storage via Drop.
-            let (device, name) = unsafe {
-                let device = endpoints.Item(index)?;
-                let properties = device.OpenPropertyStore(STGM_READ)?;
-                let value = properties.GetValue(&PKEY_Device_FriendlyName)?;
-                (device, BSTR::try_from(&value)?)
-            };
-            let name = String::from_utf16(&name).map_err(|_| Error::Device)?;
+        let devices = enumerate_render()?;
+        for (index, (name, _)) in devices.iter().enumerate() {
             println!("{}  {}", index + 1, name.escape_debug());
-            devices.push((name, device));
         }
         Ok(devices)
     }
@@ -262,6 +271,7 @@ impl Output for Stream {
     fn stop(&mut self) -> Result {
         // SAFETY: initialized client. Stop is also valid before Start.
         unsafe { self.client.Stop()? };
+        self.started = false;
         Ok(())
     }
 
@@ -320,5 +330,22 @@ fn stereo_pcm() -> WAVEFORMATEX {
         nBlockAlign: 4,
         wBitsPerSample: 16,
         cbSize: 0,
+    }
+}
+
+pub fn play(
+    request: crate::launch::Request,
+) -> std::result::Result<crate::game::session::Outcome, crate::game::session::End> {
+    use stream_io_native_session::live::{Failure, Stage};
+    let (share, length) = request.into_share();
+    let role = share.endpoint.role();
+    let handler = Handler::install().map_err(|_| Failure::At(Stage::Setup))?;
+    let result = crate::game::session::run(role, move |session| {
+        share.run_gameplay(length, session, || CANCEL.load(Ordering::Acquire))
+    });
+    match handler.remove() {
+        Ok(()) => result,
+        Err(Error::Cancelled) => result.and(Err(Failure::Cancelled.into())),
+        Err(_) => Err(Failure::Cleanup.into()),
     }
 }
