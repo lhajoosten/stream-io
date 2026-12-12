@@ -1,0 +1,63 @@
+name: Private first-run kit rehearsal
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/first-run-kit.yml'
+      - 'tools/first-run-kit/**'
+      - 'docs/release/first-run-kit.md'
+      - 'prototypes/lan-video-contract/native-session/src/bin/stream-io-first-run.rs'
+      - 'prototypes/lan-video-contract/native-session/src/first_run.rs'
+      - 'prototypes/lan-video-contract/native-session/src/first_run/**'
+
+concurrency:
+  group: first-run-kit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: prototypes/laptop-client-ui/.nvmrc
+          package-manager-cache: false
+      - name: Test staging with synthetic files
+        run: python.exe -I -B -m unittest discover -s tools/first-run-kit -v -b
+      - name: Populate the runner's npm cache
+        working-directory: prototypes/laptop-client-ui
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Populate the runner's Cargo cache
+        shell: cmd
+        run: |
+          rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\lan-video-contract\native-session\Cargo.toml || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\laptop-client-ui\src-tauri\Cargo.toml || exit /b 1
+      - name: Stage both kits offline without running or publishing them
+        shell: cmd
+        run: |
+          call .github\scripts\stream-io-msvc.cmd || exit /b 1
+          python.exe -I -B tools\first-run-kit\stage.py "%RUNNER_TEMP%\first-run-kit" || exit /b 1
+      - name: Check the staged bytes against the recorded revision and inventory
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'first-run-kit'
+          $inventory = Get-Content -LiteralPath (Join-Path $root 'INVENTORY.txt')
+          if ($inventory[0] -ne "Source $env:GITHUB_SHA") { throw 'Unexpected source revision' }
+          $files = Get-ChildItem -LiteralPath $root -File -Recurse -Filter '*.exe'
+          if ($files.Count -ne 9) { throw 'Unexpected executable count' }
+          foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            $entry = "$hash  $($file.Directory.Name)/$($file.Name)"
+            if ($inventory -notcontains $entry) { throw 'Executable digest mismatch' }
+          }

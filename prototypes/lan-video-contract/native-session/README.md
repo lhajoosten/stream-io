@@ -1,5 +1,7 @@
 # Native no-media host
 
+For a new pair, open `stream-io-first-run.exe` on each device. Follow [First run](FIRST-RUN.md) to create or select credentials, compare approvals and optionally open the generated motion test.
+
 Open `stream-io-host.exe` without arguments on the gaming PC to see the status window. **Idle** opens no listener. Screen sharing, audio and input stay off throughout this test. Use [Windows setup and local approval](WINDOWS-LAB.md) first. The [synthetic setup test](SETUP-TEST.md) is a separate executable.
 
 **Wait for laptop** allows one attempt with the existing approved laptop. The 60-second limit starts when you choose Wait. The host checks the profile again, binds only the approved address and closes the listener after the first socket. **Authenticating** includes the pinned mutual TLS 1.3 handshake, the opening record and current policy checks. **Connected** requires a successful acknowledgment. The window shows the latest state, so fast transitions can pass between updates.
