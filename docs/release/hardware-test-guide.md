@@ -311,9 +311,11 @@ does not establish 1440p support.
    Stop on both PCs and [check cleanup](#stop-recover-or-uninstall).
    A local stop cannot recall pictures already sent.
 6. On normal completion, compare the picture and skipped tick counts
-   on both PCs. A static desktop or pointer movement alone can leave
-   the encoder with no new picture. A stall or disconnect can end the
-   session early. Resolution or duration mismatches prevent sharing.
+   on both PCs. When the desktop is still, the gaming PC keeps checking
+   for changes and sending refreshes. Those pictures count toward video
+   delivery, but each refresh uses the same desktop image. A stall or
+   disconnect can end the session early. Resolution or duration
+   mismatches prevent sharing.
    There is no automatic fallback. If either side fails, check cleanup,
    route, display and pairing before trying again. To switch to 1080p
    choose it on both PCs and start a fresh attempt.
@@ -322,6 +324,14 @@ does not establish 1440p support.
    duration at each prompt and choose **Share up to 65 minutes** on
    the gaming PC. Stay present. Each attempt needs fresh local approvals.
    A running session cannot be extended.
+
+To check a quiet desktop, start a fresh approved trial with a clean,
+still scene. Leave it untouched for six seconds, move only the pointer,
+then move an approved window. The picture should stay visible without
+flashing black and show the window moving. The pointer itself may be
+absent. Repeat separately for each supported resolution. Check Stop
+while the scene is still. If video delivery stalls, the viewer should
+still clear the picture after half a second.
 
 Both modes request 60 pictures per second at 8 Mbps using H.264 and the
 GDI reference player. They carry video only. Motion presets and D3D11
@@ -498,10 +508,10 @@ Follow the paired trial checks for **Stop** and focus loss. Verify
 **Control OFF** and no held buttons. Close both windows before
 starting another test.
 
-**Keep the approved scene moving throughout the test.** The encoder
-skips unchanged frames and pointer-only updates. Audio and test input
-travel with each video frame and its reply. A still menu can interrupt
-both even on a healthy LAN. The audio queue holds eight 10 ms blocks.
+**Keep the approved scene moving throughout the test.** Audio and test
+input travel with each video frame and its reply. Even with refreshes
+during quiet scenes, a video stall can interrupt both on a healthy LAN.
+The audio queue holds eight 10 ms blocks.
 Overflow turns audio off. After 250 ms without a completed frame exchange,
 both channel permissions can expire. A one-second network read timeout
 during streaming can end gameplay.

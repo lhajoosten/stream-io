@@ -56,9 +56,9 @@ impl Devices for DevicesForTest {
         self.mock.capture(device)?;
         Ok(Source {
             first_us: if self.mock.captures.load(SeqCst) == 1 {
-                11_000
+                211_000
             } else {
-                31_000
+                431_000
             },
             second: self.second.clone(),
             emitted: 0,
@@ -71,7 +71,8 @@ impl Devices for DevicesForTest {
 
     fn clock_us(&self) -> Result<u64> {
         // Pace both mock audio clocks by submitted samples. The codec
-        // uses 1000 + tick for source, 3000 + tick for paint. The sink
+        // uses 201000 + tick for refresh encode, 401000 + tick for fresh
+        // acquisition and 3000 + tick for paint. The sink
         // simulates 10 ms of device padding, including on replacement.
         Ok(3_000 + 10_000 * self.mock.writes.lock().unwrap().len() as u64)
     }
@@ -103,7 +104,7 @@ fn owner(role: Role, handle: Handle, audio: &Audio, devices: &DevicesForTest) {
         devices.second.store(true, SeqCst);
         wait(|| audio.status().state == AudioState::Off);
         devices.second.store(false, SeqCst);
-        wait(|| !handle.poll().a);
+        wait(|| !handle.poll().a && handle.status().tick > 20);
         assert!(handle.status().input);
         choose(audio, "wire");
     } else {
@@ -144,10 +145,10 @@ fn simultaneous_video_audio_device_replacement_and_held_input() {
     let role = std::env::var("STREAM_IO_FIXTURE_ROLE").unwrap();
     let (args, binary) = match role.as_str() {
         "host" => (
-            "host 20 2 0x2704 00000000:0000ABCD DISPLAY3",
+            "host 40 2 0x2704 00000000:0000ABCD DISPLAY3",
             "video-share.exe",
         ),
-        "laptop" => ("laptop 20", "video-decode.exe"),
+        "laptop" => ("laptop 40", "video-decode.exe"),
         _ => panic!("unknown role"),
     };
     let args = ["--owner-approved", "--play"]
@@ -183,6 +184,9 @@ fn simultaneous_video_audio_device_replacement_and_held_input() {
     )
     .unwrap();
     assert_eq!(outcome.video.frames.len(), 48);
+    assert_eq!(outcome.video.frames[20].source_us, 1_000);
+    assert_eq!(outcome.video.frames[20].encoded_us, 201_020);
+    assert_eq!(outcome.video.frames[21].source_us, 401_021);
     assert_eq!(outcome.audio.routes, 2);
     assert_eq!(outcome.audio.blocks, 3);
     assert_eq!(outcome.audio.dropped, 0);

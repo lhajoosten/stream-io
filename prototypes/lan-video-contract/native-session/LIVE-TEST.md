@@ -208,6 +208,8 @@ Each `frame` row carries probe number, original tick, payload bytes, source, enc
 
 Read the laptop's `presenter` and `marker` fields before comparing runs. The Rust fields `Frame::paint_us` and `Report::source_to_paint_us` follow the same distinction using `Report::presenter`.
 
+For **display sharing**, `captures` counts distinct acquisition timestamps among received pictures. `refreshes` counts later pictures with the same timestamp and a new tick. The laptop splits credited paints into `local_capture_paints` and `local_refresh_paints`. Picture totals, skipped ticks, exchange, decode and paint cadence cover all pictures. Only the first picture per acquisition enters `source_to_encoded` and source-to-paint diagnostics, including the `emitted` denominator. Refreshes have no latency bounds and cannot replace a missing first paint. Synthetic diagnostics retain per-picture timing.
+
 - `presenter=gdi marker=software_paint` credits a successful reference paint. The count is `local_software_paints`.
 - `presenter=d3d11 marker=dxgi_accept` credits a new picture only after DXGI accepts the submission. `local_dxgi_accepts` excludes redraws and uncredited pictures. `withheld_dxgi_accepts` counts decoded pictures without a marker. `dxgi_accepts_per_s`, `dxgi_accept_gap_p95_us`, `stage=decoded_to_dxgi_accept` and `source_to_dxgi_accept` all end at acceptance. Neither marker confirms scanout. The supervisor suppresses child stderr. Actual GPU queue depth and per-picture hardware attribution remain unknown.
 

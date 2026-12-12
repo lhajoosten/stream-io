@@ -85,6 +85,7 @@ struct Stream {
     std::uint64_t source = 0;
     std::uint64_t encoded = 0;
     std::size_t count = 0;
+    std::size_t refreshes = 0;
     std::size_t gaps = 0;
     std::size_t payload_bytes = 0;
     bool idr = false;
@@ -131,6 +132,8 @@ struct Stream {
         tick = id;
         bitrate = rate;
         if (!count) first_source = start;
+        // A refresh has a new picture tick but keeps the acquisition stamp.
+        if (is_display(source_kind) && count && start == source) ++refreshes;
         source = start;
         encoded = finish;
         gaps = tick - count;

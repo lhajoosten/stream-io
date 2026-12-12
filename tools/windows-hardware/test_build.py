@@ -195,19 +195,19 @@ class HardwareTests(unittest.TestCase):
 
     def test_desktop_candidate_builds_and_verifies_both_roles(self):
         sha = self.checkout()
-        tag = "v0.4.0-rc.7"
+        tag = "v0.4.0-rc.8"
         self.package(tag)
         release = import_module("windows-hardware.release")
         assets = release.verify(self.destination, tag, sha)
         self.assertEqual(self.entries.keys(), EXPECTED.keys())
         for role, files in self.entries.items():
-            self.assertEqual(assets[hardware.filename(role, tag)], b"MZ" + role.encode())
+            self.assertEqual(assets[INSTALLERS[role]], b"MZ" + role.encode())
             self.assertEqual(files["INVENTORY.txt"], assets["INVENTORY.txt"])
 
     def test_reject_bad_tags_dirty_source_and_existing_output(self):
         self.checkout()
         for tag in ("v1.0", "v1.0.0-rc", "v01.0.0", "v1.2.3\n", "hardware-preview-xxxxxxxxxxxx",
-                    "v0.4.0-rc", "v0.4.0-rc.6", "v0.4.0-rc.70", "v0.4.0-RC.7", "v0.4.0-rc.7\n",
+                    "v0.4.0-rc", "v0.4.0-rc.7", "v0.4.0-rc.80", "v0.4.0-RC.8", "v0.4.0-rc.8\n",
                     "../unsafe", "v1.0.0/dir"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "tag"):
                 hardware.package(self.destination, tag)

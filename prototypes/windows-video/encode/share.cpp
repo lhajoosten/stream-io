@@ -10,14 +10,13 @@ using namespace windows_video;
 using namespace windows_video::display;
 using namespace windows_video::encoder;
 
-class ShareSource final : public DisplayCapture<share::Owner> {
+class ShareSource final : public DisplayCapture<share::Owner, Purpose::share> {
 public:
     ShareSource(const VideoDevice& graphics, const share::Owner& owner, const Route& route,
                 live::Pipe& pipe)
         : DisplayCapture(graphics, owner, route), owner_control_(owner), pipe_(pipe) {}
 
     const char* mode() const { return "share-display"; }
-    std::uint64_t source_qpc() const { return acquisition_qpc(); }
     std::string* payload() { return &payload_; }
 
     void frame(UINT tick, std::uint64_t source, std::uint64_t encoded, DWORD bytes,

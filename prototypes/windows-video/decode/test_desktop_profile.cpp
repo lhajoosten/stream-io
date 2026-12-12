@@ -70,17 +70,23 @@ void check_access_units() {
 
 void check_pipe() {
     const auto accepts = [](const std::string& picture, live::Source mode, unsigned mbps) {
-        std::string wire = "SIO1";
+        std::string wire;
         const auto append = [&](std::uint64_t value, unsigned count) {
             while (count) wire += static_cast<char>(value >> (8 * --count));
         };
-        append(0, 4);
-        append(mbps * 1'000'000, 4);
-        append(100, 8);
-        append(101, 8);
-        append(picture.size(), 4);
-        wire += picture + "END1";
-        append(1, 4);
+        // One second idle, then a new acquisition on each of two ticks.
+        const auto stamp = [](unsigned tick) { return 100 + tick * 1'000'000 / 60; };
+        for (unsigned tick = 0; tick < 62; ++tick) {
+            wire += "SIO1";
+            append(tick, 4);
+            append(mbps * 1'000'000, 4);
+            append(stamp(tick < 60 ? 0 : tick), 8);
+            append(stamp(tick) + 1, 8);
+            append(picture.size(), 4);
+            wire += picture;
+        }
+        wire += "END1";
+        append(62, 4);
         std::string_view remaining(wire);
         auto read = [&](std::uint8_t* output, std::size_t count) {
             const auto n = std::min(count, remaining.size());
@@ -90,7 +96,23 @@ void check_pipe() {
         };
         live::Stream stream(mode);
         try {
-            return stream.next(read) && stream.idr && !stream.next(read) && stream.ended;
+            live::Progress progress;
+            live::Picture visible;
+            while (stream.next(read)) {
+                if (!stream.idr) return false;
+                const auto now = live::Picture::Time{} + std::chrono::microseconds(stream.encoded);
+                if (visible.expire(stream.tick, now)) return false;
+                progress.submit(stream.tick);
+                const auto tick = progress.expected(synthetic_pts(stream.tick));
+                if (!visible.show(tick, now, now)) return false;
+                progress.verified(live::Presentation::accepted, false);
+            }
+            live::Panel panel;
+            return progress.complete(stream) && progress.accepted == 62 &&
+                visible.expire(stream.tick, visible.expires) &&
+                panel.format(stream, progress, true, true) &&
+                std::wstring_view(panel.text).find(L"Captures 3   Refreshes 59") !=
+                    std::wstring_view::npos;
         } catch (const ReceivedMismatch&) {
             return false;
         }

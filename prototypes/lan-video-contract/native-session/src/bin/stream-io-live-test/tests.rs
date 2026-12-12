@@ -83,6 +83,35 @@ fn joins_by_packet_position_and_accounts_for_both_edges() {
 
 #[cfg(not(feature = "loopback-fixture"))]
 #[test]
+fn display_refreshes_keep_picture_receipts_but_never_replace_a_missing_capture_paint() {
+    let mut report = trial();
+    report.frames[0].paint_us = None;
+    report.frames[1].source_us = report.frames[0].source_us;
+    report.frames[1].paint_us = Some(1_100_002);
+    assert_eq!(report.source_to_paint_us(&report.frames[1]), None);
+    let text = output(Role::Laptop, &report);
+    assert!(text.contains("stage=picture_exchange samples=3"));
+    assert!(text.contains("stage=decoded_to_paint samples=2"));
+    assert!(text.contains("pictures=3 local_software_paints=2"));
+    if TRIAL == "live_synthetic" {
+        assert!(!text.contains("captures="));
+        assert!(text.contains("stage=source_to_encoded samples=3 p95_us=1500"));
+        assert!(text.contains("emitted=3 matched=2 unbracketed_paints=0 unknown=1"));
+    } else {
+        assert!(text.contains("frame 2 1 42 100 1600 1100001 1100002 - -"));
+        assert!(
+            text.contains("captures=2 refreshes=1 local_capture_paints=1 local_refresh_paints=1")
+        );
+        assert!(text.contains("stage=source_to_encoded samples=2 p95_us=750"));
+        assert!(text.contains("emitted=2 matched=1 unbracketed_paints=0 unknown=1"));
+        assert!(
+            output(Role::Host, &report).contains("local_capture_paints=- local_refresh_paints=-")
+        );
+    }
+}
+
+#[cfg(not(feature = "loopback-fixture"))]
+#[test]
 fn dxgi_markers_count_accepts_only_and_have_distinct_timing_keys() {
     let mut report = trial();
     report.presenter = Presenter::D3d11;

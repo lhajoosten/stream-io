@@ -45,6 +45,7 @@ impl Channel for Arc<Fixture> {
                 pcm: [10_000; 480],
                 captured_us: Some(515_000),
                 source_us: 500_000,
+                refresh_encoded_us: None,
                 tick: 20,
                 arrived: Instant::now() - age,
             })

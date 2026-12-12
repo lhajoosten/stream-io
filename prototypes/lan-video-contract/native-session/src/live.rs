@@ -350,8 +350,8 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                     let extension = match (end, channels) {
                         (false, Some(session)) => {
                             let arrived = Instant::now();
-                            let frame = *stream.frames.last().ok_or("missing frame")?;
-                            let packet = gameplay::Packet::read(&mut tls, &id, frame, arrived)?;
+                            let packet =
+                                gameplay::Packet::read(&mut tls, &id, &stream.frames, arrived)?;
                             Some((session, packet))
                         }
                         (true, Some(session)) => {

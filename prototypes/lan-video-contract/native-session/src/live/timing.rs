@@ -357,8 +357,24 @@ pub(super) fn us(ticks: u64, hz: u64) -> Option<u64> {
 impl Report {
     /// Diagnostic monotonic brackets to the GDI paint or DXGI acceptance
     /// specified by the presenter. Assumes continuous counters and microsecond
-    /// quantization only. No rate or display qualification.
+    /// quantization only. No rate or display qualification. Only the first
+    /// picture of an acquisition is eligible, even if it wasn't painted.
     pub fn source_to_paint_us(&self, frame: &Frame) -> Option<(u64, u64)> {
+        // Wire order is nondecreasing by source and strictly increasing by tick.
+        // Find the first picture without scanning a long idle stretch.
+        let first = self
+            .frames
+            .partition_point(|f| f.source_us < frame.source_us);
+        let capture = self.frames.get(first)?;
+        if capture.source_us != frame.source_us || capture.tick != frame.tick {
+            return None;
+        }
+        self.picture_to_paint_us(frame)
+    }
+
+    /// Raw per-picture bracket for synthetic generation. Use
+    /// source_to_paint_us for displays to exclude refreshes.
+    pub fn picture_to_paint_us(&self, frame: &Frame) -> Option<(u64, u64)> {
         let paint = frame.paint_us?;
         let t = &self.timing;
         // Both h1 and h4 are independently ordered. Find
@@ -672,13 +688,14 @@ mod tests {
             timing: t,
         };
         assert_eq!(report.source_to_paint_us(&frame), Some((18, 62)));
+        // Exercise the raw bracket checks independently of frame lookup.
         frame.source_us = 92;
-        assert_eq!(report.source_to_paint_us(&frame), None);
+        assert_eq!(report.picture_to_paint_us(&frame), None);
         frame.source_us = u64::MAX;
-        assert_eq!(report.source_to_paint_us(&frame), None);
+        assert_eq!(report.picture_to_paint_us(&frame), None);
         frame.source_us = 200;
         report.timing.host_hz = 1_000_000;
         report.timing.probes[1].h4 = u64::MAX;
-        assert_eq!(report.source_to_paint_us(&frame), None);
+        assert_eq!(report.picture_to_paint_us(&frame), None);
     }
 }
