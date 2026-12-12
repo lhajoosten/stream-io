@@ -4,166 +4,190 @@
   "publishImage": false,
   "repository": "lhajoosten/stream-io",
   "branch": "main",
-  "baseline": "b64709c4cccd48824e863baf29d590e621617610",
-  "source": "93a7fc0e86c9558f85c4542a82b15c5cea2b3e22",
-  "previousVersion": "0.2.0",
+  "baseline": "0757211bc92b9685068ae7d90801436aa93f26bd",
+  "source": "0b1c95849783f32203dab30ca0b68b3050f63e65",
+  "previousVersion": "0.3.0",
   "changes": [
     {
-      "number": 207,
-      "title": "feat(input): rehearse host approval in a local test window",
+      "number": 252,
+      "title": "feat(video): pipe paced synthetic H.264 frames to a local supervisor",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 214,
-      "title": "feat(player): fit the authenticated setup stream to the laptop window",
+      "number": 253,
+      "title": "feat(player): present supervised synthetic frames in the native player",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 215,
-      "title": "feat(player): fill the window and reveal controls on demand",
+      "number": 254,
+      "title": "feat(input): bind the owned control window to a fresh paired session",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 219,
-      "title": "feat(host): show the native session and let the owner stop it",
+      "number": 255,
+      "title": "feat(native): guide paired setup and confirm a host display locally",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 220,
-      "title": "fix(accounts): return focus to rejected two-factor codes",
+      "number": 256,
+      "title": "feat(audio): add separately approved paired WASAPI playback trials",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 221,
-      "title": "ci(release): package separate Windows host and laptop previews",
+      "number": 258,
+      "title": "feat(session): supervise a paired live synthetic video trial",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 224,
-      "title": "fix(player): reveal hidden controls safely on the first tap",
+      "number": 259,
+      "title": "feat(native): distinguish an authenticated host stop from connection loss",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 225,
-      "title": "docs: license original Stream I/O code and documentation under MIT",
+      "number": 260,
+      "title": "fix(session): interrupt a stalled TLS handshake during a live trial",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 226,
-      "title": "feat(laptop): show local pairing and require approval before connecting",
+      "number": 262,
+      "title": "feat(ui): enforce Tailwind and connect the live setup window",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 228,
-      "title": "ci: isolate Chromium setup from unrelated package feeds",
+      "number": 263,
+      "title": "feat(client): show the last saved playback request for the paired PC",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 233,
-      "title": "docs: introduce Stream I/O and guide readers through the offline demo",
+      "number": 264,
+      "title": "feat(input): handle approved controls inside a focused trial window",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 235,
-      "title": "feat(player): let idle fullscreen video fill the monitor",
+      "number": 265,
+      "title": "feat(diagnostics): report frame coverage and software timing for live trials",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 236,
-      "title": "feat(client): name and forget a paired PC in the native laptop app",
+      "number": 266,
+      "title": "fix(player): clear stalled frames and keep live controls usable across displays",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 238,
-      "title": "feat(laptop): reset local preferences safely during simulated play",
+      "number": 267,
+      "title": "feat(video): capture an approved display for a local hardware encode trial",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 240,
-      "title": "feat(setup): launch the synthetic laptop trial from Rust",
+      "number": 268,
+      "title": "feat(audio): recover paired playback on an explicitly selected output",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 241,
-      "title": "docs: add a security policy, code owners and issue forms",
+      "number": 269,
+      "title": "feat(host): review the paired laptop and wait again after cleanup",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 242,
-      "title": "feat(measurement): bound one-way latency from offline QPC probes",
+      "number": 270,
+      "title": "feat(setup): review one retry for the same paired device",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 243,
-      "title": "fix(session): replace stale summaries when the host stops before playback",
+      "number": 274,
+      "title": "feat(setup): guide Windows pairing through the first motion test",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 244,
-      "title": "fix(player): show permissions and distinguish host stop from disconnect",
+      "number": 275,
+      "title": "feat(streaming): connect one approved Windows display to paired LAN playback",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 245,
-      "title": "feat(setup): guide the approved synthetic trial in a separate Windows window",
+      "number": 277,
+      "title": "feat(play): run optional audio and focused controls in one approved session",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 247,
-      "title": "fix(accounts): announce repeated verification errors once per retry",
+      "number": 278,
+      "title": "feat(release): build Windows host and laptop installers with Rolling Release",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 248,
-      "title": "fix(setup): verify saved PC removal before reporting success",
+      "number": 280,
+      "title": "chore(ci): inventory dependencies with Upkeep v0.8.0",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 249,
-      "title": "feat(audio): allow one explicit output reselection in the Windows trial",
+      "number": 282,
+      "title": "ci(titles): require scoped pull request titles",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 250,
-      "title": "feat(laptop): offer one manual retry after native connection teardown",
+      "number": 286,
+      "title": "feat(pairing): pair Windows devices by code over LAN or Bluetooth",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 251,
-      "title": "feat(video): report observed turnaround by sustained encoder preset",
+      "number": 287,
+      "title": "docs(agent): update runtime selection section in operations.md",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 289,
+      "title": "fix(pairing): wait for readiness and diagnose connection failures",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 290,
+      "title": "fix(installer): simplify downloads and verify Windows upgrades and removal",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 292,
+      "title": "perf(ci): reuse locked Rust dependencies in native and portable checks",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 295,
+      "title": "fix(player): avoid clearing the picture between video frames",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.3.0",
+  "version": "0.4.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "998384ee0f0cbe17fae7b77cb7d148ddf16f27854bdbaf7c31904f23d33c6cff"
+      "sha256": "2fa91be6a929a838c90ba0162b2599a32d77c5c5496cd3e3e9f8bcf18ede19b9"
     }
   ]
 }
