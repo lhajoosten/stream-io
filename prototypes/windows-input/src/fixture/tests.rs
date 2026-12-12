@@ -3,7 +3,7 @@ use super::{Action::*, Command::*, *};
 fn approved() -> Fixture {
     let mut fixture = Fixture::default();
     fixture.apply(Focus(true));
-    fixture.apply(PairNew);
+    fixture.apply(StartSession);
     fixture.apply(Approve);
     assert!(fixture.status().starts_with("Control ON"));
     fixture
@@ -15,7 +15,7 @@ fn requires_focus_trusted_session_and_separate_host_action() {
     assert!(fixture.status().starts_with("Control OFF"));
     fixture.apply(Approve);
     assert!(fixture.active.is_none());
-    fixture.apply(PairNew);
+    fixture.apply(StartSession);
     fixture.apply(Approve);
     assert!(fixture.active.is_none());
     fixture.apply(Focus(true));
@@ -25,7 +25,7 @@ fn requires_focus_trusted_session_and_separate_host_action() {
         assert!(fixture.active.is_none());
         assert!(fixture.status().contains("untrusted"));
     }
-    fixture.apply(PairNew);
+    fixture.apply(StartSession);
     fixture.apply(Simulate(Right));
     fixture.apply(Simulate(A(true)));
     assert_eq!(fixture.position, 0);
@@ -67,7 +67,7 @@ fn model_clamps_motion_and_displays_simultaneous_holds_and_releases() {
 
 #[test]
 fn every_exit_releases_both_buttons_and_rejects_delayed_events_after_return() {
-    for exit in [Focus(false), Stop, Disconnect, PairNew, Revoke] {
+    for exit in [Focus(false), Stop, Disconnect, StartSession, Revoke] {
         let mut fixture = approved();
         let old = fixture.active.as_ref().unwrap().grant;
         fixture.apply(Simulate(A(true)));
@@ -84,7 +84,7 @@ fn every_exit_releases_both_buttons_and_rejects_delayed_events_after_return() {
         if matches!(exit, Disconnect | Revoke) {
             fixture.apply(Approve);
             assert!(fixture.active.is_none());
-            fixture.apply(PairNew);
+            fixture.apply(StartSession);
         }
         fixture.apply(Simulate(Right));
         assert_eq!(fixture.position, 0);
@@ -93,7 +93,7 @@ fn every_exit_releases_both_buttons_and_rejects_delayed_events_after_return() {
         let new = fixture.active.as_ref().unwrap().grant;
         assert_ne!(old, new);
         assert!(fixture.deliver(old, 1, Right).is_err());
-        if matches!(exit, Disconnect | Revoke | PairNew) {
+        if matches!(exit, Disconnect | Revoke | StartSession) {
             assert_ne!(old.session, new.session);
             let stale_session = Grant {
                 session: old.session,
@@ -135,6 +135,6 @@ fn exhaustion_never_wraps_ids_or_leaves_an_active_grant() {
     fixture.generation = u64::MAX;
     fixture.apply(Approve);
     assert!(fixture.active.is_none());
-    fixture.apply(PairNew);
+    fixture.apply(StartSession);
     assert!(fixture.session.is_none());
 }
