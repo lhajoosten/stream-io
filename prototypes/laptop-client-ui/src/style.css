@@ -1,4 +1,25 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
 @import "./themes.css";
+@source "./**/*.tsx";
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-panel: var(--panel);
+  --color-surface: var(--surface);
+  --color-line: var(--line);
+  --color-foreground: var(--text);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-focus: var(--focus);
+  --color-available: var(--available);
+  --color-rim: var(--rim);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --shadow-panel: 0 16px 36px var(--shadow);
+}
 
 :root {
   font-family: "Segoe UI", system-ui, sans-serif;
@@ -14,7 +35,9 @@
 * { box-sizing: border-box; }
 body, h1, h2, p { margin: 0; }
 body { min-width: 280px; overflow-wrap: anywhere; }
-button, a { color: inherit; font: inherit; }
+@layer base {
+  button, a { color: inherit; font: inherit; }
+}
 button { cursor: pointer; }
 button:disabled { cursor: default; }
 button:focus-visible, a:focus-visible, #themes label:has(:focus-visible) {

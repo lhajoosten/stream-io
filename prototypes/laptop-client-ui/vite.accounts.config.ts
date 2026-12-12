@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { defineConfig } from "vite";
+import { mergeConfig } from "vite";
+import base from "./vite.config";
 
 function license(name: string) {
   return readFileSync(new URL("./node_modules/" + name + "/LICENSE", import.meta.url), "utf8").trim();
@@ -15,7 +16,7 @@ qrcode.react
 ${license("qrcode.react")}
 */`;
 
-export default defineConfig({
+export default mergeConfig(base, {
   esbuild: { legalComments: "inline" },
   build: {
     outDir: "dist-accounts",
