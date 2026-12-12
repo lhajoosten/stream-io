@@ -1,0 +1,2 @@
+# Request review for every path, including .github/CODEOWNERS itself.
+* @lhajoosten
