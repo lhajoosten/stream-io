@@ -29,6 +29,7 @@ export function RecentRates({ reading, example }: { reading: Reading; example: b
   const rates = reading.intervals.map(rate);
   const peak = Math.max(1, ...rates.map((value) => value ?? 0));
   const latest = rates.at(-1);
+  const hasTrend = rates.length > 1 && rates.some((value) => value !== undefined) && !stale(reading);
   const display = stale(reading)
     ? "Unknown · stale"
     : latest === undefined
@@ -41,10 +42,10 @@ export function RecentRates({ reading, example }: { reading: Reading; example: b
         <p>{example ? "Distinct presentation" : "Local animation"}</p>
         <strong>{display}</strong>
       </div>
-      {rates.length > 1 && rates.some((value) => value !== undefined) && !stale(reading) && (
-        <div>
-          <ol className="flex items-end justify-end gap-1" aria-label="Recent rates per second, oldest first">
-            {reading.intervals.map((interval, i) => {
+      <div className={hasTrend ? undefined : "invisible"}>
+        <ol className="flex items-end justify-end gap-1" aria-label="Recent rates per second, oldest first">
+          {hasTrend &&
+            reading.intervals.map((interval, i) => {
               const value = rates[i];
               return (
                 <li key={interval.elapsedMs} className="flex-1 text-center">
@@ -59,10 +60,9 @@ export function RecentRates({ reading, example }: { reading: Reading; example: b
                 </li>
               );
             })}
-          </ol>
-          <p>Recent samples · newest last</p>
-        </div>
-      )}
+        </ol>
+        <p>Recent samples · newest last</p>
+      </div>
     </div>
   );
 }

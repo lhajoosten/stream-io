@@ -4,8 +4,8 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const scene = (page: Page) => page.locator(".sp-picture");
 const badge = (page: Page) => page.getByText("Simulated play", { exact: true });
 
-async function play(page: Page) {
-  await page.clock.install();
+async function play(page: Page, freezeAtStart = false) {
+  await page.clock.install({ time: new Date("2026-01-02T00:00:00Z") });
   await page.goto("/");
   for (const step of [
     "Everyday play",
@@ -22,6 +22,7 @@ async function play(page: Page) {
     await button(page, step).click();
   await page.getByRole("checkbox", { name: "Allow input" }).check();
   await page.getByRole("checkbox", { name: "Allow audio" }).check();
+  if (freezeAtStart) await page.clock.pauseAt(new Date("2026-01-02T00:01:00Z"));
   await button(page, "Approve sharing").click();
   await button(page, "View on laptop").click();
   await expect(page.locator(".topbar")).toHaveCount(0);
@@ -99,18 +100,49 @@ test("approved controls overlay the entire picture in compact windows and fullsc
   }
 });
 
+for (const [width, height, zoom] of [
+  [1366, 768, 2],
+  [800, 600, 2],
+  [320, 300, 1],
+] as const) {
+  test(`Diagnostics keeps keyboard focus visible as samples arrive at ${width}px and ${zoom * 100}% zoom`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await play(page, true);
+    await page.evaluate((scale) => {
+      document.documentElement.style.zoom = String(scale);
+    }, zoom);
+    await button(page, "Fullscreen").click();
+    await button(page, "Exit fullscreen").click();
+    await button(page, "Diagnostics").click();
+    const dialog = page.getByRole("dialog", { name: "Diagnostics" });
+    const mark = dialog.getByRole("button", { name: "Mark a stutter" });
+    await expect(button(page, "Close diagnostics")).toBeFocused();
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+    await expect(dialog).toContainText("No sample yet");
+    for (let samples = 0; samples <= 5; samples++) {
+      if (samples) await page.clock.runFor(1000);
+      await expect(dialog.getByRole("listitem")).toHaveCount(samples < 2 ? 0 : samples);
+      await expect(mark).toBeFocused();
+      await expect(mark).toBeInViewport({ ratio: 1 });
+      await expect(dialog.getByRole("status")).toBeInViewport({ ratio: 1 });
+    }
+  });
+}
+
 test("delayed fullscreen entry and exit preserve a newer mark focus", async ({ page }) => {
   await play(page);
   const mark = button(page, "Mark a stutter");
   for (const entering of [true, false]) {
     // Let Chromium switch modes but hold the notification until the player marks a stutter.
     const pending = await page.evaluateHandle(() => ({
-      change: new Promise<Event>((resolve) => {
+      change: new Promise<void>((resolve) => {
         window.addEventListener(
           "fullscreenchange",
           (event) => {
             event.stopImmediatePropagation();
-            resolve(event);
+            resolve();
           },
           { capture: true, once: true },
         );
@@ -121,7 +153,11 @@ test("delayed fullscreen entry and exit preserve a newer mark focus", async ({ p
     await mark.press("Enter");
     await expect(mark).toBeFocused();
     await expect(mark).toHaveAttribute("data-marked", "true");
-    await pending.evaluate(async ({ change }) => document.dispatchEvent(await change));
+    await pending.evaluate(async ({ change }) => {
+      await change;
+      // The captured event can still be dispatching when this promise settles.
+      document.dispatchEvent(new Event("fullscreenchange", { bubbles: true }));
+    });
     await pending.dispose();
     await expect(button(page, entering ? "Exit fullscreen" : "Fullscreen")).toBeVisible();
     await expect(mark).toBeFocused();

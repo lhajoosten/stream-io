@@ -9,6 +9,7 @@
 .ins-dialog {
   --pad: clamp(16px, 4vw, 26px);
   width: min(568px, 100% - 24px);
+  container-type: inline-size;
   max-width: none;
   /* At CSS zoom the modal's containing block can be shorter than 100dvh. */
   max-height: calc(min(100%, 100dvh) - 24px);
@@ -69,6 +70,8 @@
 }
 .ins-rates strong { display: block; font-size: 18px; font-weight: 620; letter-spacing: -.02em; }
 .ins-rates ol {
+  /* Reserve the label, gap and tallest bar before sample two so focus below stays in view. */
+  min-height: calc(1lh + 3px + 26px);
   margin: 0 0 4px;
   padding: 0;
   list-style: none;
@@ -114,11 +117,15 @@
 .ins-coverage { border-top: 1px solid var(--line); padding: 14px 18px; }
 .ins-coverage p + p { margin-top: 6px; }
 .ins-actions { gap: 8px; }
-@media (max-width: 520px) {
-  .ins-mark, .ins-actions { flex-direction: column; align-items: stretch; gap: 10px; }
-  .ins-select { gap: 8px; }
+/* Follow the dialog width when zoom narrows the panel inside a wide viewport. */
+@container (max-width: 520px) {
+  .ins-mark { flex-direction: column; align-items: stretch; gap: 10px; }
   .ins-rates { gap: 8px; }
   .ins-rates > * { width: 100%; }
+}
+@media (max-width: 520px) {
+  .ins-actions { flex-direction: column; align-items: stretch; gap: 10px; }
+  .ins-select { gap: 8px; }
   .ins-advice { padding: 12px; }
 }
 @media (forced-colors: active) {
