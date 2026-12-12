@@ -57,7 +57,10 @@ jobs:
           npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
           npm run build
           npm run build:accounts
-          npx --no-install playwright install --with-deps --only-shell chromium
+      # Hosted Ubuntu includes Chrome's libraries. Let Playwright validate them
+      # without refreshing unrelated apt feeds on the runner.
+      - name: Install the pinned Chromium headless shell
+        run: npx --no-install playwright install --only-shell chromium
       - name: Verify the offline build and account screens
         run: |
           node account-tests/journey.js --offline

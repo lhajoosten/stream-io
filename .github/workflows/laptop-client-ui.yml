@@ -52,7 +52,9 @@ jobs:
           npm run fmt:check
           npm run test:unit
           npm run build
+      # Hosted Ubuntu includes Chrome's libraries. Let Playwright validate them
+      # without refreshing unrelated apt feeds on the runner.
+      - name: Install the pinned Chromium headless shell
+        run: npx --no-install playwright install --only-shell chromium
       - name: Verify keyboard flow and responsive preview in Chromium
-        run: |
-          npx --no-install playwright install --with-deps --only-shell chromium
-          npm test
+        run: npm test
