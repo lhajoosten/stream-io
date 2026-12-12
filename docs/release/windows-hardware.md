@@ -1,0 +1,49 @@
+# Windows x64 hardware installers
+
+Use the [hardware test guide](hardware-test-guide.md) for role selection, prerequisites, first run, pairing, limits and removal. These are **unsigned, per-user test previews** for owner-approved devices. Stop if endpoint policy or a Windows warning blocks them. No installer smoke test establishes playback, latency, input, audio or endurance on a real pair.
+
+| File | Purpose |
+| --- | --- |
+| `Stream-IO-Host-<tag>-windows-x64.exe` | Install on the gaming PC |
+| `Stream-IO-Laptop-<tag>-windows-x64.exe` | Install on the laptop |
+| `SHA256SUMS.txt` | SHA-256 of both installers |
+| `INVENTORY.txt` | Full source commit, tag, target and hashes of each role's installed payload |
+
+Use both roles from **one** successful build. Before installing, compare all four hashes to the **Verify both installers** step of the trusted [Windows hardware installers workflow](../../.github/workflows/windows-hardware.yml) for the exact revision. Confirm the inventory matches that revision and tag and the two installer hashes match the sums. SHA-256 identifies bytes. It does not authenticate a publisher.
+
+```powershell
+Get-FileHash -Algorithm SHA256 -Path .\Stream-IO-*-windows-x64.exe, .\INVENTORY.txt, .\SHA256SUMS.txt
+Get-Content .\SHA256SUMS.txt
+Get-Content .\INVENTORY.txt
+Get-AuthenticodeSignature -FilePath .\Stream-IO-*-windows-x64.exe | Select-Object Path, Status
+```
+
+Expect `NotSigned`. The installer includes `Start-Here.txt`, `Hardware-Test-Guide.txt`, `LICENSE.md`, `THIRD-PARTY-NOTICES.txt` and the inventory. It creates per-user shortcuts and an uninstaller. It does not start the app, install prerequisites, change trust, open a listener, adjust the firewall or configure updates. Verify the installed files for your role before launching. Removing the application does not revoke a pairing.
+
+## How a release gets its downloads
+
+1. [Rolling Release](rolling-release.md) owns release proposals, tags and publication. After a successful **Rolling Release** push run for protected default `main`, the separate Windows workflow reads that exact pushed commit. This works when the release was published through the repository App or the workflow token. It needs no App credentials. Ordinary merges leave `.rolling-release/review.json` unchanged and skip the Windows build. Failed runs, PR runs and manual Rolling Release retries do not trigger uploads.
+2. **check** uses tools at the Windows workflow's protected `main` SHA. It requires a first-parent landing with its direct parent as the reviewed source, matching repository, branch and version, and installer tooling in the release tree. It checks GitHub's published release by tag. The name, `vX.Y.Z` tag, exact target SHA, lightweight tag and expected bot author must agree. Drafts, prereleases and immutable releases fail. Releases such as `v0.3.0` predate these installers and receive no backfill.
+3. **build** checks out just the validated source SHA on a fresh GitHub-hosted `windows-2022` runner with read permission. It uses the source's Node and npm pins, Rust 1.100.1, [MSVC 14.44 and SDK 10.0.26100.0](../../.github/scripts/stream-io-msvc.cmd) and the image's Inno Setup 6 compiler (6.3 or later in the 6.x series). It checks the compiler path and populates npm and Cargo caches using locked inputs before [building offline](../../tools/windows-hardware/build.py) from tracked files. Each [installer build](../../tools/windows-hardware/installer.iss) logs and checks [the compiler’s `VER` value](https://github.com/jrsoftware/issrc/blob/is-6_7_1/ISHelp/ispp.xml#L2089) because Windows file metadata can report 0.0.0.0. The job tests staging with synthetic inputs, checks signing status, installs and removes each kit on the disposable runner, and compares payload bytes without launching a product. Check the actual run for tool versions and results.
+4. **publish** alone has `contents: write`. It checks out publication tools from the original protected `main` SHA, reads the four files from **this run only**, checks the manifest digest from **build** and repeats release validation. It never runs those files. It checks existing names, sizes, upload states and digests before writing, confirms the release ID and tag again before each upload, appends missing installers then inventory and sums, and verifies the final set. Identical assets stay in place. Conflicts stop the job. The workflow never deletes assets, edits release metadata or moves tags.
+
+Keep `main` protected and permit the pinned actions and scoped workflow-token writes. The [older connection-only ZIP workflow](windows-packaging.md) stays disabled for uploads. Both use a file named `SHA256SUMS.txt`, so do not enable both for one release. Pausing the proposal workflow does not cancel already queued Windows runs. To stop further uploads, disable **Windows hardware installers** and inspect or cancel in-flight jobs separately.
+
+## Preview and recovery
+
+- The same-repository `o001/windows-hardware` PR into `main` or `o001/game-audio` rehearses the **exact PR head**. Its read-only build labels the files `hardware-preview-<first 12 commit characters>` and retains the four files together as the Actions artifact `windows-hardware-<full commit SHA>` for one day. Repository readers can access this artifact. There is no release write from a PR. An owner-approved prerelease handoff must independently check the head, successful jobs and all four digests and keep its preview tag separate from stable releases.
+- Uploads are separate API requests. A network fault or race may leave a partial public set. Record the run, tag, commit, release ID and digests. If still authorized, **rerun the failed publish job in that same run** while its one-day artifact is available. It can skip byte-identical assets. A fresh build may produce different bytes even from the same commit.
+- For a missed trigger, a recovered Rolling Release publication or a new build with no conflicting files, use **Actions → Windows hardware installers → Run workflow** on protected default `main`. Supply the existing exact tag and full lowercase release landing SHA. Leave **publish** unchecked to validate, build and test without retaining or posting downloads. For an authorized retry check **publish**. Runs for the same SHA serialize. Verify each downloaded asset against the successful build, including after any retry.
+- Stop on conflicting bytes, incomplete upload states, a changed tag or release, missing rights or policy blocks. Preserve the evidence for owner review. Never delete or overwrite a conflicting asset to force a retry. If necessary plan a new reviewed release. A release upload and clean-machine verification are separate outcomes.
+
+## Offline rehearsal
+
+From the repository root with Git, Python 3.11+ and actionlint, run the disposable Git history, in-memory GitHub API and synthetic packaging tests. No token, Windows installation or real hardware is required.
+
+```sh
+python3 -I -B -m unittest discover -s tools/windows-packages -v -b
+python3 -I -B -m unittest discover -s tools/windows-hardware -v -b
+actionlint .github/workflows/windows-hardware.yml
+```
+
+Review the notice inventory and redistribution terms for the actual build. Keep the clean Windows checks, installed-app behavior and [physical qualification](../operations/physical-test-handoff.md) separate from the hosted packaging result.

@@ -1,0 +1,171 @@
+name: Windows hardware installers
+
+on:
+  pull_request:
+    branches: [main, o001/game-audio]
+  workflow_run:
+    workflows: [Rolling Release]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Rolling Release tag (vX.Y.Z)
+        required: true
+        type: string
+      revision:
+        description: Reviewed release landing (full lowercase commit SHA)
+        required: true
+        type: string
+      publish:
+        description: Retry public upload of unsigned hardware installers
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-hardware-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || inputs.revision }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'lhajoosten/stream-io' &&
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'o001/windows-hardware') ||
+       (github.ref == 'refs/heads/main' && github.ref_protected &&
+        github.event.repository.default_branch == 'main' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.conclusion == 'success'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.select.outputs.source }}
+      tag: ${{ steps.select.outputs.tag }}
+      release_id: ${{ steps.select.outputs.release_id }}
+    steps:
+      # For workflow_run and dispatch, use trusted main tools before considering any source SHA.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select exact PR preview or published Rolling Release landing
+        id: select
+        env:
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+        run: python3 -I -B tools/windows-hardware/release.py check
+      - name: Run offline packaging and publisher tests
+        if: steps.select.outputs.source != ''
+        run: |
+          python3 -I -B -m unittest discover -s tools/windows-packages -v -b
+          python3 -I -B -m unittest discover -s tools/windows-hardware -v -b
+
+  build:
+    needs: check
+    if: needs.check.outputs.source != ''
+    runs-on: windows-2022
+    timeout-minutes: 50
+    outputs:
+      manifest: ${{ steps.inspect.outputs.manifest }}
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      SOURCE_SHA: ${{ needs.check.outputs.source }}
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.check.outputs.source }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: prototypes/laptop-client-ui/.nvmrc
+          package-manager-cache: false
+      - name: Verify source and hosted compiler path
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -cne $env:SOURCE_SHA) { throw 'Wrong checkout' }
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          # installer.iss checks the actual compiler version during each build.
+          if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Expected hosted Inno Setup 6' }
+      - name: Test staging with synthetic inputs
+        run: python.exe -I -B -m unittest discover -s tools/windows-hardware -v -b
+      - name: Populate the runner's npm cache
+        working-directory: prototypes/laptop-client-ui
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Populate the runner's Cargo cache
+        shell: cmd
+        run: |
+          rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\lan-video-contract\native-session\Cargo.toml || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\laptop-client-ui\src-tauri\Cargo.toml || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\windows-audio\output\Cargo.toml || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\windows-input\Cargo.toml || exit /b 1
+      - name: Build both installers offline
+        shell: cmd
+        run: |
+          call .github\scripts\stream-io-msvc.cmd || exit /b 1
+          python.exe -I -B tools\windows-hardware\build.py "%RUNNER_TEMP%\windows-hardware" "%TAG%" || exit /b 1
+      - name: Require unsigned preview installers
+        shell: pwsh
+        run: |
+          foreach ($role in 'Host', 'Laptop') {
+            $file = Join-Path $env:RUNNER_TEMP "windows-hardware\Stream-IO-${role}-${env:TAG}-windows-x64.exe"
+            $status = (Get-AuthenticodeSignature -LiteralPath $file).Status
+            Write-Output "$role signing status $status"
+            if ($status -ne 'NotSigned') { throw 'Unexpected signature status' }
+          }
+      - name: Install, check payloads and uninstall on this disposable runner without launching the apps
+        shell: cmd
+        run: python.exe -I -B tools\windows-hardware\test_build.py "%RUNNER_TEMP%\windows-hardware" "%TAG%"
+      - name: Verify both installers and bind the four file hashes to this job
+        id: inspect
+        shell: cmd
+        run: python.exe -I -B tools\windows-hardware\release.py inspect "%RUNNER_TEMP%\windows-hardware"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        with:
+          name: windows-hardware-${{ needs.check.outputs.source }}
+          path: ${{ runner.temp }}/windows-hardware/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: [check, build]
+    if: >-
+      github.repository == 'lhajoosten/stream-io' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.repository.default_branch == 'main' &&
+      (github.event_name == 'workflow_run' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish)) &&
+      needs.check.outputs.release_id != '' && needs.build.outputs.manifest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out publication tools from protected main only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download only this run's Windows build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-hardware-${{ needs.check.outputs.source }}
+          path: ${{ runner.temp }}/windows-hardware
+      - name: Recheck protected landing, tag, release and bytes before appending missing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.check.outputs.release_id }}
+          MANIFEST: ${{ needs.build.outputs.manifest }}
+        run: python3 -I -B tools/windows-hardware/release.py publish "$RUNNER_TEMP/windows-hardware"

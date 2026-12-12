@@ -1,8 +1,10 @@
 # Windows connection preview packages
 
+For the installable gaming PC and laptop builds, see [Windows hardware installers](windows-hardware.md). The workflow below only handles the older connection test. Its checksum filename conflicts with the installers’ release assets.
+
 [Windows connection preview](../../.github/workflows/windows-packages.yml) builds two **unsigned, portable Windows x64 ZIPs**. They exercise one owner-approved, mutually authenticated connection. No video, audio, input, discovery, automatic enrollment, installer, updater or background service is included. Physical acceptance remains open under the [Playable LAN spec](../spec/001-playable-lan.md#acceptance).
 
-[Rolling Release](rolling-release.md) owns the changelog, tag and GitHub Release. This workflow can attach files to an existing release only. **Keep uploads disabled.** Merging an ordinary PR, creating a tag or publishing a GitHub Release grants no authority to distribute desktop binaries.
+[Rolling Release](rolling-release.md) owns the changelog, tag and GitHub Release. This workflow can attach files to an existing release only. **Keep uploads disabled.** Merging an ordinary PR, creating a tag or publishing a GitHub Release grants no authority to upload these ZIPs.
 
 | Download | Executables |
 | --- | --- |

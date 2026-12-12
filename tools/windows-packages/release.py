@@ -50,17 +50,22 @@ def github(path, body=None):
         "X-GitHub-Api-Version": "2022-11-28",
     }
     if body is not None:
-        headers["Content-Type"] = "application/zip" if path.endswith(".zip") else "text/plain"
+        headers["Content-Type"] = {
+            "zip": "application/zip",
+            "exe": "application/octet-stream",
+        }.get(path.rsplit(".", 1)[-1], "text/plain")
     request = Request(f"https://{host}/repos/{REPOSITORY}/{path}", data=body, headers=headers)
     with build_opener(NoRedirect()).open(request, timeout=60) as response:
         return json.load(response)
 
 
-def release_id(api, tag, sha, uploading):
+def release_id(api, tag, sha, uploading, *, authors=None):
     release = api(f"releases/tags/{tag}")
     require(release["tag_name"] == release["name"] == tag and release["target_commitish"] == sha
             and release["draft"] is False and release["prerelease"] is False,
             "Expected an existing published Rolling Release for this revision")
+    if authors is not None:
+        require(release["author"]["login"] in authors, "Unexpected release author")
     if uploading:
         require(release.get("immutable") is False, "Release must allow asset uploads")
     require(type(release["id"]) is int and release["id"] > 0, "Invalid release ID")
@@ -96,13 +101,18 @@ def existing(api, release, assets):
 def publish(api, preview, expected_id, checksum, folder):
     assets = verify(preview, folder, checksum)
 
+    append_assets(api, preview.tag, preview.revision, expected_id, assets)
+
+
+def append_assets(api, tag, sha, expected_id, assets, *, authors=None):
+    """Attach prevalidated files in order. Never delete or overwrite a release asset."""
     def recheck():
-        require(release_id(api, preview.tag, preview.revision, True) == expected_id,
+        require(release_id(api, tag, sha, True, authors=authors) == expected_id,
                 "Release replaced during build")
 
     recheck()
     present = existing(api, expected_id, assets)  # Reject any conflicts before the first POST.
-    for name, data in assets.items():  # Both archives first, checksum last.
+    for name, data in assets.items():
         if name in present:
             print(f"Already present and identical: {name}")
             continue

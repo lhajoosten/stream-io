@@ -2,7 +2,7 @@
 
 Stream I/O uses the pinned Rolling Release cycle to open or refresh a release proposal after an ordinary PR lands on `main`. The current authorization covers proposal automation and its repository settings. Merging a release proposal or running a publication retry requires separate owner authorization.
 
-[Windows connection preview packages](windows-packaging.md) have a separate, opt-in workflow for existing releases. Rolling Release creates no desktop assets. Leave uploads disabled pending separate owner authorization.
+After a release merge, a separate [Windows hardware installers workflow](windows-hardware.md) verifies the published tag and landing, then attaches the two unsigned Windows x64 installers, inventory and checksums. Rolling Release remains responsible for creating the release. A manual Rolling Release recovery may require a separate Windows retry. Keep uploads disabled for the older [connection-only preview ZIPs](windows-packaging.md).
 
 The [current caller](../../.github/workflows/rolling-release.yaml) pins both reusable workflows to `c798880bc24a88ad5c0d5527019fb9569c555d5a`, the merge of [provider PR #209](https://github.com/lhajoosten/rolling-release/pull/209). The CLI still reports `0.10.2`, so confirm the checkout SHA in the run log.
 
