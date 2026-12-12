@@ -49,3 +49,6 @@ python3 -B "$root/tools/latency-score/test_delivery.py"
 
 printf '\n== Endurance evidence CLI ==\n'
 python3 -B "$root/tools/latency-score/test_endurance.py"
+
+printf '\n== Offline clock calibration CLI ==\n'
+python3 -B "$root/tools/latency-score/test_calibrate.py"
