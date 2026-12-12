@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/hosted-msvc-synthetic-video.yml
       - '.github/scripts/stream-io-msvc.cmd'
+      - prototypes/windows-dxgi-capture/host_routing.hpp
       - prototypes/windows-video/conversion/**
       - prototypes/windows-video/encode/**
       - prototypes/windows-video/decode/**
@@ -20,6 +21,7 @@ on:
     paths:
       - .github/workflows/hosted-msvc-synthetic-video.yml
       - '.github/scripts/stream-io-msvc.cmd'
+      - prototypes/windows-dxgi-capture/host_routing.hpp
       - prototypes/windows-video/conversion/**
       - prototypes/windows-video/encode/**
       - prototypes/windows-video/decode/**
