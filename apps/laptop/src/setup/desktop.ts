@@ -141,7 +141,7 @@ export function readDesktop(
       counter(pictures, seconds * profiles[profile].fps) &&
       pictures > 0 &&
       skipped === seconds * profiles[profile].fps - pictures &&
-      (role === "host" ? paints === null : counter(paints, pictures)) &&
+      (role === "host" ? paints === null : counter(paints, pictures) && paints > 0) &&
       counter(elapsedMs, Number.MAX_SAFE_INTEGER)
     ) {
       return { kind: "ended", result: { reason, pictures, skipped, paints, elapsedMs } };

@@ -61,7 +61,7 @@ export function Screen({
       tabIndex={-1}
       className={
         compact === "desktop"
-          ? "space-y-2 py-2 outline-none"
+          ? "space-y-1 py-1 outline-none"
           : compact
             ? "space-y-3 py-4 outline-none"
             : "space-y-4 py-6 outline-none"

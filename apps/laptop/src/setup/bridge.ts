@@ -19,6 +19,9 @@ export const liveRole = shell.__SETUP_LIVE__;
 export const homeMode = shell.__STREAM_HOME__;
 export const desktopMode = homeMode === true && shell.__STREAM_DESKTOP__ === true;
 
+type Pending<A> = { action: A; timer?: number };
+const replyTimeoutMs = 5_000;
+
 type Protocol<A extends Action, S> = {
   status: A;
   stop: A;
@@ -35,34 +38,53 @@ export function useSetup<A extends Action, S extends { kind: string }>({
   idle,
 }: Protocol<A, S>) {
   const [session, setSession] = useState<S>(idle);
-  const pending = useRef<{ action: A } | null>(null);
+  const pending = useRef<Pending<A> | null>(null);
+
+  const clearPending = useCallback(() => {
+    window.clearTimeout(pending.current?.timer);
+    pending.current = null;
+  }, []);
+  useEffect(() => clearPending, [clearPending]);
 
   // Stop supersedes Start or a poll without waiting for a reply. Ignore
   // stale responses and errors, even after the next attempt has started.
   const request = useCallback(
     async (action: A, immediate?: S) => {
-      if (pending.current && (action !== stop || pending.current.action === stop)) return;
-      const ticket = { action };
+      if (pending.current) {
+        if (action !== stop || pending.current.action === stop) return;
+        clearPending();
+      }
+      const ticket: Pending<A> = { action };
       pending.current = ticket;
       if (immediate) setSession(immediate);
       try {
         if (!bridge) throw new Error();
-        const reply = await bridge.invoke(action);
+        let response = bridge.invoke(action);
+        // Stop may acknowledge before teardown finishes. Bound both the
+        // acknowledgement and each poll, never the native session itself.
+        if (action === stop || action === status) {
+          const deadline = new Promise<never>((_, reject) => {
+            ticket.timer = window.setTimeout(() => reject(new Error()), replyTimeoutMs);
+          });
+          response = Promise.race([response, deadline]);
+        }
+        const reply = await response;
         if (pending.current !== ticket) return;
         const next = read(reply, action);
         setSession(next);
         return next;
       } catch {
         if (pending.current === ticket) setSession(lost);
+        return;
       } finally {
-        if (pending.current === ticket) pending.current = null;
+        if (pending.current === ticket) clearPending();
       }
     },
-    [stop, read, lost],
+    [stop, status, read, lost, clearPending],
   );
 
   useEffect(() => {
-    if (session.kind !== "active") return;
+    if (session.kind !== "active" || pending.current) return;
     const timer = window.setTimeout(() => void request(status), 250);
     return () => window.clearTimeout(timer);
   }, [session, request, status]);

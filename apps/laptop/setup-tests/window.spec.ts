@@ -174,6 +174,56 @@ for (const mode of ["reject", "malformed", "hung", "late completion"] as const) 
   });
 }
 
+test("a lost Stop reply requires an explicit status check and cannot replace its result", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const opening = Promise.withResolvers<Reply>();
+  const stop = Promise.withResolvers<Reply>();
+  const status = Promise.withResolvers<Reply>();
+  const calls = await load(page, [opening.promise, stop.promise, status.promise]);
+  await start(page);
+  await button(page, "Stop test").click();
+  await expect(button(page, "Stopping…")).toBeDisabled();
+  await page.clock.fastForward(5_000);
+  await expect(page.getByRole("alert")).toHaveText("Test status unavailable");
+  await expect(button(page, "Stop test")).toBeEnabled();
+  await expect(button(page, "Start setup test")).toHaveCount(0);
+  await page.clock.fastForward(180_000);
+  expect(calls).toEqual([["setup_start"], ["setup_stop"]]);
+
+  await button(page, "Check status").click();
+  await expect.poll(() => calls.length).toBe(3);
+  opening.resolve(["connected", null]);
+  stop.resolve(complete);
+  await button(page, "Check status").click();
+  await expect(page.getByRole("alert")).toHaveText("Test status unavailable");
+  status.resolve(["cancelled", [false, true, false, null]]);
+  await expect(page.getByRole("heading")).toHaveText("Test cancelled");
+  await page.clock.fastForward(5_000);
+  await expect(page.getByRole("heading")).toHaveText("Test cancelled");
+  expect(calls).toEqual([["setup_start"], ["setup_stop"], ["setup_status"]]);
+});
+
+test("a missing poll after Stop acknowledgement cannot leave teardown stuck", async ({ page }) => {
+  await page.clock.install();
+  const opening = Promise.withResolvers<Reply>();
+  const poll = Promise.withResolvers<Reply>();
+  const calls = await load(page, [opening.promise, ["stopping", null], poll.promise, ["blocked", null]]);
+  await start(page);
+  await button(page, "Stop test").click();
+  await expect.poll(() => calls.length).toBe(3);
+  await expect(button(page, "Stopping…")).toBeDisabled();
+  await page.clock.fastForward(5_000);
+  await expect(page.getByRole("alert")).toHaveText("Test status unavailable");
+  await button(page, "Check status").click();
+  await expect(page.getByRole("heading")).toHaveText("Further tests blocked");
+  poll.resolve(idle);
+  await page.clock.fastForward(5_000);
+  await expect(page.getByRole("button")).toHaveCount(0);
+  expect(calls).toEqual([["setup_start"], ["setup_stop"], ["setup_status"], ["setup_status"]]);
+});
+
 test("Stop during Start fences late launch and ignores a stale start reply", async ({ page }) => {
   const opening = Promise.withResolvers<Reply>();
   const calls = await load(page, [opening.promise, ["halted", null]]);

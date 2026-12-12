@@ -428,6 +428,27 @@ test("Stop supersedes a delayed poll and waits through teardown", async ({ page 
   expect(calls).toEqual([["live_balanced"], ["live_status"], ["live_stop"], ["live_status"]]);
 });
 
+test("a missing live Stop reply offers status recovery and ignores late rejection", async ({ page }) => {
+  await page.clock.install();
+  const poll = Promise.withResolvers<unknown>();
+  const stop = Promise.withResolvers<unknown>();
+  const calls = await load(page, "laptop", [run, poll.promise, stop.promise, ["cleanup", null, null]]);
+  await start(page);
+  await expect.poll(() => calls.length).toBe(2);
+  await button(page, "Stop test").click();
+  await page.clock.fastForward(5_000);
+  await expect(page.getByRole("alert")).toHaveText("Test status unavailable");
+  await expect(button(page, "Start live test")).toHaveCount(0);
+  await button(page, "Check status").click();
+  await expect(page.getByRole("heading")).toHaveText("Cleanup unconfirmed");
+  stop.reject(new Error("private diagnostic"));
+  poll.resolve(complete);
+  await page.clock.fastForward(5_000);
+  await expect(page.getByRole("heading")).toHaveText("Cleanup unconfirmed");
+  await expect(page.getByRole("button")).toHaveCount(0);
+  expect(calls).toEqual([["live_balanced"], ["live_status"], ["live_stop"], ["live_status"]]);
+});
+
 test("Stop overtaking a failed poll leaves the result unverified and blocks retry", async ({ page }) => {
   const poll = Promise.withResolvers<unknown>();
   const calls = await load(page, "laptop", [run, poll.promise, ["halted", null, null]]);
