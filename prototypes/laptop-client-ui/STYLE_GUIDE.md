@@ -28,7 +28,17 @@ downloads are needed. See the [control/presentation decision](../../docs/adr/000
   and visual order. **Connection actions** reveals ordinary buttons. Escape
   closes the disclosure and restores trigger focus.
 
-`selected` is the current host fixture. `session` is `idle`, `pending`, `preview` or `error`. A pending demo is tagged to one captured host and one attempt. Cancel clears it, and a superseded timer cannot reopen the illustration. Reconnect clears the current illustration before a new same-host demo. Switch clears it and returns to the picker with the previous host still selected and focused; a new Connect requires a separate action.
+The [demo reducer](src/demo/session.ts) keeps the selected fixture on every
+session as `session.host`. Its phase is `idle`, `pending`, `preview` or
+`error`. [useDemoSession](src/demo/useDemoSession.ts) owns the pending timer,
+its cleanup and focus transfers. [Demo](src/demo/Demo.tsx) composes the
+host picker with the [viewer](src/demo/Viewer.tsx).
+
+Each pending demo belongs to one host and one attempt. Cancel clears it,
+and a superseded timer cannot reopen the illustration. Reconnect clears the
+current illustration before a new same-host demo. Switch clears it and
+returns to the picker with the previous host still selected and focused.
+A new Connect requires a separate action.
 
 | State | Visible status | Host controls | Main action |
 | --- | --- | --- | --- |
@@ -71,6 +81,51 @@ See the [walkthrough](README.md#rehearse-everyday-play) for storage,
 failure cases and the boundary with native enrollment. The [browser checks](tests/everyday.spec.ts)
 cover setup resumption, role transitions, approval and removal, cleanup,
 forced colors and keyboard focus.
+
+## Shared components
+
+Use native semantics and import each component from its own module. React 19
+passes refs as props. Keep focus targets, accessible names, form attributes
+and keyboard handling on the native element.
+
+- [Screen](src/ui/Screen.tsx) renders a main landmark. Use `header` and
+  `footer` to place navigation and status around the screen contents. The
+  default shell guards repeated Enter and Space activations across focus
+  changes. The full-page variant allows spaces in text fields.
+  `Brand` supplies the common wordmark. Wrap it in a link when it navigates.
+- [Panel](src/ui/Panel.tsx) is a section with optional `header` and `footer`
+  slots. Supply a heading and connect it with `aria-labelledby` when the
+  section needs an accessible name. `PanelPair` uses the common equal tracks.
+  The containing screen chooses the gap and stacking breakpoint.
+- [Field](src/ui/Field.tsx) associates `label` with a control using
+  `htmlFor`. Pass the control as children, an optional sibling `action` and
+  optional `hint` text. When the hint is present, reference its generated
+  `<control-id>-hint` identifier from the control’s `aria-describedby`.
+- [Actions](src/ui/Actions.tsx) lays controls out in a wrapping row or a
+  single-column `stack`. Keep the intended reading and tab order in the DOM.
+  [Button](src/ui/Button.tsx) defaults to `type="button"` and the primary
+  variant. Use `secondary`, `link` or `quiet` for lower emphasis. Pass
+  `type="submit"` explicitly to submit a form. Supply icons in `leading` and
+  `trailing` slots and a visible label as children. A link-styled button
+  still performs an action. Use an anchor for a destination.
+
+Tailwind v4 and its Vite plugin compile local TSX utility classes into both
+builds. [The accounts config](vite.accounts.config.ts) extends the default
+plugin configuration and retains its separate output and license banner.
+There is no runtime stylesheet loader or CDN. Use complete class strings in
+TSX so the scanner can discover each variant. Keep the native reset in
+[style.css](src/style.css), which imports only Tailwind’s theme and
+utilities. Shared utilities such as `bg-panel`, `text-muted`, `border-line`
+and `text-on-accent` read the current palette via `@theme inline`. Prefer
+utilities for common spacing, alignment and placement. Keep artwork,
+specialized controls and container queries in the relevant stylesheet.
+Unlayered domain CSS takes precedence over layered utilities. Target named
+`data-slot` attributes for internal styling when order could change.
+
+Keep render functions pure. Declare components at module scope, call hooks
+unconditionally and describe each effect’s reactive inputs. Derive labels
+and other presentation from state during render. Use event handlers for
+interactions and effect cleanup for external resources such as timers.
 
 ## Color and appearance
 
@@ -142,7 +197,27 @@ Arctic Bloom and dark to Ocean Depths. Only System subscribes to changes.
 
 ## Verification checklist
 
-- Run `npm ci`, `npm run build`, and `npm test` from this directory using the pinned tool versions and Chromium. See the [demo README](README.md) for installing or selecting the test browser.
+Use the pinned Node and npm versions from this directory. See the
+[demo README](README.md) for installing or selecting Chromium.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm run lint
+npm run fmt:check
+npm run test:unit
+npm run build
+npm run build:accounts
+npm test
+npm run test:accounts
+```
+
+Oxlint checks correctness, hook ordering, dependencies and component identity.
+Run `npm run fmt` to apply Oxfmt to the frontend code, tests and tool configs.
+CSS keeps the compact stylesheet conventions. Vitest runs only the tests in
+[unit](unit). Playwright exercises the built entry points. The optional
+[account journey](account-tests/README.md) also requires the local service
+and disposable fixtures.
+
 - [Existing Playwright coverage](tests/laptop.spec.ts) exercises keyboard host selection, the unavailable state, preview activation, same-button focus retention, disconnect, and no external page requests at **1280 × 720**. The deterministic pending-state test covers cancellation, the old deadline passing, and explicit reconnect/switch. Recovery tests cover interrupted previews, timeouts, retry limits, stale outcomes, held keys and focus. Layout checks include **320 × 750**, nearby breakpoints and reduced motion. Theme checks cover switching, storage failure, persistence, system changes, layout and forced-color focus. Browser loopback coverage is not platform egress evidence.
 - [Panel checks](tests/everyday.spec.ts) compare widths, top and bottom
   edges at desktop sizes and verify stacked panels on narrow screens.

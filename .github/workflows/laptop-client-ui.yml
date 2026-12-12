@@ -48,6 +48,9 @@ jobs:
           test "$(node --version)" = "v$(cat .nvmrc)"
           test "$(npm --version)" = "$(node -p 'require("./package.json").engines.npm')"
           npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
+          npm run lint
+          npm run fmt:check
+          npm run test:unit
           npm run build
       - name: Verify keyboard flow and responsive preview in Chromium
         run: |

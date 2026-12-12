@@ -14,7 +14,7 @@
     "test:accounts": "playwright test --config playwright.accounts.config.ts",
     "preview": "vite preview --host 127.0.0.1",
     "test": "playwright test",
-    "lint": "oxlint --deny-warnings src tests mock-account-tests account-tests unit *.config.ts",
+    "lint": "oxlint --deny-warnings src tests mock-account-tests account-tests unit playwright.config.ts playwright.accounts.config.ts vite.config.ts vite.accounts.config.ts vitest.config.ts",
     "fmt": "oxfmt --write src tests mock-account-tests account-tests unit *.config.ts .oxfmtrc.json .oxlintrc.json",
     "fmt:check": "oxfmt --check src tests mock-account-tests account-tests unit *.config.ts .oxfmtrc.json .oxlintrc.json",
     "test:unit": "vitest run"
