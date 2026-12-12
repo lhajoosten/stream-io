@@ -185,7 +185,7 @@ The isolated WebView can send fixed, empty-body actions. It receives
 no raw probes, pictures or credentials. Only home mode adds local pairing
 status, pairing management and adapter choices (0–15). Native code rechecks
 current approval before the test. The original replay
-command remains separate. See the [headless checks](../../laptop-client-ui/README.md#test-an-approved-windows-pair).
+command remains separate. See the [headless checks](../../../apps/laptop/README.md#test-an-approved-windows-pair).
 
 ## Protocol and limits
 

@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/actions/native-cache/**"
-      - "prototypes/laptop-client-ui/**"
+      - "apps/laptop/**"
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"
@@ -15,7 +15,7 @@ on:
     branches: [main]
     paths:
       - ".github/actions/native-cache/**"
-      - "prototypes/laptop-client-ui/**"
+      - "apps/laptop/**"
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"
@@ -53,7 +53,7 @@ jobs:
           import subprocess
 
           # Only ordinary edits to reviewed prose qualify. Everything else runs.
-          allow = re.compile(rb"prototypes/laptop-client-ui/README[.]md")
+          allow = re.compile(rb"apps/laptop/README[.]md")
           base, head = (os.environ[key] for key in ("BASE_SHA", "HEAD_SHA"))
           sha = re.compile(r"[0-9a-f]{40}")
           def exact_diff(base: str, head: str) -> list[bytes] | None:
@@ -109,7 +109,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: prototypes/laptop-client-ui
+        working-directory: apps/laptop
     env:
       STREAM_IO_INTERACTIVE_CI: "1"
     steps:
@@ -125,9 +125,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: prototypes/laptop-client-ui/.nvmrc
+          node-version-file: apps/laptop/.nvmrc
           cache: npm
-          cache-dependency-path: prototypes/laptop-client-ui/package-lock.json
+          cache-dependency-path: apps/laptop/package-lock.json
       - name: Build the unchanged offline demo from the npm lock
         shell: pwsh
         run: |
@@ -143,15 +143,15 @@ jobs:
             ${{ hashFiles(
               '.github/workflows/laptop-client-windows-shell.yml',
               '.github/scripts/stream-io-msvc.cmd',
-              'prototypes/laptop-client-ui/tests/windows-shell/Build-HostedStatusProof.cmd',
-              'prototypes/laptop-client-ui/src-tauri/rust-toolchain.toml',
+              'apps/laptop/tests/windows-shell/Build-HostedStatusProof.cmd',
+              'apps/laptop/src-tauri/rust-toolchain.toml',
               'prototypes/lan-video-contract/native-session/Cargo.toml',
-              'prototypes/laptop-client-ui/src-tauri/Cargo.lock',
-              'prototypes/laptop-client-ui/src-tauri/Cargo.toml'
+              'apps/laptop/src-tauri/Cargo.lock',
+              'apps/laptop/src-tauri/Cargo.toml'
             ) }}
-          locks: prototypes/laptop-client-ui/src-tauri/Cargo.lock
+          locks: apps/laptop/src-tauri/Cargo.lock
       - name: Prepare the pinned Rust toolchain and locked dependencies
-        working-directory: prototypes/laptop-client-ui/src-tauri
+        working-directory: apps/laptop/src-tauri
         shell: cmd
         run: |
           @echo off
@@ -165,7 +165,7 @@ jobs:
           cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
       - name: Link the release PE and run only no-window tests
         if: matrix.variant == 'default'
-        working-directory: prototypes/laptop-client-ui/src-tauri
+        working-directory: apps/laptop/src-tauri
         shell: cmd
         run: |
           @echo off
@@ -183,7 +183,7 @@ jobs:
           dumpbin /headers "%out%\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe"
       - name: Verify the default run target and explicit probe feature
         if: matrix.variant == 'default'
-        working-directory: prototypes/laptop-client-ui/src-tauri
+        working-directory: apps/laptop/src-tauri
         shell: pwsh
         run: |
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
@@ -241,7 +241,7 @@ jobs:
 
       - name: Build the opt-in geometry experiment, not part of the default binary
         if: matrix.variant == 'default'
-        working-directory: prototypes/laptop-client-ui/src-tauri
+        working-directory: apps/laptop/src-tauri
         shell: cmd
         run: |
           @echo off
@@ -272,7 +272,7 @@ jobs:
 
       - name: Compile verified_clip.lib for fixed media and private preview
         if: matrix.variant == 'default' || matrix.variant == 'private-preview'
-        working-directory: prototypes/laptop-client-ui/src-tauri
+        working-directory: apps/laptop/src-tauri
         shell: cmd
         run: |
           @echo off
@@ -292,7 +292,7 @@ jobs:
           popd || exit /b 1
       - name: Link the opt-in fixed media PE with the existing private C ABI
         if: matrix.variant == 'default'
-        working-directory: prototypes/laptop-client-ui/src-tauri
+        working-directory: apps/laptop/src-tauri
         shell: cmd
         run: |
           @echo off
@@ -327,7 +327,7 @@ jobs:
 
       - name: Build private preview using the normal app entry point
         if: matrix.variant == 'private-preview'
-        working-directory: prototypes/laptop-client-ui/src-tauri
+        working-directory: apps/laptop/src-tauri
         shell: cmd
         run: |
           @echo off
@@ -359,7 +359,7 @@ jobs:
 
       - name: Link the separate hosted-only one-way status proof
         if: matrix.variant == 'status'
-        working-directory: prototypes/laptop-client-ui/src-tauri
+        working-directory: apps/laptop/src-tauri
         shell: pwsh
         run: |
           $default = Get-Content -LiteralPath 'tauri.conf.json' -Raw | ConvertFrom-Json

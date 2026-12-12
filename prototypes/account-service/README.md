@@ -2,7 +2,7 @@
 
 This browser prototype gives players a verified profile and account security settings on a server their household operates. The owner controls the HTTPS origin, SQLite file, backups and email delivery. A profile follows the player between browsers on that service. It grants no gaming PC access. Pairing, sharing approval, input, device preferences and the ordinary offline and Windows builds stay separate.
 
-The server serves only the opt-in [laptop UI](../laptop-client-ui/) build and a small same-origin JSON API. **Continue locally** needs no account request. Opening the website itself requires its web server. Use the existing offline build for play without that server.
+The server serves only the opt-in [laptop UI](../../apps/laptop/) build and a small same-origin JSON API. **Continue locally** needs no account request. Opening the website itself requires its web server. Use the existing offline build for play without that server.
 
 ## Test without sending mail
 
@@ -15,7 +15,7 @@ npm test
 
 The tests start HTTP and disposable SMTP listeners on random IPv4 loopback ports. No external SMTP host, credentials, real recipients or account build are required. Synthetic mail stays in memory. The tests use Node's test runner, a minimal HTML entry and real HTTP, Better Auth, SQLite and Nodemailer. A simulated clock covers expiration. The restart test removes its own temporary database.
 
-For a browser check, run the same install command and `npm run build:accounts` in `../laptop-client-ui`. Import `startFixture` and `currentCode` from `test/fixture.js` in the test process. Use a separate fixture per test.
+For a browser check, run the same install command and `npm run build:accounts` in `../../apps/laptop`. Import `startFixture` and `currentCode` from `test/fixture.js` in the test process. Use a separate fixture per test.
 
 ```js
 const service = await startFixture()

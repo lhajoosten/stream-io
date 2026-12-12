@@ -32,7 +32,7 @@ class NoticeTests(unittest.TestCase):
         for name in ("Apache-2.0", "LLVM-exception", "MIT", "BSD-2-Clause", "ISC", "Unicode-3.0"):
             write(docs / "licenses" / (name + ".txt"), f"Rust license {name}")
 
-        self.ui = self.work / "prototypes/laptop-client-ui"
+        self.ui = self.work / "apps/laptop"
         lock = {"": {}}
         for name in ("react", "react-dom", "scheduler", "qrcode.react", "tailwindcss",
                      "rollup", "esbuild", "vite"):
@@ -90,7 +90,7 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual([call.kwargs["cwd"].relative_to(self.work).as_posix()
                           for call in self.commands.call_args_list], [
                               "prototypes/lan-video-contract/native-session",
-                              "prototypes/laptop-client-ui/src-tauri", "prototypes/windows-audio/output",
+                              "apps/laptop/src-tauri", "prototypes/windows-audio/output",
                               "prototypes/windows-input", "."])
         self.assertEqual(notices.LOCAL["stream-io-input-fixture"], "prototypes/windows-input")
         self.assertIn("live-test", self.commands.call_args_list[0].args[0])

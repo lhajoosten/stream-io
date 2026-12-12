@@ -80,7 +80,7 @@ review the additional executable. Keep the receiver, decoder and fixtures
 in their approved locations.
 
 ```powershell
-Push-Location prototypes/laptop-client-ui
+Push-Location apps/laptop
 npm ci --ignore-scripts --no-audit --no-fund
 if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
 npm run build:setup
@@ -273,8 +273,8 @@ invalid evidence, timing classification, partial rates, cancellation and cleanup
 They exercise no network, certificates, display or native codecs.
 
 To check the controls with a deterministic bridge double, in
-`prototypes/laptop-client-ui` use the pinned dependencies above and the
-[local Chromium setup](../../laptop-client-ui/README.md). Run
+`apps/laptop` use the pinned dependencies above and the
+[local Chromium setup](../../../apps/laptop/README.md). Run
 `npm run test:unit`, `npm run build:setup` and `npm run test:setup`.
 The last command serves only the setup build at `127.0.0.1:4191`. On Windows
 after the setup build, run

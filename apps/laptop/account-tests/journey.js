@@ -251,7 +251,7 @@ async function run() {
   step = "starting the local fixture";
   const { startFixture, currentCode } = offline
     ? { startFixture: startOffline }
-    : await import("../../account-service/test/fixture.js");
+    : await import("../../../prototypes/account-service/test/fixture.js");
   const fixture = await startFixture();
   try {
     step = "starting Chromium";

@@ -4,9 +4,9 @@
 
 ## Baseline and layout
 
-The [current demo](../../prototypes/laptop-client-ui/src/main.tsx) has three fixed devices, one unavailable, and a single selection. Its states are `idle`, `pending`, `preview` and `error`. The [offline recovery fixtures](../../prototypes/laptop-client-ui/README.md#try-recovery-offline) provide one explicit same-host retry. Dropping the illustration and invalidating the pending timer are synchronous local state changes. Inventory updates, unconfirmed cleanup and real connections remain outside this demo. Keep **Offline demo** visible; copy such as **Connecting to demo host**, **Demo preview active**, and **Local illustration, not video** makes simulation explicit in every view. Test data must not display real addresses, hardware, pairing, bandwidth, authentication or health claims.
+The [current demo](../../apps/laptop/src/main.tsx) has three fixed devices, one unavailable, and a single selection. Its states are `idle`, `pending`, `preview` and `error`. The [offline recovery fixtures](../../apps/laptop/README.md#try-recovery-offline) provide one explicit same-host retry. Dropping the illustration and invalidating the pending timer are synchronous local state changes. Inventory updates, unconfirmed cleanup and real connections remain outside this demo. Keep **Offline demo** visible; copy such as **Connecting to demo host**, **Demo preview active**, and **Local illustration, not video** makes simulation explicit in every view. Test data must not display real addresses, hardware, pairing, bandwidth, authentication or health claims.
 
-Use the [UI style guide](../../prototypes/laptop-client-ui/STYLE_GUIDE.md): dark canvas and panels, text-plus-state indicators, one cyan primary action, visible focus, native buttons, and no animation dependency. On narrow windows, stack the picker, status and actions instead of hiding them. Keep essential actions outside the native presentation layer. The landing screen is the picker, not a new splash screen:
+Use the [UI style guide](../../apps/laptop/STYLE_GUIDE.md): dark canvas and panels, text-plus-state indicators, one cyan primary action, visible focus, native buttons, and no animation dependency. On narrow windows, stack the picker, status and actions instead of hiding them. Keep essential actions outside the native presentation layer. The landing screen is the picker, not a new splash screen:
 
 ```text
 Landing                      Connecting                    In-session
@@ -46,7 +46,7 @@ Use a persistent polite `role="status"` for transitions by default. Busy indicat
 
 ## Acceptance for the next Playwright demo
 
-Extend the [existing browser flow](../../prototypes/laptop-client-ui/tests/laptop.spec.ts) with deterministic offline fixtures. Assert roles, names, focus, live-region text and observable state rather than private API shape. A real Windows connection is not part of this test.
+Extend the [existing browser flow](../../apps/laptop/tests/laptop.spec.ts) with deterministic offline fixtures. Assert roles, names, focus, live-region text and observable state rather than private API shape. A real Windows connection is not part of this test.
 
 - **Picker:** loading, empty, unavailable and load-error fixtures have correct text and no enabled Connect. Keyboard-select an available row; assert that selection alone does not start a connection and that updates never silently change target.
 - **Connect and cancel:** one keyboard activation enters bounded Connecting, focuses Cancel, and announces the selected host. Double activation remains one attempt. Request Cancel; complete stale success/failure out of order after cancellation and confirm neither restores preview nor overwrites status or focus. Until cleanup confirms, no new attempt can start.

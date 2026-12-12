@@ -15,7 +15,8 @@ from zipfile import ZipFile
 
 import build
 from packages import (
-    CHECKSUMS, CRATES, PROGRAMS, REPOSITORY, TARGET, Preview, archive, checksums, digest, git, verify,
+    CHECKSUMS, CRATES, LAPTOP, LEGACY_LAPTOP, PROGRAMS, REPOSITORY, TARGET, Preview, archive,
+    checksums, digest, git, laptop_inputs, verify,
 )
 import release
 
@@ -229,8 +230,11 @@ class Rehearsal(unittest.TestCase):
                 build.notices(dict(packages=[packages[0] | changes]))
 
     def test_mock_windows_build_and_earlier_release(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(chdir(root))
+        for app in (LAPTOP, LEGACY_LAPTOP):
+            with self.subTest(app=app), TemporaryDirectory() as temp, chdir(temp):
+                self.rehearse_windows_build(Path(temp), app)
+
+    def rehearse_windows_build(self, root, app):
         source = root / "source"
         source.mkdir()
         git(source, "init", "-q", "-b", "main")
@@ -242,9 +246,14 @@ class Rehearsal(unittest.TestCase):
             return git(repo, "rev-parse", "HEAD").decode().strip()
 
         (source / "LICENSE.md").write_bytes(b"License")
-        for path in CRATES.values():
+        crates = CRATES | {"client": f"{app}/src-tauri"}
+        for role, path in crates.items():
             (source / path).mkdir(parents=True)
-            (source / path / "Cargo.lock").write_bytes(b"locked")
+            (source / path / "Cargo.toml").write_bytes(b"manifest")
+            (source / path / "Cargo.lock").write_bytes(f"locked {role} at {app}".encode())
+        native_config = source / app / "vite.native.config.ts"
+        if app == LAPTOP:
+            native_config.write_bytes(b"tracked builder")
         parent = commit(source)
         (source / ".rolling-release").mkdir()
         (source / ".rolling-release/review.json").write_text(json.dumps(dict(
@@ -253,6 +262,16 @@ class Rehearsal(unittest.TestCase):
         git(root, "clone", "-q", "source", "tools-revision")
         tools = root / "tools-revision"
         (tools / "LICENSE.md").write_bytes(b"Different workflow license")
+        # A newer tools checkout may already contain the app at the new location.
+        if app == LEGACY_LAPTOP:
+            (tools / LAPTOP).parent.mkdir()
+            git(tools, "mv", app, LAPTOP)
+            (tools / LAPTOP / "src-tauri/Cargo.lock").write_bytes(b"Different source lock")
+            native_config.write_bytes(b"untracked and ignored by source selection")
+            # An untracked app at the preferred location must not shadow the historical source.
+            untracked = source / LAPTOP / "src-tauri/Cargo.toml"
+            untracked.parent.mkdir(parents=True)
+            untracked.write_bytes(b"wrong manifest")
         main = commit(tools)
         with chdir(tools):
             release.check_landing("v1.2.3", sha, main)
@@ -261,9 +280,12 @@ class Rehearsal(unittest.TestCase):
                     release.check_landing(tag, revision, main)
 
         def simulate(args, **kwargs):
-            if args[0] == "dumpbin.exe" or args[1] == "fetch":
+            if args[0] == "dumpbin.exe":
                 return
-            role = "host" if kwargs["cwd"] == source / CRATES["host"] else "client"
+            role = "host" if kwargs["cwd"] == source / crates["host"] else "client"
+            self.assertEqual(kwargs["cwd"], source / crates[role])
+            if args[1] == "fetch":
+                return
             target = args[args.index("--target-dir") + 1]
             expected = ["cargo", "build", "--frozen", "--release", "--target-dir", target,
                         "--target", TARGET, "--no-default-features"]
@@ -289,6 +311,15 @@ class Rehearsal(unittest.TestCase):
                 patch.object(build, "subprocess") as commands:
             commands.run.side_effect = simulate
             commands.check_output.return_value = json.dumps(metadata)
+            self.assertEqual(laptop_inputs(source, sha), (app, app == LAPTOP))
+            self.assertEqual(laptop_inputs(tools, main)[0], LAPTOP)
+            with patch.object(sys, "argv", ["build.py", "source-inputs"]):
+                build.main()
+            generate = "yes" if app == LAPTOP else "no"
+            self.assertEqual(Path("outputs").read_text(), f"laptop={app}\ngenerate_native={generate}\n")
+            Path("outputs").unlink()
+            with patch.dict(os.environ, SOURCE_SHA=main), self.assertRaisesRegex(ValueError, "Wrong checkout"):
+                build.source_inputs(source)
             build.main()
             preview = Preview.from_source(tools)
             checksum = Path("outputs").read_text().splitlines()[0].removeprefix("checksum=")
@@ -303,6 +334,8 @@ class Rehearsal(unittest.TestCase):
                     self.assertIn(b"brand assets", instructions)
                     self.assertIn(b"THIRD-PARTY-NOTICES.txt", instructions)
                     self.assertNotIn(b"excluded", assets[preview.filename(role)])
+                    self.assertEqual(json.loads(package.read("BUILD.json"))["cargo_lock_sha256"],
+                                     digest(f"locked {role} at {app}".encode()))
 
         # Simulate the publisher's fresh tools checkout with the downloaded files.
         (root / "downloads").rename(tools / "downloads")

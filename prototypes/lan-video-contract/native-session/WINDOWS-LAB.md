@@ -51,7 +51,7 @@ separately from software counters. Physical acceptance remains open.
 
 ## Windows builds
 
-Device work requires [separate authorization and preflight](../../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above, plus the Node and npm versions in the [laptop manifest](../../laptop-client-ui/package.json). Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
+Device work requires [separate authorization and preflight](../../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above, plus the Node and npm versions in the [laptop manifest](../../../apps/laptop/package.json). Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
 
 ```powershell
 git rev-parse HEAD
@@ -63,7 +63,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Host build failed' }
 $hostExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-host.exe).Path
 $pairExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-pair.exe).Path
 Pop-Location
-Push-Location prototypes/laptop-client-ui
+Push-Location apps/laptop
 if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
 if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
 npm ci --ignore-scripts --no-audit --no-fund

@@ -10,15 +10,15 @@ on:
       - 'docs/release/windows-packaging.md'
       - 'prototypes/lan-video-contract/native-session/Cargo.toml'
       - 'prototypes/lan-video-contract/native-session/Cargo.lock'
-      - 'prototypes/laptop-client-ui/.nvmrc'
-      - 'prototypes/laptop-client-ui/package*.json'
-      - 'prototypes/laptop-client-ui/vite.native.config.ts'
-      - 'prototypes/laptop-client-ui/src-tauri/src/native/**'
-      - 'prototypes/laptop-client-ui/src-tauri/src/native_page.rs'
-      - 'prototypes/laptop-client-ui/src-tauri/Cargo.toml'
-      - 'prototypes/laptop-client-ui/src-tauri/Cargo.lock'
-      - 'prototypes/laptop-client-ui/src-tauri/rust-toolchain.toml'
-      - 'prototypes/laptop-client-ui/src-tauri/tauri.conf.json'
+      - 'apps/laptop/.nvmrc'
+      - 'apps/laptop/package*.json'
+      - 'apps/laptop/vite.native.config.ts'
+      - 'apps/laptop/src-tauri/src/native/**'
+      - 'apps/laptop/src-tauri/src/native_page.rs'
+      - 'apps/laptop/src-tauri/Cargo.toml'
+      - 'apps/laptop/src-tauri/Cargo.lock'
+      - 'apps/laptop/src-tauri/rust-toolchain.toml'
+      - 'apps/laptop/src-tauri/tauri.conf.json'
       - 'LICENSE.md'
   workflow_dispatch:
     inputs:
@@ -94,15 +94,18 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           path: source
           persist-credentials: false
+      - name: Resolve laptop inputs in the validated source revision
+        id: source
+        run: python.exe -E -B tools-revision/tools/windows-packages/build.py source-inputs
       # Older release revisions embed their own static assets directly.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: hashFiles('source/prototypes/laptop-client-ui/vite.native.config.ts') != ''
+        if: steps.source.outputs.generate_native == 'yes'
         with:
-          node-version-file: source/prototypes/laptop-client-ui/.nvmrc
+          node-version-file: source/${{ steps.source.outputs.laptop }}/.nvmrc
           package-manager-cache: false
       - name: Generate the native page from the validated source revision
-        if: hashFiles('source/prototypes/laptop-client-ui/vite.native.config.ts') != ''
-        working-directory: source/prototypes/laptop-client-ui
+        if: steps.source.outputs.generate_native == 'yes'
+        working-directory: source/${{ steps.source.outputs.laptop }}
         shell: pwsh
         run: |
           if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }

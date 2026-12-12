@@ -234,7 +234,7 @@ acceptance run.
 
 After separate approval for [#199](https://github.com/lhajoosten/stream-io/issues/199),
 repeat the operator procedure above for each
-[client preset](../../laptop-client-ui/src/preferences/README.md). Keep the
+[client preset](../../../apps/laptop/src/preferences/README.md). Keep the
 same build, adapter, driver, power settings and workload throughout.
 In step 2 use the following PowerShell loop, replacing index 0 as needed.
 Retain the individual logs and exit codes, including failures.

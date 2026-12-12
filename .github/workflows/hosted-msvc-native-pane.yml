@@ -10,7 +10,7 @@ on:
       - 'tests/fixtures/windows-pane/pane_support.rs'
       - 'prototypes/windows-video/inbox-h264/main.cpp'
       - 'prototypes/windows-video/pattern/pattern.*'
-      - 'prototypes/laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs'
+      - 'apps/laptop/tests/windows-shell/DesktopSmokeNative.cs'
   push:
     branches: [main]
     paths:
@@ -20,7 +20,7 @@ on:
       - 'tests/fixtures/windows-pane/pane_support.rs'
       - 'prototypes/windows-video/inbox-h264/main.cpp'
       - 'prototypes/windows-video/pattern/pattern.*'
-      - 'prototypes/laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs'
+      - 'apps/laptop/tests/windows-shell/DesktopSmokeNative.cs'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}

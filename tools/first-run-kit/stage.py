@@ -13,10 +13,9 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/windows-packages"))
-from packages import CRATES, MAX_BYTES, TARGET, check_executable, digest, git, require
+from packages import CRATES, LAPTOP as UI, MAX_BYTES, TARGET, check_executable, digest, git, require
 
 
-UI = "prototypes/laptop-client-ui"
 VIDEO = "prototypes/windows-video"
 COMMON = ("stream-io-first-run.exe", "stream-io-setup-window.exe")
 KITS = {

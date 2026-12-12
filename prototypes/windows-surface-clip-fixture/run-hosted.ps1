@@ -6,7 +6,7 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
     throw 'The combined fixture is restricted to isolated interactive Windows CI runners.'
 }
-Add-Type -Path (Join-Path $PSScriptRoot '../laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs')
+Add-Type -Path (Join-Path $PSScriptRoot '../../apps/laptop/tests/windows-shell/DesktopSmokeNative.cs')
 
 function Report([string] $line) {
     Write-Output $line

@@ -18,14 +18,14 @@ the checkout.
 
 Provision Git, Python 3.11+, Visual Studio 2022 with MSVC 14.44 x64 and SDK
 10.0.26100.0, Rust 1.100.1 for `x86_64-pc-windows-msvc`, and the
-[pinned Node and npm versions](../../prototypes/laptop-client-ui/package.json).
+[pinned Node and npm versions](../../apps/laptop/package.json).
 Use a clean developer environment with trusted tools, Cargo configuration
 and dependency caches. Staging works offline. If the caches need population,
 use approved registries in a **disposable** checkout of the same commit first.
 Run `cargo fetch --locked --target x86_64-pc-windows-msvc` in both
 `prototypes/lan-video-contract/native-session` and
-`prototypes/laptop-client-ui/src-tauri`. Run
-`npm ci --ignore-scripts --no-audit --no-fund` in `prototypes/laptop-client-ui`.
+`apps/laptop/src-tauri`. Run
+`npm ci --ignore-scripts --no-audit --no-fund` in `apps/laptop`.
 
 From the repository root in Command Prompt, stop on any error. Check the
 commit against the approved revision before proceeding. Replace the example
