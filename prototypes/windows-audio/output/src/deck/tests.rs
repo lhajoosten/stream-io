@@ -202,3 +202,39 @@ fn first_click_is_local_and_lost_drags_release() {
         Send(11, 42, Some(Action::B(false)))
     );
 }
+
+#[test]
+fn compact_controls_keep_audio_local_and_release_the_pad_even_before_focus_moves() {
+    for cmd in [List, Confirm, StopAudio, Lower, Raise, Allow, Revoke] {
+        assert!(!in_bar(cmd));
+    }
+    assert!(in_bar(Mute) && in_bar(Unmute));
+    assert!(release_pad(true, true, true));
+    assert!(release_pad(false, false, true));
+    assert!(release_pad(false, true, false));
+    assert!(!release_pad(false, true, true));
+}
+
+#[test]
+fn compact_permissions_show_approvals_and_route_failures() {
+    let (mut wire, mut audio) = initial(Laptop);
+    assert_eq!(permissions(wire, &audio), "Audio off   ·   Test input off");
+    wire.local_audio = true;
+    wire.peer_input = true;
+    assert!(permissions(wire, &audio).contains("Audio waiting for peer"));
+    assert!(permissions(wire, &audio).contains("Test input peer ready"));
+    wire.audio = true;
+    wire.input = true;
+    assert_eq!(permissions(wire, &audio), "Audio on   ·   Test input on");
+    wire.audio = false;
+    wire.input = false;
+    wire.local_audio = false;
+    wire.peer_input = false;
+    wire.input_revoked = true;
+    audio.state = AudioState::Lost;
+    assert!(permissions(wire, &audio).contains("(lost)"));
+    assert!(permissions(wire, &audio).contains("input revoked"));
+    audio.state = AudioState::Unconfirmed;
+    assert!(permissions(wire, &audio).contains("check output"));
+    assert!(!volume(&audio).contains("Muted"));
+}

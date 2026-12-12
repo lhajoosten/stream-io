@@ -29,6 +29,7 @@ pub(super) struct Panel {
     audio: Audio,
     closing: Cell<bool>,
     pinned: Cell<bool>,
+    pub compact: Cell<bool>,
     snapshot: Cell<Option<u64>>,
     choice: Cell<Option<Choice>>,
     text: RefCell<BTreeMap<i32, String>>,
@@ -76,7 +77,7 @@ fn enable(dialog: HWND, id: i32, on: bool) -> Result {
     Ok(())
 }
 
-fn place(dialog: HWND, pinned: bool) -> Result {
+fn place(dialog: HWND, owner: &Panel, initial: bool) -> Result {
     // SAFETY: Only inspect the live window's nearest work area. No HWND
     // from another process is used as the owner or as an input target.
     unsafe {
@@ -84,20 +85,38 @@ fn place(dialog: HWND, pinned: bool) -> Result {
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
         let mut rect: RECT = std::mem::zeroed();
+        let mut client: RECT = std::mem::zeroed();
+        let mut desired: RECT = std::mem::zeroed();
+        desired.bottom = i32::from(if owner.compact.get() {
+            BAR_HEIGHT
+        } else {
+            HEIGHT
+        });
         if monitor == 0
             || GetMonitorInfoW(monitor, &mut info) == 0
             || GetWindowRect(dialog, &mut rect) == 0
+            || GetClientRect(dialog, &mut client) == 0
+            || MapDialogRect(dialog, &mut desired) == 0
         {
             return Err("Cannot locate session controls");
         }
+        // Keep the user's chosen bottom edge, including on monitors to
+        // the left of the primary. Preserve the native caption and frame.
         let work = info.rcWork;
-        let x = work.right - (rect.right - rect.left);
-        let y = work.bottom - (rect.bottom - rect.top);
-        let order = if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        if x < work.left
-            || y < work.top
-            || SetWindowPos(dialog, order, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) == 0
-        {
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top - client.bottom + desired.bottom;
+        if width > work.right - work.left || height > work.bottom - work.top {
+            return Err("Session controls do not fit");
+        }
+        let anchor = if initial { work } else { rect };
+        let x = (anchor.right - width).clamp(work.left, work.right - width);
+        let y = (anchor.bottom - height).clamp(work.top, work.bottom - height);
+        let order = if owner.pinned.get() {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        if SetWindowPos(dialog, order, x, y, width, height, SWP_NOACTIVATE) == 0 {
             return Err("Session controls do not fit");
         }
     }
@@ -150,6 +169,53 @@ impl Panel {
         self.audio.stop();
     }
 
+    fn toggle(&self, dialog: HWND) -> Result {
+        if self.role != Role::Laptop {
+            return Ok(());
+        }
+        // A visibility change cannot grant input or resume a hold. Move
+        // focus before hiding children, including an open output list.
+        self.handle.pad_event(PadEvent::Blur);
+        let compact = !self.compact.get();
+        self.compact.set(compact);
+        self.choice.set(None);
+        if active(dialog) {
+            // SAFETY: Change focus only within this foreground dialog.
+            unsafe {
+                SendMessageW(dialog, WM_NEXTDLGCTL, child(dialog, TOGGLE)? as WPARAM, 1);
+            }
+        }
+        self.label(dialog, TOGGLE, if compact { SHOW } else { HIDE }.into())?;
+        let visibility = if compact {
+            SWP_HIDEWINDOW
+        } else {
+            SWP_SHOWWINDOW
+        };
+        for id in details() {
+            // SAFETY: Show or hide only this dialog's template children.
+            if unsafe {
+                SetWindowPos(
+                    child(dialog, id)?,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER | visibility,
+                )
+            } == 0
+            {
+                return Err("Cannot change session controls");
+            }
+        }
+        place(dialog, self, false)?;
+        self.refresh(dialog)
+    }
+
+    fn visible(&self, cmd: Command) -> bool {
+        !self.compact.get() || in_bar(cmd)
+    }
+
     fn label(&self, dialog: HWND, id: i32, text: String) -> Result {
         if self.text.borrow().get(&id) == Some(&text) {
             return Ok(());
@@ -164,7 +230,10 @@ impl Panel {
     }
 
     fn outputs(&self, dialog: HWND, audio: &AudioStatus) -> Result {
-        let snapshot = (audio.state == AudioState::Choosing).then_some(audio.snapshot);
+        // Closing details clears any unconfirmed route and its preview.
+        // A committed route and its local volume are unaffected.
+        let snapshot =
+            (!self.compact.get() && audio.state == AudioState::Choosing).then_some(audio.snapshot);
         if self.snapshot.get() == snapshot {
             return Ok(());
         }
@@ -226,7 +295,7 @@ impl Panel {
     fn command(&self, dialog: HWND, cmd: Command) -> Result {
         let audio = self.audio.status();
         let choice = self.choice.get();
-        if !allowed(cmd, self.role, self.handle.status(), &audio, choice) {
+        if !self.visible(cmd) || !allowed(cmd, self.role, self.handle.status(), &audio, choice) {
             return Ok(());
         }
         match cmd {
@@ -260,7 +329,10 @@ impl Panel {
         let pad = child(dialog, PAD)?;
         // SAFETY: Focus is local to this dialog's thread. Back up
         // WM_KILLFOCUS even during a native menu or move loop.
-        if self.handle.status().pad_focused && (!active(dialog) || unsafe { GetFocus() } != pad) {
+        let compact = self.compact.get();
+        if self.handle.status().pad_focused
+            && release_pad(compact, active(dialog), unsafe { GetFocus() } == pad)
+        {
             self.handle.pad_event(PadEvent::Blur);
         }
         let status = self.handle.poll();
@@ -270,29 +342,35 @@ impl Panel {
         // Do not cover the separate display-approval prompt. After the
         // first frame, stay reachable above borderless fullscreen video.
         if status.phase == Phase::Live && !self.pinned.replace(true) {
-            place(dialog, true)?;
+            place(dialog, self, false)?;
         }
         let audio = self.audio.status();
         self.label(dialog, PROFILE, profile(status))?;
-        self.label(dialog, DIAGNOSTICS, diagnostics(status))?;
-        self.label(dialog, AUDIO, audio_status(status, &audio))?;
-        self.label(dialog, COUNTERS, counters(&audio))?;
-        self.label(dialog, TARGET, target(self.role, status))?;
+        if compact {
+            self.label(dialog, DIAGNOSTICS, permissions(status, &audio))?;
+        } else {
+            self.label(dialog, DIAGNOSTICS, diagnostics(status))?;
+            self.label(dialog, AUDIO, audio_status(status, &audio))?;
+            self.label(dialog, COUNTERS, counters(&audio))?;
+            self.label(dialog, TARGET, target(self.role, status))?;
+        }
         if self.role == Role::Laptop {
             self.label(dialog, VOLUME, volume(&audio))?;
-            self.label(dialog, TIMING, timing(&audio))?;
-            enable(dialog, PAD, status.input)?;
+            if !compact {
+                self.label(dialog, TIMING, timing(&audio))?;
+            }
+            enable(dialog, PAD, !compact && status.input)?;
         }
         self.outputs(dialog, &audio)?;
         for (cmd, ..) in buttons(self.role) {
             enable(
                 dialog,
                 cmd as i32,
-                allowed(cmd, self.role, status, &audio, self.choice.get()),
+                self.visible(cmd) && allowed(cmd, self.role, status, &audio, self.choice.get()),
             )?;
         }
         // SAFETY: Repaint only the live pad, which owns its background.
-        if unsafe { InvalidateRect(pad, std::ptr::null(), 0) } == 0 {
+        if !compact && unsafe { InvalidateRect(pad, std::ptr::null(), 0) } == 0 {
             return Err("Cannot refresh test target");
         }
         Ok(())
@@ -318,7 +396,7 @@ fn dispatch(dialog: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Result<isize> {
     }
     match msg {
         WM_INITDIALOG => {
-            place(dialog, false)?;
+            place(dialog, &owner, true)?;
             pad::install(dialog)?;
             // SAFETY: Timer is owned by the current dialog and removed
             // during destruction. No foreign timer callback is registered.
@@ -329,7 +407,7 @@ fn dispatch(dialog: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Result<isize> {
             return Ok(1);
         }
         WM_TIMER if w == TIMER => owner.refresh(dialog)?,
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => place(dialog, owner.pinned.get())?,
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => place(dialog, &owner, false)?,
         WM_CLOSE => {
             close(dialog, &owner)?;
             return Ok(1);
@@ -345,7 +423,15 @@ fn dispatch(dialog: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Result<isize> {
             if !active(dialog) {
                 return Ok(0);
             }
-            if id == OUTPUTS
+            if id == TOGGLE
+                && owner.role == Role::Laptop
+                && code == BN_CLICKED
+                && l == child(dialog, id)?
+            {
+                owner.toggle(dialog)?;
+                return Ok(1);
+            } else if id == OUTPUTS
+                && !owner.compact.get()
                 && matches!(code, CBN_SELCHANGE | CBN_CLOSEUP)
                 && l == child(dialog, id)?
             {
@@ -425,6 +511,7 @@ fn modal(role: Role, handle: Handle, audio: &Audio, callback: DLGPROC) -> Result
         audio: audio.clone(),
         closing: Cell::new(false),
         pinned: Cell::new(false),
+        compact: Cell::new(false),
         snapshot: Cell::new(None),
         choice: Cell::new(None),
         text: RefCell::default(),
@@ -455,6 +542,60 @@ fn modal(role: Role, handle: Handle, audio: &Audio, callback: DLGPROC) -> Result
 mod tests {
     use super::*;
     use stream_io_native_session::live::gameplay::Session;
+
+    fn check_toggle(dialog: HWND, owner: &Panel) {
+        if owner.role == Role::Host {
+            assert!(child(dialog, TOGGLE).is_err());
+            owner.toggle(dialog).unwrap();
+            assert!(!owner.compact.get());
+            return;
+        }
+        let item = |id| child(dialog, id).unwrap();
+        // SAFETY: During WM_INITDIALOG the parent is deliberately hidden.
+        // Inspect only its own client bounds and children's style bits.
+        let height = || unsafe {
+            let mut bounds: RECT = std::mem::zeroed();
+            assert_ne!(GetClientRect(dialog, &mut bounds), 0);
+            bounds.bottom
+        };
+        let shown = |id| unsafe { GetWindowLongW(item(id), GWL_STYLE) as u32 & WS_VISIBLE != 0 };
+        let expanded = height();
+        owner.choice.set(Some(Choice {
+            snapshot: 1,
+            index: 0,
+        }));
+        for _ in 0..2 {
+            owner.toggle(dialog).unwrap();
+            assert!(owner.compact.get() && height() < expanded / 2);
+            assert!(owner.choice.get().is_none() && owner.snapshot.get().is_none());
+            assert!(details().all(|id| !shown(id)));
+            for id in [
+                PROFILE,
+                DIAGNOSTICS,
+                TOGGLE,
+                VOLUME,
+                Command::Mute as i32,
+                Command::Unmute as i32,
+                IDCANCEL,
+            ] {
+                assert!(shown(id));
+            }
+            // SAFETY: Our own template children are live on this thread.
+            unsafe {
+                assert_ne!(IsWindowEnabled(item(TOGGLE)), 0);
+                assert_ne!(IsWindowEnabled(item(IDCANCEL)), 0);
+                assert_eq!(IsWindowEnabled(item(PAD)), 0);
+                assert_eq!(IsWindowEnabled(item(OUTPUTS)), 0);
+                assert_eq!(SendMessageW(item(OUTPUTS), CB_GETCOUNT, 0, 0), 0);
+            }
+            assert_eq!(owner.text.borrow()[&TOGGLE], SHOW);
+            owner.toggle(dialog).unwrap();
+            assert!(!owner.compact.get());
+            assert_eq!(height(), expanded);
+            assert!(details().all(shown));
+            assert_eq!(owner.text.borrow()[&TOGGLE], HIDE);
+        }
+    }
 
     fn exercise(dialog: HWND) {
         let owner = panel().unwrap();
@@ -494,6 +635,7 @@ mod tests {
                 audio.devices.first()
             );
         }
+        check_toggle(dialog, &owner);
         dispatch(dialog, WM_TIMER, TIMER, 0).unwrap();
         assert_eq!(owner.handle.status(), initial);
         assert_eq!(owner.audio.status().state, AudioState::Off);

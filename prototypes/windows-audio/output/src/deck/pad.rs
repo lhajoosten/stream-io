@@ -181,7 +181,7 @@ fn handle(dialog: HWND, pad: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Result<Opt
         )
     };
     let status = link.status();
-    if !enabled || !active(dialog) || !status.input || age >= 250 {
+    if owner.compact.get() || !enabled || !active(dialog) || !status.input || age >= 250 {
         if status.pad_focused {
             link.pad_event(Blur);
         }

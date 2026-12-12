@@ -13,6 +13,13 @@ pub(super) const PREVIEW: i32 = 36;
 pub(super) const VOLUME: i32 = 37;
 pub(super) const TARGET: i32 = 38;
 pub(super) const PAD: i32 = 39;
+const WARNING: i32 = 40;
+const HELP: i32 = 41;
+pub(super) const TOGGLE: i32 = 43;
+pub(super) const HIDE: &str = "Hide &controls / diagnostics";
+pub(super) const SHOW: &str = "Show &controls / diagnostics";
+pub(super) const HEIGHT: u16 = 245;
+pub(super) const BAR_HEIGHT: u16 = 49;
 
 const BUTTON: u16 = 0x80;
 const LABEL: u16 = 0x82;
@@ -20,23 +27,33 @@ const COMBO: u16 = 0x85;
 type BoxUnits = [u16; 4];
 
 pub(super) fn buttons(role: Role) -> impl Iterator<Item = (Command, &'static str, BoxUnits)> {
-    let (confirm, allow) = match role {
-        Role::Host => ("&Share all playback", "&Grant test input"),
-        Role::Laptop => ("&Receive muted", "&Use test input"),
+    let (confirm, allow, top) = match role {
+        Role::Host => ("&Share all playback", "&Grant test input", 74),
+        Role::Laptop => ("&Receive muted", "&Use test input", 96),
     };
     [
-        (List, "&List outputs", [6, 74, 73, 18]),
-        (Confirm, confirm, [250, 96, 96, 19]),
-        (StopAudio, "S&top audio", [269, 74, 77, 18]),
-        (Mute, "&Mute", [115, 128, 50, 18]),
-        (Unmute, "U&nmute", [168, 128, 61, 18]),
-        (Lower, "Level &-", [232, 128, 55, 18]),
-        (Raise, "Level &+", [290, 128, 56, 18]),
+        (Mute, "&Mute", [110, 27, 49, 18]),
+        (Unmute, "U&nmute", [162, 27, 59, 18]),
+        (List, "&List outputs", [6, top, 73, 18]),
+        (Confirm, confirm, [250, top + 21, 96, 18]),
+        (StopAudio, "S&top audio", [269, top, 77, 18]),
+        (Lower, "Level &-", [250, 137, 47, 17]),
+        (Raise, "Level &+", [299, 137, 47, 17]),
         (Allow, allow, [6, 181, 90, 19]),
         (Revoke, "Re&voke input", [99, 181, 85, 19]),
     ]
     .into_iter()
     .filter(move |(cmd, ..)| role == Role::Laptop || !matches!(cmd, Mute | Unmute | Lower | Raise))
+}
+
+pub(super) fn details() -> impl Iterator<Item = i32> {
+    [
+        AUDIO, COUNTERS, TIMING, OUTPUTS, PREVIEW, TARGET, PAD, WARNING, HELP,
+    ]
+    .into_iter()
+    .chain(
+        buttons(Role::Laptop).filter_map(|(cmd, ..)| (!super::in_bar(cmd)).then_some(cmd as i32)),
+    )
 }
 
 fn text(words: &mut Vec<u16>, value: &str) {
@@ -79,7 +96,7 @@ pub(super) fn template(role: Role) -> Vec<u32> {
         0,
         0,
         352,
-        245,
+        HEIGHT,
         0,
         0,
     ];
@@ -94,15 +111,26 @@ pub(super) fn template(role: Role) -> Vec<u32> {
         [251, 5, 95, 19],
         WS_TABSTOP,
     );
+    let laptop = role == Role::Laptop;
+    if laptop {
+        child(
+            &mut words,
+            TOGGLE,
+            BUTTON,
+            HIDE,
+            [224, 27, 122, 18],
+            WS_TABSTOP,
+        );
+    }
     for (id, label, rect) in [
-        (PROFILE, "", [6, 6, 243, 11]),
-        (DIAGNOSTICS, "", [6, 18, 243, 11]),
-        (AUDIO, "", [6, 31, 340, 11]),
-        (COUNTERS, "", [6, 43, 340, 11]),
-        (40, warning, [6, 56, 340, 17]),
-        (PREVIEW, "", [6, 95, 240, 32]),
+        (PROFILE, "", [6, 5, 243, 11]),
+        (DIAGNOSTICS, "", [6, 16, 243, 11]),
+        (AUDIO, "", [6, if laptop { 49 } else { 31 }, 340, 11]),
+        (COUNTERS, "", [6, if laptop { 60 } else { 43 }, 340, 11]),
+        (WARNING, warning, [6, if laptop { 82 } else { 56 }, 340, 13]),
+        (PREVIEW, "", [6, if laptop { 117 } else { 95 }, 240, 32]),
         (TARGET, "", [6, 157, 179, 23]),
-        (41, help, [6, 206, 179, 35]),
+        (HELP, help, [6, 206, 179, 35]),
     ] {
         // SS_NOPREFIX: a device name can include literal ampersands.
         child(&mut words, id, LABEL, label, rect, 0x80);
@@ -116,15 +144,14 @@ pub(super) fn template(role: Role) -> Vec<u32> {
                 OUTPUTS,
                 COMBO,
                 "",
-                [83, 75, 182, 90],
+                [83, rect[1] + 1, 182, 90],
                 disabled | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
             );
         }
     }
-    if role == Role::Laptop {
-        child(&mut words, VOLUME, LABEL, "", [6, 132, 108, 12], 0);
-        // Keep diagnostics clear of the action buttons.
-        child(&mut words, TIMING, LABEL, "", [6, 146, 340, 10], 0);
+    if laptop {
+        child(&mut words, VOLUME, LABEL, "", [6, 31, 103, 12], 0);
+        child(&mut words, TIMING, LABEL, "", [6, 71, 340, 11], 0);
         child(
             &mut words,
             PAD,
