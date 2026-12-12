@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.3.0
+
+### ✨ Features
+
+- fit the authenticated setup stream to the laptop window ([#214](https://github.com/lhajoosten/stream-io/pull/214)) by [@lhajoosten](https://github.com/lhajoosten)
+- fill the window and reveal controls on demand ([#215](https://github.com/lhajoosten/stream-io/pull/215)) by [@lhajoosten](https://github.com/lhajoosten)
+- show the native session and let the owner stop it ([#219](https://github.com/lhajoosten/stream-io/pull/219)) by [@lhajoosten](https://github.com/lhajoosten)
+- show local pairing and require approval before connecting ([#226](https://github.com/lhajoosten/stream-io/pull/226)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- return focus to rejected two-factor codes ([#220](https://github.com/lhajoosten/stream-io/pull/220)) by [@lhajoosten](https://github.com/lhajoosten)
+- reveal hidden controls safely on the first tap ([#224](https://github.com/lhajoosten/stream-io/pull/224)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 📚 Documentation
+
+- license original Stream I/O code and documentation under MIT ([#225](https://github.com/lhajoosten/stream-io/pull/225)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- package separate Windows host and laptop previews ([#221](https://github.com/lhajoosten/stream-io/pull/221)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate Chromium setup from unrelated package feeds ([#228](https://github.com/lhajoosten/stream-io/pull/228)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.2.0...v0.3.0](https://github.com/lhajoosten/stream-io/compare/v0.2.0...v0.3.0)
+
 ## v0.2.0
 
 ### ✨ Features
