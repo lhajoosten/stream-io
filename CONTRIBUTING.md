@@ -43,7 +43,9 @@ for exclusions, including brand assets and promotional media.
 
 ## Verify the change
 
-Run the repository's portable suite from the root of your worktree:
+Run the repository's portable suite from the root of your worktree. It requires
+Bash, CMake and CTest 3.20 or newer, Make, Python 3 and a C++17 compiler that
+accepts GCC-style options. Set `CXX` to select the compiler.
 
 ```bash
 bash tools/check-portable.sh
