@@ -2,11 +2,12 @@ name: Synthetic audio clock
 
 on:
   pull_request:
-    branches: [main]
     paths:
       - .github/workflows/synthetic-audio.yml
       - prototypes/lan-video-contract/native-session/src/audio_trial*
       - prototypes/lan-video-contract/native-session/src/audio_trial/**
+      - prototypes/lan-video-contract/native-session/src/live/gameplay*
+      - prototypes/lan-video-contract/native-session/src/live/gameplay/**
       - prototypes/lan-video-contract/native-session/tests/audio_trial*
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
@@ -16,6 +17,8 @@ on:
       - .github/workflows/synthetic-audio.yml
       - prototypes/lan-video-contract/native-session/src/audio_trial*
       - prototypes/lan-video-contract/native-session/src/audio_trial/**
+      - prototypes/lan-video-contract/native-session/src/live/gameplay*
+      - prototypes/lan-video-contract/native-session/src/live/gameplay/**
       - prototypes/lan-video-contract/native-session/tests/audio_trial*
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
@@ -53,6 +56,14 @@ jobs:
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           cargo test --frozen --lib --features loopback-fixture audio_trial
           python3 -B tests/audio_trial.py
+          cargo test --frozen --lib --features loopback-fixture,live-test live::gameplay
+
+      - name: Check gameplay grants, device loss and timing with synthetic endpoints
+        working-directory: prototypes/windows-audio/output
+        run: |
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          cargo clippy --frozen --all-targets -- -D warnings
+          cargo test --frozen --bin stream-io-audio-output
 
   windows-output:
     runs-on: windows-2022
@@ -75,5 +86,5 @@ jobs:
           cargo fmt --check || exit /b 1
           cargo build --locked || exit /b 1
           cargo clippy --locked --offline --all-targets -- -D warnings || exit /b 1
-      - name: Exercise only the synthetic output double
+      - name: Exercise the hidden control dialog and synthetic endpoints without media devices
         run: cargo test --locked --offline --bin stream-io-audio-output

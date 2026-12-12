@@ -6,10 +6,15 @@
 
 use crate::trial::{Error, Output, Result};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use stream_io_native_session::Role;
+use std::time::Duration;
+use stream_io_native_session::live::gameplay::TimedBlock as Block;
+use stream_io_native_session::{
+    Role,
+    live::gameplay::{Handle, Phase},
+};
 
 mod play;
+pub mod session;
 pub use play::Mark;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,7 +44,17 @@ pub struct AudioStatus {
     pub drift_us: Option<u64>,
 }
 
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Totals {
+    pub routes: u64,
+    pub blocks: u64,
+    pub dropped: u64,
+    pub underruns: u64,
+    pub failures: u64,
+}
+
 struct Panel {
+    totals: Totals,
     status: AudioStatus,
     selected: Option<usize>,
 }
@@ -59,20 +74,37 @@ pub struct Link {
     pub epoch: Option<u64>,
 }
 
-pub struct Block {
-    pub pcm: [i16; 480],
-    pub pts: u64,
-    pub captured_us: Option<u64>,
-    pub tick: u32,
-    pub source_us: u64,
-    pub arrived: Instant,
-}
-
 pub trait Channel: Send + Sync {
     fn link(&self) -> Link;
     fn grant(&self, enable: bool) -> bool;
     fn push(&self, epoch: u64, pcm: [i16; 480], captured_us: u64) -> bool;
     fn pull(&self, epoch: u64) -> Option<Block>;
+}
+
+impl Channel for Handle {
+    fn link(&self) -> Link {
+        // Status never renews the control bar heartbeat. Only a live UI
+        // is allowed to maintain the grant.
+        let status = self.status();
+        Link {
+            live: status.phase == Phase::Live,
+            ended: status.phase == Phase::Ended,
+            local: status.local_audio,
+            epoch: status.audio.then_some(status.audio_epoch),
+        }
+    }
+
+    fn grant(&self, enable: bool) -> bool {
+        self.set_audio(enable)
+    }
+
+    fn push(&self, epoch: u64, pcm: [i16; 480], captured_us: u64) -> bool {
+        self.push_timed_audio_at(epoch, pcm, captured_us)
+    }
+
+    fn pull(&self, epoch: u64) -> Option<Block> {
+        self.pull_audio_at(epoch)
+    }
 }
 
 // Only render devices appear here, owned by a single worker apartment.
@@ -99,6 +131,7 @@ impl Audio {
         Self {
             role,
             panel: Arc::new(Mutex::new(Panel {
+                totals: Totals::default(),
                 selected: None,
                 status: AudioStatus {
                     state: AudioState::Off,
@@ -185,7 +218,14 @@ impl Audio {
     fn finish(&self, result: Result) {
         use AudioState::*;
         let mut panel = self.panel.lock().unwrap();
-        panel.selected = None;
+        if panel.selected.take().is_some() {
+            panel.totals.blocks += panel.status.blocks;
+            panel.totals.dropped += panel.status.dropped;
+            panel.totals.underruns += panel.status.underruns;
+        }
+        if result.is_err() {
+            panel.totals.failures += 1;
+        }
         let status = &mut panel.status;
         status.muted = true;
         status.devices.clear();
@@ -269,6 +309,7 @@ impl Audio {
         if panel.status.state != AudioState::Waiting || !self.current(epoch) {
             return false;
         }
+        panel.totals.routes += 1;
         panel.status.state = AudioState::Active;
         true
     }

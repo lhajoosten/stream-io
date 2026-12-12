@@ -7,6 +7,9 @@ const POLL: Duration = Duration::from_millis(1);
 const SKEW_US: i64 = 20_000;
 const STALE_US: u64 = 120_000;
 const STEP: u32 = SAMPLES as u32;
+// 65 minutes + short drain grace, 100 submissions per second. Keep
+// metadata only. Account for any excess as missing paint matches.
+const MAX_MARKS: usize = 400_000;
 
 fn micros(samples: usize) -> u64 {
     samples as u64 * 1_000_000 / SAMPLE_RATE
@@ -195,8 +198,7 @@ impl Audio {
                 started = true;
             }
             audible |= gain > 0;
-            // Keep timing observations only. Bound by 30s at 100 Hz.
-            if marks.len() < 3000 {
+            if marks.len() < MAX_MARKS {
                 marks.push(Mark {
                     epoch,
                     tick: block.tick,
@@ -244,8 +246,8 @@ fn offset_us(block: &Block, age_us: u64, padding_us: u64) -> Option<i64> {
 pub struct Mark {
     pub epoch: u64,
     pub tick: u32,
-    capture_delta: i64,
-    render_us: u64,
+    pub(super) capture_delta: i64,
+    pub(super) render_us: u64,
 }
 
 impl Mark {

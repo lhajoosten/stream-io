@@ -2,11 +2,12 @@ use super::*;
 use crate::trial::Packet;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::time::Instant;
 
 #[derive(Default)]
 struct Fixture {
     link: Mutex<Link>,
-    blocks: Mutex<VecDeque<Block>>,
+    blocks: Mutex<VecDeque<(u64, Duration)>>,
     enumerations: AtomicUsize,
     renders: Mutex<Vec<usize>>,
     captures: AtomicUsize,
@@ -39,19 +40,20 @@ impl Channel for Arc<Fixture> {
         (self.link().epoch == Some(epoch))
             .then(|| self.blocks.lock().unwrap().pop_front())
             .flatten()
+            .map(|(pts, age)| Block {
+                pts,
+                pcm: [10_000; 480],
+                captured_us: Some(515_000),
+                source_us: 500_000,
+                tick: 20,
+                arrived: Instant::now() - age,
+            })
     }
 }
 
 impl Fixture {
     fn enqueue(&self, pts: u64, age: Duration) {
-        self.blocks.lock().unwrap().push_back(Block {
-            pts,
-            pcm: [10_000; 480],
-            captured_us: Some(515_000),
-            source_us: 500_000,
-            tick: 20,
-            arrived: Instant::now() - age,
-        });
+        self.blocks.lock().unwrap().push_back((pts, age));
     }
 }
 
@@ -231,6 +233,12 @@ fn laptop_mute_gain_late_drop_loss_replacement_and_session_end() {
     assert_eq!(marks.len(), 3);
     assert_eq!(marks[2].epoch, 5);
     assert_eq!(marks[2].tick, 20);
+    let totals = audio.panel.lock().unwrap().totals;
+    assert_eq!(totals.routes, 2);
+    assert_eq!(totals.blocks, 3);
+    assert_eq!(totals.failures, 1);
+    assert_eq!(totals.underruns, 1);
+    assert_eq!(totals.dropped, 1);
     assert!(audio.status().muted);
     assert_eq!(audio.status().state, AudioState::Off);
 }
@@ -289,4 +297,197 @@ fn epoch_change_after_pull_discards_candidate_before_write() {
     assert!(audio.status().muted);
     end(&mock);
     assert!(thread.join().unwrap().is_empty());
+}
+
+fn report() -> stream_io_native_session::live::Report {
+    use stream_io_native_session::live::{Preset, Report, Timing};
+    Report {
+        preset: Preset::Balanced,
+        saved: false,
+        frames: vec![],
+        timing: Timing::default(),
+    }
+}
+
+#[test]
+fn real_session_is_inert_until_liveness_and_transport_owns_teardown() {
+    for role in [Role::Host, Role::Laptop] {
+        let mock = Arc::new(Fixture::default());
+        let devices = mock.clone();
+        let (ready, wait_for_ui) = std::sync::mpsc::channel();
+        let outcome = session::supervise(
+            role,
+            move |session| {
+                wait_for_ui.recv_timeout(Duration::from_secs(3)).unwrap();
+                drop(session);
+                Ok(report())
+            },
+            |owner, handle, audio| {
+                assert!(owner == role);
+                assert_eq!(handle.poll().phase, Phase::Connecting);
+                assert!(!handle.grant(true));
+                assert!(!handle.set_input(true));
+                assert!(!handle.link().live);
+                audio.refresh();
+                audio.select(0, 0);
+                assert_eq!(audio.status().state, AudioState::Off);
+                assert!(!Channel::push(&handle, 0, [0; 480], 34_000));
+                assert!(handle.pull(0).is_none());
+                ready.send(()).unwrap();
+                wait(|| handle.link().ended);
+                assert!(audio.status().muted);
+                Ok(())
+            },
+            move |audio| Ok(audio.run(devices)),
+        )
+        .unwrap();
+        assert_eq!(outcome.audio.routes, 0);
+        assert!(outcome.video.frames.is_empty());
+        assert_eq!(outcome.sync, session::SyncEstimate::default());
+        assert_eq!(mock.enumerations.load(SeqCst), 0);
+    }
+}
+
+#[test]
+fn control_failure_ends_all_handles_and_transport_failure_stays_distinct() {
+    use stream_io_native_session::live::{Failure, Stage};
+    for ui_failed in [true, false] {
+        let mut saved = None;
+        let result = session::supervise(
+            Role::Laptop,
+            |_| Err(Failure::Timeout(Stage::Transfer)),
+            |_, handle, _| {
+                saved = Some(handle);
+                if ui_failed {
+                    Err("controls unavailable")
+                } else {
+                    Ok(())
+                }
+            },
+            |audio| Ok(audio.run(Arc::new(Fixture::default()))),
+        );
+        assert!(saved.unwrap().link().ended);
+        let expected = if ui_failed {
+            Failure::At(Stage::Setup)
+        } else {
+            Failure::Timeout(Stage::Transfer)
+        };
+        assert_eq!(result.err(), Some(expected));
+    }
+}
+
+#[test]
+fn audio_worker_init_failure_does_not_cancel_video_or_leave_a_grant() {
+    let (permit, resume) = std::sync::mpsc::channel();
+    let result = session::supervise(
+        Role::Host,
+        move |session| {
+            resume.recv_timeout(Duration::from_secs(3)).unwrap();
+            drop(session);
+            Ok(report())
+        },
+        |_, handle, audio| {
+            wait(|| audio.status().state == AudioState::Unconfirmed);
+            assert!(!handle.link().ended);
+            assert!(!handle.link().local);
+            permit.send(()).unwrap();
+            Ok(())
+        },
+        |_| Err(Error::Device),
+    );
+    let outcome = result.unwrap();
+    assert_eq!(outcome.audio.routes, 0);
+    assert_eq!(outcome.audio.failures, 1);
+}
+
+#[test]
+fn paint_metrics_require_matching_ticks_and_restart_drift_per_approval() {
+    use stream_io_native_session::live::Frame;
+    let frame = |tick, paint_us| Frame {
+        tick,
+        source_us: 0,
+        encoded_us: 0,
+        bytes: 42,
+        decoded_us: None,
+        paint_us,
+    };
+    let frames = [
+        frame(2, None),
+        frame(3, Some(99_900)),
+        frame(4, Some(119_900)),
+    ];
+    let marker = |tick, epoch, capture_delta| Mark {
+        epoch,
+        tick,
+        capture_delta,
+        render_us: 100_000,
+    };
+    let marks = [
+        marker(1, 1, 500_000),
+        marker(2, 1, 500_000),
+        marker(3, 1, 50),
+        marker(3, 1, 1_000),
+        marker(4, 3, 100),
+        marker(5, 3, 100_000),
+    ];
+    assert_eq!(
+        session::SyncEstimate::measure(&marks, &frames),
+        session::SyncEstimate {
+            matched: 3,
+            peak_offset_us: 20_000,
+            peak_drift_us: 950
+        }
+    );
+}
+
+#[test]
+fn simulated_full_length_clock_detects_drift_with_skipped_or_missing_paints() {
+    use stream_io_native_session::live::Frame;
+    const VIDEO_HZ: u64 = 60;
+    const SECONDS: u64 = 65 * 60;
+    let frames: Vec<_> = (0..SECONDS * VIDEO_HZ)
+        .map(|tick| {
+            let us = tick * 1_000_000 / VIDEO_HZ;
+            Frame {
+                tick: tick as u32,
+                source_us: us + 400_000,
+                encoded_us: us + 405_000,
+                bytes: 42,
+                decoded_us: Some(us + 10_000),
+                paint_us: Some(us + 24_000),
+            }
+        })
+        .collect();
+    // Laptop audio initially leads the painted video by 10 ms and its
+    // clock runs 1 ppm fast. Pair each block with its carrying video tick.
+    let mut marks: Vec<_> = (0..SECONDS * 100)
+        .map(|i| {
+            let us = i * 10_000;
+            let tick = us * VIDEO_HZ / 1_000_000;
+            let captured = us + 400_000;
+            Mark {
+                epoch: 1,
+                tick: tick as u32,
+                capture_delta: (captured - frames[tick as usize].source_us) as i64,
+                render_us: us + 14_000 - us / 1_000_000,
+            }
+        })
+        .collect();
+    let count = marks.len() as u64;
+    let estimate = session::SyncEstimate::measure(&marks, &frames);
+    assert_eq!(estimate.matched, 390_000);
+    assert_eq!(estimate.peak_offset_us, 13_899);
+    assert_eq!(estimate.peak_drift_us, 3_899);
+    assert_eq!(estimate.within_reference(count), Some(true));
+    let missing = session::SyncEstimate::measure(&marks, &frames[1..]);
+    assert_eq!(missing.within_reference(count), None);
+    assert_eq!(session::SyncEstimate::default().within_reference(0), None);
+
+    // Increase the lead in the final submission. Offset stays within
+    // 20 ms while change from the first marker violates 5 ms.
+    marks.last_mut().unwrap().render_us -= 2_000;
+    let failed = session::SyncEstimate::measure(&marks, &frames);
+    assert_eq!(failed.peak_offset_us, 15_899);
+    assert_eq!(failed.peak_drift_us, 5_899);
+    assert_eq!(failed.within_reference(count), Some(false));
 }
