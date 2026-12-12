@@ -64,11 +64,12 @@ player require separate builds.
 
 ## How it fits together
 
-We use [Rust](docs/adr/0001-rust-engine-cpp-reference.md) for the host and
-session logic, [C++](prototypes/windows-video/decode/README.md) for the
-reference video player, [React and TypeScript](prototypes/laptop-client-ui/)
-for the demo in the browser and Tauri shell, and Python to
-[launch the setup test](prototypes/lan-video-contract/setup-test/run_setup.py)
+[Rust](docs/adr/0001-rust-engine-cpp-reference.md) runs the host and
+session logic and [starts the synthetic setup test](prototypes/lan-video-contract/setup-test/README.md#one-attempt).
+The [reference video player](prototypes/windows-video/decode/README.md)
+uses C++. We build the [demo interface](prototypes/laptop-client-ui/)
+with React and TypeScript for the browser and Tauri shell. Developers
+use Python to [compare launchers](prototypes/lan-video-contract/setup-test/README.md#developer-comparison-and-portable-checks)
 and [analyze latency](tools/latency-score/README.md).
 
 The [optional account service](prototypes/account-service/README.md)
