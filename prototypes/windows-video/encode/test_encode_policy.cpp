@@ -23,16 +23,44 @@ void expect_failure(const Progress& run, std::string_view stage, std::uint64_t n
     check(reason && stage == reason, "unexpected disposition");
 }
 
+EncodeOptions parse(std::initializer_list<const char*> args) {
+    return parse_encode_options(static_cast<int>(args.size()), args.begin());
+}
+
 void check_cli() {
-    const auto mode = [](std::initializer_list<const char*> args) {
-        std::uint32_t index = 0;
-        return parse_encode_mode(static_cast<int>(args.size()), args.begin(), index);
-    };
+    const auto mode = [](std::initializer_list<const char*> args) { return parse(args).mode; };
     check(mode({"exe", "--list-adapters"}) == EncodeMode::list, "list");
     check(mode({"exe", "--probe", "0"}) == EncodeMode::probe, "probe");
     check(mode({"exe", "--adapter", "4294967295"}) == EncodeMode::smoke, "smoke");
     check(mode({"exe", "--adapter", "1", "--output", "file"}) == EncodeMode::smoke, "save");
-    check(mode({"exe", "--sustained", "1"}) == EncodeMode::paced, "paced");
+    const auto baseline = parse({"exe", "--sustained", "1"});
+    check(baseline.mode == EncodeMode::paced && baseline.index == 1 &&
+          std::string_view(baseline.preset.name) == "Balanced" &&
+          baseline.preset.bitrate_bps == 8'000'000, "paced baseline");
+    check(parse({"exe", "--adapter", "1"}).preset.bitrate_bps == 8'000'000 &&
+          parse({"exe", "--probe", "1"}).preset.bitrate_bps == 8'000'000, "smoke bitrate");
+    const auto preset = [](const char* name, unsigned bps) {
+        const auto request = parse({"exe", "--sustained", "7", "--preset", name});
+        check(request.mode == EncodeMode::paced && request.index == 7 &&
+              std::string_view(request.preset.name) == name && request.preset.bitrate_bps == bps,
+              "wrong preset");
+    };
+    preset("Balanced", 8'000'000);
+    preset("Low Latency", 5'000'000);
+    preset("High Quality", 12'000'000);
+    for (const auto* name : {"", "balanced", "Balanced ", "auto", "8000000"}) {
+        check(mode({"exe", "--sustained", "1", "--preset", name}) == EncodeMode::invalid,
+              "invalid preset");
+    }
+    for (const auto* other : {"--probe", "--adapter", "--list-adapters"}) {
+        check(mode({"exe", other, "1", "--preset", "Balanced"}) == EncodeMode::invalid,
+              "preset outside sustained mode");
+    }
+    check(mode({"exe", "--sustained", "1", "--preset"}) == EncodeMode::invalid, "missing preset");
+    check(mode({"exe", "--sustained", "1", "--preset", "Balanced", "--output", "file"}) ==
+          EncodeMode::invalid, "preset with fixture");
+    check(mode({"exe", "--sustained", "-1", "--preset", "Balanced"}) == EncodeMode::invalid,
+          "preset with invalid index");
     check(mode({"exe", "--sustained", "1", "--output", "file"}) == EncodeMode::invalid,
           "sustained fixture");
     check(mode({"exe", "--sustained", "4294967296"}) == EncodeMode::invalid, "overflow");
@@ -62,10 +90,10 @@ void check_queue() {
     check(!idle(run, 0), "unrequested input");
     for (unsigned i = 0; i < slots; ++i) submit(run, i, 100 * i);
     check(run.request() && !idle(run, 500) && run.peak_pending() == 4, "queue full");
-    check(!run.output(pts(1), false, 500), "reordered output");
-    check(!run.output(pts(4), false, 500), "unsubmitted output");
-    check(run.output(0, true, 500), "first output");
-    check(!run.output(0, true, 500) && run.pending() == 3, "duplicate output");
+    check(!run.output(pts(1), false, 500, 100), "reordered output");
+    check(!run.output(pts(4), false, 500, 100), "unsubmitted output");
+    check(run.output(0, true, 500, 100), "first output");
+    check(!run.output(0, true, 500, 100) && run.pending() == 3, "duplicate output");
     check(!run.advance(500, [](unsigned tick, unsigned slot) {
         check(tick == 5 && slot == 0, "did not skip late tick or recycle slot");
         return 500;
@@ -75,7 +103,7 @@ void check_queue() {
     check(run.request() && !idle(run, end + 2), "post-EOS request");
     expect_failure(run, "incomplete-drain");
     for (const auto i : {1, 2, 3, 5}) {
-        check(run.output(pts(i), false, end + 2), "drain sample");
+        check(run.output(pts(i), false, end + 2, 100), "drain sample");
     }
     check(run.drain_outputs() == 4 && run.measured().skipped == 600, "drain accounting");
     expect_failure(run, "sustained-submission-count", end + 2);
@@ -88,15 +116,23 @@ void check_queue() {
     expect_failure(stalled, "sustained-timeout", 20 * frequency);
 }
 
-void check_late_pre_eos() {
+void check_payload_window() {
     Progress run(frequency);
     submit(run, 299, 29'900);
-    check(run.output(pts(299), true, 30'000), "late warmup output");
+    check(run.output(pts(299), true, 30'000, 10), "late warmup output");
+    submit(run, 300, 30'000);
+    check(run.output(pts(300), false, 30'000, 1'000), "start inclusive");
+    submit(run, 898, end - 200);
     submit(run, 899, end - 100);
-    check(run.output(pts(899), false, end), "late pre-EOS output");
+    check(!run.output(pts(300), false, end - 3, 20), "duplicate measured sample");
+    check(!run.output(pts(899), false, end - 2, 30), "reordered measured sample");
+    check(run.output(pts(898), false, end - 1, 2'001), "last eligible output");
+    check(run.output(pts(899), false, end, 40), "late pre-EOS output");
     check(idle(run, end + 1), "late EOS");
-    check(run.received() == 2 && run.drain_outputs() == 0 && run.outputs().count == 0,
-          "out-of-window outputs contributed to measured cadence");
+    check(run.received() == 4 && run.drain_outputs() == 0 && run.outputs().count == 2,
+          "wrong measured cadence");
+    check(run.measured_payload_bytes() == 3'001 && run.measured_payload_bps() == 2'400,
+          "wrong payload window or rate");
 }
 
 void check_failed_submission() {
@@ -111,7 +147,7 @@ void check_failed_submission() {
         failed = true;
     }
     check(failed && !run.pending() && !run.submitted(), "failed input counted");
-    check(!run.output(0, true, 0), "failed input became eligible");
+    check(!run.output(0, true, 0, 100), "failed input became eligible");
 }
 
 template<class Skip>
@@ -124,7 +160,8 @@ Progress simulate(Skip skip, unsigned output_delay = 0, unsigned idr_interval = 
         check(!idle(run, now), "repeated scheduler tick");
         const auto validated = now + output_delay;
         if (validated >= end) check(idle(run, end), "EOS before last output");
-        check(run.output(pts(id), run.received() % idr_interval == 0, validated), "output");
+        check(run.output(pts(id), run.received() % idr_interval == 0, validated, 8 * 1024 * 1024),
+              "output");
     }
     if (!run.draining()) check(idle(run, end), "on-time EOS");
     return run;
@@ -135,6 +172,8 @@ void check_limits() {
     const auto exact = simulate(none);
     check(!exact.failure(end) && exact.received() == 900 && exact.submitted() == 900,
           "expected complete run");
+    check(exact.measured_payload_bytes() == 5'033'164'800ULL &&
+          exact.measured_payload_bps() == 4'026'531'840ULL, "payload overflow");
     for (unsigned i = 0; i < measured_seconds; ++i) {
         check(exact.inputs().bins[i] == 60 && exact.outputs().bins[i] == 60, "wrong bins");
     }
@@ -143,6 +182,7 @@ void check_limits() {
     const auto delayed = simulate(none, 100);
     check(!delayed.failure(end) && delayed.outputs().count == 599 &&
           delayed.drain_outputs() == 1 && delayed.outputs().bins[0] == 59, "phase leak");
+    check(delayed.measured_payload_bytes() == 599ULL * 8 * 1024 * 1024, "drain payload leak");
     expect_failure(simulate(none, 0, 61), "sustained-idr-interval");
 
     const auto skip12 = [](unsigned i) { return i >= 300 && i % 50 == 0; };
@@ -165,7 +205,7 @@ void check_limits() {
 int main() {
     check_cli();
     check_queue();
-    check_late_pre_eos();
+    check_payload_window();
     check_failed_submission();
     check_limits();
     std::cout << "PASS synthetic encoder policy\n";

@@ -98,8 +98,10 @@ acceptance run.
   Use the intended RTX 4080 and the same executable, adapter and settings for
   both runs. The shared BGRX color bars, changing counter and white rectangle
   advancing 16 pixels per tick wrap at 1920 × 1080. Convert on that device to
-  progressive NV12, limited range BT.709. Request H.264 Main, 60/1, 8 Mb/s
-  average, low latency and maximum keyframe spacing of 60 pictures.
+  progressive NV12, limited range BT.709. Request H.264 Main, 60/1, low
+  latency and maximum keyframe spacing of 60 pictures. The baseline requests
+  8 Mb/s average. The [preset comparison](#compare-preset-requests) varies
+  only that bitrate request.
 - Keep the same Annex B validation as the smoke. Require SPS then PPS before
   each IDR in its sample. The first submitted picture must be an IDR. Allow
   earlier IDRs and fail on 60 consecutive non-IDR pictures. Media type and
@@ -145,9 +147,9 @@ acceptance run.
    `dxgi_driver_version` is the raw user-mode version queried during sustained
    execution. Use it only when `dxgi_driver_hr` reports success. Confirm driver
    inventory independently.
-2. With a 30-second process timeout, pass only `--sustained <index>`. For
-   example, after explicit approval and the inventory check above, with Python
-   3 and PowerShell, replacing index 0 as needed, run
+2. For the baseline, use a 30-second timeout and `--sustained <index>`.
+   After explicit approval and the inventory check above, run this example
+   with Python 3 and PowerShell, replacing index 0 as needed.
 
    ```powershell
    python -c "import subprocess,sys; sys.exit(subprocess.run(sys.argv[1:], timeout=30).returncode)" $encodeExe --sustained 0
@@ -173,9 +175,50 @@ acceptance run.
    approved logs or redacted equivalents and the trace disposition for each
    attempt. Do not publish raw system-wide traces.
 
+### Compare preset requests
+
+After separate approval for [#199](https://github.com/lhajoosten/stream-io/issues/199),
+repeat the operator procedure above for each
+[client preset](../../laptop-client-ui/src/preferences/README.md). Keep the
+same build, adapter, driver, power settings and workload throughout.
+In step 2 use the following PowerShell loop, replacing index 0 as needed.
+Retain the individual logs and exit codes, including failures.
+
+```powershell
+foreach ($preset in 'Balanced', 'Low Latency', 'High Quality') {
+    python -c "import subprocess,sys; sys.exit(subprocess.run(sys.argv[1:], timeout=30).returncode)" $encodeExe --sustained 0 --preset $preset
+    "$preset exit=$LASTEXITCODE"
+}
+```
+
+| Exact preset name | `requested_bitrate_bps` |
+| --- | ---: |
+| Balanced | 8,000,000 |
+| Low Latency | 5,000,000 |
+| High Quality | 12,000,000 |
+
+Only `--sustained` accepts `--preset`. Omitting the option selects Balanced.
+Supplying the option with a missing or unknown name exits 2 before adapter
+selection. All three request the same low-latency setting. No preset saves
+a video file or changes the client's preferences.
+
+Compare successful runs using `requested_preset`, `requested_bitrate_bps`,
+`measured_payload_bps`, the cadence counts and gaps. To check
+`measured_payload_bytes`, sum `bytes` for validated `phase=pre_eos` outputs
+with frame IDs 300–899 and `elapsed_qpc` in [5, 15) seconds using
+`qpc_frequency`. This includes in-sample Annex B headers and excludes late
+warm-up pictures, late pre-EOS pictures and drain. Multiply the sum by eight
+and divide by the full ten seconds, rounding down to whole bits per second
+even when ticks are missed. Runs aborted before EOS have no rate summary.
+
+The MFT can supersede a request during negotiation or an output format
+change. A measured compressed payload rate describes this synthetic stream
+only. Network overhead, visual quality and end-to-end latency need separate
+measurements.
+
 ### Portable policy tests
 
-From the repository root, exercise argument handling, pacing, credits,
+From the repository root, exercise preset parsing, payload rates, pacing, credits,
 saturation, ID matching, phase boundaries, drain, timeout, cadence, IDRs and
 failed input using a simulated QPC clock. Run `bash tools/check-portable.sh`
 for the full suite or use the following commands for just the encoder policy.

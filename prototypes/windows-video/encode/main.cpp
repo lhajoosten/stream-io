@@ -25,7 +25,6 @@ using namespace windows_video;
 using Clock = std::chrono::steady_clock;
 
 constexpr UINT frame_count = 6;
-constexpr UINT32 average_bitrate = 8'000'000;
 constexpr UINT32 h264_main_profile = 77;
 constexpr DWORD max_stream_bytes = 8 * 1024 * 1024;
 constexpr auto event_timeout = std::chrono::seconds(10);
@@ -188,11 +187,13 @@ ComPtr<IMFMediaType> video_type(const GUID& subtype) {
     return type;
 }
 
-void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& device, bool paced) {
+void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& device,
+               const EncodeOptions& options) {
     auto output = video_type(MFVideoFormat_H264);
+    const auto average_bitrate = options.preset.bitrate_bps;
     check(output->SetUINT32(MF_MT_AVG_BITRATE, average_bitrate), "h264-bitrate");
     check(output->SetUINT32(MF_MT_MPEG2_PROFILE, h264_main_profile), "h264-profile");
-    if (paced) {
+    if (options.mode == EncodeMode::paced) {
         check(output->SetUINT32(MF_MT_MAX_KEYFRAME_SPACING, sustained::max_idr_interval),
               "h264-keyframe-spacing");
     }
@@ -571,6 +572,8 @@ struct SustainedReport {
                     p.warmup().drawn, p.warmup().skipped, sustained::measured_ticks,
                     p.measured().skipped, p.inputs().count, p.outputs().count);
         if (p.draining()) {
+            std::printf("measured_payload_bytes=%llu measured_payload_bps=%llu\n",
+                        p.measured_payload_bytes(), p.measured_payload_bps());
             std::printf("max_submission_gap_qpc=%llu max_output_gap_qpc=%llu\n",
                         p.inputs().gap(p.window()), p.outputs().gap(p.window()));
         }
@@ -642,7 +645,7 @@ void encode_sustained(IMFTransform& transform, IMFMediaEventGenerator& events, S
                                                 !progress.received(), renegotiated);
                 if (sample) {
                     const auto validated = report.now();
-                    if (!progress.output(sample->timestamp, sample->idr, validated)) {
+                    if (!progress.output(sample->timestamp, sample->idr, validated, sample->size)) {
                         throw Failure{"unmatched-output", Exit::mismatch};
                     }
                     // Release our reference only. Never write into a texture again,
@@ -676,13 +679,15 @@ void encode_sustained(IMFTransform& transform, IMFMediaEventGenerator& events, S
     }
 }
 
-std::vector<BYTE> run(IDXGIFactory1& factory, std::uint32_t index, EncodeMode mode) {
-    const bool paced = mode == EncodeMode::paced;
-    const auto selected = select_adapter(factory, index);
+std::vector<BYTE> run(IDXGIFactory1& factory, const EncodeOptions& options) {
+    const bool paced = options.mode == EncodeMode::paced;
+    const auto selected = select_adapter(factory, options.index);
     if (!factory.IsCurrent()) {
         throw Failure{"adapter-topology-changed", Exit::unsupported};
     }
     if (paced) {
+        std::printf("requested_preset=\"%s\" requested_bitrate_bps=%u\n",
+                    options.preset.name, options.preset.bitrate_bps);
         LARGE_INTEGER version{};
         const auto result = selected.adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version);
         std::printf("dxgi_driver_hr=0x%08x dxgi_driver_version=0x%016llx\n",
@@ -736,12 +741,12 @@ std::vector<BYTE> run(IDXGIFactory1& factory, std::uint32_t index, EncodeMode mo
           "bind-mft-dxgi-manager", &device);
     std::puts("d3d_manager=bound");
     const auto streams = get_streams(transform);
-    negotiate(transform, streams, device, paced);
+    negotiate(transform, streams, device, options);
 
     std::vector<BYTE> fixture;
     if (paced) {
         encode_sustained(transform, *events.Get(), streams, graphics, inputs);
-    } else if (mode == EncodeMode::smoke) {
+    } else if (options.mode == EncodeMode::smoke) {
         fixture = encode(transform, *events.Get(), streams, graphics, inputs);
     }
     events.Reset();
@@ -778,11 +783,12 @@ void save_fixture(const char* path, const std::vector<BYTE>& fixture) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    std::uint32_t index = 0;
-    const auto mode = parse_encode_mode(argc, argv, index);
+    const auto options = parse_encode_options(argc, argv);
+    const auto mode = options.mode;
     if (mode == EncodeMode::invalid) {
         std::fputs("usage: video-encode --list-adapters | --probe <index> | "
-                   "--sustained <index> | --adapter <index> [--output <new-file>]\n", stderr);
+                   "--sustained <index> [--preset \"Balanced\"|\"Low Latency\"|\"High Quality\"] "
+                   "| --adapter <index> [--output <new-file>]\n", stderr);
         return static_cast<int>(Exit::usage);
     }
     try {
@@ -791,7 +797,7 @@ int main(int argc, char** argv) {
         if (mode == EncodeMode::list) {
             list_adapters(*factory.Get());
         } else {
-            const auto fixture = run(*factory.Get(), index, mode);
+            const auto fixture = run(*factory.Get(), options);
             if (mode == EncodeMode::paced) {
                 std::puts("status=sustained engine=unverified");
             } else if (mode == EncodeMode::probe) {

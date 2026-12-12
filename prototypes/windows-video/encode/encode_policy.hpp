@@ -11,21 +11,47 @@ namespace windows_video {
 
 enum class EncodeMode { invalid, list, probe, smoke, paced };
 
-inline EncodeMode parse_encode_mode(int argc, const char* const* argv, std::uint32_t& index) {
+struct EncodePreset {
+    const char* name;
+    std::uint32_t bitrate_bps;
+};
+
+inline constexpr EncodePreset balanced{"Balanced", 8'000'000};
+inline constexpr EncodePreset encode_presets[] = {
+    balanced, {"Low Latency", 5'000'000}, {"High Quality", 12'000'000}
+};
+
+struct EncodeOptions {
+    EncodeMode mode = EncodeMode::invalid;
+    std::uint32_t index = 0;
+    EncodePreset preset = balanced;
+};
+
+inline EncodeOptions parse_encode_options(int argc, const char* const* argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--list-adapters") {
-        return EncodeMode::list;
+        return {EncodeMode::list};
     }
+    std::uint32_t index = 0;
     if ((argc != 3 && argc != 5) || !parse_adapter_index(argv[2], index)) {
-        return EncodeMode::invalid;
+        return {};
     }
     const std::string_view mode(argv[1]);
-    if (argc == 3 && mode == "--probe") return EncodeMode::probe;
-    if (argc == 3 && mode == "--sustained") return EncodeMode::paced;
+    if (argc == 3 && mode == "--probe") return {EncodeMode::probe, index};
+    if (mode == "--sustained") {
+        if (argc == 3) return {EncodeMode::paced, index};
+        if (std::string_view(argv[3]) == "--preset") {
+            for (const auto& preset : encode_presets) {
+                if (std::string_view(argv[4]) == preset.name) {
+                    return {EncodeMode::paced, index, preset};
+                }
+            }
+        }
+    }
     if (mode == "--adapter" &&
         (argc == 3 || (std::string_view(argv[3]) == "--output" && *argv[4]))) {
-        return EncodeMode::smoke;
+        return {EncodeMode::smoke, index};
     }
-    return EncodeMode::invalid;
+    return {};
 }
 
 inline constexpr std::int64_t pts(std::uint32_t tick) {
@@ -114,7 +140,7 @@ public:
         return pending() && timestamp == pts(expected_id());
     }
 
-    bool output(std::int64_t timestamp, bool idr, std::uint64_t now) {
+    bool output(std::int64_t timestamp, bool idr, std::uint64_t now, std::uint32_t bytes) {
         if (!matches(timestamp)) {
             return false;
         }
@@ -125,8 +151,8 @@ public:
         }
         if (draining()) {
             ++drain_outputs_;
-        } else {
-            record(outputs_, expected_id(), now);
+        } else if (record(outputs_, expected_id(), now)) {
+            measured_payload_bytes_ += bytes;
         }
         ++received_;
         return true;
@@ -163,13 +189,19 @@ public:
     std::uint32_t expected_id() const { return ids_[output_slot()]; }
     const Cadence& inputs() const { return inputs_; }
     const Cadence& outputs() const { return outputs_; }
+    std::uint64_t measured_payload_bytes() const { return measured_payload_bytes_; }
+    std::uint64_t measured_payload_bps() const {
+        return measured_payload_bytes_ * 8 / measured_seconds;
+    }
 
 private:
-    void record(Cadence& cadence, std::uint32_t tick, std::uint64_t now) const {
+    bool record(Cadence& cadence, std::uint32_t tick, std::uint64_t now) const {
         if (tick >= warmup_seconds * pattern_rate && now >= warmup_seconds * frequency_ &&
             now < schedule_.duration()) {
             cadence.add(now - warmup_seconds * frequency_, frequency_);
+            return true;
         }
+        return false;
     }
 
     const std::uint64_t frequency_;
@@ -185,6 +217,7 @@ private:
     unsigned last_idr_ = 0;
     unsigned overdue_idrs_ = 0;
     std::uint64_t eos_ = 0;
+    std::uint64_t measured_payload_bytes_ = 0;
 };
 
 } // namespace sustained
