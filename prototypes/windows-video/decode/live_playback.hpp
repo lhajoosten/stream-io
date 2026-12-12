@@ -72,6 +72,14 @@ struct Playback {
     std::vector<std::uint8_t> pixels;
     std::optional<PlayerWindow> window; // destroyed before its borrowed pixels and counters
 
+    static void configure_dpi() {
+        if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) &&
+            !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),
+                                          DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+            throw Failure{"live-dpi-awareness", Exit::unsupported};
+        }
+    }
+
     void pump() {
         if (window) {
             window->pump();
@@ -86,17 +94,19 @@ struct Playback {
         return stream.next(read);
     }
 
-    void present(std::uint32_t tick, std::uint64_t decoded) {
+    void present(std::uint32_t tick, std::uint64_t decoded, Clock::time_point decoded_at) {
         pump();
         // Catch up without replaying obsolete drain/backlog frames. Keep
         // verifying reference pictures and reporting all identities.
-        const bool stale = obsolete(tick, stream.tick);
+        bool stale = obsolete(tick, stream.tick);
         std::uint64_t paint = 0;
         if (!stale) {
             if (!window) {
                 window.emplace(pixels, deadline, &stream, &progress);
             }
-            if (window->present()) {
+            const auto result = window->present(tick, decoded_at);
+            stale = result == Presentation::superseded;
+            if (result == Presentation::painted) {
                 paint = qpc_us();
                 if (paint < decoded) {
                     throw Failure{"live-clock-regression", Exit::error};
@@ -106,6 +116,13 @@ struct Playback {
         progress.verified(paint != 0, stale, stream.ended);
         report.send("FRAME %u %" PRIu64 " %" PRIu64 "\n", static_cast<unsigned>(tick),
                     decoded, paint);
+    }
+
+    void interrupt() {
+        if (window) {
+            window->interrupt(); // clear and check closure before slow MFT cleanup
+            window.reset();
+        }
     }
 
     void finish() {

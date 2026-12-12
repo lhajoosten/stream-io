@@ -86,13 +86,13 @@ malformed new-mode input; they never run a successful decode.
 
 The opt-in `video-decode --reference-bgra60 <index>` mode accepts exactly the same hash-pinned synthetic CSV and H.264 stdin as `--pre-eos60`. After the normal decoded-surface and pixel checks, it converts the validated mapped NV12 array slice to owned CPU BGRA, checks exact fixture frame ID and PTS in order, and reports only `reference_bgra_frames=60` on complete replay. No frame bytes are written or displayed. It keeps at most one BGRA frame and does not retain decoder pointers; the originating sample and mapping remain held synchronously until the copy completes or fails. Other modes do not allocate or convert BGRA.
 
-Hosted Windows builds the decoder and exercises CPU-only stride, crop and identity vectors plus malformed input rejection before device selection. It does not run the valid native decode path. This is a fixed 1080p correctness reference, not a 1440p, performance, hardware, or presentation result.
+Hosted Windows builds the decoder and exercises CPU-only stride, crop and identity vectors, malformed input rejection before device selection and a [live window smoke test](#hosted-windows-player-smoke-test). It does not run the valid native decode path. This is a fixed 1080p correctness reference, not a 1440p, performance, hardware, or presentation result.
 
 ### Optional final-frame preview
 
 On an approved Windows target only, add `--show-final-ms 1000` to the native `run_target.py` adapter/fixture command. This is a separate opt-in from the decode-only modes. It checks the complete pinned input and sends it via a temporary disk file to the decoder with a 20-second direct-child watchdog. The decoder accepts only disk stdin for this preview; invalid input, invalid duration, or expired preparation checks fail before opening a window. The single window receives only the owned final BGRA frame after all 60 frame identities and pixels validate, replay finishes, and the decoder and DXGI owners are released.
 
-The requested 100–5000 ms duration limits the window loop. Direct Win32 calls are synchronous and can overrun local time checks, so use the operator helper when a child watchdog is needed. The watchdog does not time the helper's own input-file reads. This is a fixed synthetic final-frame correctness reference, not continuous playback or timing evidence. Hosted CI only compiles and verifies invalid inputs and CPU-only contracts; it never opens the preview or runs successful native decode.
+The requested 100–5000 ms duration limits the window loop. Direct Win32 calls are synchronous and can overrun local time checks, so use the operator helper when a child watchdog is needed. The watchdog does not time the helper's own input-file reads. This is a fixed synthetic final-frame correctness reference, not continuous playback or timing evidence. Hosted CI keeps this final-frame preview closed and skips successful native decode.
 
 ## Opt-in continuous reference for [#142](https://github.com/lhajoosten/stream-io/issues/142)
 
@@ -272,10 +272,11 @@ Minimizing ends this check without a resume path.
 
 The portable suite exercises geometry, display changes, reveal and idle
 timing, hover, keyboard focus, hidden press rejection, paint eligibility
-and duplicate IDs. The hosted Windows workflow builds
-the decoder and runs CPU-only checks. [#152](https://github.com/lhajoosten/stream-io/issues/152)
-remains open for integrated live playback, approved multi-monitor and DPI
-tests, minimization and resume, pointer alignment and game continuity.
+and duplicate IDs. The hosted Windows workflow builds the decoder and tests
+the [live HWND](#hosted-windows-player-smoke-test) separately. Follow
+[#142](https://github.com/lhajoosten/stream-io/issues/142) for the remaining
+owner checks on integrated playback, multiple monitors, DPI changes,
+minimization and resume, pointer alignment and game continuity.
 
 ## Received setup test for [#190](https://github.com/lhajoosten/stream-io/issues/190)
 
@@ -386,7 +387,11 @@ The reader holds one compressed unit at a time. At most 16 inputs may await
 output. Reaching that limit blocks further submission by failing the trial.
 Verify reference pictures even when a newer submission is more than six
 source ticks ahead. In that case skip the obsolete picture's BGRA copy
-and paint. A single owned BGRA frame backs the HWND.
+and paint. A single owned BGRA frame backs the HWND. A picture also becomes
+ineligible for presentation 500 ms after decoder output on the laptop clock.
+This limit prevents a delayed staging read or a native move loop from
+reviving old video. It neither measures source latency nor declares a
+connection timeout.
 
 Stdout contains only ASCII records with LF terminators in source order.
 
@@ -406,31 +411,96 @@ also requires exact EOF, every output verified, at least one full paint before
 drain and successful player closure. Local disconnect exits 5. Treat all
 nonzero exits and missing or incomplete reports as interrupted or failed.
 
+### Hosted Windows player smoke test
+
+[Hosted MSVC synthetic video](../../../.github/workflows/hosted-msvc-synthetic-video.yml)
+builds a separate test executable with the decoder's live playback, DPI
+setup and interruption code. The test substitutes synthetic BGRA frames
+for MFT output. A dedicated Python child watchdog allows 15 seconds per
+case and checks the production FRAME pipe. The job logs the revision,
+executable hash, Windows build, VM model, processor count and reported
+graphics driver. Reproduce on a dedicated Windows test desktop from the
+repository root in an x64 MSVC 14.44 command prompt with SDK 10.0.26100.0.
+
+```bat
+set "src=prototypes\windows-video\decode"
+set "out=%TEMP%\stream-io-player-%RANDOM%"
+mkdir "%out%" || exit /b 1
+cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"%out%\test-player-window.obj" /Fe"%out%\test-player-window.exe" "%src%\test_player_window.cpp" /link /MACHINE:X64 user32.lib gdi32.lib || exit /b 1
+python -B "%src%\test_player_window.py" "%out%\test-player-window.exe"
+```
+
+The test opens only its own player window. It resizes it, sends synthetic
+DPI and display notifications directly to it, toggles fullscreen, minimizes
+and restores it. It checks that hidden and late frames earn zero paint
+credit. During a stall it dispatches only real window timer messages and
+checks the blank repaint, diagnostics reset, keyboard controls and recovery.
+Separate children exercise Escape, Disconnect, WM_CLOSE and unexpected
+pipe EOF. Each case checks HWND destruction and class removal.
+
+The test reads internal paint state without capturing any screen content.
+It leaves the desktop configuration unchanged. The authenticated supervisor,
+GPU decode, physical monitor transitions, observed picture and game
+continuity still require the approved hardware procedure below.
+
 ### Local controls and Windows checks still required
 
 The live window uses a local overlay in both modes. Move the pointer or press
 Tab to reveal it. Tab and Shift+Tab select controls. Enter and Space activate
-a painted selection. F11 toggles fullscreen. Escape, Disconnect or closing
-the window ends this trial. The controls identify the requested preset,
-explain why mute and input are unavailable and show the effect of disconnect.
-Diagnostics displays observed unit, paint, skip, backlog and payload counts.
+a painted selection. F11 toggles fullscreen even with hidden controls.
+Escape, Disconnect or closing the window ends this trial. The bar shows
+the checked H.264 Main picture format and dimensions separately from the
+requested preset and bitrate. This synthetic trial has no audio or remote
+input channel. There is no local grant action or game pointer mapping.
+Diagnostics shows received units, verified pictures, GDI paints, hidden and
+superseded outputs, source skips, current and peak pending pictures and
+compressed payload size. These are snapshots of counters before the
+in-progress paint is credited. Choose Back to return to the profile.
 Idle controls hide after two seconds unless hovered, pressed, focused or
 showing Diagnostics. A first click on hidden controls only reveals them.
 
+The picture uses the entire native client area with centered black borders.
+Controls overlay it without changing the fit. The live window follows the
+suggested windowed rectangle during a DPI change. Fullscreen follows the
+current monitor and preserves the previous window size and DPI. Leaving
+fullscreen scales that size to the current DPI and clamps the rectangle to
+the nearest remaining work area. Button drawing and pointer hit testing
+use the same scale, based on monitor DPI and the Windows message font,
+bounded by the work area. The controls use system colors.
+
 Minimizing this **live** mode keeps decoding while the trial lasts. Restore
-checks placement against the current monitor and waits for a new frame.
-The player closes and clears the HWND before decoder flush on a detected
-interruption. The supervisor owns cause reporting, confirmed cleanup and any
-fresh authorized connection. A broken pipe alone cannot distinguish a host
-stop, permission change or lost connection. No automatic reconnect occurs.
+checks placement and requires a picture decoded after restore. A superseded
+or expired picture also clears on the next message pump or paint. A
+window-owned 100 ms timer checks for expiration during native move and
+menu loops that dispatch timer messages. While waiting, the player
+withholds the previous profile and counters and keeps local controls
+available. A blank repaint can arm controls but earns no video credit.
+Blocked native calls can still delay updates or trigger the supervisor's
+deadline.
+
+On detected interruption the player clears the picture and controls, requests
+a final status repaint and checks window closure before decoder flush.
+The status can be brief. Local Disconnect requests **Disconnecting…** and
+returns exit 5 on confirmed window cleanup. Other interruptions do not
+count as local disconnect. The supervisor owns cause reporting, confirmed
+session cleanup and any fresh authorized connection. A broken pipe alone
+cannot distinguish a host stop, permission change or lost connection.
+No automatic reconnect occurs.
 
 `bash tools/check-portable.sh` runs the mocked short reader, H.264 prefix,
 sequence, saturation, hidden-paint accounting, geometry and navigation tests.
+Portable tests also simulate losing a 150% display during fullscreen,
+returning to 100%, repeated transitions, larger text, a stalled pipe and
+late output crossing minimize and restore.
 For Windows checks follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
 and use the approved synthetic supervisor only. Check both aspect ratios,
 small windows, forced colors, enlarged text, per-monitor v2 DPI changes,
-display removal, fullscreen transitions, minimize and restore. Verify no
-hidden credit, no stale picture on restore, immediate cleanup on interruption,
-local disconnect and a new trial after confirmed child exit. Confirm paths
-and timings separately on target hardware. Neither cross-compilation nor the
+display removal, fullscreen transitions, minimize and restore. Check F11
+with the bar hidden and Tab, Shift+Tab, Enter and Space with the bar shown.
+During a short pause verify that the picture and counts disappear, the
+bar can still be opened and a new picture resumes playback. Verify no
+hidden credit, no stale picture on restore, prompt cleanup on interruption,
+local Escape and Disconnect in separate runs, and a new trial only after
+confirmed child exit. Confirm paths and timings separately on target
+hardware. Neither cross-compilation nor the
 portable tests verify Windows behavior or meet physical acceptance gates.

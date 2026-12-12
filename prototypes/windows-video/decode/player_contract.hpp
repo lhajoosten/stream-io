@@ -38,13 +38,33 @@ constexpr Bounds fit_picture(int width, int height) {
 
 constexpr int minimum_width = 400;
 constexpr int minimum_height = 240;
+constexpr unsigned base_dpi = 96;
 
-constexpr Bounds restore(Bounds saved, Bounds work) {
+constexpr bool usable_window(Bounds current, Bounds work) {
+    return current.width() >= minimum_width && current.height() >= minimum_height &&
+           current.left >= work.left && current.top >= work.top &&
+           current.right <= work.right && current.bottom <= work.bottom;
+}
+
+// Scaling an extent never scales a monitor's origin. Work and window
+// coordinates are already physical screen pixels in per-monitor v2 mode.
+constexpr int scaled(int pixels, unsigned dpi, unsigned from = base_dpi) {
+    if (pixels <= 0 || !from || !dpi) {
+        return 0;
+    }
+    const auto value = (static_cast<std::int64_t>(pixels) * dpi + from / 2) / from;
+    return static_cast<int>(std::min<std::int64_t>(value, (std::numeric_limits<int>::max)()));
+}
+
+constexpr Bounds restore(Bounds saved, Bounds work, unsigned from = base_dpi,
+                         unsigned dpi = base_dpi, unsigned control_dpi = base_dpi) {
     if (work.width() < minimum_width || work.height() < minimum_height) {
         return {};
     }
-    const int w = std::clamp(saved.width(), minimum_width, work.width());
-    const int h = std::clamp(saved.height(), minimum_height, work.height());
+    const int min_w = std::clamp(scaled(minimum_width, control_dpi), minimum_width, work.width());
+    const int min_h = std::clamp(scaled(minimum_height, control_dpi), minimum_height, work.height());
+    const int w = std::clamp(scaled(saved.width(), dpi, from), min_w, work.width());
+    const int h = std::clamp(scaled(saved.height(), dpi, from), min_h, work.height());
     const int x = std::clamp(saved.left, work.left, work.right - w);
     const int y = std::clamp(saved.top, work.top, work.bottom - h);
     return {x, y, x + w, y + h};
@@ -54,13 +74,18 @@ enum class Button { none, windowed, diagnostics, exit };
 
 // Same client coordinates for drawing and hit testing. No child windows,
 // reserved strip or change to the picture's fit when the controls appear.
-constexpr Bounds button_bounds(Button button, int width, bool live = false) {
+constexpr Bounds button_bounds(Button button, int width, bool live = false,
+                               unsigned dpi = base_dpi) {
     if (live) {
-        const int unit = std::min(width / 3, 160);
+        const int unit = std::min(width / 3, scaled(160, dpi));
+        const int inset = scaled(2, dpi);
+        if (unit <= 2 * inset || button == Button::none) {
+            return {};
+        }
         const int x = (width - 3 * unit) / 2;
         const int offset = button == Button::windowed ? 0 : button == Button::diagnostics ? 1 : 2;
-        return button == Button::none ? Bounds{} :
-               Bounds{x + unit * offset + 2, 8, x + unit * (offset + 1) - 2, 44};
+        return {x + unit * offset + inset, scaled(8, dpi),
+                x + unit * (offset + 1) - inset, scaled(44, dpi)};
     }
     const int center = width / 2;
     if (button == Button::windowed) {
@@ -72,9 +97,9 @@ constexpr Bounds button_bounds(Button button, int width, bool live = false) {
     return {};
 }
 
-constexpr Button hit_test(int width, int x, int y, bool live = false) {
+constexpr Button hit_test(int width, int x, int y, bool live = false, unsigned dpi = base_dpi) {
     for (auto button : {Button::windowed, Button::diagnostics, Button::exit}) {
-        const auto rect = button_bounds(button, width, live);
+        const auto rect = button_bounds(button, width, live, dpi);
         if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
             return button;
         }
@@ -109,8 +134,8 @@ struct Overlay {
         return false;
     }
 
-    void on_paint(bool full_picture) noexcept {
-        if (visible && full_picture) {
+    void on_paint(bool full_client) noexcept {
+        if (visible && full_client) {
             painted = true;
             painted_focus = focus;
         }
@@ -180,6 +205,7 @@ struct Overlay {
 // in fullscreen must not overwrite the user's windowed restore rectangle.
 struct WindowState {
     Bounds saved{};
+    unsigned saved_dpi = base_dpi;
     bool fullscreen = false;
     bool toggle = false;
     bool display_changed = false;
@@ -195,6 +221,7 @@ struct WindowState {
     void stop(bool due_to_minimize = false) noexcept {
         if (!interruption) {
             interruption = due_to_minimize ? "player-minimized" : "player-cancelled";
+            toggle = false;
         }
     }
 
@@ -208,25 +235,31 @@ struct WindowState {
         minimized = iconic;
     }
 
-    Bounds update(Bounds current, Bounds monitor, Bounds work) {
+    Bounds update(Bounds current, Bounds monitor, Bounds work,
+                  unsigned dpi = base_dpi, unsigned control_dpi = base_dpi) {
         display_changed = false;
         if (!fullscreen) {
             saved = current;
+            saved_dpi = dpi;
         }
         if (toggle) {
             fullscreen = !fullscreen;
             toggle = false;
         }
-        return fullscreen ? monitor : restore(saved, work);
+        return fullscreen ? monitor : restore(saved, work, saved_dpi, dpi, control_dpi);
     }
 };
 
 // Only a simple clip covering the entire client can count as a new paint.
 // Resize, expose and other incidental paints can have a smaller clip.
-constexpr bool complete_blit(Bounds client, Bounds clip, bool simple, int rows) {
-    return client.valid() && simple && rows > 0 &&
+constexpr bool complete_paint(Bounds client, Bounds clip, bool simple) {
+    return client.valid() && simple &&
            clip.left == client.left && clip.top == client.top &&
            clip.right == client.right && clip.bottom == client.bottom;
+}
+
+constexpr bool complete_blit(Bounds client, Bounds clip, bool simple, int rows) {
+    return rows > 0 && complete_paint(client, clip, simple);
 }
 
 } // namespace windows_video::decode_fixture::player
