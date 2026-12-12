@@ -59,6 +59,44 @@ fn burst(encoder: bool) {
     }
 }
 
+// Real Share::run_gameplay workers need time for the simulated local
+// owners to change their grants while frames are still moving.
+fn gameplay(encoder: bool, long: bool, timeout: bool) {
+    let ticks = 48u32;
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    for index in 0..ticks {
+        let tick = if long && index == ticks - 1 {
+            233_999
+        } else {
+            index
+        };
+        let expected = packet(tick, 8_000_000);
+        if encoder {
+            output.write_all(&expected).unwrap();
+            output.flush().unwrap();
+            if timeout && index == 10 {
+                thread::sleep(Duration::from_secs(2));
+            }
+            thread::sleep(Duration::from_millis(20));
+        } else {
+            let mut observed = vec![0; expected.len()];
+            input.read_exact(&mut observed).unwrap();
+            assert_eq!(observed, expected);
+            writeln!(output, "FRAME {tick} {} {}", index + 2_000, index + 3_000).unwrap();
+        }
+    }
+    let end = [b"END1".as_slice(), &ticks.to_be_bytes()].concat();
+    if encoder {
+        output.write_all(&end).unwrap();
+    } else {
+        let mut trailer = Vec::new();
+        input.take(9).read_to_end(&mut trailer).unwrap();
+        assert_eq!(trailer, end);
+        writeln!(output, "DONE {ticks}").unwrap();
+    }
+}
+
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let exe = env::current_exe().unwrap();
@@ -103,6 +141,9 @@ fn main() {
     marker.lock().unwrap();
     if case == "10" {
         return burst(encoder);
+    }
+    if matches!(case, "20" | "21") {
+        return gameplay(encoder, session, case == "21");
     }
     let end = b"END1\0\0\0\x02";
     if encoder {
