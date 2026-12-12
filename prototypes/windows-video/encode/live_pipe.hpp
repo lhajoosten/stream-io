@@ -13,7 +13,8 @@ namespace windows_video::live {
 // stdout before any DXGI or shared conversion diagnostics can run.
 class Pipe {
 public:
-    explicit Pipe(EncodePreset preset) : stream_(preset) {
+    explicit Pipe(EncodePreset preset, ShareDuration length = ShareDuration::trial)
+        : stream_(preset, length) {
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
         if (!output || output == INVALID_HANDLE_VALUE || GetFileType(output) != FILE_TYPE_PIPE) {
             throw Failure{"live-requires-byte-pipe", Exit::usage};

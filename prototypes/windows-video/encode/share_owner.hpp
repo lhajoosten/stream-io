@@ -13,7 +13,7 @@ namespace windows_video::display::share {
 // Check for available bytes before bounded reads. No other thread reads stdin.
 class Supervisor {
 public:
-    Supervisor() {
+    explicit Supervisor(ShareDuration duration = ShareDuration::trial) : duration_(duration) {
         DWORD flags = 0;
         if (!input_ || input_ == INVALID_HANDLE_VALUE || GetFileType(input_) != FILE_TYPE_PIPE ||
             !GetNamedPipeInfo(input_, &flags, nullptr, nullptr, nullptr) ||
@@ -42,7 +42,8 @@ public:
         verify();
     }
 
-    std::string_view hint() const { return peer_hint({greeting_, greeting_size}); }
+    ShareDuration duration() const { return duration_; }
+    std::string_view hint() const { return peer_hint({greeting_, greeting_size}, duration_); }
     void verify() const {
         if (available()) throw Failure{"share-control-extra", Exit::error};
     }
@@ -56,6 +57,7 @@ private:
         return count;
     }
 
+    const ShareDuration duration_;
     HANDLE input_ = GetStdHandle(STD_INPUT_HANDLE); // borrowed for this process only
     char greeting_[greeting_size]{};
 };
@@ -89,12 +91,13 @@ public:
         const std::wstring peer(hint.begin(), hint.end());
         wchar_t prompt[512]{};
         const auto count = std::swprintf(prompt, ARRAYSIZE(prompt),
-            L"Share the entire %ls desktop for up to 15 seconds?\r\n"
+            L"Share the entire %ls desktop for %ls?\r\n"
             L"Paired laptop certificate starts with %ls\r\n"
             L"NVIDIA adapter %u, output %u, PCI 0x%04X, LUID %08X:%08X\r\n"
             L"Approve video only. Audio and input require separate approval.\r\n"
             L"Check the laptop and clean test scene. This request expires in 30 seconds.",
-            name.c_str(), peer.c_str(), selection.adapter, selection.output,
+            name.c_str(), duration_label(consent_.duration()), peer.c_str(), selection.adapter,
+            selection.output,
             selection.expected.device, selection.expected.luid.high, selection.expected.luid.low);
         if (count <= 0 || static_cast<std::size_t>(count) >= ARRAYSIZE(prompt)) {
             throw Failure{"share-prompt", Exit::error};
@@ -125,7 +128,8 @@ public:
                 throw Failure{"share-window-hidden", Exit::error};
             }
             if (requested_ && state == State::waiting) {
-                const auto active = L"Sharing " + name + L" with laptop " + peer + L" (video)";
+                const auto active = L"Sharing " + name + L" with laptop " + peer +
+                                    L" (video, " + duration_label(consent_.duration()) + L")";
                 if (!DestroyWindow(share_) || !SetWindowTextW(label_, active.c_str()) ||
                     !SetWindowTextW(stop_, L"Stop sharing (Esc)")) {
                     throw Failure{"share-stop", Exit::error};
@@ -163,7 +167,9 @@ private:
         if (!window_) throw Failure{"share-window", Exit::error};
         label_ = child(L"STATIC", prompt, SS_CENTER | SS_NOPREFIX);
         stop_ = child(L"BUTTON", L"Cancel (Esc)", BS_PUSHBUTTON);
-        share_ = child(L"BUTTON", L"Share display once", BS_PUSHBUTTON);
+        const auto action = consent_.duration() == ShareDuration::session
+            ? L"Share up to 65 minutes" : L"Share display once";
+        share_ = child(L"BUTTON", action, BS_PUSHBUTTON);
         layout(prompt);
         SetForegroundWindow(window_);
         SetFocus(stop_); // no default affirmative action
@@ -259,7 +265,8 @@ struct Cancelled {};
 class Owner {
 public:
     Owner(const Selection& selection, const Supervisor& supervisor)
-        : supervisor_(supervisor), ui_([this, &selection, hint = supervisor.hint()] {
+        : supervisor_(supervisor), consent_(GetTickCount64(), supervisor.duration()),
+          ui_([this, &selection, hint = supervisor.hint()] {
               try {
                   Window(consent_).run(selection, hint, closing_);
               } catch (...) {
@@ -292,7 +299,7 @@ private:
     }
 
     const Supervisor& supervisor_;
-    Consent consent_{GetTickCount64()};
+    Consent consent_;
     std::atomic<bool> closing_{false};
     std::thread ui_;
 };

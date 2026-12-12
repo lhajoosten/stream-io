@@ -92,6 +92,24 @@ void exercise() {
         rejects("share-control-ended", [] { (void)Supervisor{}; });
     }
 
+    {
+        Channel channel;
+        channel.send("PLAY1 0123456789ABCDEF\n");
+        const Supervisor supervisor(ShareDuration::session);
+        require(supervisor.duration() == ShareDuration::session &&
+                supervisor.hint() == "0123456789ABCDEF");
+        supervisor.verify();
+    }
+    {
+        Channel channel;
+        channel.send("VIEW1 0123456789ABCDEF\n");
+        rejects("share-control-format", [] { (void)Supervisor{ShareDuration::session}; });
+    }
+    {
+        Channel channel;
+        channel.send("PLAY1 0123456789ABCDEF\n");
+        rejects("share-control-format", [] { (void)Supervisor{}; });
+    }
     Consent prompt(10);
     prompt.approve(30'010);
     require(prompt.status(30'010) == State::failed);

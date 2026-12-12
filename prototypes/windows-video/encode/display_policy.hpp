@@ -89,8 +89,7 @@ std::optional<std::uint64_t> poll_due(const sustained::Progress& progress,
                                       std::uint64_t now, std::uint64_t epoch,
                                       Acquire acquire, Clock clock) {
     if (progress.draining()) return std::nullopt;
-    const auto duration = (sustained::warmup_seconds + sustained::measured_seconds) *
-                          progress.frequency();
+    const auto duration = progress.duration();
     if (now >= duration) return now;
     if (!progress.can_submit(live::due(progress, now))) return std::nullopt;
     const bool fresh = acquire(epoch + duration);

@@ -73,11 +73,16 @@ jobs:
           rem Both display executables are compile-only. Never start a capture trial here.
           call :build display "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib user32.lib" || set "failed=1"
           call :build share "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib user32.lib gdi32.lib dwmapi.lib" || set "failed=1"
+          set "STREAM_IO_SYNTHETIC_KIT="
+          call :reject_decoder_environment STREAM_IO_SYNTHETIC_KIT 2 || set "failed=1"
           call :reject_decoder_environment VSCMD_ARG_HOST_ARCH x86 || set "failed=1"
           call :reject_decoder_environment VSCMD_ARG_TGT_ARCH x86 || set "failed=1"
           call :reject_decoder_environment VCToolsVersion 14.43.0 || set "failed=1"
           call :reject_decoder_environment WindowsSDKVersion 10.0.22621.0 || set "failed=1"
           call "%src%\decode\build_target.cmd" "%out%\decode" || set "failed=1"
+          set "STREAM_IO_SYNTHETIC_KIT=1"
+          call "%src%\decode\build_target.cmd" "%out%\kit" || set "failed=1"
+          set "STREAM_IO_SYNTHETIC_KIT="
           call :bridge_vectors || set "failed=1"
           call :player_window || set "failed=1"
           call :share_supervisor || set "failed=1"
@@ -141,8 +146,9 @@ jobs:
           COMPILE_OUTCOME: ${{ steps.build.outcome }}
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video'
-          foreach ($target in 'conversion','encode','display','share','decode') {
-            $binary = Join-Path $out "$target/video-$target.exe"
+          foreach ($target in 'conversion','encode','display','share','decode','kit') {
+            $name = if ($target -eq 'kit') { 'decode' } else { $target }
+            $binary = Join-Path $out "$target/video-$name.exe"
             $headersFile = Join-Path $out "$target/headers.txt"
             if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or
                 !(Test-Path -LiteralPath $headersFile -PathType Leaf)) {
@@ -158,6 +164,29 @@ jobs:
             $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
             Write-Output "target=$target machine=x64 subsystem=console sha256=$hash"
           }
+      - name: Verify the synthetic kit excludes both display commands
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video'
+          @'
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          for target in ("kit", "decode"):
+              binary = Path(sys.argv[1]) / target / "video-decode.exe"
+              for mode in ("--live-synthetic", "--live-display", "--live-display-session"):
+                  # Invalid record and impossible adapter. No successful media or device path.
+                  child = subprocess.run([binary, mode, "4294967295"], input=b"invalid!",
+                                         capture_output=True, timeout=5)
+                  disabled = target == "kit" and mode != "--live-synthetic"
+                  code, marker = (2, b"usage:") if disabled else (4, b"stage=live-sequence")
+                  if child.returncode != code or child.stdout or marker not in child.stderr:
+                      raise SystemExit(f"unexpected {target} {mode} exit {child.returncode}")
+                  if disabled and b"--live-display" in child.stderr:
+                      raise SystemExit("kit advertises unavailable commands")
+                  print(f"{target} {mode} guard passed")
+          '@ | python -B - $out
       - name: Exercise the display control pipe with generated markers and no capture
         timeout-minutes: 1
         shell: pwsh

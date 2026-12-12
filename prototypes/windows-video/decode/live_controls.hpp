@@ -72,7 +72,7 @@ struct Panel {
             return false;
         }
         int used;
-        const bool display = stream.source_kind == Source::display;
+        const bool display = is_display(stream.source_kind);
         const auto capabilities = display
             ? L"Shared display. Check session controls for other permissions."
             : L"Video only. Mute and remote input unavailable.";

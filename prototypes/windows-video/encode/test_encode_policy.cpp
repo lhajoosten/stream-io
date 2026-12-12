@@ -406,10 +406,11 @@ void check_share_policy() {
     constexpr auto luid = "00000001:FFFFFFFF";
     constexpr auto output = "DISPLAY12";
     const std::initializer_list<const char*> args{"exe", flag, "2", "0", device, luid, output};
-    const auto selection = select(args);
-    check(selection && selection->adapter == 2 && selection->output == 0 &&
-          selection->display == output && selection->expected.device == 0x2704 &&
-          selection->expected.luid.low == 0xffffffff, "share selection");
+    const auto request = select(args);
+    check(request && request->duration == ShareDuration::trial &&
+          request->selection.adapter == 2 && request->selection.output == 0 &&
+          request->selection.display == output && request->selection.expected.device == 0x2704 &&
+          request->selection.expected.luid.low == 0xffffffff, "share selection");
     check(!display::parse(static_cast<int>(args.size()), args.begin()) &&
           parse_encode_options(static_cast<int>(args.size()), args.begin()).mode ==
               EncodeMode::invalid, "non-sharing executable accepted share command");
@@ -420,7 +421,25 @@ void check_share_policy() {
           !select({"exe", flag, "2", "0", device, luid, "DISPLAY01"}) &&
           !select({"exe", flag, "2", "0", device, "0:0", output}), "invalid share command");
 
+    constexpr auto session_flag = "--share-display-session";
+    const std::initializer_list<const char*> extended{
+        "exe", session_flag, "2", "0", device, luid, output};
+    const auto session = select(extended);
+    check(session && session->duration == ShareDuration::session &&
+          session->selection.display == output &&
+          !select({"exe", session_flag, "2", "0", device, luid, output, "--repeat"}) &&
+          !select({"exe", session_flag, "2", "0", device, luid, "DISPLAY00"}) &&
+          !display::parse(static_cast<int>(extended.size()), extended.begin()) &&
+          parse_encode_options(static_cast<int>(extended.size()), extended.begin()).mode ==
+              EncodeMode::invalid, "explicit session selection");
     constexpr std::string_view greeting = "VIEW1 0123456789ABCDEF\n";
+    constexpr std::string_view playing = "PLAY1 0123456789ABCDEF\n";
+    check(peer_hint(playing, session->duration) == "0123456789ABCDEF" &&
+          peer_hint(playing, request->duration).empty() &&
+          peer_hint(greeting, session->duration).empty() &&
+          std::wstring_view(duration_label(session->duration)) == L"up to 65 minutes" &&
+          std::wstring_view(duration_label(request->duration)) == L"up to 15 seconds",
+          "session and trial scopes crossed");
     check(peer_hint(greeting) == "0123456789ABCDEF", "peer hint");
     for (std::size_t n = 0; n < greeting.size(); ++n) {
         check(peer_hint(greeting.substr(0, n)).empty(), "truncated control pipe");
@@ -448,6 +467,19 @@ void check_share_policy() {
     approved.approve(30'009);
     check(approved.status(55'008) == State::sharing && approved.status(55'009) == State::failed,
           "capture lifecycle exceeded approval");
+
+    Consent extended_prompt(0, ShareDuration::session);
+    extended_prompt.approve(30'000);
+    check(extended_prompt.status(30'000) == State::failed, "long prompt gained extra time");
+    Consent extended_run(0, ShareDuration::session);
+    extended_run.approve(10);
+    check(extended_run.status(3'915'009) == State::sharing &&
+          extended_run.status(3'915'010) == State::failed, "session grant timeout");
+    Consent interrupted(0, ShareDuration::session);
+    interrupted.approve(10);
+    interrupted.cancel();
+    interrupted.approve(3'899'000);
+    check(interrupted.status(3'899'000) == State::cancelled, "late Stop restarted session");
 
     // Stop after a short write, while blocked, or before the trailer.
     for (int first : {0, 1, 2}) {
@@ -539,6 +571,88 @@ void check_display_updates() {
     check(full.request() && !poll_due(full, 900, epoch, [](auto) -> bool {
         throw std::runtime_error("acquired with full queue");
     }, [] { return epoch + 900; }), "submitted with full queue");
+}
+
+void check_session_schedule() {
+    using namespace std::string_view_literals;
+    constexpr auto session = ShareDuration::session;
+    constexpr auto deadline = 3'900 * frequency;
+    static_assert(session_ticks == 234'000 && pts(session_ticks) == 39'000'000'000);
+    rejects([] { PatternSchedule schedule(frequency, 0, 3'900); });
+    rejects([] { Progress invalid(0, ShareDuration::session); });
+    rejects([] { Progress invalid(max_qpc_frequency + 1, ShareDuration::session); });
+    rejects([] { live::Stream invalid(encode_presets[1], ShareDuration::session); });
+
+    Progress run(frequency, session);
+    live::Stream wire(balanced, session);
+    const auto discard = [](std::string_view) {};
+    live::Stream overrun(balanced, session);
+    overrun.frame(0, 100, 101, "x", discard);
+    rejects([&] { overrun.frame(1, 3'900'000'101, 3'900'000'102, "x", discard); });
+    overrun.frame(1, 3'900'000'100, 3'901'000'100, "x", discard);
+    check(within_session_span(UINT64_MAX - 100, UINT64_MAX) &&
+          !within_session_span(UINT64_MAX, 0), "source span overflow");
+    check(run.session() && run.duration() == deadline && !run.can_submit(0),
+          "unexpected session deadline or credit");
+    // Run the entire session on a fake clock. No frame history or large
+    // fixture is retained. The final output arrives during drain.
+    for (unsigned tick = 0; tick < session_ticks; ++tick) {
+        const auto now = tick * 100ULL;
+        submit(run, tick, now);
+        check(!idle(run, now + 1) && run.expected_id() == tick && run.pending() == 1,
+              "session order or duplicate submission");
+        if (tick + 1 == session_ticks) {
+            check(idle(run, deadline) && !live::drained(run) && !idle(run, deadline + 1),
+                  "session EOS transition");
+        }
+        check(run.output(pts(tick), tick % 60 == 0, now + 100, 1),
+              "session output mismatch");
+        wire.frame(tick, now, now + 100, "x", discard);
+    }
+    check(live::drained(run) && run.submitted() == session_ticks &&
+          run.received() == session_ticks && run.peak_pending() == 1 &&
+          run.drain_outputs() == 1 && !run.inputs().count && !run.outputs().count &&
+          !run.measured_payload_bytes() && !run.measured().drawn && !run.warmup().drawn,
+          "session consumed benchmark arrays or lost a frame");
+    check_turnaround(run, 0, 0, 0, 0, 0);
+    expect_failure(run, "session-outside-benchmark", deadline);
+    check(!run.expired(deadline + 5 * frequency - 1) && run.expired(deadline + 5 * frequency),
+          "session drain grace");
+    rejects([&] { wire.frame(session_ticks, deadline, deadline + 1, "x", discard); });
+    std::string trailer;
+    wire.finish([&](std::string_view bytes) { trailer += bytes; });
+    check(trailer == "END1\x00\x03\x92\x10"sv, "session count truncated");
+
+    // At the highest admitted QPC frequency the next deadline and tick
+    // products must remain exact, even after dropping almost all ticks.
+    Progress late(max_qpc_frequency, session);
+    const auto last = late.duration() - 1;
+    submit(late, 0, live::due(late, 100'000), 100'000);
+    check(late.request() && late.can_submit(last) && !late.can_submit(last + 1),
+          "session clock overflow");
+    check(!late.advance(last, [&](unsigned tick, unsigned slot) {
+        check(tick == session_ticks - 1 && slot == 1, "session skipped final due tick");
+        return last;
+    }), "early session EOS");
+    check(!late.output(pts(233'999), false, last, 2) && late.output(0, true, last, 2) &&
+          late.output(pts(233'999), false, last, 2), "session reorder or gap");
+    check(idle(late, late.duration()) && live::drained(late), "session drain failed");
+
+    Progress crossed(frequency, session);
+    check(crossed.request() &&
+          display::poll_due(crossed, deadline - 1, 200, [&](auto cutoff) {
+              check(cutoff == deadline + 200, "wrong acquisition deadline");
+              return true;
+          }, [] { return deadline + 200; }) == deadline &&
+          idle(crossed, deadline) && !live::drained(crossed),
+          "session acquisition escaped deadline");
+
+    Progress full(frequency, session);
+    for (unsigned i = 0; i < slots; ++i) submit(full, i, 100 * i);
+    for (unsigned i = 0; i < max_credits; ++i) check(full.request(), "session lost credit");
+    check(!full.request() && !full.can_submit(deadline - 1) && !idle(full, deadline - 1) &&
+          full.pending() == slots && full.peak_pending() == slots && idle(full, deadline),
+          "session queue or credits unbounded");
 }
 
 void check_live_schedule() {
@@ -664,5 +778,7 @@ int main() {
     check_display_updates();
     std::cout << "PASS local display policy (simulated)\n";
     check_share_policy();
+    check_session_schedule();
+    std::cout << "PASS 234000-tick display session limits and schedule (simulated)\n";
     std::cout << "PASS supervised display policy and pipe Stop (mocked)\n";
 }

@@ -38,8 +38,7 @@ public:
             throw Failure{"player-window-class", Exit::error};
         }
         klass_.registered = true;
-        const auto title = stream_ && stream_->source_kind == live::Source::display
-            ? L"Stream I/O shared display" : L"Stream I/O synthetic player";
+        const auto title = live::window_title(stream_ ? stream_->source_kind : live::Source::synthetic);
         window_.handle = CreateWindowExW(
             0, cls.lpszClassName, title, window_style,
             CW_USEDEFAULT, CW_USEDEFAULT, 1120, 700, nullptr, nullptr, klass_.instance, this);

@@ -1,7 +1,8 @@
 # Share one display with the paired laptop
 
 This experimental Windows trial sends an entire approved desktop for up to
-15 seconds. Use the [native session supervisor](../../lan-video-contract/native-session/SHARE.md)
+15 seconds by default. Both owners can explicitly select a separate session
+of up to 65 minutes. Stay present throughout. Use the [native session supervisor](../../lan-video-contract/native-session/SHARE.md)
 on both machines. It owns fresh authorization, mutual TLS, the session,
 executable pins, process deadlines, Stop and revocation. Neither codec opens
 a network connection. Do not start a child by hand or redirect media.
@@ -16,7 +17,8 @@ permission.
 From the repository root in an x64 MSVC 14.44 Developer Command Prompt
 with Windows SDK 10.0.26100.0, use a fresh, private local output directory.
 Keep the reviewed executables and their parent directories under the
-owner's control.
+owner's control. Leave `STREAM_IO_SYNTHETIC_KIT` unset for this build.
+The first-run kit's decoder excludes both display commands.
 
 ```bat
 set "src=%CD%\prototypes\windows-video"
@@ -36,12 +38,15 @@ the results.
 
 - `bash tools/check-portable.sh` exercises mock approvals, expiration,
   route rejection, stale updates, cancellation during a partial write,
-  wire bytes, invalid units and viewer policy.
+  wire bytes, invalid units and viewer policy. A fake clock and generated
+  records cover the full 234,000-tick schedule, skips, high-frequency QPC
+  arithmetic, bounded queues, overrun and drain.
 - [Hosted MSVC](../../../.github/workflows/hosted-msvc-synthetic-video.yml)
   builds and inspects the sharing executable without running it. A separate
   Windows test uses generated control messages on private anonymous pipes.
-  The viewer smoke tests use generated BGRA frames for both window titles,
-  fullscreen, resizing, clearing and recovery. These checks exercise no
+  CI checks that the kit rejects both display commands. The viewer smoke
+  tests use generated BGRA frames for all three window titles, fullscreen,
+  resizing, clearing and recovery. These checks exercise no
   desktop acquisition, media transforms or real pairing.
 
 ## Owner-only trial
@@ -62,10 +67,10 @@ for whole-display sharing, the receiving laptop and any retained metrics.
    HDMI, external DisplayPort or DVI, upright 8-bit SDR 1920 × 1080.
 2. Select that exact adapter, output, PCI device ID, boot-local LUID and
    display in the supervisor. After both sides authorize and authenticate,
-   compare the laptop certificate prefix and all five display fields in
-   the host prompt. Cancel is initially focused. Only **Share display once**
-   within 30 seconds allows the encoder to activate and start duplication.
-   Never approve an unexpected prompt.
+   compare the duration, laptop certificate prefix and all five display
+   fields in the host prompt. Cancel is initially focused. For the trial,
+   choose **Share display once** within 30 seconds to allow the encoder
+   to activate and start duplication. Never approve an unexpected prompt.
 3. Keep the top-left sharing control visible. **Stop sharing**, Esc with
    control focus, or closing the control ends this trial. On the laptop,
    use **Disconnect** or Esc. Check the shared display title, overlay,
@@ -77,9 +82,36 @@ for whole-display sharing, the receiving laptop and any retained metrics.
    attempt. Verify the game is still running. A broken pipe does not
    identify the reason for an interruption.
 
+## Explicit longer session
+
+For an independently approved longer run, both owners append
+`--up-to-65-minutes` to their respective supervisor command. Check
+**up to 65 minutes** in both approval flows, the host display prompt and
+the viewer title. The host must explicitly choose **Share up to 65 minutes**.
+A trial cannot be extended in place. Keep the same
+operator safeguards and use Stop or Disconnect to finish early.
+
+The longer host child uses `--share-display-session` with the same five
+selection values. Its local pipe requires `PLAY1` in place of `VIEW1`.
+The laptop child uses `--live-display-session` with its selected adapter.
+The 30-second confirmation deadline and 45-second initial media wait stay
+fixed. Neither packets nor continued activity can renew the grant.
+
+The separate 60 Hz session schedule admits ticks 0 through 233999, with
+no capture submissions after the 3,900-second acquisition window. It
+keeps only the next tick and submitted count alongside the existing fixed
+queues. The trial's cadence bins and turnaround arrays are disabled for
+this mode. Both codecs reject a span of acquisition timestamps over 3,900
+seconds. The event loop allows five additional seconds for drain. The
+host approval budget includes setup and shutdown and ends after 3,915
+seconds. The viewer has 3,915 seconds from first data, with an unchanged
+five-second idle limit. A static desktop may therefore end a session early.
+Hardware endurance and the 60-minute reproduction gate require independent
+evidence on the approved pair.
+
 ## Child contract and bounds
 
-The host command is `video-share.exe --share-display-once <adapter> <output> <0xDEVICE> <HIGH8:LOW8> <DISPLAYn>`.
+The default host command is `video-share.exe --share-display-once <adapter> <output> <0xDEVICE> <HIGH8:LOW8> <DISPLAYn>`.
 The private stdin byte pipe must deliver `VIEW1 `, the first eight bytes of
 the peer certificate SHA-256 as 16 uppercase hex characters, and one LF
 within five seconds. The trusted supervisor keeps its writer open. Extra
@@ -102,10 +134,10 @@ image to a private GPU texture and converts it to BT.709 NV12. Pointer-only,
 pre-epoch, duplicate and obsolete updates consume no encoder credit. A
 protected-content marker aborts the run. The hardware MFT requests H.264
 Main, Balanced at 8,000,000 bps and 60/1, with four slots and at most
-64 outstanding input credits. The schedule covers 900 ticks including
+64 outstanding input credits. The default trial covers 900 ticks including
 warm-up, starting at zero and skipping obsolete work. No stale picture
-is synthesized for a static desktop. There is a 20-second encoder deadline
-and a 25-second budget from approval including setup and drain.
+is synthesized for a static desktop. The trial has a 20-second encoder
+deadline and a 25-second budget from approval including setup and drain.
 
 The binary stdout pipe carries the [live SIO1 records](README.md) and
 `END1` count after matched drain and encoder shutdown. One validated unit
@@ -115,7 +147,7 @@ record is terminal. Only explicit local Cancel, Stop, Esc or close requests
 can produce exit 5. Treat other nonzero exits as incomplete.
 
 The [laptop child](../decode/README.md#live-display-player-for-one-approved-share)
-uses `video-decode.exe --live-display <adapter>`. It limits pending pictures
+uses `video-decode.exe --live-display <adapter>` by default. It limits pending pictures
 to 16, decodes references in order, discards obsolete presentation work,
 and clears a stalled picture after 500 ms. Its `FRAME` and `DONE` reports use
 the existing supervisor format. A zero paint time earns no paint credit.

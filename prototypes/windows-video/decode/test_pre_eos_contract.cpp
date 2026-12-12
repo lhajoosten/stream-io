@@ -151,6 +151,17 @@ void exercise_received() {
     }
     expect(!deadlines.expired(start + 88s) && deadlines.expired(start + 89s),
            "slow trickle advanced absolute deadline");
+
+    ReceivedDeadlines session(start, ShareDuration::session);
+    session.progress(start + 44s);
+    expect(session.absolute() == start + 44s + 3915s &&
+               !session.expired(start + 48s) && session.expired(start + 49s),
+           "session idle or transfer budget");
+    for (int i = 1; i < 3915; ++i) {
+        session.progress(start + 44s + std::chrono::seconds(i));
+    }
+    expect(!session.expired(start + 44s + 3914s) && session.expired(start + 44s + 3915s),
+           "traffic extended session deadline");
 }
 
 void exercise_early_output() {
@@ -290,6 +301,56 @@ void exercise_live_stream() {
             parse(unit(0, first, rate) + "END1" + be(1), live::Source::display);
         });
     }
+    constexpr auto session = live::Source::display_session;
+    expect(live::parse_source("--live-display-session") == session &&
+               live::parse_source("--live-display") == live::Source::display &&
+               live::parse_source("--live-synthetic") == live::Source::synthetic &&
+               !live::parse_source("--live-display-session ") &&
+               !live::parse_source("--live-synthetic-session") &&
+               std::wstring_view(live::window_title(session)).find(L"up to 65 minutes") !=
+                   std::wstring_view::npos, "invented viewer scope or missing session label");
+    const auto last = one + unit(233'999, p) + end;
+    expect(parse(last, session).tick == 233'999, "long session lost final tick");
+    rejects<ReceivedMismatch>([&] { parse(last, live::Source::display); });
+    rejects<ReceivedMismatch>([&] { parse(last); });
+    rejects<ReceivedMismatch>([&] { parse(one + unit(234'000, p) + end, session); });
+    rejects<ReceivedMismatch>([&] { parse(unit(0, first, 5'000'000) + "END1" + be(1), session); });
+    rejects<ReceivedMismatch>([&] { parse(one + unit(233'999, p) + "END1" + be(234'000), session); });
+
+    auto late = unit(233'999, p);
+    late.replace(12, 8, be(3'900'000'101, 8));
+    late.replace(20, 8, be(3'901'000'100, 8));
+    rejects<ReceivedMismatch>([&] { parse(one + late + end, session); });
+    late.replace(12, 8, be(3'900'000'100, 8));
+    expect(parse(one + late + end, session).ended, "permitted drain time rejected");
+
+    // Reuse a single record at a time through the 65-minute range. Exercise
+    // ring wrap, sequence, PTS and trailer count without keeping the stream.
+    live::Stream extended(session);
+    live::Progress decoded;
+    const auto feed = [&](std::string_view packet) {
+        auto read = [&](std::uint8_t* output, std::size_t size) {
+            const auto count = std::min(packet.size(), size);
+            std::memcpy(output, packet.data(), count);
+            packet.remove_prefix(count);
+            return count;
+        };
+        const auto frame = extended.next(read);
+        expect(packet.empty(), "unconsumed session bytes");
+        return frame;
+    };
+    for (std::uint32_t tick = 0; tick < session_ticks; ++tick) {
+        expect(feed(unit(tick, tick ? p : first)) && extended.tick == tick,
+               "session record or tick rejected");
+        decoded.submit(tick);
+        expect(decoded.expected(static_cast<std::int64_t>(synthetic_pts(tick))) == tick,
+               "session PTS overflow");
+        decoded.verified(true, false, false);
+    }
+    expect(!feed("END1" + be(234'000)) && extended.ended && extended.count == 234'000 &&
+               extended.tick == 233'999 && decoded.complete(extended) &&
+               decoded.peak == 1 && decoded.paints == 234'000 &&
+               synthetic_pts(session_ticks) == 39'000'000'000ULL, "session drain or limits");
     expect(parse(unit(0, first, 5'000'000) + "END1" + be(1)).idr &&
                parse(unit(0, first, 12'000'000) + "END1" + be(1)).count == 1,
            "valid preset or single unit rejected");
@@ -758,7 +819,7 @@ int main() {
         exercise_player_geometry();
         exercise_player_controls();
         exercise_fullscreen_overlay();
-        std::cout << "pre-EOS, received, live stream, phase and player checks passed\n";
+        std::cout << "pre-EOS, received, live stream, 234000-tick display, phase and player checks passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "pre-EOS test failed: " << error.what() << '\n';

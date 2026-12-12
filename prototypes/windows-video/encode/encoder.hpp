@@ -469,7 +469,13 @@ struct SustainedReport {
     std::uint64_t elapsed = 0;
     bool drained = false;
 
-    SustainedReport(std::uint64_t frequency, const char* mode) : progress(frequency) {
+    SustainedReport(std::uint64_t frequency, const char* mode, ShareDuration length)
+        : progress(frequency, length) {
+        if (progress.session()) {
+            std::printf("stream=started mode=%s session_seconds=%u slots=%u engine=unverified\n",
+                        mode, session_seconds, sustained::slots);
+            return;
+        }
         std::printf("stream=started mode=%s pid=%lu epoch_qpc=%llu qpc_frequency=%llu "
                     "warmup_s=%u measured_s=%u timeout_s=%u slots=%u max_drops=%u max_gap_ms=%u "
                     "max_idr_interval=%u engine=unverified\n",
@@ -495,6 +501,7 @@ struct SustainedReport {
                     drained, elapsed, p.eos(), p.submitted(), p.received(),
                     p.received() - p.drain_outputs(), p.drain_outputs(), p.pending(),
                     p.peak_pending(), p.peak_credits(), p.overdue_idrs());
+        if (p.session()) return;
         std::printf("warmup_submitted=%u warmup_skipped=%u measured_ticks=%u "
                     "measured_skipped=%u measured_submitted=%u measured_pre_eos=%u\n",
                     p.warmup().drawn, p.warmup().skipped, sustained::measured_ticks,
@@ -528,7 +535,8 @@ struct SustainedReport {
 template <typename Source>
 void encode_paced(IMFTransform& transform, IMFMediaEventGenerator& events, Streams streams,
                   const VideoDevice& graphics,
-                  std::array<ComPtr<IMFSample>, frame_count>& inputs, Source& source) {
+                  std::array<ComPtr<IMFSample>, frame_count>& inputs, Source& source,
+                  ShareDuration length = ShareDuration::trial) {
     static_assert(sustained::slots <= frame_count);
     auto& device = *graphics.device.Get();
     const PollTimer timer;
@@ -540,7 +548,7 @@ void encode_paced(IMFTransform& transform, IMFMediaEventGenerator& events, Strea
     Streaming streaming(transform, device);
     check(transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "start-of-stream",
           &device);
-    SustainedReport report(static_cast<std::uint64_t>(frequency.QuadPart), source.mode());
+    SustainedReport report(static_cast<std::uint64_t>(frequency.QuadPart), source.mode(), length);
     auto& progress = report.progress;
     // On failure drop duplication before diagnostics, flush or shutdown.
     // The normal EOS path stops it even earlier, before drain.

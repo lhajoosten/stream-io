@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../conversion/probe.hpp"
+#include "share_duration.hpp"
 
 #include <algorithm>
 #include <array>
@@ -106,12 +107,46 @@ struct Turnaround {
     unsigned missing() const { return eligible - count; }
 };
 
+// A separate latest-due schedule for the explicitly authorized session.
+// The benchmark's 15-second pattern, cadence bins and turnaround samples
+// are never extended or recycled. No memory accrues with session length.
+class SessionSchedule {
+public:
+    bool due(std::uint64_t elapsed, std::uint64_t frequency) const {
+        return elapsed < session_seconds * frequency &&
+               elapsed * pattern_rate >= next_tick_ * frequency;
+    }
+
+    template<class Draw>
+    void advance(std::uint64_t elapsed, std::uint64_t frequency, Draw draw) {
+        if (!due(elapsed, frequency)) return;
+        const auto tick = static_cast<std::uint32_t>(elapsed * pattern_rate / frequency);
+        draw(tick);
+        ++submitted_;
+        next_tick_ = tick + 1;
+    }
+
+    unsigned submitted() const { return submitted_; }
+
+private:
+    static_assert(session_ticks <= UINT64_MAX / max_qpc_frequency);
+    std::uint32_t next_tick_ = 0;
+    unsigned submitted_ = 0;
+};
+
 // One event-loop owner. All times are monotonic QPC ticks from stream start.
 // A credit is a NeedInput event, not an allocated sample or a scheduled frame.
 class Progress {
 public:
-    explicit Progress(std::uint64_t frequency)
-        : frequency_(frequency), schedule_(frequency, warmup_seconds, measured_seconds) {}
+    explicit Progress(std::uint64_t frequency, ShareDuration length = ShareDuration::trial)
+        : frequency_(frequency), schedule_(frequency, warmup_seconds, measured_seconds) {
+        if (length == ShareDuration::session) session_.emplace();
+    }
+
+    bool session() const { return session_.has_value(); }
+    std::uint64_t duration() const {
+        return session_ ? session_seconds * frequency_ : schedule_.duration();
+    }
 
     bool request() {
         if (draining()) {
@@ -125,8 +160,9 @@ public:
     }
 
     bool can_submit(std::uint64_t now) const {
-        return !draining() && credits_ && pending() < slots &&
-               now >= schedule_.next_deadline() && now < schedule_.duration();
+        if (draining() || !credits_ || pending() >= slots) return false;
+        if (session_) return session_->due(now, frequency_);
+        return now >= schedule_.next_deadline() && now < schedule_.duration();
     }
 
     // Submit only the newest due tick, waiting for both a credit and a free slot.
@@ -138,21 +174,26 @@ public:
         if (draining()) {
             return false;
         }
-        if (now < schedule_.duration() && (!credits_ || pending() == slots)) {
+        if (now < duration() && (!credits_ || pending() >= slots)) {
             return false;
         }
-        schedule_.advance(now, [&](std::uint32_t tick) {
+        const auto submit_due = [&](std::uint32_t tick) {
             const unsigned slot = submitted() % slots;
             const auto accepted = submit(tick, slot);
             --credits_;
             in_flight_[slot] = {tick, std::nullopt};
-            if (observe(accepted) && tick >= warmup_seconds * pattern_rate) {
+            if (!session_ && observe(accepted) && tick >= warmup_seconds * pattern_rate) {
                 in_flight_[slot].accepted = accepted;
             }
             peak_pending_ = std::max(peak_pending_, pending() + 1);
             record(inputs_, tick, accepted);
-        });
-        if (now >= schedule_.duration()) {
+        };
+        if (session_) {
+            session_->advance(now, frequency_, submit_due);
+        } else {
+            schedule_.advance(now, submit_due);
+        }
+        if (now >= duration()) {
             eos_ = now;
             return true;
         }
@@ -170,7 +211,7 @@ public:
             return false;
         }
         const auto accepted = in_flight_[output_slot()].accepted;
-        if (observe(now) && accepted && now >= *accepted) {
+        if (!session_ && observe(now) && accepted && now >= *accepted) {
             // Each measured ID can consume its slot only once, including drain.
             turnaround_[sample_count_++] = now - *accepted;
         }
@@ -191,6 +232,7 @@ public:
     // Evaluate only on DrainComplete. Drain can close outstanding IDs, never
     // repair a cadence miss or substitute for measured output before EOS.
     const char* failure(std::uint64_t now) const {
+        if (session_) return "session-outside-benchmark";
         if (expired(now)) return "sustained-timeout";
         if (!draining() || pending()) return "incomplete-drain";
         if (overdue_idrs_) return "sustained-idr-interval";
@@ -202,13 +244,17 @@ public:
         return nullptr;
     }
 
-    bool expired(std::uint64_t now) const { return now >= timeout_seconds * frequency_; }
+    bool expired(std::uint64_t now) const {
+        return now >= (session_ ? session_seconds + 5 : timeout_seconds) * frequency_;
+    }
     bool draining() const { return eos_ != 0; }
     std::uint64_t eos() const { return eos_; }
     std::uint64_t window() const { return measured_seconds * frequency_; }
     PatternCounts warmup() const { return schedule_.warmup(); }
     PatternCounts measured() const { return schedule_.measured(); }
-    unsigned submitted() const { return warmup().drawn + measured().drawn; }
+    unsigned submitted() const {
+        return session_ ? session_->submitted() : warmup().drawn + measured().drawn;
+    }
     unsigned received() const { return received_; }
     unsigned pending() const { return submitted() - received_; }
     unsigned peak_pending() const { return peak_pending_; }
@@ -252,7 +298,7 @@ private:
     }
 
     bool record(Cadence& cadence, std::uint32_t tick, std::uint64_t now) const {
-        if (tick >= warmup_seconds * pattern_rate && now >= warmup_seconds * frequency_ &&
+        if (!session_ && tick >= warmup_seconds * pattern_rate && now >= warmup_seconds * frequency_ &&
             now < schedule_.duration()) {
             cadence.add(now - warmup_seconds * frequency_, frequency_);
             return true;
@@ -262,6 +308,7 @@ private:
 
     const std::uint64_t frequency_;
     PatternSchedule schedule_;
+    std::optional<SessionSchedule> session_;
     std::array<InFlight, slots> in_flight_{};
     std::uint64_t latest_ = 0;
     std::array<std::uint64_t, measured_ticks> turnaround_{};

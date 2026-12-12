@@ -35,9 +35,10 @@ private:
     std::string payload_; // one bounded, validated access unit
 };
 
-void trial(const Selection& selection) {
-    const share::Supervisor supervisor;
-    live::Pipe pipe(balanced);
+void trial(const share::Request& request) {
+    const auto& selection = request.selection;
+    const share::Supervisor supervisor(request.duration);
+    live::Pipe pipe(balanced, request.duration);
     share::require_interactive_desktop();
     if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
         throw Failure{"share-dpi-awareness", Exit::unsupported};
@@ -55,7 +56,7 @@ void trial(const Selection& selection) {
         owner.verify();
         route.verify();
         ShareSource source(graphics, owner, route, pipe);
-        encode_paced(transform, events, streams, graphics, inputs, source);
+        encode_paced(transform, events, streams, graphics, inputs, source, request.duration);
     });
     route.verify();
     pipe.finish([&] { owner.verify(); }); // only after successful drain and shutdown
@@ -64,14 +65,15 @@ void trial(const Selection& selection) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const auto selection = share::parse(argc, argv);
-    if (!selection) {
-        std::fputs("usage: video-share --share-display-once <adapter> <output> "
+    const auto request = share::parse(argc, argv);
+    if (!request) {
+        std::fputs("usage: video-share --share-display-once|--share-display-session "
+                   "<adapter> <output> "
                    "<0xDEVICE> <HIGH8:LOW8> <DISPLAYn> (approved supervisor only)\n", stderr);
         return static_cast<int>(Exit::usage);
     }
     try {
-        trial(*selection);
+        trial(*request);
         return 0;
     } catch (const share::Cancelled&) {
         return 5; // explicit local Cancel, Stop, Esc or close only

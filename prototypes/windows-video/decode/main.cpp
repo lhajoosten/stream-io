@@ -683,7 +683,7 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
     Streaming streaming(transform, *graphics.device.Get());
     Outputs outputs{transform, streams, graphics};
     std::optional<PatternFrame> pattern;
-    if (stream.source_kind == fixture::live::Source::synthetic) {
+    if (!fixture::live::is_display(stream.source_kind)) {
         pattern.emplace(pattern_width, pattern_height);
     }
     const auto pull = [&] {
@@ -801,9 +801,8 @@ int main(int argc, char** argv) {
                          present_reference::parse_duration(std::string_view(argv[3]), duration);
     const bool reference_bridge = argc == 3 && std::string_view(argv[1]) == "--reference-bgra60" &&
                                   parse_adapter_index(argv[2], index);
-    const bool display = argc == 3 && std::string_view(argv[1]) == "--live-display";
-    const bool live_mode = argc == 3 && (display || std::string_view(argv[1]) == "--live-synthetic") &&
-                           parse_adapter_index(argv[2], index);
+    const auto source = argc == 3 ? fixture::live::parse_source(argv[1]) : std::nullopt;
+    const bool live_mode = source && parse_adapter_index(argv[2], index);
     // The window choice changes presentation only. Both received modes
     // require the authenticated receiver's pipe through the final EOF.
     const bool received_window = argc == 3 && std::string_view(argv[1]) == "--show-received-window60" &&
@@ -828,7 +827,10 @@ int main(int argc, char** argv) {
                    "--show-continuous60 <index> < pinned-synthetic60-regular-file | "
                    "--show-window60 <index> < pinned-synthetic60-regular-file | "
                    "--live-synthetic <index> (authenticated live-test byte pipe) | "
+#ifndef STREAM_IO_SYNTHETIC_KIT
                    "--live-display <index> (approved shared display byte pipe) | "
+                   "--live-display-session <index> (approved session up to 65 minutes) | "
+#endif
                    "--show-received60 <index> (setup-test byte pipe) | "
                    "--show-received-window60 <index> (setup-test byte pipe) | "
                    "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
@@ -838,7 +840,7 @@ int main(int argc, char** argv) {
     try {
         std::optional<fixture::live::Playback> live;
         if (live_mode) {
-            live.emplace(display ? fixture::live::Source::display : fixture::live::Source::synthetic);
+            live.emplace(*source);
             if (!live->next()) {
                 throw fixture::ReceivedMismatch{"live-empty"};
             }
