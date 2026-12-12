@@ -46,3 +46,6 @@ python3 -B "$root/tools/latency-score/test_score.py"
 
 printf '\n== Delivery scoring CLI ==\n'
 python3 -B "$root/tools/latency-score/test_delivery.py"
+
+printf '\n== Endurance evidence CLI ==\n'
+python3 -B "$root/tools/latency-score/test_endurance.py"

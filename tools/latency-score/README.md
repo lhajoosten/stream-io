@@ -110,3 +110,19 @@ Use one UTF-8 JSON object (up to 32 MiB). Require every key below, unique keys, 
 The host bins and totals count observed rows and supplied stage observations. Consult the independent evidence counters for completeness. `nominal_client` reports the count, mean rate, bins and ordered gaps (including leading and trailing). Threshold decisions use integer comparisons. Cadence and stall each consider **every** integer start across the calibrated interval. The scorer checks coverage by ranges of starts that contain enough consecutive displays or overlap a gap beyond the limit. A mixed result leaves that criterion `unverified`, even when the two endpoints agree.
 
 `conditional_dispositions` reports each criterion separately. Missing continuity evidence or approval prevents a continuity pass. Delivery decisions require continuity, qualification, intact traces, known ledger counts and zero unknown outcomes. Without those or a calibrated start the client report is `null`. The fixed host drop criterion also requires a nonempty denominator, no censored outcomes and complete stage series. Exceeding the gap or drop limit by even one nanosecond or one frame fails the respective criterion when the evidence is conclusive.
+
+## Endurance and reproduction
+
+[Reconcile one 60-minute gameplay attempt or compare two independent attempts](../../docs/measurement/002-endurance.md)
+with `endurance.py`. Each directory contains a redacted `run.json` and the two
+**input** files above, named `cohort.json` and `delivery.json`. The CLI checks
+their hashes, reruns both scorers, reconciles the frame identities and outcomes,
+and preserves each attempt's separate findings.
+
+```sh
+python3 -B tools/latency-score/endurance.py original repeat
+python3 -B tools/latency-score/simulate_endurance.py
+python3 -B tools/latency-score/test_endurance.py -v
+```
+
+Even a conditional pass leaves hardware acceptance unverified.
