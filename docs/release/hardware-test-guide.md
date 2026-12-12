@@ -203,10 +203,12 @@ First require the approved pairing, [hardware encode](../../prototypes/windows-v
 and [decode](../research/004-native-decoder-target-check.md) checks
 and a Balanced trial with both hardware paths verified per the
 [sharing procedure](../../prototypes/lan-video-contract/native-session/SHARE.md).
-The installer and visible motion alone cannot establish GPU use. Confirm
-the [same-boot routing check](../../prototypes/windows-dxgi-capture/README.md#metadata-only-nvidia-host-routing-check)
-separately. That diagnostic is outside the installer. If any evidence
-is missing, stop here.
+The installer and visible motion alone cannot establish GPU use.
+Use the verified installed `video-encode.exe` and `video-decode.exe`
+for these checks. The separate decoder check still needs its two
+hash-verified synthetic files and an approved runner as described in
+the linked procedure. These test inputs and tools are outside the kit.
+Stop here if any evidence is missing.
 
 Use one active physical path on the selected NVIDIA adapter,
 HDMI, external DisplayPort or DVI, upright
@@ -224,7 +226,21 @@ $shareEncoder = Join-Path $app 'video-share.exe'
 $sharePin = Read-Host 'Approved host/video-share.exe SHA-256'
 ```
 
-For **both steps 5 and 6**, launch on the gaming PC first. Check each
+After approval for local inventory, run the
+[same-boot routing check](../../prototypes/windows-dxgi-capture/README.md#metadata-only-nvidia-host-routing-check)
+on the gaming PC. The installed helper only reads DXGI metadata.
+
+```powershell
+# Gaming PC only
+& .\dxgi-routing.exe --check-host-routing $hostAdapter $outputIndex $pci $luid
+$LASTEXITCODE
+```
+
+Require exit 0 and `ok scope=routing-only`. Match the adapter, output,
+device, LUID and desktop bounds to the intended display. Keep the results
+private. Repeat step 2 and this check after any reboot or display change.
+
+For video in **steps 5 and 6**, launch on the gaming PC first. Check each
 prompt's mode, duration, addresses, full peer certificate fingerprint
 and local codec hash. Approve each within 60 seconds only if correct.
 Start the laptop during the PC's 60-second wait. After authentication,
@@ -232,8 +248,8 @@ the gaming PC owner must also check the laptop fingerprint prefix and
 exact display details, then choose **Share display once** within 30
 seconds. Expect up to 15 seconds of video, requesting 1080p60 at 8 Mbps.
 
-For a separately approved longer run of step 5 or 6, append
-`--up-to-65-minutes` to **both** launch lines for the same mode. Verify
+For a separately approved longer video session in step 5 or 6, append
+`--up-to-65-minutes` to **both** video commands for the same mode. Verify
 the longer duration on both sides and choose **Share up to 65 minutes**
 on the PC. Stay present throughout. An existing run cannot be extended.
 
@@ -259,7 +275,39 @@ and matching `observations_sha256`. Confirm cleanup below.
 Complete the separate [audio](../../prototypes/windows-audio/README.md#paired-audio-trial)
 and [input](../../prototypes/windows-input/README.md#paired-trial) checks in the
 [gameplay procedure](../../prototypes/windows-audio/PLAY.md) first.
-The standalone input fixture is outside this installer.
+Run one test at a time with fresh approval. Both test programs are
+installed. Use only your own enrolled folder on each PC.
+
+```powershell
+$pairFolder = Join-Path $env:LOCALAPPDATA 'StreamIO\Pair'
+```
+
+For the audio procedure, replace `cargo run --locked --offline --` with
+`& .\stream-io-audio-output.exe` and the profile placeholder with `$pairFolder`.
+Start with the generated tone and muted receiver. Only try system
+playback with separate permission to share all sound on that output.
+Close the audio trial on both PCs before checking input.
+
+For the paired input trial, open each role's test window.
+
+```powershell
+# Gaming PC
+& .\stream-io-input-fixture.exe --trial-host $pairFolder
+```
+
+```powershell
+# Laptop
+& .\stream-io-input-fixture.exe --trial-laptop $pairFolder
+```
+
+Check **Control OFF** on both. Keep both windows in the foreground.
+Choose **Listen** on the gaming PC, then **Connect** on the laptop
+within 30 seconds. Verify both windows report a paired peer with control
+still off. If expected, choose **Approve locally** on the PC. Focus the
+laptop pad and check movement and button holds on the built-in target.
+Follow the paired trial checks for **Stop** and focus loss. Verify
+**Control OFF** and no held buttons. Close both windows before
+starting another test.
 
 **Keep the approved scene moving throughout the test.** The encoder
 skips unchanged frames and pointer-only updates. Audio and test input

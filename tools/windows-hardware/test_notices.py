@@ -90,7 +90,9 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual([call.kwargs["cwd"].relative_to(self.work).as_posix()
                           for call in self.commands.call_args_list], [
                               "prototypes/lan-video-contract/native-session",
-                              "prototypes/laptop-client-ui/src-tauri", "prototypes/windows-audio/output", "."])
+                              "prototypes/laptop-client-ui/src-tauri", "prototypes/windows-audio/output",
+                              "prototypes/windows-input", "."])
+        self.assertEqual(notices.LOCAL["stream-io-input-fixture"], "prototypes/windows-input")
         self.assertIn("live-test", self.commands.call_args_list[0].args[0])
         self.assertIn("native-session,setup-window", self.commands.call_args_list[1].args[0])
         for expected in ("app icon", "No trademark", "Original react-dom text", "Original scheduler text",

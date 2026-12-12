@@ -18,22 +18,26 @@ from packages import CHECKSUMS, CRATES, MAX_BYTES, TARGET, check_executable, che
 sys.path.insert(0, str(ROOT / TOOLS))
 
 AUDIO = "prototypes/windows-audio"
+INPUT = "prototypes/windows-input"
 PROBE = "prototypes/windows-api-probe/windows_preflight.cpp"
+ROUTING = "prototypes/windows-dxgi-capture/main.cpp"
 SCRIPT = f"{TOOLS}/installer.iss"
 DOCS = {
     "Start-Here.txt": f"{TOOLS}/Start-Here.txt",
     "Hardware-Test-Guide.txt": "docs/release/hardware-test-guide.md",
     "LICENSE.md": "LICENSE.md",
 }
-SOURCES = (CRATES["host"], stage.UI, stage.VIDEO, AUDIO, PROBE,
+SOURCES = (CRATES["host"], stage.UI, stage.VIDEO, AUDIO, INPUT, PROBE, ROUTING,
            "prototypes/windows-dxgi-capture/host_routing.hpp", SCRIPT, *DOCS.values())
 NOTICES = "THIRD-PARTY-NOTICES.txt"
 INVENTORY = "INVENTORY.txt"
 
 COMMON = ("stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-live-test.exe",
-          "stream-io-share.exe", "stream-io-audio-output.exe", "windows_preflight.exe")
+          "stream-io-share.exe", "stream-io-audio-output.exe", "stream-io-input-fixture.exe",
+          "windows_preflight.exe")
 PROGRAMS = {
-    "host": (*COMMON, "stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe", "video-share.exe"),
+    "host": (*COMMON, "stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe",
+             "video-share.exe", "dxgi-routing.exe"),
     "laptop": (*COMMON, "stream-io-laptop-shell.exe", "video-decode.exe"),
 }
 GUI = {"stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-pair.exe",
@@ -52,6 +56,7 @@ def build(work):
     run(work / CRATES["host"], *cargo, "--features", "live-test",
         "--bin", "stream-io-live-test", "--bin", "stream-io-share")
     run(work / AUDIO / "output", *cargo, "--bin", "stream-io-audio-output")
+    run(work / INPUT, *cargo, "--bin", "stream-io-input-fixture")
 
     src = work / stage.VIDEO
     run(work, "cl.exe", "/nologo", "/Bv", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
@@ -62,6 +67,9 @@ def build(work):
     run(work, "cl.exe", "/nologo", "/Bv", "/std:c++20", "/EHsc", "/O2", "/MT", "/W4", "/WX",
         "/Fewindows_preflight.exe", work / PROBE, "/link", "/MACHINE:X64", "/VERSION:0.1",
         "dxgi.lib", "d3d11.lib", "mfplat.lib", "ole32.lib")
+    run(work, "cl.exe", "/nologo", "/Bv", "/std:c++17", "/EHsc", "/O2", "/MT", "/W4", "/WX",
+        "/DSTREAM_IO_ROUTING_ONLY", "/Fedxgi-routing.exe", work / ROUTING,
+        "/link", "/MACHINE:X64", "dxgi.lib")
 
 
 def read(path):
@@ -93,7 +101,7 @@ def assemble(work, revision, tag):
             "Missing third-party notices")
     rust = work / "target" / TARGET / "release"
     native = {"video-decode.exe": work / "decode", "video-encode.exe": work,
-              "video-share.exe": work, "windows_preflight.exe": work}
+              "video-share.exe": work, "windows_preflight.exe": work, "dxgi-routing.exe": work}
     hashes = {}
     for role, programs in PROGRAMS.items():
         folder = work / role
@@ -109,6 +117,10 @@ def assemble(work, revision, tag):
                     require(all(command in data for command in
                                 (b"--live-synthetic ", b"--live-display ", b"--live-display-session ")),
                             "Missing hardware decoder modes")
+                if name == "dxgi-routing.exe":
+                    require(b"--check-host-routing" in data and b"scope=routing-only" in data
+                            and b"--confirm-clean" not in data and b"D3D11CreateDevice" not in data,
+                            "Expected metadata-only routing helper")
             else:
                 data = docs[name]
             (folder / name).write_bytes(data)

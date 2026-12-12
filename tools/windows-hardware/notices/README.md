@@ -7,8 +7,9 @@ both roles from the offline build inputs. Ship it with the source revision’s
 
 ## What the inventory covers
 
-- The Windows x64 Cargo resolution across native session, the Tauri shell
-  and audio output, including build tools. The [portable collector](../../windows-packages/build.py)
+- The Windows x64 Cargo resolution across native session, the Tauri shell,
+  audio output and the input fixture, including build tools.
+  The [portable collector](../../windows-packages/build.py)
   supplies crate-root notices and [version-specific supplements](../../windows-packages/licenses/README.md).
   The hardware collector also includes UNLICENSE files, nested licenses in
   ring, regex-syntax and tracing-core, and additional copyright lines from

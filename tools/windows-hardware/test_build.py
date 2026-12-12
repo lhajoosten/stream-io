@@ -21,9 +21,11 @@ hardware = import_module("windows-hardware.build")
 from packages import CHECKSUMS, digest, git, require
 
 COMMON = {"stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-live-test.exe",
-          "stream-io-share.exe", "stream-io-audio-output.exe", "windows_preflight.exe"}
+          "stream-io-share.exe", "stream-io-audio-output.exe", "stream-io-input-fixture.exe",
+          "windows_preflight.exe"}
 EXPECTED = {
-    "host": COMMON | {"stream-io-host.exe", "stream-io-pair.exe", "video-encode.exe", "video-share.exe"},
+    "host": COMMON | {"stream-io-host.exe", "stream-io-pair.exe", "video-encode.exe",
+                      "video-share.exe", "dxgi-routing.exe"},
     "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe"},
 }
 DOCS = {"LICENSE.md": b"license", "Start-Here.txt": b"instructions", "Hardware-Test-Guide.txt": b"guide",
@@ -42,6 +44,8 @@ def image(name):
     struct.pack_into("<H", data, 88 + 68, 2 if gui else 3)
     if name == "video-decode.exe":
         data.extend(b"--live-synthetic <index> --live-display <index> --live-display-session <index>")
+    if name == "dxgi-routing.exe":
+        data.extend(b"--check-host-routing scope=routing-only")
     return bytes(data) + name.encode()
 
 
@@ -50,7 +54,7 @@ def fake_build(work):
     rust.mkdir(parents=True)
     (work / "decode").mkdir()
     for name in set.union(*EXPECTED.values()):
-        root = {"video-encode.exe": work, "video-share.exe": work,
+        root = {"video-encode.exe": work, "video-share.exe": work, "dxgi-routing.exe": work,
                 "windows_preflight.exe": work, "video-decode.exe": work / "decode"}.get(name, rust)
         (root / name).write_bytes(image(name))
     for extra in ("fixture.exe", "identity-key.der", "credentials", "profile", "sample.pdb"):
@@ -69,7 +73,8 @@ class HardwareTests(unittest.TestCase):
         self.enterContext(patch.object(hardware, "ROOT", source))
         git(source, "init", "-q")
         git(source, "config", "core.autocrlf", "false")
-        for path in (hardware.CRATES["host"], hardware.stage.UI, hardware.stage.VIDEO, hardware.AUDIO):
+        for path in (hardware.CRATES["host"], hardware.stage.UI, hardware.stage.VIDEO,
+                     hardware.AUDIO, "prototypes/windows-input"):
             folder = source / path
             folder.mkdir(parents=True)
             (folder / "tracked").write_bytes(b"fixture")
@@ -81,6 +86,7 @@ class HardwareTests(unittest.TestCase):
             "docs/release/hardware-test-guide.md": b"guide",
             "prototypes/windows-api-probe/windows_preflight.cpp": b"probe",
             "prototypes/windows-dxgi-capture/host_routing.hpp": b"routing",
+            "prototypes/windows-dxgi-capture/main.cpp": b"routing source",
             "unrelated": b"excluded",
             f"{hardware.stage.UI}/ignored": b"stale",
         }.items():
@@ -94,10 +100,12 @@ class HardwareTests(unittest.TestCase):
     def package(self, tag, builder=fake_build, compiler=None, notices=DOCS["THIRD-PARTY-NOTICES.txt"]):
         def clean_sources(work):
             self.assertFalse((work / "unrelated").exists())
-            for path in (hardware.CRATES["host"], hardware.stage.UI, hardware.stage.VIDEO, hardware.AUDIO):
+            for path in (hardware.CRATES["host"], hardware.stage.UI, hardware.stage.VIDEO,
+                         hardware.AUDIO, "prototypes/windows-input"):
                 self.assertEqual([p.name for p in (work / path).iterdir()], ["tracked"])
             self.assertTrue((work / hardware.PROBE).is_file())
             self.assertTrue((work / "prototypes/windows-dxgi-capture/host_routing.hpp").is_file())
+            self.assertTrue((work / "prototypes/windows-dxgi-capture/main.cpp").is_file())
             builder(work)
 
         self.entries = {}
@@ -194,6 +202,18 @@ class HardwareTests(unittest.TestCase):
             self.package("v1.0.0", builder=private_kit)
         self.assertFalse(self.destination.exists())
 
+    def test_reject_capture_probe_in_place_of_routing_only_helper(self):
+        self.checkout()
+        for marker in (b"--confirm-clean-output", b"--confirm-clean-nvidia-output", b"D3D11CreateDevice"):
+            def capture_probe(work):
+                fake_build(work)
+                path = work / "dxgi-routing.exe"
+                path.write_bytes(path.read_bytes() + marker)
+
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "metadata-only"):
+                self.package("v1.0.0", builder=capture_probe)
+            self.assertFalse(self.destination.exists())
+
     def test_reject_wrong_architecture_subsystem_or_signature(self):
         self.checkout()
         for offset, reason in ((68, "AMD64"), (88 + 68, "subsystem"), (88 + 144, "certificate")):
@@ -236,9 +256,17 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(bins, {"stream-io-host": None, "stream-io-pair": None,
                                 "stream-io-first-run": "live-test", "stream-io-laptop-shell": "native-session",
                                 "stream-io-setup-window": "setup-window", "stream-io-share": "live-test",
-                                "stream-io-live-test": "live-test", "stream-io-audio-output": None})
+                                "stream-io-live-test": "live-test", "stream-io-audio-output": None,
+                                "stream-io-input-fixture": None})
+        fixture, = [call for call in run.call_args_list if "stream-io-input-fixture" in call.args[0]]
+        self.assertEqual(fixture.kwargs["cwd"], self.temp / "prototypes/windows-input")
+        route, = [cmd for cmd in commands if "/Fedxgi-routing.exe" in cmd]
+        self.assertIn(self.temp / "prototypes/windows-dxgi-capture/main.cpp", route)
+        self.assertIn("/DSTREAM_IO_ROUTING_ONLY", route)
+        self.assertEqual(route[route.index("/link") + 1:], ("/MACHINE:X64", "dxgi.lib"))
         self.assertEqual({arg for cmd in commands for arg in cmd if str(arg).startswith("/Fe")},
-                         {"/Fevideo-encode.exe", "/Fevideo-share.exe", "/Fewindows_preflight.exe"})
+                         {"/Fevideo-encode.exe", "/Fevideo-share.exe", "/Fewindows_preflight.exe",
+                          "/Fedxgi-routing.exe"})
 
     def test_passive_installer_template(self):
         sections = re.findall(rb"(?m)^\[([^\]]+)\]", SCRIPT)
