@@ -235,7 +235,10 @@ fn flush(sink: &mut impl Output) -> Result {
 // video receipt as the video marker. Late blocks are dropped, early
 // blocks wait. Physical device latency remains unknown.
 fn offset_us(block: &Block, age_us: u64, padding_us: u64) -> Option<i64> {
-    let delta = i128::from(block.captured_us?) - i128::from(block.source_us);
+    // A refresh has no new acquisition. Use this picture's encode time
+    // for both live scheduling and the host delta retained in Mark.
+    let video_us = block.refresh_encoded_us.unwrap_or(block.source_us);
+    let delta = i128::from(block.captured_us?) - i128::from(video_us);
     if age_us >= STALE_US || delta.abs() > i128::from(STALE_US) {
         return None;
     }
@@ -300,6 +303,7 @@ mod tests {
             pts: 0,
             captured_us: Some(550_000),
             source_us: 500_000,
+            refresh_encoded_us: None,
             tick: 8,
             arrived: Instant::now(),
         };
@@ -313,6 +317,18 @@ mod tests {
         assert_eq!(offset_us(&block, 0, 0), None);
         block.captured_us = None;
         assert_eq!(offset_us(&block, 0, 0), None);
+        block.refresh_encoded_us = Some(900_000);
+        assert_eq!(offset_us(&block, 0, 0), None);
+        block.captured_us = Some(block.source_us);
+        assert_eq!(offset_us(&block, 0, 0), None);
+        block.captured_us = Some(900_000);
+        assert_eq!(offset_us(&block, 10_000, 10_000), Some(-20_000));
+        assert_eq!(offset_us(&block, 10_001, 10_000), None);
+        block.captured_us = Some(1_020_000);
+        assert_eq!(offset_us(&block, 119_999, 0), Some(1));
+        assert_eq!(offset_us(&block, 120_000, 0), None);
+        block.captured_us = Some(1_020_001);
+        assert_eq!(offset_us(&block, 119_999, 0), None);
         let mark = Mark {
             epoch: 5,
             tick: 1,

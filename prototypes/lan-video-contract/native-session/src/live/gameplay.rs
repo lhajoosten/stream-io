@@ -26,7 +26,10 @@ pub struct TimedBlock {
     pub pcm: Mono,
     pub captured_us: Option<u64>,
     pub tick: u32,
+    /// Original desktop acquisition, including on repeated pictures.
     pub source_us: u64,
+    /// Host QPC at encode completion only when repeating that acquisition.
+    pub refresh_encoded_us: Option<u64>,
     pub arrived: Instant,
 }
 
@@ -396,6 +399,7 @@ impl Handle {
                 captured_us,
                 tick: 0,
                 source_us: 0,
+                refresh_encoded_us: None,
                 arrived: queued,
             },
         ));

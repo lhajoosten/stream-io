@@ -147,16 +147,24 @@ plus a partial block during capture and at most one candidate plus
   downmixes to mono and limits magnitude to 10,000. Each block contains
   480 samples with a 48 kHz position and the first sample's host QPC
   time. The laptop duplicates the scaled mono signal to stereo.
+- For the first picture and each new acquisition, compare the first
+  audio sample with the host video source timestamp. When consecutive
+  pictures share a source timestamp, use the current picture's encode
+  completion time for audio sync. This is a software estimate that
+  includes encoding delay. The frame and challenge still identify the
+  original acquisition. Missing sample times and absolute host timestamp
+  differences over 120 ms cause a drop.
 - The live estimate subtracts laptop time since the paired video frame
-  arrived plus pending device time from the difference between host
-  audio and video source timestamps. Positive means audio leads. Early
-  blocks wait, blocks over 20 ms late are dropped. Counters cover local
+  arrived plus pending device time from that host audio-minus-video
+  difference. At 120 ms since receipt the block expires. Positive means
+  audio leads. Blocks over 20 ms early wait and blocks over 20 ms late
+  are dropped. Counters cover local
   submissions, timing drops, emptied running queues and failures.
   They exclude transport discards and downstream acoustic gaps.
 - At completion, the laptop pairs up to 400,000 submission markers with
   successful software paints by tick. For each match, subtract the
   interval from laptop paint to estimated audio output (submission QPC
-  plus device padding) from the host audio-minus-video source interval.
+  plus device padding) from the same host interval used for live playback.
   No absolute clocks from different PCs are subtracted. Report peak
   absolute offset and maximum absolute change from each route's first
   matched offset. The [offline reference](README.md) uses 20 ms and
@@ -187,7 +195,8 @@ python3 -B tests/gameplay.py
 The Python test creates disposable loopback profiles, builds the synthetic
 codec stand-ins and exercises the parser, authenticated transport and
 endpoint workers on both sides. It replaces the UI and devices. It checks
-48 pictures, mute, local gain, held input during output loss, fresh approval,
+48 pictures, audio during refreshes over 120 ms after capture, motion
+resuming, mute, local gain, held input during output loss, fresh approval,
 muted replacement and cleanup. Unit tests also simulate 390,000 timing
 markers in memory. The two older ignored paired trials have a separate
 [fixture procedure](README.md#device-free-checks). Windows CI builds and

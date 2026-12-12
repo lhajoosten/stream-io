@@ -45,7 +45,7 @@ impl Pair {
         let mut bytes = vec![];
         let challenge = self.host.offer(&mut bytes, &ID, f)?;
         tamper_offer(&mut bytes);
-        let packet = Packet::read(&mut bytes.as_slice(), &ID, f, Instant::now())?;
+        let packet = Packet::read(&mut bytes.as_slice(), &ID, &[f], Instant::now())?;
         let mut answer = vec![];
         self.laptop.reply(&mut answer, packet, Some(99))?;
         tamper_reply(&mut answer);
@@ -125,6 +125,7 @@ fn pts_and_video_markers_restart_only_after_fresh_approvals() {
         assert_eq!(block.pcm, [i as i16; 480]);
         assert_eq!(block.tick, expected.tick);
         assert_eq!(block.source_us, expected.source_us);
+        assert_eq!(block.refresh_encoded_us, None);
         assert_eq!(block.captured_us, Some(10_000 + i * 10_000));
     }
     assert!(p.h.push_timed_audio_at(host, [0; 480], 40_000));
@@ -146,6 +147,40 @@ fn pts_and_video_markers_restart_only_after_fresh_approvals() {
     let first = p.l.pull_audio_at(p.l.poll().audio_epoch).unwrap();
     assert_eq!(first.pts, 0);
     assert_eq!(first.pcm, [2; 480]);
+}
+
+#[test]
+fn refresh_clock_tracks_video_even_if_the_original_picture_had_no_audio() {
+    let p = Pair::active();
+    let original = frame(p.tick - 1);
+    let mut frames = vec![original];
+    for tick in p.tick..=p.tick + 10 {
+        let mut current = frame(tick);
+        let refresh = tick < p.tick + 10;
+        if refresh {
+            current.source_us = original.source_us;
+        }
+        frames.push(current);
+        let sample = current.encoded_us - 1_000;
+        assert!(p.h.push_timed_audio_at(p.h.poll().audio_epoch, [0; 480], sample));
+        let mut wire = vec![];
+        let challenge = p.host.offer(&mut wire, &ID, current).unwrap();
+        assert_eq!(&wire[24..32], &current.source_us.to_be_bytes());
+        let packet = Packet::read(&mut wire.as_slice(), &ID, &frames, Instant::now()).unwrap();
+        let mut answer = vec![];
+        p.laptop.reply(&mut answer, packet, None).unwrap();
+        p.host
+            .apply(challenge.answer(&mut answer.as_slice()).unwrap(), None)
+            .unwrap();
+        let block = p.l.pull_audio_at(p.l.poll().audio_epoch).unwrap();
+        assert_eq!(block.tick, tick);
+        assert_eq!(block.source_us, current.source_us);
+        assert_eq!(block.captured_us, Some(sample));
+        assert_eq!(
+            block.refresh_encoded_us,
+            refresh.then_some(current.encoded_us)
+        );
+    }
 }
 
 #[test]
@@ -202,7 +237,7 @@ fn reject_cross_session_replays_forged_grants_and_truncation() {
     let p = Pair::new();
     let mut offer = vec![];
     p.host.offer(&mut offer, &ID, frame(0)).unwrap();
-    let verify = |wire: &[u8]| Packet::read(&mut &*wire, &ID, frame(0), Instant::now());
+    let verify = |wire: &[u8]| Packet::read(&mut &*wire, &ID, &[frame(0)], Instant::now());
     for end in 0..offer.len() {
         assert!(verify(&offer[..end]).is_err());
     }

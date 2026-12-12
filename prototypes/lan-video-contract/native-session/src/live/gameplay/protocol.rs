@@ -67,9 +67,16 @@ impl Packet {
     pub(in crate::live) fn read(
         input: &mut impl Read,
         id: &SessionId,
-        frame: Frame,
+        frames: &[Frame],
         arrived: Instant,
     ) -> Result<Self> {
+        let (&frame, preceding) = frames.split_last().ok_or("missing frame")?;
+        // Use the immediately preceding validated picture even across audio
+        // silence or grant changes. Keep the acquisition in the challenge.
+        let refresh_encoded_us = preceding
+            .last()
+            .filter(|previous| previous.source_us == frame.source_us)
+            .map(|_| frame.encoded_us);
         let bytes = read::<CHALLENGE>(input)?;
         if bytes[..IDENTITY] != identity(id, &frame) {
             return Err("unexpected audio frame".into());
@@ -100,6 +107,7 @@ impl Packet {
                 captured_us: (captured != 0).then_some(captured),
                 tick: frame.tick,
                 source_us: frame.source_us,
+                refresh_encoded_us,
                 arrived,
             });
         }
