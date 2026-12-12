@@ -46,6 +46,21 @@ void big_endian(char* to, UInt value) {
     }
 }
 
+// Framing invariants shared with local-only sources. Contains no payload
+// or transport capability. Only the synthetic Stream below writes SIO1.
+struct Frame {
+    std::uint32_t tick;
+    std::uint64_t source;
+    std::uint64_t encoded;
+    std::size_t size;
+
+    bool valid_after(const std::optional<Frame>& previous) const {
+        if (tick >= tick_limit || encoded < source || !size || size > max_payload) return false;
+        if (!previous) return tick == 0;
+        return tick > previous->tick && source >= previous->source && encoded >= previous->encoded;
+    }
+};
+
 // One owner, no queue. Invoke write with borrowed views that remain valid
 // through the call only. Any write failure aborts the trial.
 class Stream {
@@ -55,9 +70,8 @@ public:
     template <typename Write>
     void frame(std::uint32_t tick, std::uint64_t source, std::uint64_t encoded,
                std::string_view payload, Write write) {
-        if (tick >= tick_limit || (count_ ? tick <= last_tick_ : tick != 0) ||
-            source < last_source_ || encoded < source || encoded < last_encoded_ ||
-            payload.empty() || payload.size() > max_payload) {
+        const Frame next{tick, source, encoded, payload.size()};
+        if (!next.valid_after(previous_)) {
             throw std::invalid_argument("live frame");
         }
         char header[32] = {'S', 'I', 'O', '1'};
@@ -69,9 +83,7 @@ public:
         write(std::string_view(header, sizeof header));
         write(payload);
         ++count_;
-        last_tick_ = tick;
-        last_source_ = source;
-        last_encoded_ = encoded;
+        previous_ = next;
     }
 
     template <typename Write>
@@ -85,9 +97,7 @@ public:
 private:
     const std::uint32_t bitrate_;
     std::uint32_t count_ = 0;
-    std::uint32_t last_tick_ = 0;
-    std::uint64_t last_source_ = 0;
-    std::uint64_t last_encoded_ = 0;
+    std::optional<Frame> previous_;
 };
 
 // A single deadline covers the entire record, even on trickle progress.

@@ -1,12 +1,15 @@
 use std::{
-    io::{self, Write},
+    io,
     process::ExitCode,
     sync::atomic::{AtomicBool, Ordering},
 };
 use stream_io_native_session::{
     Role,
-    live::{Failure, Report, Request, Stage},
+    live::{Failure, Request, Stage},
 };
+
+#[path = "stream-io-live-test/diagnostics.rs"]
+mod diagnostics;
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
@@ -86,70 +89,6 @@ fn request() -> Option<Request> {
     })
 }
 
-fn print_report(report: &Report) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    let timing = &report.timing;
-    writeln!(
-        out,
-        "host_hz={} laptop_hz={}",
-        timing.host_hz, timing.laptop_hz
-    )?;
-    for (n, p) in timing.probes.iter().enumerate() {
-        writeln!(out, "probe {n} {} {} {} {}", p.h1, p.c2, p.c3, p.h4)?;
-    }
-    let metric = |value: Option<u64>| value.map_or_else(|| "-".into(), |n| n.to_string());
-    let mut painted = 0;
-    let mut previous_paint: Option<u64> = None;
-    let mut max_gap = None;
-    let mut payload = 0u64;
-    for (i, f) in report.frames.iter().enumerate() {
-        let bounds = if cfg!(feature = "loopback-fixture") {
-            None
-        } else {
-            report.source_to_paint_us(f)
-        };
-        payload += u64::from(f.bytes);
-        if let Some(paint) = f.paint_us {
-            painted += 1;
-            if let Some(previous) = previous_paint {
-                max_gap = Some((paint - previous).max(max_gap.unwrap_or(0u64)));
-            }
-            previous_paint = Some(paint);
-        }
-        writeln!(
-            out,
-            "frame {} {} {} {} {} {} {} {} {}",
-            i + 1,
-            f.tick,
-            f.bytes,
-            f.source_us,
-            f.encoded_us,
-            metric(f.decoded_us),
-            metric(f.paint_us),
-            metric(bounds.map(|x| x.0)),
-            metric(bounds.map(|x| x.1))
-        )?;
-    }
-    writeln!(
-        out,
-        "payload_bytes={payload} missing_source_ticks={} longest_paint_gap_us={}",
-        900 - report.frames.len(),
-        metric(max_gap)
-    )?;
-    writeln!(
-        out,
-        "live_synthetic=complete connection=confirmed encoder=completed transfer=confirmed decoder=confirmed pictures={} local_software_paints={} requested_bps={} saved={} hardware=unverified display=unverified latency=unverified",
-        report.frames.len(),
-        if painted == 0 {
-            "-".to_owned()
-        } else {
-            painted.to_string()
-        },
-        report.preset.bps(),
-        report.saved
-    )
-}
-
 fn main() -> ExitCode {
     let Some(request) = request() else {
         eprintln!("Expected host|laptop ADAPTER PRESET ABSOLUTE_EXE SHA256 [--save-working]");
@@ -166,9 +105,12 @@ fn main() -> ExitCode {
             CANCEL.store(true, Ordering::Release);
         }
     });
+    let role = request.role;
     match request.run(|| CANCEL.load(Ordering::Acquire)) {
-        Ok(report) if print_report(&report).is_ok() => ExitCode::SUCCESS,
-        Ok(_) => ExitCode::FAILURE,
+        Ok(report) => match diagnostics::write_report(&mut io::stdout().lock(), role, &report) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
         Err(reason) => {
             let advice = match reason {
                 Failure::Cleanup => {

@@ -1,4 +1,5 @@
 #include "annex_b.hpp"
+#include "display_policy.hpp"
 #include "encode_policy.hpp"
 #include "live_stream.hpp"
 
@@ -325,6 +326,136 @@ void rejects(Action action) {
     throw std::runtime_error("expected rejection");
 }
 
+void check_display_scope() {
+    using namespace windows_video::display;
+    const auto select = [](std::initializer_list<const char*> args) {
+        return display::parse(static_cast<int>(args.size()), args.begin());
+    };
+    constexpr auto flag = "--local-display-once";
+    constexpr auto device = "0x2704";
+    constexpr auto luid = "00000001:FFFFFFFF";
+    constexpr auto output = "DISPLAY12";
+    const auto selection = select({"exe", flag, "2", "0", device, luid, output});
+    check(selection && selection->adapter == 2 && selection->output == 0 &&
+          selection->expected.device == 0x2704 && selection->expected.luid.low == 0xffffffff &&
+          selection->display == output, "selected display identity");
+    check(parse({"exe", flag, "2", "0", device, luid, output}).mode == EncodeMode::invalid,
+          "synthetic binary accepted display mode");
+    check(!select({"exe", "--live-synthetic", "2", "--preset", "Balanced"}) &&
+          !select({"exe", "--adapter", "2", "--output", "file"}) &&
+          !select({"exe", flag, "2", "0", device, luid}) &&
+          !select({"exe", flag, "2", "0", device, luid, output, "--output", "file"}) &&
+          !select({"exe", flag, "2", "0", device, luid, output, "--preset", "Balanced"}) &&
+          !select({"exe", flag, "02", "0", device, luid, output}) &&
+          !select({"exe", flag, "0", "4294967296", device, luid, output}) &&
+          !select({"exe", flag, "2", "0", "0x0000", luid, output}) &&
+          !select({"exe", flag, "2", "0", "0xZZZZ", luid, output}) &&
+          !select({"exe", flag, "2", "0", device, "00000000:00000000", output}) &&
+          !select({"exe", flag, "2", "0", device, luid, "DISPLAY01"}),
+          "display CLI did not fail closed");
+
+    constexpr auto name = LR"(\\.\DISPLAY12)";
+    const host_routing::OutputIdentity original{3, -1920, -180, 0, 900};
+    const auto reject = [&](host_routing::OutputIdentity observed) {
+        return reject_output(*selection, true, true, true, name, observed, original);
+    };
+    check(!reject(original) && reject({0, -1920, -180, 0, 900}) &&
+          reject({4, -1920, -180, 0, 900}) && reject({3, -1919, -180, 1, 900}) &&
+          reject_output(*selection, false, true, true, name, original, original) &&
+          reject_output(*selection, true, false, true, name, original, original) &&
+          reject_output(*selection, true, true, false, name, original, original) &&
+          reject_output(*selection, true, true, true, LR"(\\.\DISPLAY1)", original, original),
+          "changed output accepted");
+    const host_routing::OutputIdentity wrong_mode{3, 0, 0, 2560, 1440};
+    check(reject_output(*selection, true, true, true, name, wrong_mode, wrong_mode),
+          "unsupported dimensions accepted");
+    const host_routing::Adapter actual{0x10de, 0x2704, {1, 0xffffffff}, false};
+    const auto eligible = [&](host_routing::Adapter adapter) {
+        return !host_routing::adapter_rejection(adapter, selection->expected);
+    };
+    check(eligible(actual) && !eligible({0x10de, 0x2704, {1, 1}, false}) &&
+          !eligible({0x10de, 1, actual.luid, false}) &&
+          !eligible({0x1234, 0x2704, actual.luid, false}) &&
+          !eligible({0x10de, 0x2704, actual.luid, true}), "wrong adapter accepted");
+
+    std::string calls;
+    const auto verify = [&] { calls += 'v'; };
+    const auto allow = [&] { calls += 'y'; return true; };
+    const auto run = [&] { calls += 'r'; };
+    const auto stopped = [&] { throw std::runtime_error("stop or removed display"); };
+    rejects([&] { approved_run(stopped, allow, run); });
+    rejects([&] { approved_run(verify, [] { return false; }, run); });
+    check(calls == "v", "started after denied consent");
+    calls.clear();
+    rejects([&] { approved_run([&] { if (!calls.empty()) stopped(); verify(); }, allow, run); });
+    check(calls == "vy", "started after display changed during consent");
+    calls.clear();
+    approved_run(verify, allow, run);
+    approved_run(verify, allow, run);
+    check(calls == "vyvrvyvr", "consent reused");
+}
+
+void check_display_updates() {
+    using namespace windows_video::display;
+    struct FakeDuplication {
+        int releases = 0;
+        int ReleaseFrame() { ++releases; return -1; }
+    } mock;
+    rejects([&] {
+        Lease lease(mock);
+        throw std::runtime_error("stop during acquisition");
+    });
+    {
+        Lease lease(mock);
+        check(lease.release() == -1, "hidden release failure");
+        rejects([&] { lease.release(); });
+    }
+    check(mock.releases == 2, "leaked or double-released acquisition");
+    Updates images;
+    constexpr std::uint64_t epoch = 20'000;
+    const auto accept = [&](std::int64_t timestamp, std::uint64_t now, bool masked = false) {
+        return images.accept(timestamp, masked, now, epoch, frequency);
+    };
+    check(!accept(0, epoch) && !accept(19'999, epoch) &&
+          !accept(20'000, 20'601) && accept(20'001, 20'601) &&
+          !accept(20'001, 20'602) && images.skipped == 3 && images.pointer_only == 1,
+          "stale or pointer-only image");
+    rejects([&] { accept(0, 21'000, true); });
+    rejects([&] { accept(20'999, 21'000, true); });
+    rejects([&] { accept(21'001, 21'000); });
+    rejects([&] { accept(20'000, 21'000); });
+    rejects([&] { accept(-1, 21'000); });
+    rejects([&] { accept(0, epoch - 1); });
+
+    Progress run(frequency);
+    unsigned attempts = 0;
+    const auto poll = [&](std::uint64_t now, std::uint64_t next, bool fresh) {
+        return poll_due(run, now, epoch, [&](std::uint64_t deadline) {
+            ++attempts;
+            check(deadline == epoch + end, "moving display deadline");
+            return fresh;
+        }, [&] { return epoch + next; });
+    };
+    check(!poll(500, 500, true) && !attempts, "acquired without credit");
+    check(run.request() && !poll(505, 506, false) && poll(507, 508, true) == 0 &&
+          attempts == 2 && !run.submitted(), "timeout consumed credit or skipped tick zero");
+    check(!run.advance(0, [](unsigned, unsigned) { return 509; }), "early display EOS");
+    check(run.request() && poll(510, 701, true) == 701, "submitted stale tick after delay");
+    check(!run.advance(701, [](unsigned tick, unsigned) {
+        check(tick == 7, "wrong refreshed ID");
+        return 702;
+    }), "early display EOS");
+    check(run.request() && !poll(703, 704, true) && attempts == 3, "repeated same tick");
+    rejects([&] { poll(800, 799, true); });
+    check(poll(end - 1, end, true) == end && idle(run, end) && !poll(end, end, true),
+          "acquisition crossed deadline or continued into drain");
+    Progress full(frequency);
+    for (unsigned i = 0; i < slots; ++i) submit(full, i, i * 100);
+    check(full.request() && !poll_due(full, 900, epoch, [](auto) -> bool {
+        throw std::runtime_error("acquired with full queue");
+    }, [] { return epoch + 900; }), "submitted with full queue");
+}
+
 void check_live_schedule() {
     Progress run(frequency);
     submit(run, 0, live::due(run, 505), 509);
@@ -444,4 +575,7 @@ int main() {
     check_live_wire();
     check_live_writes();
     std::cout << "PASS synthetic encoder policy\n";
+    check_display_scope();
+    check_display_updates();
+    std::cout << "PASS local display policy (simulated)\n";
 }

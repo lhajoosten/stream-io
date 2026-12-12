@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AccountField, Form } from "./Controls";
+import { AccountLink, AccountField, Form } from "./Controls";
 import { AccountError, submit } from "./api";
 import { Button } from "../ui/Button";
 import { Frame } from "./Frame";
@@ -66,16 +66,8 @@ export function PasswordReset({
             </>
           }
         >
-          <Button variant="link" onClick={() => go({ kind: "forgot" })}>
-            Request another link
-          </Button>
-          {signedIn ? (
-            <Button variant="link" onClick={close}>
-              Return to Security
-            </Button>
-          ) : (
-            back
-          )}
+          <AccountLink onClick={() => go({ kind: "forgot" })}>Request another link</AccountLink>
+          {signedIn ? <AccountLink onClick={close}>Return to Security</AccountLink> : back}
         </Frame>
       );
     case "expired":
@@ -85,7 +77,9 @@ export function PasswordReset({
           title="Reset link expired"
           text="This password reset link is invalid, expired or already used."
         >
-          <Button onClick={() => go({ kind: "forgot" })}>Request another link</Button>
+          <Button size="account" onClick={() => go({ kind: "forgot" })}>
+            Request another link
+          </Button>
           {back}
         </Frame>
       );

@@ -1,8 +1,29 @@
 # Laptop client UI style guide
 
-This guide covers the current offline prototype and review conventions for
-future controls. Keep the guide in sync with the [React entry point](src/main.tsx),
-[theme tokens](src/themes.css) and [layout styles](src/style.css).
+All pages use Tailwind utilities, including the offline demo, accounts,
+setup, native session and hosted status pages. Keep the guide in sync with
+the [React entry point](src/main.tsx), [palette](src/ThemePicker.tsx) and
+[Tailwind configuration](tailwind.config.ts).
+
+## Tailwind only
+
+- Compose complete, static utility strings in TSX or HTML. Use typed variant
+  maps for choices made at runtime. Select complete classes such as
+  `bg-panel` and `bg-surface` so the scanner can discover both options.
+- Prefer built-in spacing, sizing, grid, container, focus and forced-color
+  utilities. Share repeated patterns through React components and slots.
+  Reserve arbitrary values and variants for cases such as a fluid clamp,
+  exact breakpoint or artwork gradient.
+- Keep generated CSS in ignored build output. Never commit stylesheets,
+  style elements, inline styles, CSS-in-JS, `@apply`, custom rules or
+  runtime style injection. This also applies to static HTML, SVG and
+  scripts embedded in Rust. SVG geometry and presentation attributes
+  can describe illustrations and data marks.
+- [Vite](vite.config.ts) loads Tailwind at build time with Preflight.
+  The virtual entry contains only compiler directives. The
+  [native build](vite.native.config.ts) resolves the native page’s
+  `session.css` link to Tailwind output. [Setup](src/setup/main.tsx)
+  imports Tailwind directly. No runtime loader or CDN is needed.
 
 ## Structure and interaction
 
@@ -54,9 +75,8 @@ The standby message and live status explain why an offline host cannot connect. 
 ## Everyday play rehearsal
 
 The [rehearsal](src/everyday/index.tsx) shares the shell, theme picker,
-buttons, icons and focus conventions. Its [styles](src/everyday/everyday.css)
-scope additions to the new screens and demo entry controls. Keep the
-simulation label in the header and the limits in visible text. The paired
+buttons, icons and focus conventions. Keep the simulation label in the header
+and the limits in visible text. The paired
 device artwork uses palette tokens and is decorative. Never substitute a
 screen capture or preview for this illustration.
 
@@ -107,7 +127,9 @@ and keyboard handling on the native element.
   variant. Use `secondary`, `link` or `quiet` for lower emphasis. Pass
   `type="submit"` explicitly to submit a form. Supply icons in `leading` and
   `trailing` slots and a visible label as children. A link-styled button
-  still performs an action. Use an anchor for a destination.
+  still performs an action. Use an anchor for a destination. Choose
+  `size="compact"` for settings rows or `size="account"` for full-width
+  authentication actions.
 
 Tailwind v4 and its Vite plugin compile local TSX utility classes into both
 builds. The [shared build config](vite.config.ts) keeps React, React DOM,
@@ -116,16 +138,6 @@ preserves the CSS banner. Only the [accounts build](vite.accounts.config.ts)
 adds the qrcode.react and Project Nayuki notices. The [bundle tests](unit/notices.test.ts)
 check the minified output of each configuration.
 
-There is no runtime stylesheet loader or CDN. Use complete class strings in
-TSX so the scanner can discover each variant. Keep the native reset in
-[style.css](src/style.css), which imports only Tailwind’s theme and
-utilities. Shared utilities such as `bg-panel`, `text-muted`, `border-line`
-and `text-on-accent` read the current palette via `@theme inline`. Prefer
-utilities for common spacing, alignment and placement. Keep artwork,
-specialized controls and container queries in the relevant stylesheet.
-Unlayered domain CSS takes precedence over layered utilities. Target named
-`data-slot` attributes for internal styling when order could change.
-
 Keep render functions pure. Declare components at module scope, call hooks
 unconditionally and describe each effect’s reactive inputs. Derive labels
 and other presentation from state during render. Use event handlers for
@@ -133,11 +145,13 @@ interactions and effect cleanup for external resources such as timers.
 
 ## Color and appearance
 
-[Theme tokens](src/themes.css) define the canvas, panel, raised surface,
+[Theme classes](src/ThemePicker.tsx) define the canvas, panel, raised surface,
 borders, text, muted copy, accent, foreground on accent, focus, availability
 and shadow. Each palette also supplies the picker swatch and the sky, light,
-water and terrain colors. [Layout CSS](src/style.css) mixes shared hover
-and selection colors from the active tokens. Use the darker accent shades
+water and terrain colors. [Root utilities](index.html) mix
+shared hover and selection colors from the active tokens. Use semantic
+utilities such as `bg-panel`, `text-muted`, `border-line` and `text-on-accent`
+to follow the current palette. Use the darker accent shades
 in light themes to keep white labels legible.
 
 | Theme | Scheme | Gradient stops | Accent | Main / canvas | Muted / panel | Label / primary |
@@ -193,11 +207,11 @@ Arctic Bloom and dark to Ocean Depths. Only System subscribes to changes.
 
 ## Conventions for new UI
 
-1. **Reuse the visual hierarchy.** Use the canvas for the app, panel fill for durable sections, quieter fills for rows, and the theme accent for the single primary action. Keep secondary actions subdued. Add shared CSS custom properties when a visual value is genuinely shared across surfaces; use roles such as `--surface-panel` and `--text-muted`, not color names like `--blue-2`.
+1. **Reuse the visual hierarchy.** Use the canvas for the app, panel fill for durable sections, quieter fills for rows, and the theme accent for the single primary action. Keep secondary actions subdued. For a role shared across surfaces, extend the palette classes and expose the corresponding utility through the Tailwind configuration.
 2. **Design the states before styling them.** Define normal, hover, keyboard focus, selected, disabled, and failure states as applicable. Derive controls and status from authoritative state. A future connection must distinguish connecting, connected, reconnecting, and failure, rather than relabeling the local demo state. Pair an icon or dot with visible text and an appropriate accessible name/state. Make unavailable reasons perceivable without a hover-only tooltip. Connect supporting copy with `aria-describedby` when needed.
 3. **Use native semantics.** Prefer real headings, links for navigation, and buttons for actions. Keep a visible keyboard outline and logical focus order and verify focus after state changes. Use `aria-pressed` for a toggle’s pressed state, not for a normal action. Use live announcements for meaningful transitions, not every frame or repeated telemetry update. Decorative artwork remains hidden from assistive technology. Target at least 44 px hit areas for new primary controls where practical, and review compact controls explicitly.
 4. **Protect the video/control boundary.** The web layer owns navigation and status. Native code owns decoding, frame buffers, playback timing, and presentation. Standby/loading/error controls should work without video. Never use CSS motion or streaming data as a substitute for verified rendering. Avoid moving the primary action off-screen at the laptop baseline, a fixed-height workaround that clips text, or gaps that depend on the language of a label.
-5. **Keep motion and accessibility testable.** Default to no motion unless it communicates a state change. If adding CSS or JavaScript animation, honor `prefers-reduced-motion` without removing the state feedback. Recheck contrast against every affected state and any composited background, and verify 200% zoom, text wrapping, focus, and Windows forced-colors behavior when altering layouts or interaction. These are recommended checks, not claims about existing coverage.
+5. **Keep motion and accessibility testable.** Default to no motion unless it communicates a state change. If adding motion, use `motion-safe:` or `motion-reduce:` to respect `prefers-reduced-motion` without removing the state feedback. Recheck contrast against every affected state and any composited background, and verify 200% zoom, text wrapping, focus, and Windows forced-colors behavior when altering layouts or interaction. These are recommended checks, not claims about existing coverage.
 
 ## Verification checklist
 
@@ -211,13 +225,21 @@ npm run fmt:check
 npm run test:unit
 npm run build
 npm run build:accounts
+npm run build:setup
+npm run build:native
 npm test
+npm run test:setup
 npm run test:accounts
 ```
 
-Oxlint checks correctness, hook ordering, dependencies and component identity.
-Run `npm run fmt` to apply Oxfmt to the frontend code, tests and tool configs.
-CSS keeps the compact stylesheet conventions. Vitest runs only the tests in
+`npm run lint` uses Oxlint to reject JSX style props, style elements and
+stylesheet imports outside the Tailwind entry points. A small
+[file check](scripts/lint-tailwind.ts) also flags tracked and new nonignored
+stylesheets, inline markup and common DOM style writes, including in native
+pages. See the [examples](unit/tailwind.test.ts). Review dynamic styles and
+generated markup manually. Oxlint also checks correctness, hook ordering,
+dependencies and component identity. Run `npm run fmt` to apply Oxfmt to the
+frontend code, tests and tool configs. Vitest runs only the tests in
 [unit](unit). Playwright exercises the built entry points. The optional
 [account journey](account-tests/README.md) also requires the local service
 and disposable fixtures.

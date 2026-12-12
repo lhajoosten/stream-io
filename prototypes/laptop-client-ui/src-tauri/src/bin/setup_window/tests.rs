@@ -1,0 +1,265 @@
+use super::*;
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use stream_io_native_session::live::{Frame, Probe, Timing};
+
+fn args(role: Role) -> Vec<OsString> {
+    let (role, file) = if role == Role::Host {
+        ("host", "video-encode.exe")
+    } else {
+        ("laptop", "video-decode.exe")
+    };
+    vec![
+        "--live".into(),
+        role.into(),
+        "3".into(),
+        std::env::temp_dir().join(file).into(),
+        "aB".repeat(32).into(),
+    ]
+}
+
+fn window(role: Role) -> Controller {
+    Controller::new(args(role).into_iter())
+}
+
+fn send(controller: &mut Controller, action: &str) -> Snapshot {
+    let Some(Reply::Live(reply)) = controller.command(action) else {
+        panic!()
+    };
+    reply
+}
+
+fn finish(controller: &mut Controller) -> Snapshot {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let reply = send(controller, "live_status");
+        if !matches!(reply.0, "running" | "stopping") {
+            return reply;
+        }
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn separate_modes_and_exact_launch_parameters() {
+    let mut replay = Controller::new(std::iter::empty());
+    assert_eq!(replay.initialization(), "");
+    assert!(matches!(
+        replay.command("setup_status"),
+        Some(Reply::Replay(("idle", None)))
+    ));
+    assert!(replay.command("live_balanced").is_none());
+    for (index, bad) in [
+        (1, "guest"),
+        (2, "+3"),
+        (2, "4294967296"),
+        (3, "video-decode.exe"),
+        (4, "0"),
+        (4, &"gg".repeat(32)),
+        (4, &"+1".repeat(32)),
+    ] {
+        let mut launch = args(Role::Laptop);
+        launch[index] = bad.into();
+        let mut invalid = Controller::new(launch.into_iter());
+        assert!(matches!(invalid, Controller::Invalid));
+        assert!(invalid.command("live_balanced").is_none());
+        assert!(invalid.command("setup_start").is_none());
+    }
+    let mut launch = args(Role::Host);
+    launch.push("--approve-once".into());
+    assert!(matches!(
+        Controller::new(launch.into_iter()),
+        Controller::Invalid
+    ));
+    let mut launch = args(Role::Laptop);
+    launch[1] = "host".into();
+    assert!(matches!(
+        Controller::new(launch.into_iter()),
+        Controller::Invalid
+    ));
+}
+
+#[test]
+fn only_fixed_role_specific_requests_reach_the_worker() {
+    for role in [Role::Host, Role::Laptop] {
+        let mut controller = window(role);
+        assert!(controller.initialization().contains(if role == Role::Host {
+            "'host'"
+        } else {
+            "'laptop'"
+        }));
+        for name in [
+            "setup_start",
+            "live_start",
+            "live_save_saved",
+            "live_balanced other",
+            "live_status()",
+        ] {
+            assert!(controller.command(name).is_none());
+        }
+        for (action, preset, save) in [
+            ("live_balanced", Some(Preset::Balanced), false),
+            ("live_low_latency", Some(Preset::LowLatency), false),
+            ("live_high_quality", Some(Preset::HighQuality), false),
+            ("live_saved", None, false),
+            ("live_save_low_latency", Some(Preset::LowLatency), true),
+            ("live_save_balanced", Some(Preset::Balanced), true),
+            ("live_save_high_quality", Some(Preset::HighQuality), true),
+        ] {
+            if role == Role::Host && (save || preset.is_none()) {
+                assert!(controller.command(action).is_none());
+                continue;
+            }
+            let Controller::Live(live) = &mut controller else {
+                panic!()
+            };
+            live.command(action, move |request, _| {
+                assert!(request.role == role);
+                assert_eq!(request.preset, preset);
+                assert_eq!(request.save_working, save);
+                assert_eq!(request.expected_sha256, [0xab; 32]);
+                assert_eq!(request.adapter, 3);
+                assert_eq!(request.executable.as_os_str(), args(role)[3]);
+                Err(Failure::At(Stage::Connection))
+            });
+            assert_eq!(
+                finish(&mut controller),
+                ("failed", Some("connection"), None)
+            );
+            assert_eq!(send(&mut controller, "live_clear").0, "idle");
+        }
+    }
+}
+
+#[test]
+fn close_or_stop_waits_for_join_before_a_new_run() {
+    let mut controller = window(Role::Laptop);
+    for close in [true, false] {
+        let Controller::Live(live) = &mut controller else {
+            panic!()
+        };
+        let (release, wait) = mpsc::sync_channel(0);
+        live.command("live_balanced", move |request, stop| {
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            // The real API must cancel before reading a profile or prompting.
+            assert!(stop.load(Ordering::Acquire));
+            request.run(|| stop.load(Ordering::Acquire))
+        });
+        assert_eq!(send(&mut controller, "live_status").0, "running");
+        if close {
+            assert!(!controller.allow_close());
+        } else {
+            assert_eq!(send(&mut controller, "live_stop").0, "stopping");
+        }
+        for action in ["live_save_balanced", "live_clear", "live_stop"] {
+            assert_eq!(send(&mut controller, action).0, "stopping");
+        }
+        release.send(()).unwrap();
+        assert_eq!(finish(&mut controller), ("cancelled", None, None));
+        assert_eq!(send(&mut controller, "live_balanced").0, "cancelled");
+        assert_eq!(send(&mut controller, "live_clear").0, "idle");
+    }
+    assert!(controller.allow_close());
+    assert_eq!(send(&mut controller, "live_balanced").0, "halted");
+}
+
+#[test]
+fn early_stop_panic_and_uncertain_teardown_never_rearm() {
+    for reason in ["early", "panic", "cleanup"] {
+        let mut controller = window(Role::Host);
+        if reason == "early" {
+            send(&mut controller, "live_stop");
+        } else {
+            let Controller::Live(live) = &mut controller else {
+                panic!()
+            };
+            live.command("live_balanced", move |_, _| {
+                assert_ne!(reason, "panic");
+                Err(Failure::Cleanup)
+            });
+        }
+        let label = if reason == "early" {
+            "halted"
+        } else {
+            "cleanup"
+        };
+        assert_eq!(finish(&mut controller).0, label);
+        for action in ["live_clear", "live_balanced", "live_stop"] {
+            assert_eq!(send(&mut controller, action), (label, None, None));
+        }
+    }
+}
+
+#[test]
+fn aggregates_only_local_paints_over_the_whole_laptop_interval() {
+    let report = |hz| Report {
+        preset: Preset::LowLatency,
+        saved: false,
+        frames: (0..3)
+            .map(|tick| Frame {
+                tick,
+                source_us: 0,
+                encoded_us: 0,
+                bytes: 11,
+                decoded_us: Some(5),
+                paint_us: (tick != 1).then_some(6),
+            })
+            .collect(),
+        timing: Timing {
+            laptop_hz: hz,
+            host_hz: 123,
+            probes: (0..6)
+                .map(|i| Probe {
+                    h1: 0,
+                    h4: 0,
+                    c2: i * 4 + 10,
+                    c3: i * 4 + 11,
+                })
+                .collect(),
+        },
+    };
+    for (role, hz, paints, elapsed) in [
+        (Role::Laptop, 10, Some(2), Some(2_000_000)),
+        (Role::Host, 10, None, Some(2_000_000)),
+        (Role::Laptop, 0, Some(2), None),
+    ] {
+        assert_eq!(
+            snapshot(role, Ok(report(hz))),
+            (
+                "complete",
+                None,
+                Some(("Low Latency", false, 3, 33, paints, elapsed))
+            )
+        );
+    }
+    assert_eq!(
+        snapshot(Role::Laptop, Err(Failure::Timeout(Stage::Decode))),
+        ("timeout", Some("decode"), None)
+    );
+    assert_eq!(
+        snapshot(Role::Laptop, Err(Failure::At(Stage::Save))),
+        ("failed", Some("save"), None)
+    );
+    assert_eq!(
+        snapshot(Role::Laptop, Err(Failure::ViewerClosed)),
+        ("viewer", None, None)
+    );
+}
+
+// Use the production dispatch through Request::run. Non-Windows builds
+// cannot load the desktop approval directory or perform a private LAN run.
+#[cfg(not(windows))]
+#[test]
+fn native_dispatch_requires_windows_approval_on_every_attempt() {
+    for role in [Role::Host, Role::Laptop] {
+        let mut controller = window(role);
+        for action in ["live_balanced", "live_high_quality"] {
+            send(&mut controller, action);
+            assert_eq!(finish(&mut controller), ("failed", Some("approval"), None));
+            assert_eq!(send(&mut controller, "live_clear").0, "idle");
+        }
+    }
+}

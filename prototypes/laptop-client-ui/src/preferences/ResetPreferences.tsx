@@ -31,6 +31,9 @@ export function ResetPreferences(props: ResetProps) {
           <Button
             ref={trigger}
             variant="secondary"
+            className={
+              props.variant === "session" ? "min-h-11! px-3! py-2! max-[521px]:w-full" : "max-[521px]:w-full"
+            }
             leading={<Icon name="retry" />}
             aria-haspopup="dialog"
             onClick={() => setPreview(true)}
@@ -63,17 +66,17 @@ export function ResetPreferences(props: ResetProps) {
             setRestored(true);
           }}
         >
-          <ul>
+          <ul className="my-3.5 list-disc ps-5 leading-relaxed">
             <li>Theme → Ocean Depths now</li>
             {laptop && <li>Playback → 70% volume, muted now</li>}
             {laptop && paired && <li>Streaming → Balanced at next start, saved preset cleared now</li>}
           </ul>
           {props.variant === "session" && (
-            <p className="mb-2">
+            <p className="mb-2 text-muted">
               Simulated play continues with the same request ({props.current}) and audio output.
             </p>
           )}
-          <p>Pairing, permissions and the other device’s settings stay unchanged.</p>
+          <p className="text-muted">Pairing, permissions and the other device’s settings stay unchanged.</p>
         </Confirm>
       )}
     </>

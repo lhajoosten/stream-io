@@ -13,6 +13,11 @@ The separate [sustained mode](#sustained-synthetic-mode) exercises a fixed,
 paced workload without retaining a fixture. Target execution requires separate
 approval. Neither a successful build nor this procedure qualifies a GPU.
 
+The [local display experiment](LOCAL-DISPLAY.md) has a separate executable,
+entry point and explicit owner decision. This synthetic executable cannot
+request Desktop Duplication. The display executable has no synthetic pipe
+or fixture output.
+
 ## Build
 
 In an x64 MSVC Developer Command Prompt at the repository root, use a Windows

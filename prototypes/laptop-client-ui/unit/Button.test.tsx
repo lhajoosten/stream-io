@@ -20,4 +20,34 @@ describe("Button", () => {
     expect(markup).toContain('data-variant="secondary"');
     expect(markup).toMatch(/Before.*>Save<.*After/);
   });
+
+  it("keeps slot content and accessible names when the control has no visible text", () => {
+    const markup = renderToStaticMarkup(
+      <Button
+        variant="plain"
+        aria-label="Theme"
+        leading={<span aria-hidden="true">Swatch</span>}
+        popoverTarget="themes"
+      />,
+    );
+    expect(markup).toContain('aria-label="Theme"');
+    expect(markup).toContain('data-slot="leading"');
+    expect(markup).toContain('popoverTarget="themes"');
+    expect(markup).not.toContain('data-slot="trailing"');
+  });
+
+  it.each(["default", "compact", "account", "custom"] as const)(
+    "consumes %s sizing without leaking an invalid attribute onto the native button",
+    (size) => {
+      const markup = renderToStaticMarkup(
+        <Button size={size} type="submit" className="self-end" disabled>
+          Submit
+        </Button>,
+      );
+      expect(markup).toContain('type="submit"');
+      expect(markup).toContain('disabled=""');
+      expect(markup).toContain("self-end");
+      expect(markup).not.toContain(" size=");
+    },
+  );
 });

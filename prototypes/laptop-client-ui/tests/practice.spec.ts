@@ -260,7 +260,7 @@ test("changing themes exits practice and all palettes keep the ring visible", as
     await start(page);
     const colors = await marker(page).evaluate((item) => {
       const css = getComputedStyle(item);
-      return [css.backgroundColor, css.borderColor];
+      return [css.fill, css.stroke];
     });
     expect(colors[0]).not.toBe(colors[1]);
   }

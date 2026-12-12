@@ -4,9 +4,13 @@ import { SettingRow } from "../preferences/Setting";
 import { Button } from "../ui/Button";
 import { Landscape } from "../Landscape";
 import { Icon } from "../Icon";
-import { SymbolIcon } from "./Controls";
+import { AccountLink, SymbolIcon } from "./Controls";
 import type { Entry } from "./Flow";
 import type { Session } from "./api";
+
+const panel = "rounded-[14px] border border-line";
+const group = `${panel} divide-y divide-line bg-surface forced-colors:divide-[ButtonText] forced-colors:border-[ButtonText]`;
+const rowIcon = "size-4.5 text-muted @max-[471px]:hidden";
 
 export function Settings({
   session,
@@ -27,22 +31,26 @@ export function Settings({
   const account = tab === "Account";
   const enabled = user?.twoFactorEnabled;
   return (
-    <div className="account-settings grid gap-[18px]">
-      <p className="-mt-2.5">
+    <div className="grid gap-4.5">
+      <p className="-mt-2.5 text-muted">
         {account
           ? "Manage your profile and sign-in preferences."
           : "Protect your account and manage recovery options."}
       </p>
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <p className="text-muted" role="status">
+          {notice}
+        </p>
+      )}
       {!user ? (
         <>
-          <div className="account-group">
+          <div className={group}>
             <SettingRow
               variant="account"
-              leading={<SymbolIcon name="person" />}
+              leading={<SymbolIcon className={rowIcon} name="person" />}
               label="Local profile"
               action={
-                <Button variant="secondary" onClick={() => open("signin")}>
+                <Button size="compact" variant="secondary" onClick={() => open("signin")}>
                   Sign in
                 </Button>
               }
@@ -50,39 +58,42 @@ export function Settings({
               Sign in to manage your optional account.
             </SettingRow>
           </div>
-          <p>
+          <p className="text-muted">
             Already signed in on this browser?{" "}
-            <Button variant="link" onClick={() => open("restore")}>
-              Resume a session
-            </Button>
+            <AccountLink onClick={() => open("restore")}>Resume a session</AccountLink>
           </p>
         </>
       ) : account ? (
         <>
-          <div className="account-profile relative isolate flex min-h-[118px] items-center gap-4 overflow-hidden p-6">
-            <Landscape active />
+          <div
+            className={`${panel} relative isolate flex min-h-29.5 items-center gap-4 overflow-hidden bg-surface p-6 @max-[471px]:p-4`}
+          >
+            <Landscape
+              active
+              className="absolute inset-y-0 right-0 -z-1 w-[55%] mask-[linear-gradient(90deg,transparent,#0002_56%,#000_88%)]"
+            />
             <span
               aria-hidden="true"
-              className="grid size-[54px] flex-none place-items-center rounded-full bg-accent text-[22px] font-[680] text-on-accent"
+              className="grid size-13.5 flex-none @max-[471px]:size-11 place-items-center rounded-full bg-accent text-[22px] font-[680] text-on-accent"
             >
               {Array.from(user.name)[0]?.toUpperCase()}
             </span>
             <div className="max-w-[calc(76%-70px)]">
-              <strong>
+              <strong className="text-[22px] font-[630] tracking-tight @max-[471px]:text-lg/normal">
                 <bdi>{user.name}</bdi>
               </strong>
-              <p>
+              <p className="text-muted">
                 <bdi>{user.email}</bdi>
               </p>
             </div>
           </div>
-          <div className="account-group">
+          <div className={group}>
             <SettingRow
               variant="account"
-              leading={<SymbolIcon name="person" />}
+              leading={<SymbolIcon className={rowIcon} name="person" />}
               label="Display name"
               action={
-                <Button variant="secondary" onClick={() => open("name")}>
+                <Button size="compact" variant="secondary" onClick={() => open("name")}>
                   Edit name
                 </Button>
               }
@@ -91,7 +102,7 @@ export function Settings({
             </SettingRow>
             <SettingRow
               variant="account"
-              leading={<SymbolIcon name="mail" />}
+              leading={<SymbolIcon className={rowIcon} name="mail" />}
               label="Email address"
               action={
                 <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
@@ -109,24 +120,20 @@ export function Settings({
             </SettingRow>
             <SettingRow
               variant="account"
-              leading={<SymbolIcon name="shield" />}
+              leading={<SymbolIcon className={rowIcon} name="shield" />}
               label="Sign-in security"
-              action={
-                <Button variant="link" onClick={() => change("Security")}>
-                  Manage
-                </Button>
-              }
+              action={<AccountLink onClick={() => change("Security")}>Manage</AccountLink>}
             >
               {enabled ? "Two-factor authentication is on." : "Two-factor authentication is off."}
             </SettingRow>
           </div>
-          <div className="account-group">
+          <div className={group}>
             <SettingRow
               variant="account"
-              leading={<SymbolIcon name="exit" />}
+              leading={<SymbolIcon className={rowIcon} name="exit" />}
               label="Sign out"
               action={
-                <Button variant="secondary" onClick={() => open("signout")}>
+                <Button size="compact" variant="secondary" onClick={() => open("signout")}>
                   Sign out
                 </Button>
               }
@@ -137,13 +144,13 @@ export function Settings({
         </>
       ) : (
         <>
-          <div className="account-group">
+          <div className={group}>
             <SettingRow
               variant="account"
-              leading={<SymbolIcon name="lock" />}
+              leading={<SymbolIcon className={rowIcon} name="lock" />}
               label="Password"
               action={
-                <Button variant="secondary" onClick={() => open("forgot")}>
+                <Button size="compact" variant="secondary" onClick={() => open("forgot")}>
                   Reset password
                 </Button>
               }
@@ -151,11 +158,11 @@ export function Settings({
               Reset your password by email.
             </SettingRow>
           </div>
-          <h3>Two-factor authentication</h3>
-          <div className="account-group">
+          <h3 className="-mb-1.75 text-base/normal font-bold">Two-factor authentication</h3>
+          <div className={group}>
             <SettingRow
               variant="account"
-              leading={<SymbolIcon name="phone" />}
+              leading={<SymbolIcon className={rowIcon} name="phone" />}
               label="Authenticator app"
               action={
                 enabled ? (
@@ -163,7 +170,7 @@ export function Settings({
                     <Icon name="check" /> Enabled
                   </span>
                 ) : (
-                  <Button variant="secondary" onClick={() => open("enable")}>
+                  <Button size="compact" variant="secondary" onClick={() => open("enable")}>
                     Set up 2FA
                   </Button>
                 )
@@ -177,10 +184,10 @@ export function Settings({
               <>
                 <SettingRow
                   variant="account"
-                  leading={<SymbolIcon name="key" />}
+                  leading={<SymbolIcon className={rowIcon} name="key" />}
                   label="Recovery codes"
                   action={
-                    <Button variant="secondary" onClick={() => open("replace")}>
+                    <Button size="compact" variant="secondary" onClick={() => open("replace")}>
                       Replace codes
                     </Button>
                   }
@@ -189,13 +196,9 @@ export function Settings({
                 </SettingRow>
                 <SettingRow
                   variant="account"
-                  leading={<SymbolIcon name="shield" />}
+                  leading={<SymbolIcon className={rowIcon} name="shield" />}
                   label="Turn off two-factor authentication"
-                  action={
-                    <Button variant="link" onClick={() => open("disable")}>
-                      Turn off
-                    </Button>
-                  }
+                  action={<AccountLink onClick={() => open("disable")}>Turn off</AccountLink>}
                 >
                   Remove the extra sign-in step.
                 </SettingRow>
@@ -204,8 +207,8 @@ export function Settings({
           </div>
         </>
       )}
-      <p className="account-note flex items-start gap-3.5 p-3.5">
-        <SymbolIcon name="shield" />{" "}
+      <p className={`${panel} flex items-start gap-3.5 bg-selected p-3.5 text-muted`}>
+        <SymbolIcon className="size-4.5 self-center text-accent" name="shield" />{" "}
         {user
           ? "Signing in never grants desktop access. Approve sharing on the gaming PC each time."
           : "Pairing and device settings are available without signing in."}

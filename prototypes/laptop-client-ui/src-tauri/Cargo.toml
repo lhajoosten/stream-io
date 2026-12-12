@@ -6,8 +6,10 @@ license = "MIT"
 publish = false
 default-run = "stream-io-laptop-shell"
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
 stream-io-native-session = { path = "../../lan-video-contract/native-session", optional = true }
+
+[target.'cfg(windows)'.dependencies]
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "custom-protocol"] }
 
 [target.'cfg(windows)'.build-dependencies]
@@ -15,7 +17,7 @@ tauri-build = { version = "=2.8.0", default-features = false, features = ["confi
 
 [features]
 native-session = ["dep:stream-io-native-session"]
-setup-window = ["dep:stream-io-native-session", "stream-io-native-session/setup-test"]
+setup-window = ["dep:stream-io-native-session", "stream-io-native-session/setup-test", "stream-io-native-session/live-test"]
 hosted-layout-probe = ["tauri/unstable"]
 hosted-media-probe = ["tauri/unstable"]
 private-fixed-preview = ["tauri/unstable"]

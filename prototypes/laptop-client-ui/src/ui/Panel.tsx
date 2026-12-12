@@ -10,7 +10,7 @@ export function Panel({ header, footer, children, className = "", ...props }: Pa
     <section
       {...props}
       data-slot="panel"
-      className={`min-w-0 rounded-[18px] border border-solid border-line bg-panel shadow-panel forced-colors:border-[ButtonText] ${className}`.trim()}
+      className={`min-w-0 rounded-[18px] border border-line bg-panel shadow-panel forced-colors:border-[ButtonText] ${className}`.trim()}
     >
       {header}
       {children}

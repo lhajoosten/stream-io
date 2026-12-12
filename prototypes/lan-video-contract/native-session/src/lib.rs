@@ -14,12 +14,14 @@ pub mod launcher;
 pub mod live;
 #[cfg(any(feature = "live-test", feature = "setup-test"))]
 mod local;
+mod playback;
 mod policy;
 #[cfg(windows)]
 mod private_storage;
 #[cfg(any(feature = "loopback-fixture", feature = "setup-test"))]
 pub mod synthetic_video;
 pub use enrollment::{Change, ReviewError, Role, guided_review, review};
+pub use playback::Preset;
 pub use policy::{LaptopAttempt, LaptopPairing, SavedPc, laptop_pairing};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{

@@ -1,7 +1,11 @@
 // A diagram, never a preview of either screen.
-export function Devices({ paired = false }: { paired?: boolean }) {
+export function Devices({ paired = false, hero = false }: { paired?: boolean; hero?: boolean }) {
   return (
-    <svg className="ep-devices" viewBox="0 0 360 160" aria-hidden="true">
+    <svg
+      className={`m-auto block h-auto w-full forced-color-adjust-none ${hero ? "max-w-100 max-[781px]:max-w-60 max-[521px]:max-w-48" : "max-w-64"}`}
+      viewBox="0 0 360 160"
+      aria-hidden="true"
+    >
       <defs>
         <linearGradient id="ep-sky" x2="0.4" y2="1">
           <stop stopColor="var(--zenith)" />

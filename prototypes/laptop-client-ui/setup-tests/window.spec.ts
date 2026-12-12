@@ -67,6 +67,28 @@ test("explicit start, optional summary, clear and freshly confirmed repeat", asy
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
 });
 
+for (const key of ["Enter", "Space"]) {
+  test(`replay ignores held ${key} when tabbing to Stop, then accepts a fresh press`, async ({ page }) => {
+    const opening = Promise.withResolvers<Reply>();
+    const calls = await load(page, [opening.promise, ["cancelled", [false, true, false, null]]]);
+    await start(page);
+    await expect(page.getByRole("main")).toBeFocused();
+    await page.keyboard.down(key);
+    await page.keyboard.press("Tab");
+    const stop = button(page, "Stop test");
+    await expect(stop).toBeFocused();
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await expect(stop).toBeFocused();
+    expect(calls).toEqual([["setup_start"]]);
+
+    await page.keyboard.press(key);
+    await expect(page.getByRole("heading")).toHaveText("Test cancelled");
+    expect(calls).toEqual([["setup_start"], ["setup_stop"]]);
+    opening.resolve(["approval", null]);
+  });
+}
+
 test("stop waits for teardown and preserves a partial interval", async ({ page }) => {
   const delayed = Promise.withResolvers<Reply>();
   const calls = await load(page, [
@@ -163,4 +185,28 @@ test("Stop during Start fences late launch and ignores a stale start reply", asy
   await expect(button(page, "Start setup test")).toHaveCount(0);
   await expect(page.getByRole("heading")).toHaveText("Start cancelled");
   expect(calls).toEqual([["setup_start"], ["setup_stop"]]);
+});
+
+test("replay remains keyboard accessible in both system themes", async ({ page }, info) => {
+  await page.setViewportSize({ width: 860, height: 720 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const calls = await load(page, [complete]);
+  await expect(page.getByRole("listitem")).toHaveCount(3);
+  await expect(page.locator("body")).toHaveCSS("color-scheme", "dark");
+  await expect(page.locator("style, [style]")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("checkbox")).toBeFocused();
+  await expect(page.getByRole("checkbox")).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Start setup test")).toBeFocused();
+  await expect(button(page, "Start setup test")).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: info.outputPath("mock-replay.png"), fullPage: true });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 320, height: 480 });
+  await expect(page.locator("body")).toHaveCSS("color-scheme", "light");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading")).toHaveText("Playback complete");
+  expect(calls).toEqual([["setup_start"]]);
 });

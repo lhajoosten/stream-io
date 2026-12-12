@@ -6,10 +6,16 @@ function Pines({ trees }: { trees: [number, number, number][] }) {
   ));
 }
 
-export function Landscape({ active, portrait = false }: { active: boolean; portrait?: boolean }) {
+type LandscapeProps = {
+  active: boolean;
+  portrait?: boolean;
+  className?: string;
+};
+
+export function Landscape({ active, portrait = false, className = "absolute inset-0 -z-1" }: LandscapeProps) {
   return (
     <svg
-      className={active ? "artwork" : "backdrop"}
+      className={`size-full ${active ? "artwork forced-color-adjust-none" : "backdrop forced-colors:hidden"} ${className}`}
       aria-hidden="true"
       viewBox={portrait ? "455 0 395 500" : "0 0 1000 500"}
       preserveAspectRatio={portrait ? "xMidYMid slice" : "xMaxYMid slice"}

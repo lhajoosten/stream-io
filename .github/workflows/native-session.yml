@@ -11,6 +11,8 @@ on:
       - 'prototypes/laptop-client-ui/src-tauri/**'
       - 'prototypes/laptop-client-ui/src/setup/**'
       - 'prototypes/laptop-client-ui/vite.setup.config.ts'
+      - 'prototypes/laptop-client-ui/vite.native.config.ts'
+      - 'prototypes/laptop-client-ui/.nvmrc'
       - 'prototypes/laptop-client-ui/package*.json'
   push:
     branches: [main]
@@ -22,6 +24,8 @@ on:
       - 'prototypes/laptop-client-ui/src-tauri/**'
       - 'prototypes/laptop-client-ui/src/setup/**'
       - 'prototypes/laptop-client-ui/vite.setup.config.ts'
+      - 'prototypes/laptop-client-ui/vite.native.config.ts'
+      - 'prototypes/laptop-client-ui/.nvmrc'
       - 'prototypes/laptop-client-ui/package*.json'
 
 concurrency:
@@ -72,7 +76,7 @@ jobs:
           cargo clippy --frozen --features setup-test --all-targets -- -D warnings || exit /b 1
           cargo clippy --frozen --features live-test --all-targets -- -D warnings || exit /b 1
           cargo build --frozen --release --features live-test --bin stream-io-live-test --target x86_64-pc-windows-msvc || exit /b 1
-          cargo test --frozen --features live-test --lib || exit /b 1
+          cargo test --frozen --features live-test --lib --bin stream-io-live-test || exit /b 1
           cargo clippy --frozen --all-features --all-targets -- -D warnings || exit /b 1
           cargo build --frozen --release --features setup-test --bin stream-io-setup-test --bin stream-io-setup-launcher --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --features setup-test --lib || exit /b 1
@@ -88,13 +92,15 @@ jobs:
           node-version-file: prototypes/laptop-client-ui/.nvmrc
           cache: npm
           cache-dependency-path: prototypes/laptop-client-ui/package-lock.json
-      - name: Build isolated setup controls
+      - name: Build the static native page and isolated setup controls
         working-directory: prototypes/laptop-client-ui
         shell: pwsh
         run: |
           if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
           if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
           npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:setup
       - name: Link opt-in laptop and run no-window tests

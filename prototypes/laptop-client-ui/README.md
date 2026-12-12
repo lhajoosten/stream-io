@@ -11,10 +11,31 @@ end or deployment. The Windows shell is a separate check.
 See the [laptop client style guide](STYLE_GUIDE.md) for components, states,
 colors, spacing, responsive behavior, and conventions for new controls.
 
-For an approved Windows pair, the separate
-[setup window](../lan-video-contract/setup-test/README.md#optional-laptop-setup-window)
-build embeds only the synthetic trial controls. The default demo, connection
-app and private preview have no entry point into the trial.
+## Test an approved Windows pair
+
+The separate setup window runs either the
+[pinned laptop replay](../lan-video-contract/setup-test/README.md#optional-laptop-setup-window)
+or the [live synthetic test](../lan-video-contract/native-session/LIVE-TEST.md#optional-setup-window)
+on a gaming PC or laptop. Only the native launch selects the mode and trusted
+programs. The default demo, connection app and private preview have no trial
+controls.
+
+For live motion, choose the same preset on both devices, review the checks,
+then explicitly start and approve on the gaming PC first. The laptop can
+save a preset for this pair only on success. **Saved** rechecks that preset
+on a fresh attempt. There is no automatic fallback. **Stop test** requests
+cancellation. Decline any pending Windows prompt and wait for cleanup on
+both devices. The player runs separately from the controls.
+
+To verify the setup UI without devices, use the pinned Node and npm versions.
+Run `npm ci --ignore-scripts --no-audit --no-fund`, `npm run test:unit`,
+`npm run build:setup` and `npm run test:setup` with Playwright Chromium
+installed. The last command serves only the setup bundle at
+`127.0.0.1:4191` with a mocked bridge. With the locked Rust dependencies
+available, run `cargo test --frozen --features setup-window --bin stream-io-setup-window`
+in `src-tauri`. The headless tests exercise command selection, cancellation,
+worker teardown and reporting. Windows also checks the assets and IPC
+boundary. Neither suite establishes device or playback behavior.
 
 ## Rehearse everyday play
 

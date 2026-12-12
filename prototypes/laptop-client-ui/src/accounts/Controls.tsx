@@ -3,6 +3,30 @@ import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { AccountError } from "./api";
 
+const feedback =
+  "rounded-md border-l-3 border-accent bg-panel px-3.75 py-2.5 text-[15px] leading-[1.56] text-foreground";
+export const stepGrid = "grid min-w-0 grid-cols-1 gap-4.5 [@media(max-height:800px)]:gap-3";
+
+export function AccountLink({
+  onClick,
+  children,
+  compact = false,
+}: {
+  onClick: () => void;
+  children: ReactNode;
+  compact?: boolean;
+}) {
+  return (
+    <Button
+      variant="link"
+      className={`min-h-7 justify-self-center rounded-sm font-[580] forced-colors:underline ${compact ? "text-sm/normal" : "text-[15px]"}`}
+      onClick={onClick}
+    >
+      {children}
+    </Button>
+  );
+}
+
 const icons = {
   person: "M8 8a4 4 0 1 1 8 0 4 4 0 0 1-8 0ZM4 21a8 8 0 0 1 16 0",
   shield: "M12 2 3 6v6q0 7 9 10 9-3 9-10V6ZM8 12l3 3 5-6",
@@ -18,9 +42,10 @@ const icons = {
 };
 export type SymbolName = keyof typeof icons;
 
-export function SymbolIcon({ name }: { name: SymbolName }) {
+export function SymbolIcon({ name, className = "size-4.5" }: { name: SymbolName; className?: string }) {
   return (
     <svg
+      className={`flex-none ${className}`}
       aria-hidden="true"
       viewBox="0 0 24 24"
       fill="none"
@@ -99,10 +124,21 @@ export function AccountField({
   const hint =
     autoComplete === "new-password" && field !== "confirm" ? "Use 12 to 128 characters." : undefined;
   return (
-    <Field className="account-field" htmlFor={id} label={label} action={action} hint={hint}>
-      <div className="account-input flex items-center gap-3 rounded-[11px] bg-panel pl-3.5 text-muted">
+    <Field
+      headerClassName="min-h-7"
+      labelClassName="text-sm/normal font-[620]"
+      htmlFor={id}
+      label={label}
+      action={action}
+      hint={hint}
+    >
+      <div
+        className="flex items-center gap-3 rounded-[11px] border border-[color-mix(in_srgb,var(--muted)_24%,var(--line))] bg-panel pl-3.5 text-muted
+          focus-within:outline-3 focus-within:outline-offset-3 focus-within:outline-focus forced-colors:border-[ButtonText]"
+      >
         <SymbolIcon name={icon} />
         <input
+          className={`h-12.25 min-w-0 flex-1 pr-2.5 text-foreground outline-none ${field === "otp" ? "text-[22px] tracking-[.26em] tabular-nums" : ""}`}
           id={id}
           type={shown ? "text" : type}
           name={field}
@@ -195,12 +231,7 @@ export function CodeForm({
           retry={message ? { id: retryId, clear: () => setMessage("") } : undefined}
         />
         {/* Keep one live region mounted. Number attempts so consecutive failures sound distinct. */}
-        <small
-          id={retryId}
-          aria-live="polite"
-          aria-atomic="true"
-          className={message ? "account-retry" : "sr-only"}
-        >
+        <small id={retryId} aria-live="polite" aria-atomic="true" className={message ? feedback : "sr-only"}>
           {message ? `Attempt ${attempt}. ${message}` : ""}
         </small>
       </div>
@@ -232,7 +263,6 @@ export function Form({
   return (
     <form
       method="post"
-      className="account-form"
       onSubmit={async (event) => {
         event.preventDefault();
         if (request.current) return;
@@ -256,14 +286,19 @@ export function Form({
         }
       }}
     >
-      <fieldset className="m-0 grid min-w-0 grid-cols-1 gap-[18px] border-0 p-0" disabled={busy}>
+      <fieldset className={stepGrid} disabled={busy}>
         {children}
         {error && (
-          <p role="alert" ref={alert} tabIndex={-1}>
+          <p
+            role="alert"
+            ref={alert}
+            tabIndex={-1}
+            className={`${feedback} focus:outline-3 focus:outline-offset-3 focus:outline-focus`}
+          >
             {error}
           </p>
         )}
-        <Button type="submit" trailing={<SymbolIcon name="arrow" />}>
+        <Button size="account" type="submit" trailing={<SymbolIcon name="arrow" />}>
           {busy ? "Working…" : action}
         </Button>
       </fieldset>

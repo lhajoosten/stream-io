@@ -1,9 +1,18 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+#[cfg(not(any(windows, test)))]
+compile_error!("The setup window requires Windows.");
+
+#[path = "setup_window/control.rs"]
+mod control;
+
+#[cfg(windows)]
 #[path = "../offline_navigation.rs"]
 mod offline_navigation;
 
+#[cfg(windows)]
 use offline_navigation::allow_demo_navigation;
+#[cfg(windows)]
 use std::{
     borrow::Cow,
     sync::{
@@ -11,7 +20,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use stream_io_native_session::launcher::Window;
+
+#[cfg(windows)]
 use tauri::{
     Assets, Context, Url, WebviewWindowBuilder, WindowEvent, Wry, generate_context,
     ipc::InvokeBody,
@@ -23,7 +33,9 @@ use tauri::{
 };
 
 // Never embed the offline or account application in an IPC-enabled window.
+#[cfg(windows)]
 struct SetupPage;
+#[cfg(windows)]
 const FILES: [(&str, &[u8]); 3] = [
     (
         "/index.html",
@@ -36,6 +48,7 @@ const FILES: [(&str, &[u8]); 3] = [
     ),
 ];
 
+#[cfg(windows)]
 impl Assets<Wry> for SetupPage {
     fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
         FILES
@@ -57,11 +70,12 @@ impl Assets<Wry> for SetupPage {
     }
 }
 
+#[cfg(windows)]
 fn context() -> Context<Wry> {
     let mut context = generate_context!(assets = SetupPage);
     let config = context.config_mut();
     config.identifier = "nl.lucjoosten.stream-io.setup-window".into();
-    config.app.windows[0].title = "Stream I/O · Laptop setup test".into();
+    config.app.windows[0].title = "Stream I/O · Setup test".into();
     config.app.windows[0].width = 860.0;
     // The pinned WebView2 bridge maps the in-process IPC protocol to this
     // exact origin. No remote endpoints or Tauri plugin permissions.
@@ -71,14 +85,19 @@ fn context() -> Context<Wry> {
     context
 }
 
+#[cfg(windows)]
 fn allowed(label: &str, url: &Url, body: &InvokeBody) -> bool {
     label == "main"
         && allow_demo_navigation(url)
         && matches!(body, InvokeBody::Json(value) if value.as_object().is_some_and(|o| o.is_empty()))
 }
 
+#[cfg(windows)]
 fn main() {
-    let state = Arc::new(Mutex::new(Window::default()));
+    use control::{Controller, Reply};
+    let controller = Controller::new(std::env::args_os().skip(1));
+    let script = controller.initialization();
+    let state = Arc::new(Mutex::new(controller));
     let handler = Arc::clone(&state);
     tauri::Builder::default()
         .invoke_handler(move |invoke| {
@@ -96,16 +115,17 @@ fn main() {
             } else {
                 None
             };
-            if let Some(reply) = reply {
-                invoke.resolver.resolve(reply);
-            } else {
-                invoke.resolver.reject("Setup action unavailable");
+            match reply {
+                Some(Reply::Replay(reply)) => invoke.resolver.resolve(reply),
+                Some(Reply::Live(reply)) => invoke.resolver.resolve(reply),
+                None => invoke.resolver.reject("Setup action unavailable"),
             }
             true
         })
         .setup(move |app| {
             let opened = AtomicBool::new(false);
             let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .initialization_script(script)
                 .incognito(true)
                 .devtools(false)
                 .on_navigation(move |url| {
@@ -127,7 +147,7 @@ fn main() {
         .expect("could not run the setup window");
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -180,7 +200,7 @@ mod tests {
         assert_eq!(assets.iter().count(), 3);
         let html = assets.get(&AssetKey::from("/index.html")).unwrap();
         let html = std::str::from_utf8(&html).unwrap();
-        assert!(html.contains("Laptop setup test"));
+        assert!(html.contains("Setup test"));
         for name in ["/setup.js", "/setup.css"] {
             assert!(html.contains(name) && assets.get(&AssetKey::from(name)).is_some());
         }

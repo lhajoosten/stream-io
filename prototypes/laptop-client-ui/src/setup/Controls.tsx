@@ -1,0 +1,144 @@
+import { Children, type ComponentPropsWithRef, type ReactNode, type Ref } from "react";
+
+// The setup executable embeds only this entry point. Keep these shared
+// replay and live controls independent of the offline demo and its theme.
+type Content = { children: ReactNode };
+const emphasis = "text-slate-950 dark:text-slate-100";
+const accent = "text-teal-700 dark:text-teal-300";
+const panel =
+  "divide-y divide-slate-200 rounded-2xl border border-slate-300 bg-white px-5 py-1 dark:divide-slate-700 dark:border-slate-700 dark:bg-slate-900";
+
+export function SetupWindow({ title, footer, children }: Content & { title: string; footer: string }) {
+  return (
+    <>
+      <header
+        className={`flex flex-col gap-2 border-b border-slate-300 py-4 font-semibold sm:flex-row sm:items-center sm:justify-between dark:border-slate-700 ${emphasis}`}
+      >
+        <strong className="text-2xl">
+          Stream <span className={accent}>I/O</span>
+        </strong>
+        <span>{title}</span>
+      </header>
+      {children}
+      <footer className="border-t border-slate-300 py-4 text-sm leading-6 dark:border-slate-700">
+        {footer}
+      </footer>
+    </>
+  );
+}
+
+export function Screen({ ref, children }: Content & { ref?: Ref<HTMLElement> }) {
+  return (
+    <main
+      ref={ref}
+      tabIndex={-1}
+      className="space-y-4 py-6 outline-none"
+      onKeyDownCapture={(event) => {
+        // Holding Start must not activate Stop when focus moves to it.
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      }}
+    >
+      {children}
+    </main>
+  );
+}
+
+export function Heading({ children }: Content) {
+  return (
+    <h1
+      className={`text-3xl leading-tight font-bold tracking-tight text-balance sm:text-4xl lg:text-5xl ${emphasis}`}
+    >
+      {children}
+    </h1>
+  );
+}
+
+export function Note({ children }: Content) {
+  return <p className="text-sm leading-6 text-pretty">{children}</p>;
+}
+
+export function Steps({ children }: Content) {
+  return (
+    <ol className={panel} role="list">
+      {Children.map(children, (step, index) => (
+        <li className="flex items-start gap-3 py-3">
+          <span
+            aria-hidden="true"
+            className={`size-7 shrink-0 rounded-full bg-teal-50 text-center leading-7 font-bold dark:bg-teal-950 ${accent}`}
+          >
+            {index + 1}
+          </span>
+          {step}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function Measurements({ rows }: { rows: readonly (readonly [string, string])[] }) {
+  return (
+    <dl className={panel}>
+      {rows.map(([stage, value]) => (
+        <div
+          key={stage}
+          className="flex flex-col gap-x-4 gap-y-1 py-2.5 sm:flex-row sm:flex-wrap sm:justify-between"
+        >
+          <dt>{stage}</dt>
+          <dd className={`font-semibold tabular-nums ${emphasis}`}>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function Actions({ children }: Content) {
+  return (
+    <div data-slot="actions" className="flex flex-col gap-4 pt-1 sm:flex-row sm:flex-wrap sm:items-center">
+      {children}
+    </div>
+  );
+}
+
+const focus =
+  "scroll-my-3 focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-slate-950 dark:focus-visible:outline-white forced-colors:focus-visible:outline-current";
+export const inputClasses = `my-0.5 size-5 shrink-0 cursor-pointer accent-teal-700 dark:accent-teal-300 ${focus}`;
+
+export function Check({
+  checked,
+  change,
+  children,
+}: Content & { checked: boolean; change: (checked: boolean) => void }) {
+  return (
+    <label className={`flex cursor-pointer items-start gap-3 ${emphasis}`}>
+      <input
+        className={inputClasses}
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => change(event.target.checked)}
+      />
+      {children}
+    </label>
+  );
+}
+
+const variants = {
+  primary:
+    "border-transparent bg-teal-700 text-white enabled:hover:bg-teal-800 dark:bg-teal-300 dark:text-slate-950 dark:enabled:hover:bg-teal-200",
+  secondary: `border-slate-500 bg-white enabled:hover:bg-slate-100 dark:bg-slate-800 dark:enabled:hover:bg-slate-700 ${emphasis}`,
+};
+
+type ButtonProps = Pick<ComponentPropsWithRef<"button">, "ref" | "disabled" | "onClick" | "children"> & {
+  variant?: keyof typeof variants;
+};
+
+export function Button({ variant = "primary", ...props }: ButtonProps) {
+  return (
+    <button
+      type="button"
+      data-slot="button"
+      data-variant={variant}
+      {...props}
+      className={`min-h-12 max-w-full cursor-pointer rounded-xl border px-5 py-2.5 font-semibold disabled:cursor-default disabled:bg-slate-200 disabled:text-slate-600 dark:disabled:bg-slate-800 dark:disabled:text-slate-300 ${variants[variant]} ${focus}`}
+    />
+  );
+}

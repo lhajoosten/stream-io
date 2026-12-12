@@ -6,6 +6,21 @@
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
     "react/no-unstable-nested-components": "error",
+    "react/forbid-dom-props": ["error", { "forbid": ["style", "css"] }],
+    "react/forbid-component-props": ["error", { "forbid": ["style", "css"] }],
+    "react/forbid-elements": ["error", { "forbid": ["style"] }],
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          "*.{css,scss,sass,less,styl,stylus,pcss,postcss}*",
+          "!virtual:tailwind.css",
+          "!tailwindcss/index.css",
+          "styled-components",
+          "@emotion/*"
+        ]
+      }
+    ],
     "react/jsx-key": "error",
     "react/no-array-index-key": "error"
   }

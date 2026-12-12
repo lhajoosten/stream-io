@@ -1,37 +1,42 @@
-import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
+import { SetupWindow, Screen, Heading, Steps, Measurements, Actions, Button, Check } from "./Controls";
+import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { measurements, outcome, progress, readSession, type Report, type Session } from "./session";
-import "./setup.css";
+import { bridge, liveRole, useSetup, type ReplayAction as Action } from "./bridge";
+import { LiveSetup } from "./LiveSetup";
+import "tailwindcss/index.css";
 
-type Action = "setup_start" | "setup_status" | "setup_stop" | "setup_clear";
-type Bridge = { invoke(action: Action): Promise<unknown> };
-// The pinned Tauri runtime supplies this argument-free bridge in the
-// dedicated binary. Never fall back to a browser simulation or network.
-const bridge = (window as Window & { __TAURI_INTERNALS__?: Bridge }).__TAURI_INTERNALS__;
+const replay = {
+  status: "setup_status",
+  stop: "setup_stop",
+  idle: { kind: "idle" },
+  lost: { kind: "unknown" },
+  read: readSession,
+} as const;
 
 function Home({ start, previous }: { start: () => void; previous?: Report }) {
   const [ready, setReady] = useState(false);
   return (
     <>
-      <h1>Test your laptop setup</h1>
+      <Heading>Test your laptop setup</Heading>
       <p>
         Receive 600 synthetic pictures in a separate player. The target is 1920 × 1080 at 60 pictures/s. No
         desktop capture, audio or input.
       </p>
-      <ol>
-        <li>
+      <Steps>
+        <span>
           <strong>On both devices</strong> confirm permission for this run, the paired devices, private LAN,
           reviewed programs and matching test files.
-        </li>
-        <li>
+        </span>
+        <span>
           <strong>On this laptop</strong> finish the approved decoder and display checks. Close other
           sessions.
-        </li>
-        <li>
+        </span>
+        <span>
           <strong>On the gaming PC</strong> start and approve the setup host. Start here during its 60-second
           listening window.
-        </li>
-      </ol>
+        </span>
+      </Steps>
       {previous?.reason === "cleanup" ? (
         <p role="alert">
           Cleanup is unconfirmed. Stop both laptop programs, the host and listener. This window cannot start
@@ -44,16 +49,15 @@ function Home({ start, previous }: { start: () => void; previous?: Report }) {
         </p>
       ) : bridge ? (
         <>
-          <label>
-            <input type="checkbox" checked={ready} onChange={(event) => setReady(event.target.checked)} />
+          <Check checked={ready} change={setReady}>
             I have permission for this test and completed these checks.
-          </label>
-          <div className="actions">
-            <button disabled={!ready} onClick={start}>
+          </Check>
+          <Actions>
+            <Button disabled={!ready} onClick={start}>
               Start setup test
-            </button>
+            </Button>
             <span>Confirm the separate laptop prompt to connect.</span>
-          </div>
+          </Actions>
         </>
       ) : (
         <p role="alert">Open the Windows setup window to run this test. Browser previews cannot connect.</p>
@@ -65,14 +69,7 @@ function Home({ start, previous }: { start: () => void; previous?: Report }) {
 function Summary({ report }: { report: Report }) {
   return (
     <>
-      <dl>
-        {measurements(report).map(([stage, result]) => (
-          <div key={stage}>
-            <dt>{stage}</dt>
-            <dd>{result}</dd>
-          </div>
-        ))}
-      </dl>
+      <Measurements rows={measurements(report)} />
       <p>
         Rate counts distinct successful GDI paints from local playback start to summary, including waits.
         Partial counts describe only that interval. Drops count submitted pictures without a paint.
@@ -82,38 +79,15 @@ function Summary({ report }: { report: Report }) {
 }
 
 function App() {
-  const [session, setSession] = useState<Session>({ kind: "idle" });
-  const [view, setView] = useState<"home" | "result" | "summary">("home");
-  const pending = useRef<{ action: Action } | null>(null);
+  const { session, request: send } = useSetup<Action, Session>(replay);
+  const [view, setView] = useState<"home" | "result" | "summary">("result");
   const main = useRef<HTMLElement>(null);
 
-  // Stop supersedes a pending start or status request without waiting for
-  // its reply. Ignore both stale responses and errors, even on a later run.
-  const request = useCallback(async (action: Action) => {
-    if (pending.current && (action !== "setup_stop" || pending.current.action === "setup_stop")) return;
-    const ticket = { action };
-    pending.current = ticket;
-    if (action === "setup_start") setSession({ kind: "active", stage: "checking" });
-    if (action === "setup_stop") setSession({ kind: "active", stage: "stopping" });
-    try {
-      if (!bridge) throw new Error();
-      const reply = await bridge.invoke(action);
-      if (pending.current !== ticket) return;
-      const next = readSession(reply);
-      setView(next.kind === "ended" ? "result" : "home");
-      setSession(next);
-    } catch {
-      if (pending.current === ticket) setSession({ kind: "unknown" });
-    } finally {
-      if (pending.current === ticket) pending.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    if (session.kind !== "active") return;
-    const timer = window.setTimeout(() => void request("setup_status"), 250);
-    return () => window.clearTimeout(timer);
-  }, [session, request]);
+  function request(action: Action) {
+    setView("result");
+    const stage = action === "setup_start" ? "checking" : action === "setup_stop" ? "stopping" : undefined;
+    return send(action, stage ? { kind: "active", stage } : undefined);
+  }
 
   useEffect(() => {
     main.current?.focus();
@@ -123,21 +97,18 @@ function App() {
   const last = session.kind === "ended" ? session.report : undefined;
   const [title, advice] = last ? outcome(last) : [];
   return (
-    <>
-      <header>
-        <strong>
-          Stream <em>I/O</em>
-        </strong>
-        <span>Laptop setup test</span>
-      </header>
-      <main ref={main} tabIndex={-1}>
+    <SetupWindow
+      title="Laptop setup test"
+      footer="Results stay in this window. Clear them or close the window to discard them."
+    >
+      <Screen ref={main}>
         {(session.kind === "idle" || (last && view === "home")) && (
           <Home previous={last} start={() => void request("setup_start")} />
         )}
         {session.kind === "active" && (
           <>
             <div role="status">
-              <h1>{progress[session.stage]}</h1>
+              <Heading>{progress[session.stage]}</Heading>
             </div>
             <p>
               Approve only this test on the laptop. Look for color bars and a moving counter in the player.
@@ -146,29 +117,31 @@ function App() {
               The launcher allows 120 seconds plus cleanup. Stop cancels the attempt, including a pending
               approval. Closing this window during a test requests the same stop.
             </p>
-            <button disabled={session.stage === "stopping"} onClick={() => void request("setup_stop")}>
+            <Button disabled={session.stage === "stopping"} onClick={() => void request("setup_stop")}>
               {session.stage === "stopping" ? "Stopping…" : "Stop test"}
-            </button>
+            </Button>
           </>
         )}
         {session.kind === "unknown" && (
           <>
-            <h1 role="alert">Test status unavailable</h1>
+            <div role="alert">
+              <Heading>Test status unavailable</Heading>
+            </div>
             <p>
               Stop the test or close this window. Verify both laptop programs, the host and its listener have
               stopped.
             </p>
-            <div className="actions">
-              <button onClick={() => void request("setup_stop")}>Stop test</button>
-              <button className="secondary" onClick={() => void request("setup_status")}>
+            <Actions>
+              <Button onClick={() => void request("setup_stop")}>Stop test</Button>
+              <Button variant="secondary" onClick={() => void request("setup_status")}>
                 Check status
-              </button>
-            </div>
+              </Button>
+            </Actions>
           </>
         )}
         {session.kind === "halted" && (
           <>
-            <h1>Start cancelled</h1>
+            <Heading>Start cancelled</Heading>
             <p>
               Stop arrived before the laptop test began. Stop the waiting host and close this window. A fresh
               attempt requires a new window and approval on both devices.
@@ -177,7 +150,7 @@ function App() {
         )}
         {session.kind === "blocked" && (
           <>
-            <h1>Further tests blocked</h1>
+            <Heading>Further tests blocked</Heading>
             <p>
               Cleanup was unconfirmed. Stop both laptop programs, the host and listener. Close this window and
               verify cleanup before any new test.
@@ -188,34 +161,31 @@ function App() {
           <>
             {view !== "home" && (
               <>
-                <h1>{view === "summary" ? "Last session" : title}</h1>
+                <Heading>{view === "summary" ? "Last session" : title}</Heading>
                 {view === "summary" && <strong>{title}</strong>}
                 <p>{advice}</p>
                 <p>Confirm both laptop programs, the gaming PC host and listener have stopped.</p>
                 {view === "summary" && <Summary report={last} />}
               </>
             )}
-            <div className="actions">
-              {view !== "home" && <button onClick={() => setView("home")}>Back to home</button>}
+            <Actions>
+              {view !== "home" && <Button onClick={() => setView("home")}>Back to home</Button>}
               {view !== "summary" && (
-                <button className="secondary" onClick={() => setView("summary")}>
+                <Button variant="secondary" onClick={() => setView("summary")}>
                   Last session
-                </button>
+                </Button>
               )}
-              <button className="secondary" onClick={() => void request("setup_clear")}>
+              <Button variant="secondary" onClick={() => void request("setup_clear")}>
                 Clear result
-              </button>
-            </div>
+              </Button>
+            </Actions>
           </>
         )}
-      </main>
-      <footer>Results stay in this window. Clear them or close the window to discard them.</footer>
-    </>
+      </Screen>
+    </SetupWindow>
   );
 }
 
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
+  <StrictMode>{liveRole === undefined ? <App /> : <LiveSetup role={liveRole} />}</StrictMode>,
 );

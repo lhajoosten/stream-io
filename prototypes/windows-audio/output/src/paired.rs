@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::trial::{Choice, Error, Result, output_index};
+use crate::trial::{self, Choice, Console, Error, Prompt, Result, challenge, output_index};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use stream_io_native_session::audio_trial::{Mono, Preferences, Source};
@@ -8,7 +8,7 @@ use stream_io_native_session::audio_trial::{Mono, Preferences, Source};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
     Send(Source, PathBuf),
-    Receive(Source, PathBuf),
+    Receive(Source, PathBuf, trial::Mode),
 }
 
 pub fn mode(mut args: impl Iterator<Item = OsString>) -> Option<Mode> {
@@ -17,14 +17,23 @@ pub fn mode(mut args: impl Iterator<Item = OsString>) -> Option<Mode> {
     }
     let flag = args.next()?;
     let dir = args.next()?;
-    if dir.is_empty() || args.next().is_some() {
+    if dir.is_empty() || dir == "--allow-reselection" {
         return None;
     }
+    let mode = match args.next() {
+        None => trial::Mode::Single,
+        Some(arg) if arg == "--allow-reselection" && args.next().is_none() => {
+            trial::Mode::AllowReselection
+        }
+        _ => return None,
+    };
     Some(match flag.to_str()? {
-        "--send-tone" => Mode::Send(Source::Tone, dir.into()),
-        "--share-system-playback" => Mode::Send(Source::SystemPlayback, dir.into()),
-        "--receive-tone" => Mode::Receive(Source::Tone, dir.into()),
-        "--receive-system-playback" => Mode::Receive(Source::SystemPlayback, dir.into()),
+        "--send-tone" if mode == trial::Mode::Single => Mode::Send(Source::Tone, dir.into()),
+        "--share-system-playback" if mode == trial::Mode::Single => {
+            Mode::Send(Source::SystemPlayback, dir.into())
+        }
+        "--receive-tone" => Mode::Receive(Source::Tone, dir.into(), mode),
+        "--receive-system-playback" => Mode::Receive(Source::SystemPlayback, dir.into(), mode),
         _ => return None,
     })
 }
@@ -41,11 +50,12 @@ pub fn approve_share(line: &str, code: &str, names: &[String]) -> Result<usize> 
 
 // Saved volume is never consent. Every fresh list requires a typed
 // confirmation, including the decision to play with sound.
-pub fn choose(
+fn choose(
     line: &str,
     code: &str,
     names: &[String],
     mut settings: Preferences,
+    repeat: bool,
 ) -> Result<(Choice, Preferences)> {
     let mut words = line.split_ascii_whitespace();
     if words.next() != Some(code) {
@@ -54,9 +64,10 @@ pub fn choose(
     let index = output_index(words.next().ok_or(Error::InvalidChoice)?, names)?;
     match (words.next(), words.next()) {
         (Some("mute"), None) => settings.muted = true,
-        (Some("unmute"), None) => settings.muted = false,
-        (Some("saved"), None) => {}
-        (Some("level"), Some(value)) => {
+        (Some("unmute"), None) if !repeat => settings.muted = false,
+        (Some("saved"), None) if !repeat => {}
+        (Some("keep"), None) if repeat => {}
+        (Some("level"), Some(value)) if !repeat => {
             settings.level = value
                 .parse::<u8>()
                 .ok()
@@ -71,6 +82,61 @@ pub fn choose(
     }
     let gain = if settings.muted { 0 } else { settings.level };
     Ok((Choice { index, gain }, settings))
+}
+
+// A transfer owns its device and one grant. It must close both and
+// confirm cleanup before returning success or recoverable output loss.
+pub fn receive<C: Console>(
+    console: &mut C,
+    source: Source,
+    mode: trial::Mode,
+    mut settings: Preferences,
+    mut transfer: impl FnMut(&mut C, C::Device, Choice, Preferences) -> Result,
+) -> Result {
+    let mut repeat = false;
+    loop {
+        console.check_cancelled()?;
+        let (names, mut devices): (Vec<_>, Vec<_>) = console.enumerate()?.into_iter().unzip();
+        if devices.is_empty() {
+            return Err(Error::NoOutput);
+        }
+        let code = challenge();
+        let line = console.read(Prompt::Receive {
+            source,
+            settings,
+            code: &code,
+            repeat,
+        })?;
+        if line.trim() == "q" {
+            return Err(Error::Cancelled);
+        }
+        // Carry the current selection even if storage failed. A change of
+        // route can preserve the level or mute it, never raise it or unmute.
+        let (choice, selected) = choose(&line, &code, &names, settings, repeat)?;
+        settings = selected;
+        let device = devices.swap_remove(choice.index);
+        drop(devices);
+        drop(names);
+        console.check_cancelled()?;
+        let result = transfer(console, device, choice, settings);
+        if repeat || mode == trial::Mode::Single {
+            return result;
+        }
+        let lost = match result {
+            Ok(()) => false,
+            Err(Error::OutputLost) => true,
+            Err(error) => return Err(error),
+        };
+        console.check_cancelled()?;
+        match console
+            .read(Prompt::Reselect { lost, paired: true })?
+            .trim()
+        {
+            "q" => return result,
+            "reselect" => repeat = true,
+            _ => return Err(Error::InvalidChoice),
+        }
+    }
 }
 
 // Capture packets need not be multiples of 10 ms. Retain at most one
@@ -124,9 +190,25 @@ mod tests {
         );
         assert_eq!(
             parse("--owner-approved --receive-tone DIR"),
-            Some(Mode::Receive(Source::Tone, "DIR".into()))
+            Some(Mode::Receive(
+                Source::Tone,
+                "DIR".into(),
+                trial::Mode::Single
+            ))
+        );
+        assert_eq!(
+            parse("--owner-approved --receive-system-playback DIR --allow-reselection"),
+            Some(Mode::Receive(
+                Source::SystemPlayback,
+                "DIR".into(),
+                trial::Mode::AllowReselection
+            ))
         );
         for args in [
+            "--owner-approved --receive-tone --allow-reselection",
+            "--owner-approved --send-tone DIR --allow-reselection",
+            "--owner-approved --share-system-playback DIR --allow-reselection",
+            "--owner-approved --receive-tone DIR --allow-reselection extra",
             "--share-system-playback DIR",
             "--owner-approved --send-tone",
             "--owner-approved --receive-tone DIR extra",
@@ -157,7 +239,7 @@ mod tests {
     #[test]
     fn mute_preserves_level_and_every_launch_requires_a_fresh_choice() {
         let names = ["A", "B"].map(String::from);
-        let select = |line, saved| choose(line, "new", &names, saved);
+        let select = |line, saved| choose(line, "new", &names, saved, false);
         let (choice, loud) = select("new 2 level 4", Preferences::default()).unwrap();
         assert_eq!(choice, Choice { index: 1, gain: 4 });
         let (choice, quiet) = select("new 2 mute", loud).unwrap();
@@ -178,6 +260,7 @@ mod tests {
             "new 2 level 6",
             "new 2 mute extra",
             "new 1 share",
+            "new 1 keep",
         ] {
             assert!(select(line, loud).is_err());
         }
