@@ -122,7 +122,7 @@ test("marks once without interrupting play, replaces the snapshot and returns to
   await page.clock.pauseAt(new Date("2026-01-02T00:01:00Z"));
   await choose(page, "View on laptop");
   const mark = page.getByRole("button", { name: "Mark a stutter" });
-  const status = page.locator(".sp-top").getByRole("status");
+  const status = page.locator(".sp-mark-status");
   const dialog = page.getByRole("dialog", { name: "Diagnostics" });
   const storage = () => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
   const before = await storage();
@@ -132,6 +132,7 @@ test("marks once without interrupting play, replaces the snapshot and returns to
     });
     observer.observe(node, { childList: true, characterData: true, subtree: true });
   });
+  await page.getByRole("button", { name: "Pause motion" }).focus();
   await page.keyboard.press("Tab");
   await expect(mark).toBeFocused();
   await page.keyboard.down("Enter");
@@ -154,7 +155,7 @@ test("marks once without interrupting play, replaces the snapshot and returns to
   await page.clock.runFor(1500);
   await expect(status).toHaveAttribute("data-changes", "2");
   await expect(page.locator(".sp-cadence")).toContainText(/[1-9]\d* updates\/s/);
-  await choose(page, "Pause motion");
+  await page.getByRole("button", { name: "Pause motion" }).press("Enter");
   await page.clock.runFor(6500);
   await choose(page, "Diagnostics");
   await expect(dialog.getByRole("status")).toContainText("Marked at 00:02");
@@ -172,7 +173,7 @@ test("marks once without interrupting play, replaces the snapshot and returns to
   // The oldest interval was at 6 s. Expire it while Diagnostics is closed.
   await page.clock.fastForward(596_000);
   await expect(status).toBeEmpty();
-  await expect(page.getByRole("button", { name: "Show controls" })).toBeVisible();
+  await expect(mark).toBeFocused();
   await mark.press("Enter");
   await expect(status).not.toBeEmpty();
   await page.keyboard.press("Tab");
@@ -210,13 +211,14 @@ test("keeps the mark, simulation label and disconnect accessible in compact full
     await expect(page.getByRole("button", { name: "Resume motion" })).toBeVisible();
     const label = page.getByText("Simulated play", { exact: true });
     await expect(label).toBeInViewport({ ratio: 1 });
-    const controls = (await page.locator(".sp-top").boundingBox())!;
-    expect((await label.boundingBox())!.y).toBeGreaterThan(controls.y + controls.height);
-    await expect(page.locator(".sp-top")).toContainText("Marked at");
+    const badge = (await label.boundingBox())!;
+    const simulate = page.getByRole("button", { name: "Simulate", exact: true });
+    expect((await simulate.boundingBox())!.x).toBeGreaterThan(badge.x + badge.width);
+    await expect(page.locator(".sp-mark-status")).toContainText("Marked at");
     expect(await page.locator(".sp-live").evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(
       true,
     );
-    for (let i = 0; i < 6; i++) await page.keyboard.press("Tab");
+    for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
     await expect(disconnect).toBeFocused();
     await expect(disconnect).toBeInViewport({ ratio: 1 });
     await page.screenshot({ path: testInfo.outputPath(`mark-fullscreen-${width}.png`) });

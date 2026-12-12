@@ -15,12 +15,7 @@
 .sp :is(.sp-top, .sp-row, .sp-cadence, .sp-cases) [data-variant="secondary"] {
   background: var(--surface);
 }
-.sp-play:not(:fullscreen) {
-  max-width: clamp(990px, 177.7778dvh - 402px, 1240px);
-  margin-inline: auto;
-}
 .sp-top h1 { margin-right: auto; font-size: clamp(1.55rem, 3vw, 2rem); }
-.sp .sp-top .sp-mark { padding-block: 4px; min-width: 10.5rem; }
 .sp h1:focus { outline: none; }
 .sp-view {
   border: 1px solid var(--line);
@@ -42,7 +37,6 @@
   aspect-ratio: 16 / 9;
 }
 .sp-picture { forced-color-adjust: none; }
-.sp-screen .sp-show { position: absolute; bottom: 12px; width: auto; }
 .sp-picture .artwork { position: static; width: 100%; height: 100%; }
 .sp-tag {
   position: absolute;
@@ -64,7 +58,7 @@
 }
 .sp-stages dd { color: var(--muted); margin: 0; }
 .sp-stages dd strong { color: var(--text); }
-.sp-bar {
+.sp-live:not(.sp-play) .sp-bar {
   padding: 12px var(--sp-pad);
   border: 1px solid var(--line);
   border-radius: 0 0 16px 16px;
@@ -75,7 +69,8 @@
   color: var(--muted);
   font-size: .8125rem;
 }
-.sp-cadence { min-width: 10rem; }
+.sp-row .sp-cadence { min-width: 10rem; }
+.sp-row .sp-control { min-width: 44px; min-height: 44px; background: var(--surface); color: var(--text); }
 
 .sp-cases { border-top: 1px solid var(--line); padding-top: 8px; }
 .sp-outcome {
@@ -87,68 +82,22 @@
 .sp-outcome .sp-kicker { color: var(--accent); font-weight: 650; font-size: .875rem; }
 .sp-outcome .sp-stages { background: var(--surface); border-radius: 12px; }
 
-/* Reserve space when controls wrap or input practice needs the whole picture. */
-.sp-live:fullscreen {
-  container-type: size;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  margin: 0;
-  background: var(--canvas);
-}
-.sp-live:fullscreen :is(.sp-view, .sp-screen) { border: none; border-radius: 0; height: 100%; min-height: 0; }
-.sp-live:fullscreen .sp-view { grid-row: 2; margin-inline: 12px; }
-.sp-live:fullscreen .sp-top { margin: 10px 12px; justify-content: flex-end; }
-.sp-live:fullscreen h1 { position: absolute; clip-path: inset(50%); }
-.sp-live:fullscreen .sp-bar {
-  max-height: 36cqh;
-  margin: 10px 12px;
-  overflow: auto;
-  border-radius: 16px;
-}
-/* Use the player's actual width at zoom before overlaying the simulation label's row. */
-@container (min-width: 701px) {
-  .sp-live:fullscreen:not([data-practice-allowed]) .sp-view { margin: 0; }
-  .sp-live:fullscreen:not([data-practice-allowed]) .sp-top {
-    position: absolute;
-    z-index: 1;
-    top: 0;
-    right: 0;
-    max-width: calc(100% - 24px);
-  }
-  .sp-live:fullscreen:not([data-practice-allowed]) .sp-bar {
-    position: absolute;
-    bottom: 12px;
-    margin: 0;
-    max-height: calc(100% - 90px);
-    width: min(100% - 24px, 1180px);
-    left: 50%;
-    transform: translateX(-50%);
-  }
-}
 @media (max-width: 900px) {
   .sp-screen { min-height: 0; aspect-ratio: 16/9; width: 100%; }
   .sp-test, .sp-outcome { grid-template-columns: minmax(0, 1fr); }
-  .sp-live:fullscreen .sp-screen { aspect-ratio: auto; }
 }
 @media (max-width: 560px) {
   .sp { margin-top: 10px; }
-  .sp-play:not(:fullscreen) .sp-top h1 { width: 100%; }
-  .sp-play .sp-top .action { padding-inline: 8px; }
   .sp .sp-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sp-row > :is(.sp-readout, .sp-cadence, [data-variant="primary"]) { grid-column: 1 / -1; }
   .sp .sp-row .action { padding-inline: 8px; gap: 5px; }
-  .sp-cadence { min-width: 0; }
+  .sp-row .sp-cadence { min-width: 0; }
   .sp-tag { top: 6px; left: 6px; }
 }
-@media (max-width: 490px) {
-  .sp-play .sp-top .sp-mark { width: 100%; }
-}
 @media (forced-colors: active) {
-  .sp-view, .sp-tag, .sp-bar, .sp-outcome { border: 1px solid CanvasText; }
+  .sp-view, .sp-tag, .sp-live:not(.sp-play) .sp-bar, .sp-outcome { border: 1px solid CanvasText; }
 }
 
-.sp .sp-top .sp-practice-controls .action { width: 9rem; flex-shrink: 0; }
-.sp-practice-controls p { color: var(--muted); font-size: .8125rem; }
 .sp-practice {
   cursor: pointer;
   user-select: none;
@@ -176,10 +125,6 @@
   inset: 30%;
   border-radius: inherit;
   background: var(--on-accent);
-}
-@media (max-width: 760px) {
-  .sp-practice-controls { width: 100%; }
-  .sp .sp-top .sp-practice-controls .action { width: 8rem; }
 }
 @media (forced-colors: active) {
   .sp-marker { background: Highlight; border-color: Canvas; outline: 2px solid CanvasText; }

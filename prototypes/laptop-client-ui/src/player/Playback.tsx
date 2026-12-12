@@ -1,223 +1,265 @@
-import { Button } from "../ui/Button";
-import { Actions } from "../ui/Actions";
-import { useControlBar, useFullscreen, useMotion } from "./usePlayback";
-import { MarkControl, SimulationCases, PlaybackStatus, PracticeControl } from "./Controls";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../Icon";
+import { ThemePicker } from "../ThemePicker";
 import { Diagnostics, useDiagnostics } from "../insights";
-import { PlaybackOptions } from "../preferences";
+import { LocalVolume, usePlaybackOptions, VolumeSlider } from "../preferences/Playback";
+import { Actions } from "../ui/Actions";
+import { Button } from "../ui/Button";
+import { Control, MarkControl, MotionControl, PracticeControl, SimulationCases } from "./Controls";
 import { Practice } from "./Practice";
 import { Scene } from "./Scene";
+import { guardDoubleClick, guardRepeat } from "./Shared";
+import { useControlBar, useFullscreen, useMotion } from "./usePlayback";
 import type { PlayerProps, Reason } from ".";
-import { guardDoubleClick, guardRepeat, TestStages } from "./Shared";
+import "./overlay.css";
+
+type Menu = "settings" | "simulate";
 
 export function Playback({
-  kind,
   prefs,
   insights,
   pcName = "Gaming PC",
   audioAllowed,
   inputAllowed,
+  notices,
   stop,
 }: PlayerProps & { stop: (reason: Reason) => void }) {
-  const test = kind === "test";
   const { player, fullscreenButton, fullscreen, denied, toggleFullscreen } = useFullscreen();
-  const title = useRef<HTMLHeadingElement>(null);
-  const practiceButton = useRef<HTMLButtonElement>(null);
-  const simulateButton = useRef<HTMLButtonElement>(null);
-  const diagnosticsButton = useRef<HTMLButtonElement>(null);
-  const [simulate, setSimulate] = useState(false);
+  const motion = useMotion(insights.record);
+  const { audioStatus, settings, warnings } = usePlaybackOptions(prefs, audioAllowed);
   const readings = useDiagnostics(insights.inspect);
-  const diagnostics = !!readings.live;
-  const [settings, setSettings] = useState(false);
+  const screen = useRef<HTMLDivElement>(null);
+  const diagnosticsButton = useRef<HTMLButtonElement>(null);
+  const practiceButton = useRef<HTMLButtonElement>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const simulateButton = useRef<HTMLButtonElement>(null);
+  const disconnectButton = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
   const [practice, setPractice] = useState(false);
-  const approved = !test && inputAllowed;
-  const available = approved && !simulate && !settings && !diagnostics;
-  const practicing = available && practice;
   const stopPractice = useCallback(() => setPractice(false), []);
+  const { visible, bar, reveal, focusOnReveal, hide } = useControlBar(screen, !!menu || !!readings.live);
+
   useLayoutEffect(() => {
-    title.current?.focus();
+    screen.current?.focus();
   }, []);
+  useLayoutEffect(() => {
+    if (menu) panel.current?.focus();
+  }, [menu]);
+
   function exitPractice() {
     stopPractice();
-    practiceButton.current?.focus();
+    focusOnReveal(practiceButton.current);
+  }
+  function toggleMenu(next: Menu) {
+    stopPractice();
+    setMenu(menu === next ? null : next);
+  }
+  function closeMenu() {
+    setMenu(null);
+    (menu === "simulate" ? simulateButton : settingsButton).current?.focus();
   }
 
-  const { paused, rate, toggleMotion, sample } = useMotion(insights.record);
-  const { visible, bar, reveal, hide } = useControlBar(
-    test || simulate || diagnostics || settings || practicing,
-    simulate || settings,
-  );
-  const audio = !test && audioAllowed;
   return (
     <section
-      className={test ? "sp sp-live" : "sp sp-live sp-play"}
+      className="sp sp-live sp-play"
       ref={player}
       aria-labelledby="sp-title"
-      data-practice-allowed={approved || undefined}
-      onPointerMove={(event) => {
-        if (event.target instanceof Element && !event.target.closest(".sp-show")) reveal();
+      data-idle={!visible || undefined}
+      onPointerMove={reveal}
+      onPointerDown={(event) => {
+        reveal();
+        if (event.target instanceof Element && !event.target.closest(".sp-controls, .sp-practice, dialog")) {
+          setMenu(null);
+          screen.current?.focus();
+        }
       }}
       onClickCapture={guardDoubleClick}
+      onKeyDownCapture={(event) => {
+        if (event.key === "Tab" && (!visible || event.target === screen.current)) {
+          event.preventDefault();
+          focusOnReveal(
+            event.shiftKey ? disconnectButton.current : (practiceButton.current ?? simulateButton.current),
+          );
+        } else if (event.key !== "Escape") reveal();
+      }}
       onKeyDown={(event) => {
         guardRepeat(event);
-        if (diagnostics) return;
-        if (event.key === "Escape" && simulate) {
-          event.preventDefault();
-          setSimulate(false);
-          simulateButton.current?.focus();
-        } else if (event.key === "Escape" && fullscreen) {
-          event.preventDefault();
+        if (event.key !== "Escape" || readings.live || player.current?.querySelector(":popover-open")) return;
+        event.preventDefault();
+        if (menu) closeMenu();
+        else if (fullscreen) {
+          reveal();
           void toggleFullscreen();
-        } else if (event.key === "Escape" && !test && !settings) {
-          title.current?.focus();
+        } else {
+          screen.current?.focus();
           hide();
-        } else if (event.key === "Tab") reveal();
+        }
       }}
     >
-      <Actions className="sp-top mb-3.5">
-        <h1 id="sp-title" tabIndex={-1} ref={title}>
-          {test ? "Test your setup" : pcName}
-        </h1>
-        {test ? (
-          <Button onClick={() => stop("Test cancelled")} leading={<Icon name="close" />}>
-            Cancel test
-          </Button>
-        ) : (
-          <>
-            {approved && (
-              <PracticeControl
-                ref={practiceButton}
-                available={available}
-                practicing={practicing}
-                onToggle={() => {
-                  if (practicing) return exitPractice();
-                  reveal();
-                  setPractice(true);
-                }}
-              />
-            )}
-            <MarkControl elapsedMs={readings.mark?.elapsedMs} onMark={readings.markNow} />
-            <Button
-              variant="secondary"
-              onClick={() => stop("Host stopped sharing")}
-              leading={<Icon name="monitor" />}
-            >
-              Stop sharing
-            </Button>
-            <Button
-              variant="secondary"
-              ref={fullscreenButton}
-              onClick={toggleFullscreen}
-              leading={
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path
-                    d={
-                      fullscreen ? "M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6" : "M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"
-                    }
-                  />
-                </svg>
-              }
-            >
-              {fullscreen ? "Exit fullscreen" : "Fullscreen"}
-            </Button>
-          </>
-        )}
-      </Actions>
-      {denied && (
-        <p role="status">Fullscreen unavailable. Check your window permissions or press Escape to exit.</p>
-      )}
-      <div className={test ? "sp-view grid sp-test grid-cols-(--panel-pair)" : "sp-view grid"}>
-        <div className="sp-screen relative grid min-w-0 place-items-center">
-          <Scene paused={paused} onSample={sample} />
-          {!visible && (
-            <Button
-              variant="secondary"
-              className="sp-show"
-              onClick={() => {
-                reveal();
-                fullscreenButton.current?.focus();
-              }}
-            >
-              Show controls
-            </Button>
-          )}
-          {practicing ? (
-            <Practice stop={stopPractice} exit={exitPractice} />
-          ) : (
-            <span className="sp-tag">{test ? "Local test scene" : "Simulated play"}</span>
-          )}
-        </div>
-        {test && <TestStages />}
-      </div>
       <div
-        className="sp-bar grid gap-2"
-        ref={bar}
-        onBlur={reveal}
-        style={{ visibility: visible ? "visible" : "hidden" }}
+        ref={screen}
+        tabIndex={-1}
+        role="group"
+        aria-label="Simulated play"
+        className="sp-screen absolute inset-0 grid place-items-center outline-none"
       >
-        <Actions className="sp-row">
-          <PlaybackStatus test={test} pcName={pcName} inputAllowed={inputAllowed} quality={prefs.quality} />
-          <div className="sp-cadence flex flex-wrap items-center gap-2.5 tabular-nums">
-            <Button
-              variant="secondary"
-              aria-label={paused ? "Resume motion" : "Pause motion"}
-              onClick={toggleMotion}
-            >
-              <Icon name={paused ? "play" : "pause"} />
-            </Button>
-            <span>
-              Local motion
-              <br />
-              {paused ? "Paused" : rate == null ? "Measuring…" : rate + " updates/s"}
-            </span>
+        <Scene paused={motion.paused} onSample={motion.sample} />
+        {practice && <Practice stop={stopPractice} exit={exitPractice} />}
+      </div>
+      <span className="sp-tag pointer-events-none inline-flex items-center gap-2">Simulated play</span>
+      {!visible && (
+        <Button
+          className="sp-show sr-only focus:not-sr-only"
+          onClick={() => focusOnReveal(practiceButton.current ?? simulateButton.current)}
+        >
+          Show controls
+        </Button>
+      )}
+      <div
+        ref={bar}
+        inert={!visible}
+        className="sp-controls pointer-events-none absolute inset-0"
+        onFocus={reveal}
+        onBlur={reveal}
+      >
+        <Actions className="sp-top">
+          <div className="sp-source mr-auto">
+            <h1 id="sp-title">{pcName}</h1>
+            <p>{inputAllowed ? "Input approved (simulated)" : "Input off at host"}</p>
           </div>
-          <Button
-            variant="secondary"
+          {inputAllowed && (
+            <PracticeControl
+              ref={practiceButton}
+              available={!menu && !readings.live}
+              practicing={practice}
+              onToggle={() => {
+                if (practice) exitPractice();
+                else setPractice(true);
+              }}
+            />
+          )}
+          <Control
+            icon="experiment"
+            label="Simulate"
+            ref={simulateButton}
+            aria-expanded={menu === "simulate"}
+            aria-controls={menu === "simulate" ? "sp-simulations" : undefined}
+            onClick={() => toggleMenu("simulate")}
+          />
+          <ThemePicker disabled={false} />
+          <Control
+            icon="stopSharing"
+            label="Stop sharing"
+            caption
+            onClick={() => stop("Host stopped sharing")}
+          />
+        </Actions>
+
+        <Actions className="sp-bar">
+          <MotionControl {...motion} />
+          {audioAllowed ? (
+            <LocalVolume prefs={prefs} compact />
+          ) : (
+            <span className="sp-muted grid place-items-center" title={audioStatus}>
+              <Icon name="muted" />
+            </span>
+          )}
+          <p role="status" className="sp-audio-status">
+            {audioStatus}
+          </p>
+          <div className="flex-1" />
+          <MarkControl elapsedMs={readings.mark?.elapsedMs} onMark={readings.markNow} />
+          <Control
+            icon="activity"
+            label="Diagnostics"
+            caption
             ref={diagnosticsButton}
             aria-haspopup="dialog"
             onClick={() => {
               stopPractice();
+              setMenu(null);
               readings.open();
             }}
-            leading={<Icon name="info" />}
-          >
-            Diagnostics
-          </Button>
-          <Button
-            variant="secondary"
-            ref={simulateButton}
-            aria-expanded={simulate}
-            aria-controls="sp-simulations"
-            onClick={() => {
-              stopPractice();
-              setSimulate(!simulate);
-            }}
-            trailing={<Icon name="down" />}
-          >
-            Simulate
-          </Button>
-          {!test && (
-            <Button
-              aria-describedby="sp-stop-note"
-              onClick={() => stop("Disconnected")}
-              leading={<Icon name="close" />}
-            >
-              Disconnect
-            </Button>
-          )}
+          />
+          <Control
+            icon="settings"
+            label="Session settings"
+            ref={settingsButton}
+            aria-expanded={menu === "settings"}
+            aria-controls={menu === "settings" ? "sp-settings" : undefined}
+            onClick={() => toggleMenu("settings")}
+          />
+          <Control
+            icon={fullscreen ? "exitFullscreen" : "fullscreen"}
+            label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
+            ref={fullscreenButton}
+            onClick={toggleFullscreen}
+          />
+          <Control
+            icon="power"
+            ref={disconnectButton}
+            label="Disconnect"
+            caption
+            className="sp-disconnect"
+            aria-describedby="sp-stop-note"
+            onClick={() => stop("Disconnected")}
+          />
+          <span id="sp-stop-note" className="sr-only">
+            Disconnect ends sharing. Your game stays open.
+          </span>
         </Actions>
-        <SimulationCases test={test} open={simulate} stop={stop} />
-        <PlaybackOptions
-          prefs={prefs}
-          audioAllowed={audio}
-          onOpenChange={(open) => {
-            stopPractice();
-            setSettings(open);
-          }}
-        />
+
+        {menu && (
+          <div
+            key={menu}
+            ref={panel}
+            role="region"
+            aria-labelledby="sp-menu-title"
+            tabIndex={-1}
+            className="sp-menu pref-session pointer-events-auto absolute overflow-auto rounded-2xl bg-panel"
+          >
+            <div className="sticky top-0 mb-2 flex items-center justify-between bg-panel">
+              <h2 id="sp-menu-title" className="m-0 text-lg font-semibold">
+                {menu === "settings" ? "Session settings" : "Simulate an interruption"}
+              </h2>
+              <Button
+                variant="quiet"
+                className="grid size-11 shrink-0 place-items-center rounded-full"
+                aria-label="Close menu"
+                onClick={closeMenu}
+              >
+                <Icon name="close" />
+              </Button>
+            </div>
+            {menu === "settings" ? (
+              <div id="sp-settings" className="grid gap-3">
+                <p>Offline preview · No capture or remote control</p>
+                {audioAllowed && (
+                  <div className="sp-output">
+                    <strong>Playback volume</strong>
+                    <VolumeSlider prefs={prefs} />
+                  </div>
+                )}
+                <p>{prefs.quality} requested · No live profile</p>
+                {settings}
+              </div>
+            ) : (
+              <SimulationCases test={false} open stop={stop} />
+            )}
+          </div>
+        )}
+        <div className="sp-warnings absolute grid gap-2">
+          {denied && (
+            <p role="status">
+              Fullscreen unavailable. Check your window permissions or press Escape to exit.
+            </p>
+          )}
+          {notices}
+          {warnings}
+        </div>
       </div>
-      {diagnostics && (
+      {readings.live && (
         <Diagnostics
           readings={readings}
           onClose={() => {

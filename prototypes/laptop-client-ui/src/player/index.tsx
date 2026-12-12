@@ -3,17 +3,20 @@ import { Button } from "../ui/Button";
 import { Panel } from "../ui/Panel";
 import { RecoveryActions, outcomeCopy, type Reason } from "./Recovery";
 export type { Reason } from "./Recovery";
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../Icon";
 import { LastSession, type Insights } from "../insights";
-import type { PlaybackOptions } from "../preferences";
+import type { Preferences } from "../preferences";
 import { Playback } from "./Playback";
+import { TestPreview } from "./TestPreview";
 import { guardDoubleClick, guardRepeat, TestStages } from "./Shared";
 import "./player.css";
 
 export type PlayerProps = {
   kind: "test" | "play";
-  prefs: ComponentProps<typeof PlaybackOptions>["prefs"];
+  prefs: Preferences;
+  header?: ReactNode;
+  notices?: ReactNode;
   insights: Insights;
   audioAllowed: boolean;
   inputAllowed: boolean;
@@ -88,8 +91,9 @@ export function Player(props: PlayerProps) {
   }, [state, end, onExit, onRetry, eligible]);
 
   if (state.phase === "running") {
+    const View = kind === "test" ? TestPreview : Playback;
     return (
-      <Playback
+      <View
         {...props}
         stop={(reason) => {
           if (reason === "Access revoked") props.onAccessRevoked?.();
@@ -104,7 +108,12 @@ export function Player(props: PlayerProps) {
   const closing = phase === "closing";
   const checkPC = () => setState({ phase: "retrying", reason });
   if (phase === "summary") {
-    return <LastSession insights={insights} onBack={onExit} onCheck={eligible ? checkPC : undefined} />;
+    return (
+      <>
+        {props.header}
+        <LastSession insights={insights} onBack={onExit} onCheck={eligible ? checkPC : undefined} />
+      </>
+    );
   }
   const summary = kind === "play" && phase === "ended" && insights.hasSummary && (
     <Button
@@ -119,32 +128,35 @@ export function Player(props: PlayerProps) {
   const { title, description } = outcomeCopy(state);
   const showStages = kind === "test" && !closing;
   return (
-    <Panel
-      className="sp sp-outcome grid grid-cols-(--panel-pair) gap-6 overflow-hidden"
-      aria-labelledby="sp-outcome-title"
-      onKeyDown={guardRepeat}
-      onClickCapture={guardDoubleClick}
-    >
-      <div className={showStages ? "grid content-center" : "col-span-full grid content-center"}>
-        <p className="sp-kicker flex flex-wrap items-center gap-2.5">
-          <Icon name={closing || phase === "retrying" ? "clock" : "info"} /> Simulation · {pcName}
-        </p>
-        <h1 id="sp-outcome-title" ref={heading} tabIndex={-1}>
-          {title}
-        </h1>
-        <p id="sp-description">{description}</p>
-        {eligible && phase === "ended" && (
-          <p>
-            Check your saved PC once, then connect again for fresh approval. Checking won’t start sharing.
+    <>
+      {props.header}
+      <Panel
+        className="sp sp-outcome grid grid-cols-(--panel-pair) gap-6 overflow-hidden"
+        aria-labelledby="sp-outcome-title"
+        onKeyDown={guardRepeat}
+        onClickCapture={guardDoubleClick}
+      >
+        <div className={showStages ? "grid content-center" : "col-span-full grid content-center"}>
+          <p className="sp-kicker flex flex-wrap items-center gap-2.5">
+            <Icon name={closing || phase === "retrying" ? "clock" : "info"} /> Simulation · {pcName}
           </p>
-        )}
-        <Actions className="sp-outcome-actions mt-6">
-          {eligible && summary}
-          <RecoveryActions {...props} state={state} advance={setState} primary={primary} />
-          {!eligible && summary}
-        </Actions>
-      </div>
-      {showStages && <TestStages reason={reason} />}
-    </Panel>
+          <h1 id="sp-outcome-title" ref={heading} tabIndex={-1}>
+            {title}
+          </h1>
+          <p id="sp-description">{description}</p>
+          {eligible && phase === "ended" && (
+            <p>
+              Check your saved PC once, then connect again for fresh approval. Checking won’t start sharing.
+            </p>
+          )}
+          <Actions className="sp-outcome-actions mt-6">
+            {eligible && summary}
+            <RecoveryActions {...props} state={state} advance={setState} primary={primary} />
+            {!eligible && summary}
+          </Actions>
+        </div>
+        {showStages && <TestStages reason={reason} />}
+      </Panel>
+    </>
   );
 }

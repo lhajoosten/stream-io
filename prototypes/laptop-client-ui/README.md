@@ -52,6 +52,24 @@ The default launch always shows the original demo picker.
    **Change PC address** on the laptop also requires fresh pairing.
    Use **Preferences** in each idle role to review or reset local choices.
 
+### Play across the laptop window
+
+The local scene fills the available window at 16∶9. Black bars keep the
+entire picture visible on other screens. Controls float over the scene in
+both windowed and fullscreen play. They fade after five seconds of
+inactivity. **Simulated play** stays visible.
+
+Move the pointer, tap the picture or press Tab to reveal the controls.
+From the idle picture, Shift+Tab goes straight to **Disconnect**.
+Keyboard focus and an open menu keep the controls visible. Press Esc to
+leave practice or close a menu first, then to leave fullscreen or hide
+the controls. **Stop sharing** ends the simulation from the host side.
+
+**Session settings** holds the simulated output and quality options. With
+host audio approved, use the speaker icon for local mute. On narrow screens
+the volume slider moves to Session settings. **Simulate** opens the
+interruption choices. No video, sound or input travels between devices.
+
 ### Mark a rough moment during play
 
 Tab to **Mark a stutter** and press Enter or Space, or click it while

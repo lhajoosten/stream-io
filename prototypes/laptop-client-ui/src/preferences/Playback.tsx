@@ -26,13 +26,34 @@ export function StorageWarning() {
   );
 }
 
-export function LocalVolume({ prefs }: { prefs: Preferences }) {
-  const { muted, volume } = prefs;
+export function VolumeSlider({ prefs }: { prefs: Preferences }) {
+  const { volume } = prefs;
+  return (
+    <label className="flex min-w-0 flex-1 items-center gap-1.5">
+      <span className="sr-only">Playback volume</span>
+      <input
+        type="range"
+        min="0"
+        max="100"
+        value={volume}
+        aria-valuetext={`${volume}%`}
+        onChange={(event) => prefs.setVolume(event.target.valueAsNumber)}
+      />
+      <span className="min-w-[4ch] text-right tabular-nums" aria-hidden="true">
+        {volume}%
+      </span>
+    </label>
+  );
+}
+
+export function LocalVolume({ prefs, compact = false }: { prefs: Preferences; compact?: boolean }) {
+  const { muted } = prefs;
   return (
     <div className="pref-volume flex w-full max-w-[480px] flex-[1_1_285px] items-center gap-3">
       <Button
         variant="secondary"
         onClick={() => prefs.setMuted(!muted)}
+        title={compact ? (muted ? "Unmute" : "Mute") : undefined}
         leading={
           <svg
             aria-hidden="true"
@@ -48,22 +69,9 @@ export function LocalVolume({ prefs }: { prefs: Preferences }) {
           </svg>
         }
       >
-        {muted ? "Unmute" : "Mute"}
+        <span className={compact ? "sr-only" : undefined}>{muted ? "Unmute" : "Mute"}</span>
       </Button>
-      <label className="flex min-w-0 flex-1 items-center gap-1.5">
-        <span className="sr-only">Playback volume</span>
-        <input
-          type="range"
-          min="0"
-          max="100"
-          value={volume}
-          aria-valuetext={`${volume}%`}
-          onChange={(event) => prefs.setVolume(event.target.valueAsNumber)}
-        />
-        <span className="min-w-[4ch] text-right tabular-nums" aria-hidden="true">
-          {volume}%
-        </span>
-      </label>
+      <VolumeSlider prefs={prefs} />
     </div>
   );
 }
@@ -171,44 +179,19 @@ function PlaybackRoute({
   );
 }
 
-export function PlaybackOptions({
-  prefs,
-  audioAllowed,
-  onOpenChange,
-}: {
-  prefs: Preferences;
-  audioAllowed: boolean;
-  onOpenChange?: (open: boolean) => void;
-}) {
+// Keep the simulated route and preset alive while either view hides its controls.
+export function usePlaybackOptions(prefs: Preferences, audioAllowed: boolean) {
   const [route, setRoute] = useState<Route>({ state: "waiting" });
   const [disconnected, setDisconnected] = useState<Output[]>([]);
-  const [open, setOpen] = useState(false);
   const [quality] = useState(prefs.quality);
   const accepted = supported(quality, prefs.limited);
   const saved = quality === prefs.working;
 
-  return (
-    <div className="pref-session w-full">
-      <div className="pref-audio-bar flex flex-wrap items-center gap-3">
-        {audioAllowed && <LocalVolume prefs={prefs} />}
-        <p role="status">
-          {audioAllowed
-            ? `${routeStatus(route)} · ${prefs.muted ? "Muted locally" : "Unmuted"}`
-            : "Host audio off"}
-        </p>
-        <Button
-          variant="secondary"
-          className="ml-auto"
-          aria-expanded={open}
-          trailing={<Icon name="down" />}
-          onClick={() => {
-            setOpen(!open);
-            onOpenChange?.(!open);
-          }}
-        >
-          Session settings
-        </Button>
-      </div>
+  const audioStatus = audioAllowed
+    ? `${routeStatus(route)} · ${prefs.muted ? "Muted locally" : "Unmuted"}`
+    : "Host audio off";
+  const warnings = (
+    <>
       {prefs.storageError && <StorageWarning />}
       {!accepted && (
         <PlaybackWarning>
@@ -217,42 +200,43 @@ export function PlaybackOptions({
           preset in Streaming.
         </PlaybackWarning>
       )}
-      {open && (
-        <div className="grid gap-4 pt-4">
-          {audioAllowed ? (
-            <PlaybackRoute
-              prefs={prefs}
-              route={route}
-              setRoute={setRoute}
-              disconnected={disconnected}
-              setDisconnected={setDisconnected}
-            />
-          ) : (
-            <p>
-              To test output switching, allow audio on the gaming PC at the next connection. No sound is sent.
-            </p>
-          )}
-          <QualityRequest quality={quality}>
-            {accepted && (
-              <Actions className="pref-actions">
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    if (!saved) prefs.saveWorking();
-                  }}
-                  aria-disabled={saved}
-                  leading={saved && <Icon name="check" />}
-                >
-                  {saved ? (prefs.storageError ? "Kept for now" : "Saved for this pair") : "Save as working"}
-                </Button>
-                <span className="text-[13px] text-muted">
-                  For this simulated pair only. Hardware support is unknown.
-                </span>
-              </Actions>
-            )}
-          </QualityRequest>
-        </div>
+    </>
+  );
+  const settings = (
+    <div className="grid gap-4">
+      {audioAllowed ? (
+        <PlaybackRoute
+          prefs={prefs}
+          route={route}
+          setRoute={setRoute}
+          disconnected={disconnected}
+          setDisconnected={setDisconnected}
+        />
+      ) : (
+        <p>
+          To test output switching, allow audio on the gaming PC at the next connection. No sound is sent.
+        </p>
       )}
+      <QualityRequest quality={quality}>
+        {accepted && (
+          <Actions className="pref-actions">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                if (!saved) prefs.saveWorking();
+              }}
+              aria-disabled={saved}
+              leading={saved && <Icon name="check" />}
+            >
+              {saved ? (prefs.storageError ? "Kept for now" : "Saved for this pair") : "Save as working"}
+            </Button>
+            <span className="text-[13px] text-muted">
+              For this simulated pair only. Hardware support is unknown.
+            </span>
+          </Actions>
+        )}
+      </QualityRequest>
     </div>
   );
+  return { audioStatus, warnings, settings };
 }

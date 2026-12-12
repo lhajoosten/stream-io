@@ -9,7 +9,6 @@ import { QualitySettings } from "./QualitySettings";
 import type { Preferences, Role } from "./usePreferences";
 import "./preferences.css";
 
-export { PlaybackOptions } from "./Playback";
 export { AccountSections, type AccountTab } from "./Navigation";
 export { usePreferences, forgetPlaybackPreferences, type Preferences } from "./usePreferences";
 
