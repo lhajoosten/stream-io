@@ -517,6 +517,14 @@ void exercise_live_stalls() {
     live::Picture frame;
     const live::Picture::Time start{};
     expect(!frame.visible, "new viewer exposed a previous frame");
+    // At 30 updates per second, skips on the 60 Hz source timeline must
+    // not cause a blank between current pictures, even with 4 ticks queued.
+    for (std::uint32_t tick = 0; tick < 60; tick += 2) {
+        const auto now = start + tick * 1000ms / 60;
+        expect(!frame.expire(tick + 4, now) && frame.show(tick, now, now) && frame.visible,
+               "ordinary skipped ticks cleared a current picture");
+    }
+    frame = {};
     frame.show(11, start, start);
     expect(!frame.expire(17, start + 499ms) && frame.visible &&
                frame.expire(18, start + 499ms) && !frame.visible,
@@ -607,6 +615,17 @@ void exercise_player_geometry() {
                        std::abs(h - picture.bottom - picture.top) <= 1 &&
                        std::abs(9LL * picture.width() - 16LL * picture.height()) <= 8,
                    "player fit cropped, stretched or misplaced frame");
+            const auto area = [](Bounds b) { return static_cast<std::int64_t>(b.width()) * b.height(); };
+            const auto strips = picture_borders(w, h, picture);
+            for (const auto& strip : strips) {
+                expect(strip.left >= 0 && strip.top >= 0 && strip.right <= w && strip.bottom <= h &&
+                           (strip.right <= picture.left || strip.left >= picture.right ||
+                            strip.bottom <= picture.top || strip.top >= picture.bottom),
+                       "border clear would overwrite video");
+            }
+            expect((strips[0].right <= strips[1].left || strips[0].bottom <= strips[1].top) &&
+                       area(strips[0]) + area(strips[1]) + area(picture) == area({0, 0, w, h}),
+                   "overlapping or missing border clear");
         }
     }
     const Bounds client{0, 0, 800, 600};

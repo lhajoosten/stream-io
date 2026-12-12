@@ -401,6 +401,51 @@ private:
                 DrawTextW(dc, message, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE));
     }
 
+    static bool draw_borders(HDC dc, RECT client, player::Bounds fit) noexcept {
+        // Never erase the previous picture before StretchDIBits replaces it.
+        // The paint DC clips these strips to the invalidated region.
+        for (const auto& strip : player::picture_borders(client.right, client.bottom, fit)) {
+            if (strip.valid()) {
+                const RECT rect{strip.left, strip.top, strip.right, strip.bottom};
+                if (RectVisible(dc, &rect) &&
+                    !FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    void draw_video(HDC dc, RECT client) noexcept {
+        const auto fit = player::fit_picture(client.right, client.bottom);
+        BITMAPINFO dib{};
+        dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        dib.bmiHeader.biWidth = present_reference::width;
+        dib.bmiHeader.biHeight = -present_reference::visible_height;
+        dib.bmiHeader.biPlanes = 1;
+        dib.bmiHeader.biBitCount = 32;
+        dib.bmiHeader.biCompression = BI_RGB;
+        RECT clip{};
+        const bool simple = GetClipBox(dc, &clip) == SIMPLEREGION;
+        const RECT picture{fit.left, fit.top, fit.right, fit.bottom};
+        bool full = false;
+        if (!fit.valid() || !draw_borders(dc, client, fit)) {
+            frame_.failed = true;
+        } else if (RectVisible(dc, &picture)) {
+            const auto rows = StretchDIBits(dc, fit.left, fit.top, fit.width(), fit.height(),
+                                            0, 0, present_reference::width,
+                                            present_reference::visible_height, frame_.pixels.data(),
+                                            &dib, DIB_RGB_COLORS, SRCCOPY);
+            full = player::complete_blit(bounds(client), bounds(clip), simple, rows);
+            frame_.failed = frame_.failed || rows <= 0;
+        }
+        // Draw even on a partial exposure wholly inside a black border.
+        if (overlay_.visible && !draw_controls(dc, client)) {
+            frame_.failed = true;
+        }
+        frame_.blitted = full && !frame_.failed;
+    }
+
     void paint(HWND hwnd) noexcept {
         // A modal resize can deliver WM_PAINT between pump calls. Expand
         // this repaint to the entire client if the old picture aged out.
@@ -428,34 +473,7 @@ private:
                                   player::complete_paint(bounds(client), bounds(clip), simple));
             }
         } else if (!IsRectEmpty(&ps.rcPaint)) {
-            const auto fit = player::fit_picture(client.right, client.bottom);
-            BITMAPINFO dib{};
-            dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            dib.bmiHeader.biWidth = present_reference::width;
-            dib.bmiHeader.biHeight = -present_reference::visible_height;
-            dib.bmiHeader.biPlanes = 1;
-            dib.bmiHeader.biBitCount = 32;
-            dib.bmiHeader.biCompression = BI_RGB;
-            RECT clip{};
-            const bool simple = GetClipBox(dc, &clip) == SIMPLEREGION;
-            const RECT picture{fit.left, fit.top, fit.right, fit.bottom};
-            const auto black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
-            bool full = false;
-            if (!fit.valid() || !FillRect(dc, &client, black)) {
-                frame_.failed = true;
-            } else if (RectVisible(dc, &picture)) {
-                const auto rows = StretchDIBits(dc, fit.left, fit.top, fit.width(), fit.height(),
-                                                0, 0, present_reference::width,
-                                                present_reference::visible_height, frame_.pixels.data(),
-                                                &dib, DIB_RGB_COLORS, SRCCOPY);
-                full = player::complete_blit(bounds(client), bounds(clip), simple, rows);
-                frame_.failed = frame_.failed || rows <= 0;
-            }
-            // Draw even on a partial exposure wholly inside a black border.
-            if (overlay_.visible && !draw_controls(dc, client)) {
-                frame_.failed = true;
-            }
-            frame_.blitted = full && !frame_.failed;
+            draw_video(dc, client);
             overlay_.on_paint(frame_.blitted);
         }
         EndPaint(hwnd, &ps);

@@ -2,19 +2,29 @@
 // enumerate adapters, open a capture source or send input outside this HWND.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "../conversion/probe.hpp"
 #include "live_playback.hpp"
 
+#include <cstring>
 #include <string_view>
 
 namespace windows_video::decode_fixture {
 
 struct PlayerWindowProbe {
-    const PlayerWindow& player;
+    PlayerWindow& player;
     HWND handle() const { return player.window_.handle; }
     bool diagnostics() const { return player.overlay_.diagnostics; }
     bool visible() const { return player.picture_.visible; }
     bool blitted() const { return player.frame_.blitted; }
     bool layout_pending() const { return player.state_.display_changed; }
+    bool borders(HDC dc, RECT client, player::Bounds fit) const {
+        return PlayerWindow::draw_borders(dc, client, fit);
+    }
+    bool draw(HDC dc, RECT client, bool controls) const {
+        player.overlay_.visible = controls;
+        player.draw_video(dc, client);
+        return blitted();
+    }
     bool stall_timer(const MSG& msg) const {
         return msg.hwnd == handle() && msg.message == WM_TIMER && msg.wParam == player.stall_timer;
     }
@@ -40,6 +50,70 @@ void sample(Playback& playback, Clock::time_point decoded = Clock::now()) {
     stream.tick = static_cast<std::uint32_t>(stream.count++);
     playback.progress.submit(stream.tick);
     playback.present(stream.tick, live::qpc_us(), decoded);
+}
+
+// Never sample the desktop. Use the same border, blit and overlay routines
+// on a private bitmap so the intermediate state is deterministic.
+struct Canvas {
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bitmap = nullptr;
+
+    Canvas() = default;
+    Canvas(const Canvas&) = delete;
+    Canvas& operator=(const Canvas&) = delete;
+    ~Canvas() {
+        if (dc) DeleteDC(dc); // releases the selected bitmap and font
+        if (bitmap) DeleteObject(bitmap);
+    }
+};
+
+void check_bars(Playback& playback, PlayerWindowProbe probe) {
+    constexpr RECT client{0, 0, 1920, 1200};
+    constexpr auto fit = player::fit_picture(client.right, client.bottom);
+    Canvas canvas;
+    const auto dc = canvas.dc;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = client.right;
+    info.bmiHeader.biHeight = -client.bottom;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    require(dc != nullptr, "bars-dc");
+    canvas.bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    require(canvas.bitmap && bits && SelectObject(dc, canvas.bitmap) &&
+            PatBlt(dc, 0, 0, client.right, client.bottom, WHITENESS), "bars-bitmap");
+
+    const auto stable = [&] {
+        // Below the counter, controls and moving rectangle. Use the fitted
+        // picture's origin, not the client origin or the black letterbox.
+        for (const auto& bar : bar_samples) {
+            const auto expected = RGB(bar.bgrx >> 16, bar.bgrx >> 8, bar.bgrx);
+            require(GetPixel(dc, fit.left + bar.x, fit.top + 1008) == expected, "fixed-bar");
+        }
+        require(GetPixel(dc, 0, 0) == 0 && GetPixel(dc, 0, client.bottom - 1) == 0, "letterbox");
+    };
+    PatternFrame frame(pattern_width, pattern_height);
+    for (std::uint32_t tick = 1; tick <= 3; ++tick) {
+        frame.draw(tick);
+        std::memcpy(playback.pixels.data(), frame.pixels(), playback.pixels.size());
+        sample(playback);
+        require(probe.visible() && probe.blitted(), "bars-hwnd");
+        if (tick > 1) {
+            require(probe.borders(dc, client, fit), "bars-refresh");
+            stable(); // catch an erase even if the following blit restores the bars
+        }
+        require(probe.draw(dc, client, tick == 3), "bars-draw");
+        stable();
+        if (tick < 3) {
+            // Rectangle border reaches x=34 and the units digit gains its
+            // top segment at tick 2. A frozen picture must fail here.
+            constexpr auto white = RGB(255, 255, 255);
+            require(GetPixel(dc, 34, fit.top + 832) == (tick == 1 ? white : 0) &&
+                    GetPixel(dc, 1454, fit.top + 376) == (tick == 1 ? 0 : white), "bars-motion");
+        }
+    }
+    std::fputs("fixed bars, intermediate border refresh, controls and motion passed\n", stderr);
 }
 
 void key(Playback& playback, WPARAM vk) {
@@ -198,9 +272,13 @@ void run(std::string_view mode) {
         : display ? L"Stream I/O shared display" : L"Stream I/O synthetic player";
     require(GetWindowTextW(hwnd, title, ARRAYSIZE(title)) > 0 &&
             std::wstring_view(title) == expected, "window-title");
-    if (mode == "recover" || display) {
-        check_layout(playback, probe);
-        check_stall(playback, probe);
+    if (mode == "recover" || display || mode == "bars") {
+        if (mode == "bars") {
+            check_bars(playback, probe);
+        } else {
+            check_layout(playback, probe);
+            check_stall(playback, probe);
+        }
         require(!playback.next(), "expected-end");
         playback.finish();
     } else {
