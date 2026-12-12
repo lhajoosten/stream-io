@@ -1,13 +1,21 @@
 import type { Role } from "./live";
 
-export type Resolution = "1080p" | "1440p";
+export const profiles = {
+  "1080p": { label: "1080p", prefix: "", fps: 60, mbps: 8 },
+  "1440p": { label: "1440p", prefix: "1440_", fps: 60, mbps: 8 },
+  "1440p120": { label: "2560 × 1440", prefix: "1440_120_", fps: 120, mbps: 60 },
+  "1600p120": { label: "2880 × 1600", prefix: "1600_120_", fps: 120, mbps: 60 },
+  "1800p120": { label: "2880 × 1800", prefix: "1800_120_", fps: 120, mbps: 60 },
+} as const;
+export type Profile = keyof typeof profiles;
+export type FrameRate = (typeof profiles)[Profile]["fps"];
 export type Duration = "trial" | "session";
 export const durationLabels = { trial: "15 seconds", session: "Up to 65 minutes" };
 export type DesktopAction =
   | "desktop_list"
   | "desktop_status"
   | "desktop_stop"
-  | `desktop_${"" | "1440_"}${Duration}_${number}`;
+  | `desktop_${(typeof profiles)[Profile]["prefix"]}${Duration}_${number}`;
 
 export type Display = { number: number; width: number; height: number };
 export const displayName = ({ number, width, height }: Display) => `Display ${number} · ${width} × ${height}`;
@@ -23,20 +31,20 @@ export function supports1440(role: Role, source?: Source) {
 export function desktopStart(
   role: Role,
   source: Source | undefined,
-  resolution: Resolution,
+  profile: Profile,
   duration: Duration,
 ): DesktopAction | undefined {
-  if (resolution === "1440p" && !supports1440(role, source)) return;
+  if (profile !== "1080p" && !supports1440(role, source)) return;
   const index = role === "host" ? source?.index : 0;
   if (!counter(index, 15)) return;
-  return resolution === "1440p" ? `desktop_1440_${duration}_${index}` : `desktop_${duration}_${index}`;
+  return `desktop_${profiles[profile].prefix}${duration}_${index}`;
 }
 
 export const advice = {
   approval: "Check pairing and local permission on both devices. A prompt may have expired or been declined.",
   setup: "Check the installed hardware kit and selected adapter on this device.",
   connection:
-    "Check pairing and your private network. For a new attempt, choose the same resolution and duration on both devices. Start on the gaming PC first.",
+    "Check pairing and your private network. For a new attempt, choose the same resolution, frame rate and duration on both devices. Start on the gaming PC first.",
   encode: "Check the gaming PC’s adapter and display. Keep the approved display connected and visible.",
   transfer: "Check the private network and both devices. An interruption alone cannot identify its cause.",
   decode: "Check the laptop’s adapter and decoder. Keep the player visible.",
@@ -81,6 +89,7 @@ export function readDesktop(
   role: Role,
   duration: Duration,
   listing: boolean,
+  profile: Profile,
 ): DesktopSession {
   if (!Array.isArray(reply) || reply.length !== 2) throw new Error();
   const [reason, data] = reply;
@@ -120,9 +129,9 @@ export function readDesktop(
     const [seconds, pictures, skipped, paints, elapsedMs] = data;
     if (
       seconds === (duration === "trial" ? 15 : 3900) &&
-      counter(pictures, seconds * 60) &&
+      counter(pictures, seconds * profiles[profile].fps) &&
       pictures > 0 &&
-      skipped === seconds * 60 - pictures &&
+      skipped === seconds * profiles[profile].fps - pictures &&
       (role === "host" ? paints === null : counter(paints, pictures)) &&
       counter(elapsedMs, Number.MAX_SAFE_INTEGER)
     ) {

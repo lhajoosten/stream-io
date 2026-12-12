@@ -19,6 +19,17 @@ const auto qhd = "\0\0\0\1\x67\x4d\x40\x33\xd9\0\x28\0\xb5\xb0\x11"
                  "\0\0\3\0\1\0\0\3\0\x78\x0f\x18\x32\x48"
                  "\0\0\0\1\x68\xeb\xcc\xb2\0\0\1\x65\xb8"s;
 
+// Same source at 120 Hz, levels 5.2 and 6.0 respectively.
+const auto qhd120 = "\0\0\0\1\x67\x4d\x40\x34\xd9\0\x28\0\xb5\xb0\x11"
+                    "\0\0\3\0\1\0\0\3\0\xf0\x0f\x18\x32\x48"
+                    "\0\0\0\1\x68\xeb\xc3\xcb\x20\0\0\1\x65\xb8"s;
+const auto wide120 = "\0\0\0\1\x67\x4d\x40\x3c\xd9\0\x2d\0\xc9\xb0\x11"
+                     "\0\0\3\0\1\0\0\3\0\xf0\x0f\x08\x04\x24\x80"
+                     "\0\0\0\1\x68\xeb\xc3\xcb\x20\0\0\1\x65\xb8"s;
+const auto tall120 = "\0\0\0\1\x67\x4d\x40\x3c\xd9\0\x2d\0\xe3\xf9\x70\x11"
+                     "\0\0\3\0\1\0\0\3\0\xf0\x0f\x08\x04\x24\x80"
+                     "\0\0\0\1\x68\xeb\xc3\xcb\x20\0\0\1\x65\xb8"s;
+
 #ifdef STREAM_IO_DESKTOP_1440
 constexpr bool experimental = true;
 static_assert(!live::parse_source("--live-synthetic") &&
@@ -30,18 +41,34 @@ static_assert(live::parse_source("--live-synthetic") == live::Source::synthetic 
 #endif
 static_assert(live::parse_source("--live-display") == live::Source::display &&
               live::parse_source("--live-display-session") == live::Source::display_session);
+#ifdef STREAM_IO_DESKTOP_120
+constexpr int h = STREAM_IO_DESKTOP_120;
+constexpr int w = h == 1440 ? 2560 : 2880;
+constexpr unsigned fps = 120;
+constexpr unsigned mbps = 60;
+const auto& active = h == 1440 ? qhd120 : h == 1600 ? wide120 : tall120;
+static_assert(live::h264_level == (h == 1440 ? 52 : 60));
+#else
 constexpr int w = experimental ? 2560 : 1920;
 constexpr int h = experimental ? 1440 : 1080;
-static_assert(pattern_width == w && pattern_height == h && pattern_rate == 60);
+constexpr unsigned fps = 60;
+constexpr unsigned mbps = 8;
+const auto& active = experimental ? qhd : hd;
 static_assert(live::h264_level == (experimental ? 51 : 42));
+#endif
+static_assert(pattern_width == w && pattern_height == h && pattern_rate == fps);
+static_assert(live::tick_limit == fps * 15 && session_ticks == fps * 3900);
+static_assert(live::pts_100ns(1) == 10'000'000 / fps &&
+              live::pts_100ns(session_ticks) == 39'000'000'000ULL);
+static_assert(!live::obsolete(0, fps / 10) && live::obsolete(0, fps / 10 + 1));
+static_assert(live::byte_limit == 1'048'576);
 
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
 void check_access_units() {
-    const auto& active = experimental ? qhd : hd;
-    auto other = experimental ? hd : qhd;
+    auto other = h == 1600 ? tall120 : h == 1800 ? wide120 : experimental ? hd : qhd;
     other[7] = active[7]; // Same level, wrong coded dimensions.
     const auto valid = [](std::string_view bytes) {
         AnnexBMarkers markers;
@@ -60,33 +87,46 @@ void check_access_units() {
     if constexpr (experimental) {
         bad = active;
         bad[7] = 42;
-        require(!valid(bad), "wrong 1440p level");
+        require(!valid(bad), "wrong level");
+        bad = active;
+        bad[h == 1800 ? 25 : 24] = static_cast<char>(fps == 120 ? 120 : 240);
+        require(!valid(bad), "wrong VUI timing");
+        if constexpr (h == 1800) {
+            bad = active;
+            bad[14] ^= 0x40;
+            require(!valid(bad), "wrong crop amount");
+        }
     }
     // Additional I slices beginning at the final macroblock and one past.
     const auto prefix = active + "\0\0\1\x65"s;
-    require(valid(prefix + (experimental ? "\0\x07\x08\x0f"s : "\0\x0f\xf0\x3c"s)) &&
-            !valid(prefix + (experimental ? "\0\x07\x08\x2f"s : "\0\x0f\xf0\xbc"s)), "slice bounds");
+    const auto final_slice = h == 1800 ? "\0\x02\x7b\xa3\xc0"s :
+        h == 1600 ? "\0\x02\x32\x83\xc0"s : experimental ? "\0\x07\x08\x0f"s : "\0\x0f\xf0\x3c"s;
+    const auto outside = h == 1800 ? "\0\x02\x7b\xab\xc0"s :
+        h == 1600 ? "\0\x02\x32\x8b\xc0"s : experimental ? "\0\x07\x08\x2f"s : "\0\x0f\xf0\xbc"s;
+    require(valid(prefix + final_slice) && !valid(prefix + outside), "slice bounds");
 }
 
 void check_pipe() {
-    const auto accepts = [](const std::string& picture, live::Source mode, unsigned mbps) {
+    const auto accepts = [](const std::string& picture, live::Source mode,
+                            unsigned rate, std::uint32_t last_tick) {
         std::string wire;
         const auto append = [&](std::uint64_t value, unsigned count) {
             while (count) wire += static_cast<char>(value >> (8 * --count));
         };
         // One second idle, then a new acquisition on each of two ticks.
-        const auto stamp = [](unsigned tick) { return 100 + tick * 1'000'000 / 60; };
-        for (unsigned tick = 0; tick < 62; ++tick) {
+        const auto stamp = [](unsigned tick) { return 100 + tick * 1'000'000ULL / fps; };
+        for (unsigned tick = 0; tick < fps + 2; ++tick) {
             wire += "SIO1";
-            append(tick, 4);
-            append(mbps * 1'000'000, 4);
-            append(stamp(tick < 60 ? 0 : tick), 8);
-            append(stamp(tick) + 1, 8);
+            const auto id = tick == fps + 1 ? last_tick : tick;
+            append(id, 4);
+            append(rate * 1'000'000, 4);
+            append(stamp(id < fps ? 0 : id), 8);
+            append(stamp(id) + 1, 8);
             append(picture.size(), 4);
             wire += picture;
         }
         wire += "END1";
-        append(62, 4);
+        append(fps + 2, 4);
         std::string_view remaining(wire);
         auto read = [&](std::uint8_t* output, std::size_t count) {
             const auto n = std::min(count, remaining.size());
@@ -101,32 +141,38 @@ void check_pipe() {
             while (stream.next(read)) {
                 if (!stream.idr) return false;
                 const auto now = live::Picture::Time{} + std::chrono::microseconds(stream.encoded);
-                if (visible.expire(stream.tick, now)) return false;
+                if (visible.expire(stream.tick, now) != (stream.tick > fps + 1)) return false;
                 progress.submit(stream.tick);
-                const auto tick = progress.expected(synthetic_pts(stream.tick));
+                const auto tick = progress.expected(live::pts_100ns(stream.tick));
                 if (!visible.show(tick, now, now)) return false;
                 progress.verified(live::Presentation::accepted, false);
             }
             live::Panel panel;
-            return progress.complete(stream) && progress.accepted == 62 &&
+            return progress.complete(stream) && progress.accepted == fps + 2 &&
                 visible.expire(stream.tick, visible.expires) &&
                 panel.format(stream, progress, true, true) &&
-                std::wstring_view(panel.text).find(L"Captures 3   Refreshes 59") !=
+                std::wstring_view(panel.text).find(
+                    fps == 120 ? L"Captures 3   Refreshes 119" : L"Captures 3   Refreshes 59") !=
                     std::wstring_view::npos;
         } catch (const ReceivedMismatch&) {
             return false;
         }
     };
     for (auto mode : {live::Source::display, live::Source::display_session}) {
-        const auto& active = experimental ? qhd : hd;
-        require(accepts(active, mode, 8) && !accepts(experimental ? hd : qhd, mode, 8) &&
-                !accepts(active, mode, 12) && !accepts(active, mode, 5), "desktop pipe profile");
+        const auto limit = fps * (mode == live::Source::display ? 15 : 3900);
+        require(accepts(active, mode, mbps, fps + 1) &&
+                accepts(active, mode, mbps, limit - 1) && !accepts(active, mode, mbps, limit) &&
+                !accepts(experimental ? hd : qhd, mode, mbps, fps + 1) &&
+                !accepts(active, mode, fps == 120 ? 8 : 60, fps + 1) &&
+                !accepts(active, mode, 12, fps + 1) && !accepts(active, mode, 5, fps + 1),
+                "desktop pipe profile");
     }
 }
 
 void check_surface() {
     using namespace present_reference;
-    static_assert(width == w && visible_height == h && coded_height == (experimental ? 1440 : 1088));
+    static_assert(width == w && visible_height == h &&
+                  coded_height == (h == 1800 ? 1808 : experimental ? h : 1088));
     static_assert(surface_size(w, h) && surface_size(w, coded_height));
     static_assert(!surface_size(w + 1, h) && !surface_size(w, h + 1) &&
                   !surface_size(experimental ? 1920 : 2560, experimental ? 1080 : 1440));
@@ -149,20 +195,32 @@ void check_view() {
     WindowState state;
     const auto fit = state.layout(2880, 1800);
     require(fit.sizing == Sizing::fit && fit.picture.width() == 2880 &&
-            fit.picture.height() == 1620 && fit.picture.top == 90, "Fit");
+            fit.picture.height() == (w == 2880 ? h : 1620) &&
+            fit.picture.top == (w == 2880 ? (1800 - h) / 2 : 90), "Fit");
     state.one_to_one = true;
     require(state.layout(w - 1, h).sizing == Sizing::fit_down &&
             state.layout(w, h - 1).sizing == Sizing::fit_down, "small client");
     const auto exact = state.layout(2880, 1800);
     require(exact.sizing == Sizing::one_to_one && exact.picture.width() == w &&
-            exact.picture.height() == h && exact.picture.left == (experimental ? 160 : 480) &&
-            exact.picture.top == (experimental ? 180 : 360), "physical 1:1");
+            exact.picture.height() == h && exact.picture.left == (2880 - w) / 2 &&
+            exact.picture.top == (1800 - h) / 2, "physical 1:1");
     live::Panel panel;
     live::Stream stream(live::Source::display);
-    stream.bitrate = 8'000'000;
-    require(panel.format(stream, {}, false, true, exact.sizing) &&
-            std::wstring_view(panel.text).find(experimental ? L"2560 × 1440" : L"1920 × 1080") !=
-                std::wstring_view::npos, "display status");
+    stream.bitrate = mbps * 1'000'000;
+    const auto has = [&](const wchar_t* text) {
+        return std::wstring_view(panel.text).find(text) != std::wstring_view::npos;
+    };
+    require(panel.format(stream, {}, false, true, exact.sizing) && has(L"View: 1:1") &&
+            has(h == 1800 ? L"2880 × 1800" : h == 1600 ? L"2880 × 1600" :
+                experimental ? L"2560 × 1440" : L"1920 × 1080"), "display status");
+    if constexpr (fps == 120) {
+        require(has(L"120 fps requested") && has(L"60 Mbps requested") &&
+                panel.format(stream, {}, true, true, exact.sizing, 75) &&
+                has(L"Windows display mode 75 Hz") && has(L"Display FPS unknown") &&
+                panel.format(stream, {}, true, true) && has(L"Windows display mode unknown") &&
+                panel.format(stream, {}, true, false) && !has(L"Windows display mode"),
+                "requested versus monitor rate");
+    }
 }
 
 } // namespace
@@ -172,5 +230,5 @@ int main() {
     check_pipe();
     check_surface();
     check_view();
-    std::cout << w << "x" << h << " desktop SPS, NV12 and player profile passed\n";
+    std::cout << w << "x" << h << " at " << fps << " fps desktop SPS, NV12 and player profile passed\n";
 }

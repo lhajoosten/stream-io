@@ -7,18 +7,37 @@
 namespace windows_video {
 
 // Set consistently across every translation unit of the two dedicated
-// desktop helpers. No runtime resize or capability fallback.
+// desktop helpers for a profile. No runtime resize or capability fallback.
+#if defined(STREAM_IO_DESKTOP_120)
+#if defined(STREAM_IO_DESKTOP_1440) || (STREAM_IO_DESKTOP_120 != 1440 && \
+    STREAM_IO_DESKTOP_120 != 1600 && STREAM_IO_DESKTOP_120 != 1800)
+#error Select exactly one dedicated 120 fps desktop profile by height
+#endif
+// Inherit all restrictions on the dedicated 1440p source helpers.
+#define STREAM_IO_DESKTOP_1440 1
+#endif
 #if defined(STREAM_IO_DESKTOP_1440)
 #if STREAM_IO_DESKTOP_1440 != 1 || defined(STREAM_IO_SYNTHETIC_KIT)
 #error The experimental 1440p profile is for dedicated desktop helpers only
 #endif
+#if defined(STREAM_IO_DESKTOP_120)
+inline constexpr int pattern_height = STREAM_IO_DESKTOP_120;
+inline constexpr int pattern_width = pattern_height == 1440 ? 2560 : 2880;
+#else
 inline constexpr int pattern_width = 2560;
 inline constexpr int pattern_height = 1440;
+#endif
 #else
 inline constexpr int pattern_width = 1920;
 inline constexpr int pattern_height = 1080;
 #endif
+#ifdef STREAM_IO_DESKTOP_120
+inline constexpr std::uint32_t pattern_rate = 120;
+inline constexpr std::uint32_t pattern_bitrate = 60'000'000;
+#else
 inline constexpr std::uint32_t pattern_rate = 60;
+inline constexpr std::uint32_t pattern_bitrate = 8'000'000;
+#endif
 inline constexpr std::uint64_t max_qpc_frequency = 1'000'000'000'000;
 
 struct PatternCounts {

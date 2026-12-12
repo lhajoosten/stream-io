@@ -19,6 +19,8 @@ struct EncodePreset {
 };
 
 inline constexpr EncodePreset balanced{"Balanced", 8'000'000};
+inline constexpr EncodePreset share_preset =
+    pattern_rate == 120 ? EncodePreset{"Desktop 120", pattern_bitrate} : balanced;
 inline constexpr EncodePreset encode_presets[] = {
     balanced, {"Low Latency", 5'000'000}, {"High Quality", 12'000'000}
 };
@@ -70,7 +72,9 @@ inline constexpr unsigned max_gap_ms = 100;
 inline constexpr unsigned max_idr_interval = 60;
 inline constexpr unsigned slots = 4;
 inline constexpr unsigned max_credits = 64;
-#ifdef STREAM_IO_DESKTOP_1440
+#ifdef STREAM_IO_DESKTOP_120
+static_assert(pattern_rate == 120 && share_preset.bitrate_bps == 60'000'000);
+#elif defined(STREAM_IO_DESKTOP_1440)
 static_assert(pattern_rate == 60 && pattern_width == 2560 && pattern_height == 1440);
 #else
 static_assert(pattern_rate == 60 && pattern_width == 1920 && pattern_height == 1080);

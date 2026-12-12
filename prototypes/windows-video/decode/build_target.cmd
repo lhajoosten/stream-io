@@ -2,7 +2,6 @@
 setlocal DisableDelayedExpansion
 if "%~1"=="" goto usage
 if not "%~3"=="" goto usage
-if not "%~2"=="" if not "%~2"=="decode-1440" goto usage
 
 if /i not "%VSCMD_ARG_HOST_ARCH%"=="x64" goto toolchain
 if /i not "%VSCMD_ARG_TGT_ARCH%"=="x64" goto toolchain
@@ -17,11 +16,16 @@ rem Only fixed build flags reach cl. Never pass environment text through.
 set "kit="
 set "target=video-decode"
 if "%~2"=="decode-1440" (
-  if defined STREAM_IO_SYNTHETIC_KIT goto usage
   set "kit=/DSTREAM_IO_DESKTOP_1440=1"
   set "target=video-decode-1440"
 )
+for %%V in (1440 1600 1800) do if "%~2"=="decode-%%V-120" (
+  set "kit=/DSTREAM_IO_DESKTOP_120=%%V"
+  set "target=video-decode-%%V-120"
+)
+if not "%~2"=="" if not defined kit goto usage
 if defined STREAM_IO_SYNTHETIC_KIT (
+  if defined kit goto usage
   setlocal EnableDelayedExpansion
   if not "!STREAM_IO_SYNTHETIC_KIT!"=="1" (
     >&2 echo Use STREAM_IO_SYNTHETIC_KIT=1 or leave it unset.
@@ -54,7 +58,7 @@ popd
 exit /b %build_exit%
 
 :usage
->&2 echo Usage: build_target.cmd ^<new output directory^> [decode-1440]
+>&2 echo Usage: build_target.cmd ^<new output directory^> [decode-1440^|decode-1440-120^|decode-1600-120^|decode-1800-120]
 exit /b 2
 
 :toolchain

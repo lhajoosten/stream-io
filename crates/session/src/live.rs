@@ -7,10 +7,10 @@ pub mod gameplay;
 mod inventory;
 mod network;
 mod pending;
+mod pipeline;
 mod recovery;
 mod share;
 mod supervisor;
-mod synthetic;
 mod timing;
 mod wire;
 
@@ -100,6 +100,8 @@ pub struct PresentationStats {
 
 #[derive(Debug)]
 pub struct Report {
+    /// Synthetic quality preference. View-only 120 fps uses a fixed
+    /// 60 Mbps stream independent of the default Balanced preference.
     pub preset: Preset,
     /// Interprets frame markers on the laptop. The host has no local markers
     /// and always uses Reference, independent of the laptop's selection.
@@ -196,7 +198,9 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     } else {
         length.transfer()
     };
-    let mut stream = Stream::new(trial.preset, length);
+    let high_rate = trial.high_rate().is_some();
+    let pipelined = !display || high_rate;
+    let mut stream = Stream::new(trial.preset, length, high_rate);
     let mut timing = Timing::default();
     let mut control = Events::Window(watch.control.clone());
     let cancelled = || watch.control.io_phase().is_err();
@@ -239,6 +243,16 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 pending::host(&watch, &profile, &mut tls, &id, || stream.next(&mut pipe))?;
                 watch.streaming(&mut tls.sock)?;
                 tls.sock.phase(length.transfer(), read_cap);
+            }
+            if pipelined {
+                stream =
+                    pipeline::send(&watch, &profile, &mut tls, &id, &mut timing, stream, pipe)?;
+                if display {
+                    watch.progress(Stage::Completion)?;
+                } else {
+                    watch.observe(Step::Close)?;
+                }
+            } else {
                 // Display approval has already read one validated frame. Never
                 // queue another frame until this one has been acknowledged.
                 let mut buffered = true;
@@ -278,15 +292,11 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                     }
                 }
                 watch.progress(Stage::Completion)?;
-            } else {
-                stream =
-                    synthetic::send(&watch, &profile, &mut tls, &id, &mut timing, stream, pipe)?;
-                watch.observe(Step::Close)?;
             }
             timing.exchange(&profile, &mut tls, &id, b"POST", &[], None)?;
             let tcp = tcp_summary(before, sample(&tls.sock));
-            if !display && !timing.ordered(true) {
-                return Err("invalid synthetic timing".into());
+            if pipelined && !timing.ordered(true) {
+                return Err("invalid pipeline timing".into());
             }
             profile.try_authorized(|| {
                 tls.write_all(&record(b"LAST", &id))?;
@@ -320,10 +330,11 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             watch.progress(Stage::Decode)?;
             let pipes = profile.try_authorized(|| watch.start(command))?;
             let mut pipe = pipes.input.ok_or("missing decoder pipe")?;
-            let (mut window, progress) = (!display).then(decoder::window).unzip();
+            let (mut window, progress) = pipelined.then(decoder::window).unzip();
             let presenter = trial.request.presenter;
+            let ticks = stream.ticks;
             let reader = thread::Builder::new()
-                .spawn(move || Receipt::read(pipes.output, length, presenter, progress))?;
+                .spawn(move || Receipt::read(pipes.output, ticks, presenter, progress))?;
             // On failure signal the supervisor before joining the reader.
             // Terminating the decoder also releases its stdout writer.
             let delivery = (|| -> Result<(u64, u64)> {
@@ -334,16 +345,15 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                     tls.sock.phase(length.transfer(), read_cap);
                 }
                 loop {
-                    let tag = if display {
+                    if display {
                         watch.progress(Stage::Transfer)?;
-                        b"FRM1"
                     } else {
                         watch.observe(Step::Receive)?;
-                        b"FRM2"
-                    };
+                    }
+                    let tag = if pipelined { b"FRM2" } else { b"FRM1" };
                     let h1 = timing.begin(&mut tls, &id, tag, channels)?;
                     let end = stream.next(&mut tls)?;
-                    if !display && end {
+                    if pipelined && end {
                         timing.previous(&mut tls, h1)?;
                     }
                     let c2 = timing.received()?;
@@ -417,8 +427,8 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             receive(&mut tls, b"LAST", &id)?;
             timing.previous(&mut tls, u64::MAX)?;
             let tcp = tcp_summary(before, sample(&tls.sock));
-            if !display && !timing.ordered(true) {
-                return Err("invalid synthetic timing".into());
+            if pipelined && !timing.ordered(true) {
+                return Err("invalid pipeline timing".into());
             }
             close_client_inner(&profile, tls, id, &control)?;
             (profile, gpu, tcp)

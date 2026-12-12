@@ -11,7 +11,7 @@ use std::{
 
 fn packet(tick: u32, rate: u32) -> Vec<u8> {
     let offset = if tick >= 900 {
-        u64::from(tick) * 1_000_000 / 60
+        u64::from(tick) * 1_000_000 / if rate == 60_000_000 { 120 } else { 60 }
     } else {
         u64::from(tick)
     };
@@ -179,11 +179,30 @@ fn main() {
     let exe = env::current_exe().unwrap();
     let high = exe.ends_with("video-share-1440.exe") || exe.ends_with("video-decode-1440.exe");
     assert_eq!(high, env::var_os("STREAM_IO_FIXTURE_1440").is_some());
-    let sharing = exe.ends_with("video-share.exe") || exe.ends_with("video-share-1440.exe");
+    let output = env::var("STREAM_IO_FIXTURE_120").ok();
+    let sharing = if let Some(height) = &output {
+        let host = exe.ends_with(format!("video-share-{height}-120.exe"));
+        assert!(host || exe.ends_with(format!("video-decode-{height}-120.exe")));
+        host
+    } else {
+        exe.ends_with("video-share.exe") || exe.ends_with("video-share-1440.exe")
+    };
+    let display_rate = if output.is_some() {
+        60_000_000
+    } else {
+        8_000_000
+    };
     let encoder = sharing || exe.ends_with("video-encode.exe");
     let case = args[1].to_str().unwrap();
     let session = env::var_os("STREAM_IO_FIXTURE_SESSION").is_some();
     let last = match case {
+        _ if output.is_some() => {
+            if session {
+                467_999
+            } else {
+                1_799
+            }
+        }
         "17" => 233_999,
         "18" => 234_000,
         _ => 4,
@@ -201,11 +220,18 @@ fn main() {
         let expected = env::var("STREAM_IO_FIXTURE_HINT").unwrap();
         let mut bytes = [0; 23];
         io::stdin().read_exact(&mut bytes).unwrap();
-        let tag = match (high, session) {
-            (false, false) => "VIEW1",
-            (false, true) => "PLAY1",
-            (true, false) => "QHD15",
-            (true, true) => "QHD65",
+        let tag = match (output.as_deref(), high, session) {
+            (Some("1440"), false, false) => "H1415",
+            (Some("1440"), false, true) => "H1465",
+            (Some("1600"), false, false) => "H1615",
+            (Some("1600"), false, true) => "H1665",
+            (Some("1800"), false, false) => "H1815",
+            (Some("1800"), false, true) => "H1865",
+            (None, false, false) => "VIEW1",
+            (None, false, true) => "PLAY1",
+            (None, true, false) => "QHD15",
+            (None, true, true) => "QHD65",
+            _ => panic!(),
         };
         assert!(bytes == format!("{tag} {expected}\n").as_bytes());
     } else if env::var_os("STREAM_IO_FIXTURE_HINT").is_some() {
@@ -283,7 +309,7 @@ fn main() {
                 "15" => process::exit(1), // failed source, no known cause
                 _ => (),
             }
-            8_000_000
+            display_rate
         } else {
             assert_eq!(args.len(), 4);
             assert_eq!(args[2], "--preset");
@@ -330,7 +356,7 @@ fn main() {
         }
         let mut bytes = Vec::new();
         if case == "16" {
-            let first = packet(0, 8_000_000);
+            let first = packet(0, display_rate);
             bytes.resize(first.len(), 0);
             io::stdin().read_exact(&mut bytes).unwrap();
             assert!(bytes == first);
@@ -338,7 +364,7 @@ fn main() {
         }
         io::stdin().take(200).read_to_end(&mut bytes).unwrap();
         assert!(
-            [5_000_000, 8_000_000, 12_000_000]
+            [5_000_000, display_rate, 12_000_000]
                 .into_iter()
                 .any(|rate| bytes == [packet(0, rate), second(rate), end.to_vec()].concat())
         );

@@ -70,7 +70,11 @@ inline constexpr const wchar_t* duration_label(ShareDuration duration) {
 inline constexpr std::size_t greeting_size = 6 + 16 + 1;
 inline std::string_view peer_hint(std::string_view greeting,
                                   ShareDuration duration = ShareDuration::trial) {
-#ifdef STREAM_IO_DESKTOP_1440
+#ifdef STREAM_IO_DESKTOP_120
+    const auto marker = duration == ShareDuration::session
+        ? (pattern_height == 1440 ? "H1465 " : pattern_height == 1600 ? "H1665 " : "H1865 ")
+        : (pattern_height == 1440 ? "H1415 " : pattern_height == 1600 ? "H1615 " : "H1815 ");
+#elif defined(STREAM_IO_DESKTOP_1440)
     const auto marker = duration == ShareDuration::session ? "QHD65 " : "QHD15 ";
 #else
     const auto marker = duration == ShareDuration::session ? "PLAY1 " : "VIEW1 ";

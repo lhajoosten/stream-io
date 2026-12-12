@@ -7,7 +7,10 @@
 
 namespace windows_video::decode_fixture::live {
 
-constexpr std::uint32_t h264_level = pattern_height == 1440 ? 51 : 42;
+// 1440p120 needs 1,728,000 macroblocks/s. Both 2880-wide profiles
+// exceed the 2,073,600 macroblocks/s limit of level 5.2.
+constexpr std::uint32_t h264_level = pattern_height > 1440 ? 60 :
+    pattern_rate == 120 ? 52 : pattern_height == 1440 ? 51 : 42;
 constexpr std::uint32_t mb_columns = pattern_width / 16;
 constexpr std::uint32_t mb_rows = (pattern_height + 15) / 16;
 
@@ -64,7 +67,7 @@ inline void check_sps(Bits bits) {
     Bits::require((bits.take(8) & 3u) == 0); // reserved_zero_2bits
     const auto level = bits.take(8);
     // The existing 1080p encoder leaves level selection to the MFT.
-    Bits::require(pattern_height != 1440 || level == h264_level);
+    Bits::require(pattern_height == 1080 || level == h264_level);
     Bits::require(bits.ue() <= 31 && bits.ue() <= 12); // SPS id and log2_max_frame_num_minus4
     const auto poc = bits.ue();
     Bits::require(poc <= 2);
@@ -85,10 +88,11 @@ inline void check_sps(Bits bits) {
     Bits::require(bits.ue() == mb_columns - 1 && bits.ue() == mb_rows - 1 &&
                   bits.take()); // frame_mbs_only_flag, progressive
     bits.take();
-    if constexpr (pattern_height == 1440) {
-        Bits::require(!bits.take()); // 2560x1440 already fills the coded picture
+    if constexpr (pattern_height % 16 == 0) {
+        Bits::require(!bits.take()); // Visible area fills the coded picture
     } else {
-        // 1920x1088 with exactly eight coded rows cropped at the bottom.
+        // Progressive 4:2:0 counts crop offsets in pairs of rows.
+        static_assert(pattern_height % 16 == 0 || pattern_height % 16 == 8);
         Bits::require(bits.take() && !bits.ue() && !bits.ue() && !bits.ue() && bits.ue() == 4);
     }
     if (!bits.take()) {
@@ -119,7 +123,7 @@ inline void check_sps(Bits bits) {
     if (bits.take()) {
         const auto units = bits.take(32);
         const auto scale = bits.take(32);
-        Bits::require(units && scale == 120ULL * units);
+        Bits::require(units && scale == 2ULL * pattern_rate * units);
         bits.take();
     }
 }

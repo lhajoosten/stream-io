@@ -82,21 +82,27 @@ void check_desktop_descriptors() {
     const auto source = source_size(identity(screen), Purpose::share).value();
     const auto content = desktop_content(source);
     require(content.InputWidth == 2560 && content.InputHeight == 1440 &&
-            content.OutputWidth == (experimental ? 2560u : 1920u) &&
-            content.OutputHeight == (experimental ? 1440u : 1080u) &&
-            content.InputFrameRate.Numerator == 60 && content.InputFrameRate.Denominator == 1 &&
-            content.OutputFrameRate.Numerator == 60 && content.OutputFrameRate.Denominator == 1);
+            content.OutputWidth == pattern_width &&
+            content.OutputHeight == pattern_height &&
+            content.InputFrameRate.Numerator == pattern_rate && content.InputFrameRate.Denominator == 1 &&
+            content.OutputFrameRate.Numerator == pattern_rate && content.OutputFrameRate.Denominator == 1);
     const auto full = full_rect(source);
     const auto target = full_rect(encoded_size);
     require(!full.left && !full.top && full.right == 2560 && full.bottom == 1440 &&
-            !target.left && !target.top && target.right == (experimental ? 2560 : 1920) &&
-            target.bottom == (experimental ? 1440 : 1080));
+            !target.left && !target.top && target.right == pattern_width && target.bottom == pattern_height);
+    const auto picture = picture_rect();
+    require(picture.left == (pattern_height == 1600 ? 32 : 0) &&
+            picture.top == (pattern_height == 1800 ? 90 : pattern_height == 1600 ? 8 : 0) &&
+            picture.left == target.right - picture.right &&
+            picture.top == target.bottom - picture.bottom &&
+            (picture.right - picture.left) * 9 == (picture.bottom - picture.top) * 16);
     D3D11_TEXTURE2D_DESC texture{};
     texture.Width = 2560;
     texture.Height = 1440;
     texture.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     texture.MipLevels = texture.ArraySize = texture.SampleDesc.Count = 1;
-    require(matches_source(texture, source) && matches_source(texture, encoded_size) == experimental);
+    require(matches_source(texture, source) &&
+            matches_source(texture, encoded_size) == (pattern_height == 1440));
     texture.Width = 1920;
     texture.Height = 1080;
     require(!matches_source(texture, source) && matches_source(texture, encoded_size) == !experimental);
@@ -114,8 +120,12 @@ void check_desktop_descriptors() {
 
 void exercise() {
     check_desktop_descriptors();
-    constexpr auto trial = experimental ? "QHD15 " : "VIEW1 ";
-    constexpr auto session = experimental ? "QHD65 " : "PLAY1 ";
+    constexpr auto trial = pattern_rate == 120
+        ? (pattern_height == 1440 ? "H1415 " : pattern_height == 1600 ? "H1615 " : "H1815 ")
+        : (experimental ? "QHD15 " : "VIEW1 ");
+    constexpr auto session = pattern_rate == 120
+        ? (pattern_height == 1440 ? "H1465 " : pattern_height == 1600 ? "H1665 " : "H1865 ")
+        : (experimental ? "QHD65 " : "PLAY1 ");
     for (bool extra : {false, true}) {
         Channel channel;
         channel.send(trial);

@@ -1,4 +1,4 @@
-//! Synthetic host only. Keep TLS and both clocks on the transfer worker.
+//! Synthetic and 120 fps view-only hosts. Keep TLS and both clocks on the transfer worker.
 //! A single pipe reader borrows the sole packet buffer by ownership transfer.
 use super::{Profile, Result, SessionId, Step, Stream, Timing, Watch, timing::MESSAGE_LEN};
 use crate::HostStream;
@@ -41,7 +41,7 @@ fn next(
     loop {
         watch.control.io_phase()?;
         if ack_ready(tls)? {
-            timing.confirm_synthetic(&mut tls.conn.reader(), id, h1)?;
+            timing.confirm_pipelined(&mut tls.conn.reader(), id, h1)?;
             *pending = None;
             break;
         }
@@ -83,30 +83,47 @@ pub(super) fn send(
         }
         pipe
     })?;
+    // Display consent already consumed and validated picture zero. Its
+    // SEND/HERE barrier has completed. Submit it before reading again.
+    let display = !stream.frames.is_empty();
+    let observe = |step: Step| {
+        if display {
+            watch.progress(step.stage())
+        } else {
+            watch.observe(step)
+        }
+    };
+    let mut buffered = display;
     let mut pending = None;
     let transfer = (|| -> Result<Stream> {
         loop {
-            watch.observe(Step::EncoderRead)?;
-            request.send(stream)?;
-            let end;
-            (stream, end) = next(&ready, watch, tls, id, timing, &mut pending)?;
+            let end = if buffered {
+                buffered = false;
+                false
+            } else {
+                observe(Step::EncoderRead)?;
+                request.send(stream)?;
+                let end;
+                (stream, end) = next(&ready, watch, tls, id, timing, &mut pending)?;
+                end
+            };
             if end {
                 // Do not charge a slow encoder exit to the last picture.
                 if let Some(h1) = pending.take() {
-                    watch.observe(Step::Ack)?;
-                    timing.confirm_synthetic(tls, id, h1)?;
+                    observe(Step::Ack)?;
+                    timing.confirm_pipelined(tls, id, h1)?;
                 }
                 return Ok(stream);
             }
-            watch.observe(Step::Send)?;
+            observe(Step::Send)?;
             let wait = profile.try_authorized(|| {
                 let mut writer = rustls::Stream::new(&mut tls.conn, &mut tls.sock);
-                timing.send_synthetic(&mut writer, id, &stream.packet, &mut pending, false)
+                timing.send_pipelined(&mut writer, id, &stream.packet, &mut pending, false)
             })?;
             if let Some(h1) = wait {
                 // Full window. No third read or send until the oldest ACK.
-                watch.observe(Step::Ack)?;
-                timing.confirm_synthetic(tls, id, h1)?;
+                observe(Step::Ack)?;
+                timing.confirm_pipelined(tls, id, h1)?;
             }
         }
     })();
@@ -119,15 +136,15 @@ pub(super) fn send(
     }
     let mut pipe = reader.join().map_err(|_| "encoder reader stopped")?;
     let stream = transfer?;
-    watch.observe(Step::EncoderDrain)?;
+    observe(Step::EncoderDrain)?;
     if pipe.read(&mut [0])? != 0 {
         return Err("encoder trailing data".into());
     }
     watch.wait()?;
-    watch.observe(Step::Send)?;
+    observe(Step::Send)?;
     let end = profile
-        .try_authorized(|| timing.send_synthetic(tls, id, &stream.packet, &mut pending, true))?;
-    watch.observe(Step::DrainAck)?;
-    timing.confirm_synthetic(tls, id, end.ok_or("missing END stamp")?)?;
+        .try_authorized(|| timing.send_pipelined(tls, id, &stream.packet, &mut pending, true))?;
+    observe(Step::DrainAck)?;
+    timing.confirm_pipelined(tls, id, end.ok_or("missing END stamp")?)?;
     Ok(stream)
 }

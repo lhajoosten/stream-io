@@ -32,8 +32,11 @@ constexpr Bounds fit_picture(int width, int height) {
         return {};
     }
     // Fill the limiting dimension, round the other to the nearest pixel.
-    const auto w = std::min<std::int64_t>(width, (height * 16LL + 4) / 9);
-    const auto h = std::min<std::int64_t>(height, (width * 9LL + 8) / 16);
+    // Preserve the whole encoded canvas, including any source padding.
+    constexpr std::int64_t columns = present_reference::width;
+    constexpr std::int64_t rows = present_reference::visible_height;
+    const auto w = std::min<std::int64_t>(width, (height * columns + rows / 2) / rows);
+    const auto h = std::min<std::int64_t>(height, (width * rows + columns / 2) / columns);
     const int x = (width - static_cast<int>(w)) / 2;
     const int y = (height - static_cast<int>(h)) / 2;
     return {x, y, x + static_cast<int>(w), y + static_cast<int>(h)};

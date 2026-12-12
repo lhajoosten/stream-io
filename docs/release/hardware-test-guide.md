@@ -264,20 +264,30 @@ via HDMI, external DisplayPort or DVI, upright in 8-bit SDR. The source
 must be 1920 × 1080 or 2560 × 1440. You can choose one of two eligible
 monitors. Leave Windows resolution and scaling alone.
 
-Choose the same **Stream resolution** on both machines. Check the
-corresponding files against the verified INVENTORY.txt from step 1.
+Choose the same dimensions **and frame rate** on both machines. Check
+the corresponding files against the verified INVENTORY.txt from step 1.
 
-| Stream | Eligible desktop | Gaming PC | Laptop |
+| Stream target | Eligible desktop | Gaming PC | Laptop |
 | --- | --- | --- | --- |
-| **1080p** (default) | 1920 × 1080 or 2560 × 1440 | `video-share.exe` | `video-decode.exe` |
-| **1440p · Experimental** | 2560 × 1440 only | `video-share-1440.exe` | `video-decode-1440.exe` |
+| **1080p** (default), 60 fps | 1920 × 1080 or 2560 × 1440 | `video-share.exe` | `video-decode.exe` |
+| **1440p · Experimental**, 60 fps | 2560 × 1440 only | `video-share-1440.exe` | `video-decode-1440.exe` |
+| 2560 × 1440, 120 fps | 2560 × 1440 only | `video-share-1440-120.exe` | `video-decode-1440-120.exe` |
+| 2880 × 1600, 120 fps | 2560 × 1440 only | `video-share-1600-120.exe` | `video-decode-1600-120.exe` |
+| 2880 × 1800, 120 fps | 2560 × 1440 only | `video-share-1800-120.exe` | `video-decode-1800-120.exe` |
 
-At 1080p the host reduces a 2560 × 1440 desktop to 1920 × 1080. The
-experimental choice sends the full 2560 × 1440 over the LAN. It requires
-compatible H.264 encode and decode at that size and does not upscale a
-1080p desktop. At the same bitrate more pixels can mean more compression
-artifacts, higher GPU load or skipped frames. A successful 1080p test
-does not establish 1440p support.
+The original 60 fps modes request 8 Mbps. At 1080p the host reduces a
+2560 × 1440 desktop to 1920 × 1080. At 1440p it sends the full desktop.
+More pixels at the same bitrate may show more compression artifacts.
+
+The experimental 120 fps modes request 60 Mbps. Allow extra LAN capacity
+for bursts and protocol overhead. Both the encoder and decoder must
+support H.264 Main at the requested size and rate. The 2560 × 1440
+option needs Level 5.2. Both 2880 options need Level 6.0, which some
+Windows codecs and GPUs cannot handle. The 1800-line picture uses
+1808 coded rows with eight padding rows cropped by the codec. The host
+scales the whole desktop to fit, with black padding where needed.
+Neither option adds source detail or changes a display mode. Expect
+a failed attempt if the required profile is unavailable.
 
 ### Share your desktop from the app
 
@@ -290,12 +300,13 @@ does not establish 1440p support.
    by its DISPLAY number and size. If two displays have the same size,
    use the exact output from step 3. Stop if the list is empty or unclear.
    Refresh the list after a restart or hardware change.
-3. Choose matching **Stream resolution** and **15 seconds** on both sides.
-   For a 1440p trial select the 2560 × 1440 display first, then choose
-   **1440p · Experimental** on each PC. On the gaming PC choose **Share
-   desktop**. In the native window check the addresses, paired peer
-   fingerprint, codec hash, action, resolution and duration against the
-   approved records. Choose **Approve once** within 60 seconds only if
+3. Choose **15 seconds** on both sides. Start with **1080p**. For later
+   trials with a 2560 × 1440 display, choose **1440p · Experimental**
+   for 60 fps or choose matching dimensions in the experimental
+   **120 fps · 60 Mbps** row. On the gaming PC choose **Share desktop**.
+   In the native window check the addresses, paired peer fingerprint,
+   codec hash, action, resolution, requested rate and duration against
+   the approved records. Choose **Approve once** within 60 seconds only if
    correct. Enter alone on opening does not approve the request. Choose
    **Cancel** or press Esc to decline.
 4. The gaming PC now waits up to 60 seconds. On the laptop choose
@@ -314,8 +325,8 @@ does not establish 1440p support.
    on both PCs. When the desktop is still, the gaming PC keeps checking
    for changes and sending refreshes. Those pictures count toward video
    delivery, but each refresh uses the same desktop image. A stall or
-   disconnect can end the session early. Resolution or duration
-   mismatches prevent sharing.
+   disconnect can end the session early. Resolution, frame rate or
+   duration mismatches prevent sharing.
    There is no automatic fallback. If either side fails, check cleanup,
    route, display and pairing before trying again. To switch to 1080p
    choose it on both PCs and start a fresh attempt.
@@ -329,15 +340,22 @@ To check a quiet desktop, start a fresh approved trial with a clean,
 still scene. Leave it untouched for six seconds, move only the pointer,
 then move an approved window. The picture should stay visible without
 flashing black and show the window moving. The pointer itself may be
-absent. Repeat separately for each supported resolution. Check Stop
+absent. Repeat separately for each supported profile. Check Stop
 while the scene is still. If video delivery stalls, the viewer should
 still clear the picture after half a second.
 
-Both modes request 60 pictures per second at 8 Mbps using H.264 and the
-GDI reference player. They carry video only. Motion presets and D3D11
-settings do not change desktop sharing. Successful viewing does not
-establish sustained 60 FPS, hardware acceleration or latency. The 1440p
-experiment is separate from the 1080p hardware qualification below.
+All profiles use H.264 video only and the GDI reference player.
+Motion presets and D3D11 settings do not change desktop sharing.
+For each 120 fps trial record the source and viewer refresh rates,
+Windows and driver versions, adapter models, selected profile, elapsed
+time, received pictures and skips. Use a moving scene with distinct
+corners. Check for missing edges, distortion, stutter and proper Stop
+behavior. Compare against a fresh 60 fps run under the same conditions.
+A 15-second trial has 1,800 scheduled ticks at 120 fps. A full
+65-minute attempt has 468,000. These counts do not measure unique
+pictures or screen refreshes. Successful viewing alone cannot establish
+sustained frame rate, hardware acceleration or latency. Keep the
+experiments separate from the 1080p hardware qualification below.
 
 ### Size the picture on the laptop
 
@@ -346,12 +364,16 @@ focus. This changes only the local presentation. At 200% Windows scaling,
 a 2880 × 1800 panel can have a logical size of 1440 × 900. Use physical
 pixels when checking fullscreen sizing on that panel.
 
-- **Fit** starts each session with the largest centered 16:9 picture.
-  Expect 2880 × 1620 with 90 black pixels above and below for either
-  stream resolution.
+- **Fit** starts each session with the largest centered stream frame.
+  At 1080p or 1440p expect 2880 × 1620 with 90 black pixels above
+  and below. A 2880 × 1800 stream fills the panel with the same
+  90-pixel bars inside the video. A 2880 × 1600 stream leaves 100
+  pixels above and below, plus narrow black bars inside the video
+  at the sides.
 - **1:1** centers one physical pixel per decoded pixel. For a 1920 × 1080
   stream expect 480 black pixels on each side and 360 above and below.
   For 2560 × 1440 expect 160 on each side and 180 above and below.
+  Both 2880-wide streams already fit this panel pixel for pixel.
   A smaller window uses Fit until there is room for 1:1.
 
 ### Console settings for the optional tests
@@ -395,7 +417,7 @@ $LASTEXITCODE
 ### Console display test and hardware qualification
 
 Keep the original 1080p helpers for these console steps and gameplay.
-The experimental 1440p helpers are for supervised desktop sharing in the
+All dedicated desktop helpers are for supervised sharing in the
 installed app only.
 
 First require the approved pairing, [hardware encode](../../prototypes/windows-video/encode/README.md#approved-operator-procedure)

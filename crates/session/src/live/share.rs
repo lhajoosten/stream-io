@@ -37,6 +37,11 @@ impl ShareLength {
         self.seconds() * 60
     }
 
+    /// Tick ceiling for run_window_120 only. Other shares use ticks().
+    pub const fn ticks_120(self) -> u32 {
+        self.seconds() * 120
+    }
+
     pub(super) const fn transfer(self) -> Duration {
         // Includes a fixed drain and encrypted close allowance.
         Duration::from_secs(self.seconds() as u64 + 15)
@@ -112,12 +117,41 @@ pub struct Share {
     pub fixture: PathBuf,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum HighRate {
+    H1440,
+    H1600,
+    H1800,
+}
+
+impl HighRate {
+    pub(super) fn height(self) -> u32 {
+        match self {
+            Self::H1440 => 1440,
+            Self::H1600 => 1600,
+            Self::H1800 => 1800,
+        }
+    }
+
+    pub(super) fn tags(self, length: ShareLength) -> (&'static [u8; 4], &'static str) {
+        match (self, length) {
+            (Self::H1440, ShareLength::Trial) => (b"H141", "H1415"),
+            (Self::H1440, ShareLength::UpTo65Minutes) => (b"H142", "H1465"),
+            (Self::H1600, ShareLength::Trial) => (b"H161", "H1615"),
+            (Self::H1600, ShareLength::UpTo65Minutes) => (b"H162", "H1665"),
+            (Self::H1800, ShareLength::Trial) => (b"H181", "H1815"),
+            (Self::H1800, ShareLength::UpTo65Minutes) => (b"H182", "H1865"),
+        }
+    }
+}
+
 /// A single choice binds the native review, authenticated opening,
 /// executable pin and child greeting. Gameplay never uses the 1440 path.
 pub(super) enum Surface {
     Console,
     Window,
     Window1440,
+    Window120(HighRate),
     Gameplay(Session),
 }
 
@@ -204,6 +238,9 @@ impl Endpoint {
         surface: &Surface,
     ) -> String {
         let duration = match length {
+            ShareLength::Trial if matches!(surface, Surface::Window120(_)) => {
+                "up to 1800 ticks (15 seconds)"
+            }
             ShareLength::Trial => "up to 900 ticks (15 seconds)",
             ShareLength::UpTo65Minutes => "up to 65 minutes. Stay present throughout",
         };
@@ -225,6 +262,12 @@ impl Endpoint {
         let mode = if matches!(surface, Surface::Gameplay(_)) {
             format!(
                 "1080p60 · 8 Mbps · {duration}. Starts view only. Both owners must separately approve sharing ALL playback on one selected host output or controlling the built-in test pad. No microphone or system input. Stop in the controls window."
+            )
+        } else if let Surface::Window120(output) = surface {
+            let height = output.height();
+            let width = if height == 1440 { 2560 } else { 2880 };
+            format!(
+                "View only · GDI · Experimental {width} × {height} · 120 fps target (60 Mbps) · {duration}. Requires a 2560 × 1440 source. Fits with black padding as needed. No fallback, audio or remote input. Select Stop in the app to end this attempt."
             )
         } else if matches!(surface, Surface::Window1440) {
             format!(
@@ -344,6 +387,23 @@ impl Share {
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
         self.execute(length, Surface::Window1440, cancel)
+    }
+
+    /// One view-only attempt from a 2560 × 1440 source. The chosen output
+    /// height selects a dedicated pinned helper and authenticated 120 fps mode.
+    pub fn run_window_120(
+        self,
+        length: ShareLength,
+        height: u32,
+        cancel: impl Fn() -> bool,
+    ) -> std::result::Result<Report, Failure> {
+        let output = match height {
+            1440 => HighRate::H1440,
+            1600 => HighRate::H1600,
+            1800 => HighRate::H1800,
+            _ => return Err(Failure::At(Stage::Approval)),
+        };
+        self.execute(length, Surface::Window120(output), cancel)
     }
 
     /// The caller owns a local, attended control surface throughout this
@@ -492,6 +552,18 @@ mod tests {
         assert!(view.contains("decoder adapter 7"));
         assert!(view.contains("15 seconds") && !view.contains("65 minutes"));
         for (endpoint, length) in [(&host, long), (&laptop, short)] {
+            for output in [HighRate::H1440, HighRate::H1600, HighRate::H1800] {
+                let text =
+                    endpoint.review_text(&profile, &pin, length, &Surface::Window120(output));
+                assert!(
+                    text.contains(&format!("× {} · 120 fps target (60 Mbps)", output.height()))
+                );
+                assert!(text.contains("Requires a 2560 × 1440 source"));
+                assert!(text.contains("No fallback, audio or remote input"));
+                assert_eq!(text.contains("1800 ticks (15 seconds)"), length == short);
+                assert_eq!(text.contains("65 minutes"), length == long);
+                assert!(!text.contains("Balanced"));
+            }
             let high = endpoint.review_text(&profile, &pin, length, &Surface::Window1440);
             assert!(high.contains("Experimental 2560 × 1440 at 60 Hz"));
             assert!(high.contains("Balanced (8 Mbps)"));

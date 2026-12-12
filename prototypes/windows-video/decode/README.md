@@ -354,7 +354,7 @@ a shared display and labels decoder counts separately from GDI paints.
 The other modes keep their fixture and synthetic content checks.
 
 The separately approved `--live-display-session <adapter>` mode allows up to
-65 minutes. It accepts ticks 0 through 233999, starts the 3,915-second
+65 minutes. At 60 fps it accepts ticks 0 through 233999, starts the 3,915-second
 transfer and close budget at the first byte and keeps the five-second idle
 timeout. Its title identifies the longer session. Wire data cannot change
 the local mode, display deadline or tick limit.
@@ -375,6 +375,34 @@ Build the experimental helper in a **separate new** directory using
 `build_target.cmd <new-output-directory> decode-1440`. This passes
 `/DSTREAM_IO_DESKTOP_1440=1` to every translation unit and rejects the
 synthetic-only kit setting. The default build command stays unchanged.
+
+Three additional **experimental 120 fps** helpers request 60 Mb/s for
+view-only GDI playback from a 2560 × 1440 host desktop. Both PCs must
+select the same profile. The host fits the full source into the encoded
+picture with black padding where needed. Neither PC changes display mode.
+
+| Build target | Visible pixels | Coded pixels | Main level |
+| --- | --- | --- | --- |
+| `decode-1440-120` | 2560 × 1440 | 2560 × 1440 | 5.2 |
+| `decode-1600-120` | 2880 × 1600 | 2880 × 1600 | 6.0 |
+| `decode-1800-120` | 2880 × 1800 | 2880 × 1808 | 6.0 |
+
+Use a new output directory per build, for example
+`build_target.cmd <new-output-directory> decode-1800-120` builds
+`video-decode-1800-120.exe` with `/DSTREAM_IO_DESKTOP_120=1800`.
+Each helper accepts only the two display commands. The 15-second trial
+allows ticks 0 through 1799 and the 65-minute session allows 0 through
+467999. The byte limit stays at 1 MiB per access unit. Checks include
+progressive SPS dimensions, level, square pixels and timing when supplied.
+Only the 1800-line profile requires the bottom eight coded rows cropped
+at 120 fps. Unsupported profiles and mismatches fail without fallback.
+
+The bar shows requested fps and bitrate. Diagnostics shows the integer
+refresh setting reported by Windows for the monitor containing most of
+the player window, or unknown if unavailable. Reopen Diagnostics to
+refresh the reading. This setting and the GDI paint count cannot establish
+the actual displayed frame rate. Verify hardware support and throughput
+on the target pair before relying on any profile.
 
 In either live display mode use the [local controls](#local-controls-and-windows-checks-still-required)
 to switch between **Fit** and **1:1**. Sizing affects only the laptop viewer.
@@ -621,8 +649,11 @@ Both live GDI and DXGI use the physical client area. Neither changes
 Windows resolution or scaling, the source or the stream. At 200% Windows
 scaling a 2880 × 1800 fullscreen client still uses 2880 × 1800 pixels.
 
-- **Fit** starts each session with the largest centered 16:9 picture.
-  At 2880 × 1800 this gives 2880 × 1620 with 90 black pixels above and below.
+- **Fit** starts each session with the largest centered picture that
+  preserves the encoded aspect ratio. On a 2880 × 1800 client, 16:9
+  streams fit at 2880 × 1620 with 90 black pixels above and below.
+  A 2880 × 1600 stream leaves 100 pixels above and below. A 2880 × 1800
+  stream fills this client. Any padding inside the stream stays visible.
 - **1:1** centers the decoded picture. At 2880 × 1800, a 1920 × 1080
   stream leaves 480 pixels on each side and 360 above and below.
   A 2560 × 1440 stream leaves 160 on each side and 180 above and below.
@@ -667,8 +698,9 @@ sequence, saturation, hidden-paint accounting, geometry and navigation tests.
 Portable tests also simulate losing a 150% display during fullscreen,
 returning to 100%, repeated transitions, larger text, a stalled pipe and
 late output crossing minimize and restore. `test_desktop_profile.cpp`
-runs for both resolutions and checks cross-profile rejection, SPS crop,
-slice bounds, display framing, pitched NV12 conversion and physical sizing.
+runs for all five profiles and checks cross-profile rejection, SPS crop
+and timing, slice bounds, display framing, pitched NV12 conversion,
+monitor mode labels and physical sizing.
 For Windows checks follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
 and use the approved synthetic supervisor only. Check both aspect ratios,
 small windows, forced colors, enlarged text, per-monitor v2 DPI changes,

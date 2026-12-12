@@ -95,7 +95,7 @@ void list_displays(std::uint32_t index) {
 void trial(const share::Request& request) {
     const auto& selection = request.selection;
     const share::Supervisor supervisor(request.duration);
-    live::Pipe pipe(balanced, request.duration);
+    live::Pipe pipe(share_preset, request.duration);
     const auto factory = local_factory();
     const Route route(*factory.Get(), selection, Purpose::share);
     route.verify();
@@ -103,8 +103,8 @@ void trial(const share::Request& request) {
     owner.wait();
     route.verify();
     owner.verify();
-    run(route.selected(), true, balanced, [&](auto& transform, auto& events, Streams streams,
-                                             const VideoDevice& graphics, auto& inputs) {
+    run(route.selected(), true, share_preset, [&](auto& transform, auto& events, Streams streams,
+                                                 const VideoDevice& graphics, auto& inputs) {
         owner.verify();
         route.verify();
         ShareSource source(graphics, owner, route, pipe);
@@ -131,7 +131,12 @@ int main(int argc, char** argv) {
 #endif
     const auto request = share::parse(argc, argv);
     if (!request) {
-#ifdef STREAM_IO_DESKTOP_1440
+#ifdef STREAM_IO_DESKTOP_120
+#define STREAM_IO_SHARE_NAME(height) "video-share-" #height "-120.exe"
+#define STREAM_IO_SHARE_EXE(height) STREAM_IO_SHARE_NAME(height)
+        std::fputs("usage: " STREAM_IO_SHARE_EXE(STREAM_IO_DESKTOP_120)
+                   " --share-display-once|--share-display-session "
+#elif defined(STREAM_IO_DESKTOP_1440)
         std::fputs("usage: video-share-1440.exe --share-display-once|--share-display-session "
 #else
         std::fputs("usage: video-share --list-share-displays <adapter> (supervisor pipe)\n"

@@ -10,7 +10,7 @@ namespace windows_video::live {
 inline constexpr std::uint32_t max_payload = 1u << 20;
 inline constexpr unsigned tick_limit =
     (sustained::warmup_seconds + sustained::measured_seconds) * pattern_rate;
-static_assert(tick_limit == 900);
+static_assert(tick_limit == (pattern_rate == 120 ? 1800 : 900));
 
 // A late first credit still starts at tick zero. Resume latest-due
 // scheduling immediately afterwards and never postpone the EOS deadline.
@@ -68,8 +68,9 @@ class Stream {
 public:
     explicit Stream(EncodePreset preset, ShareDuration length = ShareDuration::trial)
         : bitrate_(preset.bitrate_bps), length_(length) {
-        if (length_ == ShareDuration::session && bitrate_ != balanced.bitrate_bps) {
-            throw std::invalid_argument("display session bitrate");
+        if ((length_ == ShareDuration::session || pattern_rate == 120) &&
+            bitrate_ != share_preset.bitrate_bps) {
+            throw std::invalid_argument("display bitrate");
         }
     }
 

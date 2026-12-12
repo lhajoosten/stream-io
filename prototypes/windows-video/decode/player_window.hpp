@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <optional>
 
 namespace windows_video::decode_fixture {
 
@@ -104,6 +105,12 @@ public:
             if (stream_ && minimized()) {
                 return;
             }
+        }
+        // Query outside the paint path only when opening Diagnostics or
+        // after a move, resize or mode change. Zero means unavailable.
+        if (pattern_rate == 120 && overlay_.diagnostics && !monitor_hz_) {
+            monitor_hz_ = current_monitor_hz(window_.handle);
+            InvalidateRect(window_.handle, nullptr, FALSE);
         }
         if (overlay_.expire(Clock::now())) {
             InvalidateRect(window_.handle, nullptr, FALSE);
@@ -347,6 +354,20 @@ private:
         }
     }
 
+    static unsigned current_monitor_hz(HWND hwnd) noexcept {
+        const auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if (!monitor || !GetMonitorInfoW(monitor, &info) ||
+            !EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) ||
+            !(mode.dmFields & DM_DISPLAYFREQUENCY) || mode.dmDisplayFrequency <= 1) {
+            return 0;
+        }
+        return mode.dmDisplayFrequency;
+    }
+
     void reposition() {
         const auto hwnd = window_.handle;
         MONITORINFO info{};
@@ -463,7 +484,8 @@ private:
 
         live::Panel status;
         const auto sizing = state_.layout(width, client.bottom).sizing;
-        if (!status.format(*stream_, *progress_, overlay_.diagnostics, picture_.visible, sizing)) {
+        if (!status.format(*stream_, *progress_, overlay_.diagnostics, picture_.visible,
+                           sizing, monitor_hz_.value_or(0))) {
             return false;
         }
         const int left = std::max(0, width / 2 - player::scaled(240, font_.scale));
@@ -633,6 +655,7 @@ private:
             }
         } else if (button == Button::diagnostics && stream_) {
             overlay_.diagnostics = !overlay_.diagnostics;
+            monitor_hz_.reset();
         } else if (button == Button::sizing && stream_ && !state_.interruption) {
             state_.one_to_one = !state_.one_to_one;
             ++layout_revision_;
@@ -764,7 +787,11 @@ private:
                     if (wp) InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 break;
+            case WM_MOVE:
+                self->monitor_hz_.reset();
+                break;
             case WM_SIZE: {
+                self->monitor_hz_.reset();
                 ++self->layout_revision_;
                 if (self->gpu_) self->gpu_->statistics.discontinuity();
                 const bool hidden = wp == SIZE_MINIMIZED ||
@@ -803,6 +830,7 @@ private:
                 [[fallthrough]];
             case WM_DISPLAYCHANGE:
             case WM_SETTINGCHANGE:
+                self->monitor_hz_.reset();
                 ++self->layout_revision_;
                 if (self->gpu_) self->gpu_->statistics.discontinuity();
                 self->overlay_.layout_changed();
@@ -829,6 +857,7 @@ private:
     bool gpu_retry_ = false;
     live::Picture picture_{};
     ControlFont font_{};
+    std::optional<unsigned> monitor_hz_;
     bool closing_ = false;
     player::WindowState state_{};
     std::uint64_t layout_revision_ = 0;

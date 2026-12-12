@@ -63,7 +63,8 @@ struct Panel {
     wchar_t text[384]{};
 
     bool format(const Stream& stream, const Progress& progress, bool diagnostics,
-                bool picture, player::Sizing sizing = player::Sizing::fit) noexcept {
+                bool picture, player::Sizing sizing = player::Sizing::fit,
+                unsigned monitor_hz = 0) noexcept {
         constexpr auto size = sizeof(text) / sizeof(*text);
         const auto name = preset(stream.bitrate);
         if (!name) {
@@ -81,18 +82,24 @@ struct Panel {
             used = std::swprintf(text, size, L"%ls\nWaiting for video\n%ls", view,
                 diagnostics ? L"Diagnostics need a current picture." : capabilities);
         } else if (diagnostics) {
+            wchar_t monitor[64] = L"Windows display mode unknown\n";
+            if (monitor_hz && std::swprintf(monitor, 64, L"Windows display mode %u Hz\n",
+                    monitor_hz) < 0) {
+                return false;
+            }
             wchar_t sources[64]{};
             if (display && std::swprintf(sources, 64, L"Captures %zu   Refreshes %zu\n",
                     stream.count - stream.refreshes, stream.refreshes) < 0) {
                 return false;
             }
             used = std::swprintf(text, size,
-                L"%ls\n%lsReceived %zu   %ls %zu\n"
+                L"%ls\n%ls%lsReceived %zu   %ls %zu\n"
                 L"%ls %zu   Hidden %zu   Skipped %zu\n"
                 L"Source skips %zu   Superseded %zu\n"
                 L"Pending %zu   Peak %zu\n"
                 L"%zu KiB received   Display FPS unknown",
-                view, sources, stream.count, display ? L"Decoded" : L"Verified", progress.decoded,
+                view, pattern_rate == 120 ? monitor : L"", sources, stream.count,
+                display ? L"Decoded" : L"Verified", progress.decoded,
                 stream.source_kind == Source::synthetic_d3d11 ? L"DXGI accepts" : L"GDI paints",
                 progress.accepted, progress.hidden, progress.skipped,
                 stream.gaps, progress.superseded, progress.submitted - progress.decoded,

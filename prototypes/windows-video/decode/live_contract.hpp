@@ -43,7 +43,11 @@ constexpr ShareDuration duration(Source source) {
 constexpr const wchar_t* window_title(Source source) {
     if (source == Source::synthetic_d3d11) return L"Stream I/O synthetic player (D3D11)";
     if (!is_display(source)) return L"Stream I/O synthetic player";
-#ifdef STREAM_IO_DESKTOP_1440
+#ifdef STREAM_IO_DESKTOP_120
+    return duration(source) == ShareDuration::session
+        ? L"Stream I/O shared display (experimental 120 fps requested, up to 65 minutes)"
+        : L"Stream I/O shared display (experimental 120 fps requested)";
+#elif defined(STREAM_IO_DESKTOP_1440)
     return duration(source) == ShareDuration::session
         ? L"Stream I/O shared display (experimental 1440p, up to 65 minutes)"
         : L"Stream I/O shared display (experimental 1440p)";
@@ -53,23 +57,27 @@ constexpr const wchar_t* window_title(Source source) {
 #endif
 }
 
-constexpr std::size_t tick_limit = 900;
+constexpr std::size_t tick_limit = 15 * pattern_rate;
 constexpr std::size_t byte_limit = 1u << 20;
 constexpr std::size_t pending_limit = 16;
 
 // A newer submission more than 100 ms ahead supersedes the older picture.
 // Both IDs have already passed the selected source-tick bound.
 constexpr bool obsolete(std::uint32_t tick, std::uint32_t latest) {
-    return latest > tick + 6;
+    return latest > tick + pattern_rate / 10;
 }
 
 constexpr const wchar_t* preset(std::uint32_t rate) {
+#ifdef STREAM_IO_DESKTOP_120
+    return rate == pattern_bitrate ? L"120 fps requested" : nullptr;
+#else
     switch (rate) {
     case 5'000'000: return L"Low Latency";
     case 8'000'000: return L"Balanced";
     case 12'000'000: return L"High Quality";
     default: return nullptr;
     }
+#endif
 }
 
 // One reusable compressed AU. Nothing in this layer accepts a file name or
@@ -114,7 +122,7 @@ struct Stream {
         const auto start = received_be(header.data() + 12, 8);
         const auto finish = received_be(header.data() + 20, 8);
         const auto size = received_be(header.data() + 28, 4);
-        if (!preset(rate) || (is_display(source_kind) && rate != 8'000'000) ||
+        if (!preset(rate) || (is_display(source_kind) && rate != pattern_bitrate) ||
             finish < start || !size || size > byte_limit ||
             (count && duration(source_kind) == ShareDuration::session &&
              !within_session_span(first_source, start)) ||
@@ -143,6 +151,12 @@ struct Stream {
     }
 };
 
+// A source tick is a nominal frame interval. Keep the synthetic fixture
+// clock independent, and calculate both sample endpoints without drift.
+constexpr std::uint64_t pts_100ns(std::uint32_t tick) {
+    return tick * 10'000'000ULL / pattern_rate;
+}
+
 // The decoder may retain references to submitted samples, so fail closed
 // before unbounded accumulation. Never skip a reference picture on input.
 struct Progress {
@@ -166,7 +180,7 @@ struct Progress {
 
     std::uint32_t expected(std::int64_t pts) const {
         const auto tick = ticks[decoded % ticks.size()];
-        if (decoded == submitted || pts < 0 || static_cast<std::uint64_t>(pts) != synthetic_pts(tick)) {
+        if (decoded == submitted || pts < 0 || static_cast<std::uint64_t>(pts) != pts_100ns(tick)) {
             throw ReceivedMismatch{"live-output-identity"};
         }
         return tick;

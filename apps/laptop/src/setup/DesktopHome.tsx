@@ -11,7 +11,9 @@ import {
   type DesktopAction,
   type DesktopSession,
   type Source,
-  type Resolution,
+  profiles,
+  type Profile,
+  type FrameRate,
   type Duration,
   type Result,
 } from "./desktop";
@@ -46,7 +48,7 @@ const endings = {
   idle: ["No desktop result available", "Check the other device and verify that sharing has stopped."],
 } as const;
 
-function DesktopResult({ result, back }: { result: Result; back: () => void }) {
+function DesktopResult({ result, fps, back }: { result: Result; fps: FrameRate; back: () => void }) {
   let summary;
   if (result.reason === "complete") {
     const rows: [string, string][] = [
@@ -61,7 +63,7 @@ function DesktopResult({ result, back }: { result: Result; back: () => void }) {
         <Measurements rows={rows} />
         <Note>
           Compare picture and skip counts on both devices. A clean finish does not confirm streaming duration,
-          physical display timing or sustained 60 fps.
+          physical display timing or sustained {fps} fps.
         </Note>
       </>
     );
@@ -77,6 +79,14 @@ function DesktopResult({ result, back }: { result: Result; back: () => void }) {
       <>
         <Heading>{title}</Heading>
         <p>{detail}</p>
+        {fps === 120 &&
+          result.reason === "failed" &&
+          ["setup", "encode", "decode"].includes(result.stage) && (
+            <Note>
+              Check that both devices support this experimental H.264 profile. To try 60 fps, select it on
+              both devices and approve a new session.
+            </Note>
+          )}
       </>
     );
   }
@@ -97,13 +107,14 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
   const host = role === "host";
   const [duration, setDuration] = useState<Duration>("trial");
   const [source, setSource] = useState<Source>();
-  const [resolution, setResolution] = useState<Resolution>("1080p");
-  const start = desktopStart(role, source, resolution, duration);
+  const [profile, setProfile] = useState<Profile>("1080p");
+  const { label, fps, mbps } = profiles[profile];
+  const start = desktopStart(role, source, profile, duration);
   const listing = host && !source;
   const read = useCallback(
     (reply: unknown, action: DesktopAction) =>
-      readDesktop(reply, action, role, duration, listing || action === "desktop_list"),
-    [role, duration, listing],
+      readDesktop(reply, action, role, duration, listing || action === "desktop_list", profile),
+    [role, duration, listing, profile],
   );
   const { session, request } = useSetup<DesktopAction, DesktopSession>({
     status: "desktop_status",
@@ -130,10 +141,10 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
   if (session.kind === "idle" || session.kind === "listed") {
     return (
       <Screen ref={main} compact>
-        <DesktopHero host={host} />
+        <DesktopHero host={host} profile={profile} />
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
           {controls}
-          <fieldset className="min-w-0 space-y-3 px-4 py-4 sm:px-5" disabled={changing}>
+          <fieldset className="min-w-0 space-y-2 px-4 py-2 sm:px-5" disabled={changing}>
             {host && (
               <DisplayPicker
                 ref={displayMenu}
@@ -144,10 +155,10 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
               />
             )}
             <StreamOptions
-              resolution={resolution}
+              profile={profile}
               duration={duration}
               highResolution={supports1440(role, source)}
-              changeResolution={setResolution}
+              changeProfile={setProfile}
               changeDuration={setDuration}
             />
           </fieldset>
@@ -203,10 +214,10 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
         Adapter {adapter}
         {source && ` · ${displayName(source.display)}`}
         {!listing &&
-          ` · ${durationLabels[duration]} · ${resolution} stream${resolution === "1440p" ? " (experimental)" : ""}`}
+          ` · ${durationLabels[duration]} · ${label} stream${profile === "1080p" ? "" : " (experimental)"} · ${fps} fps target · ${mbps} Mbps`}
       </p>
       {session.kind === "ended" ? (
-        <DesktopResult result={session.result} back={back} />
+        <DesktopResult result={session.result} fps={fps} back={back} />
       ) : (
         <>
           <div role={unknown ? "alert" : "status"}>
@@ -244,8 +255,8 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
           ) : (
             <>
               <p>
-                Check the separate Windows prompt. Verify the paired device, program, resolution and duration
-                before approving.
+                Check the separate Windows prompt. Verify the paired device, program, resolution, frame rate
+                and duration before approving.
                 {host
                   ? " Start on the laptop within 60 seconds of approval here. Then confirm the exact display in the capture window within 30 seconds."
                   : " Wait for the PC owner to confirm the display. Video opens in a separate player."}

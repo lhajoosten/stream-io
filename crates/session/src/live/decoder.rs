@@ -123,7 +123,7 @@ impl PresentationStats {
 impl Receipt {
     pub fn read(
         pipe: impl Read,
-        length: ShareLength,
+        ticks: u32,
         presenter: Presenter,
         progress: Option<Progress>,
     ) -> Result<Self> {
@@ -142,9 +142,7 @@ impl Receipt {
             let line = line.strip_suffix('\n').ok_or("truncated line")?;
             let mut fields = line.strip_suffix('\r').unwrap_or(line).split(' ');
             match fields.next() {
-                Some(kind)
-                    if kind == tag && gpu.is_none() && frames.len() < length.ticks() as usize =>
-                {
+                Some(kind) if kind == tag && gpu.is_none() && frames.len() < ticks as usize => {
                     let tick = number(fields.next())?.try_into()?;
                     let decoded = number(fields.next())?;
                     let paint = number(fields.next())?;
@@ -152,7 +150,7 @@ impl Receipt {
                         misses.record(paint, fields.next())?;
                         accepted += usize::from(paint != 0);
                     }
-                    if tick >= length.ticks()
+                    if tick >= ticks
                         || decoded == 0
                         || decoded < last
                         || (paint != 0 && (paint < decoded || paint < painted))
@@ -243,8 +241,13 @@ mod tests {
             }
         }
         writeln!(lines, "STATS 15 1 0 1 0 0\nDONE {}", frames.len()).unwrap();
-        let receipt =
-            Receipt::read(lines.as_bytes(), ShareLength::Trial, Presenter::D3d11, None).unwrap();
+        let receipt = Receipt::read(
+            lines.as_bytes(),
+            ShareLength::Trial.ticks(),
+            Presenter::D3d11,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             receipt.verify(&mut frames).unwrap().unwrap().0,
             GpuMisses {
@@ -290,7 +293,7 @@ mod tests {
             );
             let result = Receipt::read(
                 lines.as_bytes(),
-                ShareLength::Trial,
+                ShareLength::Trial.ticks(),
                 Presenter::D3d11,
                 Some(progress),
             );
@@ -302,8 +305,13 @@ mod tests {
     #[test]
     fn gpu_trial_requires_an_acceptance_and_exact_completion() {
         let check = |s: &str| {
-            Receipt::read(s.as_bytes(), ShareLength::Trial, Presenter::D3d11, None)
-                .and_then(|r| r.verify(&mut [frame(0)]))
+            Receipt::read(
+                s.as_bytes(),
+                ShareLength::Trial.ticks(),
+                Presenter::D3d11,
+                None,
+            )
+            .and_then(|r| r.verify(&mut [frame(0)]))
         };
         assert_eq!(
             check("GPU 0 1 2 accepted\nSTATS 0 0 0 0 0 0\nDONE 1\n").unwrap(),
@@ -330,8 +338,13 @@ mod tests {
             let lines = format!(
                 "GPU 0 1 2 accepted\nGPU 1 3 0 readiness\nGPU 2 4 5 accepted\nGPU 3 6 7 accepted\nSTATS {fields}\r\nDONE 4\r\n"
             );
-            Receipt::read(lines.as_bytes(), ShareLength::Trial, Presenter::D3d11, None)
-                .and_then(|r| r.verify(&mut [frame(0), frame(1), frame(2), frame(3)]))
+            Receipt::read(
+                lines.as_bytes(),
+                ShareLength::Trial.ticks(),
+                Presenter::D3d11,
+                None,
+            )
+            .and_then(|r| r.verify(&mut [frame(0), frame(1), frame(2), frame(3)]))
         };
         // One disjoint period can leave fewer than observed - 1 valid gaps.
         assert_eq!(
@@ -382,7 +395,7 @@ mod tests {
         assert!(
             Receipt::read(
                 lines.as_bytes(),
-                ShareLength::Trial,
+                ShareLength::Trial.ticks(),
                 Presenter::D3d11,
                 Some(progress)
             )
@@ -413,7 +426,7 @@ mod tests {
             assert!(
                 Receipt::read(
                     lines.as_bytes(),
-                    ShareLength::Trial,
+                    ShareLength::Trial.ticks(),
                     Presenter::Reference,
                     Some(progress)
                 )
@@ -426,8 +439,13 @@ mod tests {
     #[test]
     fn require_exact_ticks_paint_and_receipt_eof() {
         let check = |s: &str| {
-            Receipt::read(s.as_bytes(), ShareLength::Trial, Presenter::Reference, None)
-                .and_then(|r| r.verify(&mut [frame(0)]))
+            Receipt::read(
+                s.as_bytes(),
+                ShareLength::Trial.ticks(),
+                Presenter::Reference,
+                None,
+            )
+            .and_then(|r| r.verify(&mut [frame(0)]))
         };
         assert_eq!(check("FRAME 0 1 2\r\nDONE 1\r\n").unwrap(), None);
         for bad in [

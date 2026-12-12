@@ -26,6 +26,12 @@ inline RECT full_rect(FrameSize size) {
     return {0, 0, static_cast<LONG>(size.width), static_cast<LONG>(size.height)};
 }
 
+inline RECT picture_rect() {
+    return {static_cast<LONG>(picture_left), static_cast<LONG>(picture_top),
+            static_cast<LONG>(picture_left + picture_size.width),
+            static_cast<LONG>(picture_top + picture_size.height)};
+}
+
 inline bool matches_source(const D3D11_TEXTURE2D_DESC& desc, FrameSize size) {
     return desc.Width == size.width && desc.Height == size.height && desc.Format == bgra &&
            desc.MipLevels == 1 && desc.ArraySize == 1 &&
@@ -69,7 +75,15 @@ public:
         context_->VideoProcessorSetStreamFrameFormat(processor, 0, content.InputFrameFormat);
         context_->VideoProcessorSetStreamAutoProcessingMode(processor, 0, FALSE);
         context_->VideoProcessorSetStreamSourceRect(processor, 0, TRUE, &full);
-        context_->VideoProcessorSetStreamDestRect(processor, 0, TRUE, &target);
+        const auto picture = picture_rect();
+        context_->VideoProcessorSetStreamDestRect(processor, 0, TRUE, &picture);
+        // Keep the entire NV12 target active so the processor fills every
+        // uncovered pixel with opaque black, including on idle refreshes.
+        if constexpr (picture_left != 0 || picture_top != 0) {
+            D3D11_VIDEO_COLOR black{};
+            black.RGBA.A = 1.0f;
+            context_->VideoProcessorSetOutputBackgroundColor(processor, FALSE, &black);
+        }
         context_->VideoProcessorSetOutputTargetRect(processor, TRUE, &target);
         context_->VideoProcessorSetStreamColorSpace1(processor, 0, rgb);
         context_->VideoProcessorSetOutputColorSpace1(processor, yuv);

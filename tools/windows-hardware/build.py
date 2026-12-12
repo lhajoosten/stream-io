@@ -38,8 +38,10 @@ COMMON = ("stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-li
           "windows_preflight.exe", LAUNCHER)
 PROGRAMS = {
     "host": (*COMMON, "stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe",
-             "video-share.exe", "video-share-1440.exe", "dxgi-routing.exe"),
-    "laptop": (*COMMON, "stream-io-laptop-shell.exe", "video-decode.exe", "video-decode-1440.exe"),
+             "video-share.exe", "video-share-1440.exe", "dxgi-routing.exe",
+             *(f"video-share-{height}-120.exe" for height in stage.DESKTOP_120_HEIGHTS)),
+    "laptop": (*COMMON, "stream-io-laptop-shell.exe", "video-decode.exe", "video-decode-1440.exe",
+               *(f"video-decode-{height}-120.exe" for height in stage.DESKTOP_120_HEIGHTS)),
 }
 GUI = {LAUNCHER, "stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-pair.exe",
        "stream-io-laptop-shell.exe"}
@@ -68,14 +70,22 @@ def build(work, crates):
         subprocess.run(args, cwd=cwd, env=env, check=True)
 
     src = work / stage.VIDEO
-    for name, flags in (("video-share.exe", ()), ("video-share-1440.exe", ("/DSTREAM_IO_DESKTOP_1440=1",))):
+    profiles = {"1440": "/DSTREAM_IO_DESKTOP_1440=1"}
+    for height in stage.DESKTOP_120_HEIGHTS:
+        profiles[f"{height}-120"] = f"/DSTREAM_IO_DESKTOP_120={height}"
+
+    def share(name, *flags):
         run(work, "cl.exe", "/nologo", "/Bv", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
             "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/D_WIN32_WINNT=0x0A00", *flags, f"/Fe{name}",
             src / "encode/share.cpp", src / "conversion/synthetic_nv12.cpp", src / "pattern/pattern.cpp",
             "/link", "/MACHINE:X64", "d3d11.lib", "dxgi.lib", "dxguid.lib", "mfplat.lib",
             "mfuuid.lib", "ole32.lib", "user32.lib", "gdi32.lib", "dwmapi.lib")
-    run(work, "cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd",
-        "decode-1440", "decode-1440")
+
+    share("video-share.exe")
+    for profile, flag in profiles.items():
+        share(f"video-share-{profile}.exe", flag)
+        run(work, "cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd",
+            f"decode-{profile}", f"decode-{profile}")
     stage.build_programs(work, crates, env, desktop=True)
 
     cargo = ("cargo", "build", "--frozen", "--release", "--target", TARGET,
@@ -131,16 +141,16 @@ def verify_codec(name, data):
         require(b"--live-synthetic <index> --preset " in data, "Expected motion encoder")
     elif name == "video-share.exe":
         require(b"--list-share-displays" in data, "Missing desktop display inventory")
-    elif name == "video-share-1440.exe":
+    elif name.startswith("video-share-"):
         require(all(command in data for command in
-                    (b"video-share-1440.exe", b"--share-display-once", b"--share-display-session"))
-                and b"--list-share-displays" not in data, "Expected 1440p desktop encoder")
-    elif name in ("video-decode.exe", "video-decode-1440.exe"):
+                    (name.encode("ascii"), b"--share-display-once", b"--share-display-session"))
+                and b"--list-share-displays" not in data, f"Expected desktop encoder {name}")
+    elif name.startswith("video-decode"):
         require(b"--live-display " in data and b"--live-display-session " in data,
                 "Missing hardware decoder modes")
-        if name == "video-decode-1440.exe":
-            require(b"video-decode-1440.exe" in data and b"--live-synthetic" not in data,
-                    "Expected 1440p desktop decoder")
+        if name.startswith("video-decode-"):
+            require(name.encode("ascii") in data and b"--live-synthetic" not in data,
+                    f"Expected desktop decoder {name}")
         else:
             require(b"--live-synthetic " in data, "Expected shared 1080p decoder")
 
@@ -215,7 +225,7 @@ def package(destination, tag):
     require(re.fullmatch("[0-9a-f]{40}", revision), "Expected a full commit SHA")
     number = r"(?:0|[1-9][0-9]*)"
     release = len(tag) <= 64 and re.fullmatch(rf"v{number}\.{number}\.{number}", tag)
-    require(release or tag in ("v0.4.0-rc.8", f"hardware-preview-{revision[:12]}"),
+    require(release or tag in ("v0.4.0-rc.9", f"hardware-preview-{revision[:12]}"),
             "Invalid release tag or mismatched preview")
     crates = source_crates(ROOT, revision)
     ui = Path(crates["client"]).parent.as_posix()

@@ -221,6 +221,13 @@ impl Approved {
         }
     }
 
+    pub fn high_rate(&self) -> Option<super::share::HighRate> {
+        match self.mode {
+            Mode::Display(_, _, Surface::Window120(output)) => Some(output),
+            _ => None,
+        }
+    }
+
     pub fn opening(&self) -> &'static [u8; 4] {
         match self.mode {
             // Fail closed against a stop-and-wait peer before either codec starts.
@@ -235,6 +242,7 @@ impl Approved {
             }
             Mode::Display(_, ShareLength::Trial, Surface::Window1440) => b"DQP1",
             Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Window1440) => b"DQP2",
+            Mode::Display(_, length, Surface::Window120(output)) => output.tags(length).0,
             Mode::Display(_, ShareLength::Trial, Surface::Gameplay(_)) => b"PLY1",
             Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Gameplay(_)) => b"PLY2",
         }
@@ -244,6 +252,7 @@ impl Approved {
         match self.mode {
             Mode::Display(_, ShareLength::Trial, Surface::Window1440) => "QHD15",
             Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Window1440) => "QHD65",
+            Mode::Display(_, length, Surface::Window120(output)) => output.tags(length).1,
             _ => self.length().greeting(),
         }
     }
@@ -252,22 +261,19 @@ impl Approved {
     /// CreateProcess. The operator must also control the parent directories.
     pub fn command(&self) -> Result<(Command, File)> {
         let host = self.request.role == Role::Host;
-        let name = if matches!(self.mode, Mode::Display(_, _, Surface::Window1440)) {
-            if host {
-                "video-share-1440.exe"
-            } else {
-                "video-decode-1440.exe"
-            }
-        } else if host && self.display() {
-            "video-share.exe"
-        } else if host {
-            "video-encode.exe"
+        let codec = if host { "share" } else { "decode" };
+        let name = if let Some(output) = self.high_rate() {
+            format!("video-{codec}-{}-120.exe", output.height())
+        } else if matches!(self.mode, Mode::Display(_, _, Surface::Window1440)) {
+            format!("video-{codec}-1440.exe")
+        } else if host && !self.display() {
+            "video-encode.exe".to_owned()
         } else {
-            "video-decode.exe"
+            format!("video-{codec}.exe")
         };
         let (mut command, file) = pinned_command(
             self.request.executable.clone(),
-            name,
+            &name,
             self.request.expected_sha256,
         )?;
         match &self.mode {
@@ -426,7 +432,16 @@ fn home_motion_requires_the_installed_sibling_and_reviewed_codec_pin() {
 
 #[test]
 fn display_opening_and_local_greeting_bind_both_dimensions_and_duration() {
+    use super::share::HighRate::{H1440, H1600, H1800};
+    use ShareLength::{Trial, UpTo65Minutes};
+    use Surface::Window120;
     for (surface, length, opening, greeting) in [
+        (Window120(H1440), Trial, b"H141", "H1415"),
+        (Window120(H1440), UpTo65Minutes, b"H142", "H1465"),
+        (Window120(H1600), Trial, b"H161", "H1615"),
+        (Window120(H1600), UpTo65Minutes, b"H162", "H1665"),
+        (Window120(H1800), Trial, b"H181", "H1815"),
+        (Window120(H1800), UpTo65Minutes, b"H182", "H1865"),
         (Surface::Window, ShareLength::Trial, b"DSP1", "VIEW1"),
         (
             Surface::Window,

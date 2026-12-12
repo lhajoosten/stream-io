@@ -10,20 +10,30 @@ fn live(role: Role) -> Live {
     }
 }
 
+// The shared launch fixture uses AB for the current role on both machines.
+// Give the other role a different pin, like a real hardware kit.
+fn with_pins<T>(role: Role, test: impl FnOnce(Pins<'_>) -> T) -> T {
+    let (motion, decoder) = if role == Role::Host {
+        ("AB", "67")
+    } else {
+        ("67", "AB")
+    };
+    test(Pins {
+        motion_host: &motion.repeat(32),
+        p1080: (&"CD".repeat(32), &decoder.repeat(32)),
+        p1440: (&"EF".repeat(32), &"89".repeat(32)),
+        p1440_120: (&"10".repeat(32), &"11".repeat(32)),
+        p1600_120: (&"20".repeat(32), &"21".repeat(32)),
+        p1800_120: (&"30".repeat(32), &"31".repeat(32)),
+    })
+}
+
 impl Desktop {
     pub(in super::super) fn mock(owner: &Owner) -> Self {
-        Self::package(
-            owner,
-            &std::env::temp_dir().join("stream-io-setup-window.exe"),
-            Pins {
-                motion_host: &"AB".repeat(32),
-                host: &"CD".repeat(32),
-                laptop: &"AB".repeat(32),
-                host_1440: &"EF".repeat(32),
-                laptop_1440: &"89".repeat(32),
-            },
-        )
-        .unwrap()
+        let window = std::env::temp_dir().join("stream-io-setup-window.exe");
+        with_pins(owner.role, |pins| {
+            Self::package(owner, &window, pins).unwrap()
+        })
     }
 }
 
@@ -47,58 +57,64 @@ fn finish(worker: &mut Desktop) -> DesktopReply {
 #[test]
 fn desktop_uses_distinct_build_pins_and_fixed_installed_paths() {
     let window = std::env::temp_dir().join("stream-io-setup-window.exe");
-    let pins = Pins {
-        motion_host: &"AB".repeat(32),
-        host: &"CD".repeat(32),
-        laptop: &"AB".repeat(32),
-        host_1440: &"EF".repeat(32),
-        laptop_1440: &"89".repeat(32),
-    };
     for role in [Role::Host, Role::Laptop] {
         let mut live = live(role);
-        for bad in ["", "AA", &"GG".repeat(32), &"+1".repeat(32)] {
-            for invalid in [
-                Pins {
-                    motion_host: bad,
-                    ..pins
-                },
-                Pins { host: bad, ..pins },
-                Pins {
-                    laptop: bad,
-                    ..pins
-                },
-                Pins {
-                    host_1440: bad,
-                    ..pins
-                },
-                Pins {
-                    laptop_1440: bad,
-                    ..pins
-                },
+        with_pins(role, |pins| {
+            assert!(Desktop::package(&live.owner, &window, pins).is_some());
+            for bad in ["", "AA", &"GG".repeat(32), &"+1".repeat(32)] {
+                for index in 0..11 {
+                    let mut invalid = pins;
+                    let slots = [
+                        &mut invalid.motion_host,
+                        &mut invalid.p1080.0,
+                        &mut invalid.p1080.1,
+                        &mut invalid.p1440.0,
+                        &mut invalid.p1440.1,
+                        &mut invalid.p1440_120.0,
+                        &mut invalid.p1440_120.1,
+                        &mut invalid.p1600_120.0,
+                        &mut invalid.p1600_120.1,
+                        &mut invalid.p1800_120.0,
+                        &mut invalid.p1800_120.1,
+                    ];
+                    *slots[index] = bad;
+                    assert!(Desktop::package(&live.owner, &window, invalid).is_none());
+                }
+            }
+            for duplicate in [
+                pins.motion_host,
+                pins.p1080.1,
+                pins.p1440.1,
+                pins.p1440_120.0,
+                pins.p1600_120.1,
+                &"ef".repeat(32),
             ] {
+                let invalid = Pins {
+                    p1800_120: (duplicate, pins.p1800_120.1),
+                    ..pins
+                };
                 assert!(Desktop::package(&live.owner, &window, invalid).is_none());
             }
-        }
-        for repeated in [
-            Pins {
-                host_1440: pins.host,
-                ..pins
-            },
-            Pins {
-                laptop_1440: pins.laptop,
-                ..pins
-            },
-            Pins {
-                motion_host: pins.host,
-                ..pins
-            },
-        ] {
-            assert!(Desktop::package(&live.owner, &window, repeated).is_none());
-        }
-        assert!(Desktop::package(&live.owner, &window.with_file_name("other.exe"), pins).is_none());
-        live.owner.pin = [0x12; 32];
-        assert!(Desktop::package(&live.owner, &window, pins).is_none());
-        live.owner.pin = [0xab; 32];
+            assert!(
+                Desktop::package(&live.owner, &window.with_file_name("other.exe"), pins).is_none()
+            );
+            live.owner.pin = [0x12; 32];
+            assert!(Desktop::package(&live.owner, &window, pins).is_none());
+            live.owner.pin = [0xab; 32];
+            live.owner.executable = window
+                .parent()
+                .unwrap()
+                .join("other")
+                .join(live.owner.executable.file_name().unwrap());
+            assert!(Desktop::package(&live.owner, &window, pins).is_none());
+        });
+    }
+}
+
+#[test]
+fn desktop_only_accepts_canonical_commands_for_each_role() {
+    for role in [Role::Host, Role::Laptop] {
+        let live = live(role);
         let mut desktop = package(&live);
         for bad in [
             "desktop_list_0",
@@ -120,13 +136,24 @@ fn desktop_uses_distinct_build_pins_and_fixed_installed_paths() {
             "desktop_1440_session_1 ",
             "desktop_1440_session_1_d3d11",
             "desktop_1080_trial_0",
+            "desktop_1080_120_trial_0",
+            "desktop_1440_60_trial_0",
+            "desktop_1440_120_list",
+            "desktop_1440_120_trial_00",
+            "desktop_1600_trial_0",
+            "desktop_1600_120_session_16",
+            "desktop_1600_120_120_trial_0",
+            "desktop_1800_120_session_0_d3d11",
+            "desktop_1800_120_session_+1",
+            "desktop_1800_120_status",
+            "desktop_1800_120_stop",
             "desktop_saved",
             "desktop_retry",
             "desktop_trial_1_d3d11",
             "desktop_status()",
             "desktop_stop_0",
         ] {
-            assert!(desktop.command(bad, &live, false, |_| panic!()).is_none());
+            assert!(Action::parse(bad, role).is_none(), "{bad}");
         }
         if role == Role::Laptop {
             for bad in [
@@ -135,8 +162,11 @@ fn desktop_uses_distinct_build_pins_and_fixed_installed_paths() {
                 "desktop_session_15",
                 "desktop_1440_trial_1",
                 "desktop_1440_session_15",
+                "desktop_1440_120_trial_1",
+                "desktop_1600_120_session_15",
+                "desktop_1800_120_trial_2",
             ] {
-                assert!(desktop.command(bad, &live, false, |_| panic!()).is_none());
+                assert!(Action::parse(bad, role).is_none(), "{bad}");
             }
         } else {
             assert!(
@@ -145,12 +175,6 @@ fn desktop_uses_distinct_build_pins_and_fixed_installed_paths() {
                     .is_none()
             );
         }
-        live.owner.executable = window
-            .parent()
-            .unwrap()
-            .join("other")
-            .join(live.owner.executable.file_name().unwrap());
-        assert!(Desktop::package(&live.owner, &window, pins).is_none());
     }
 }
 
@@ -234,7 +258,7 @@ fn inventory_exposes_only_dimensions_and_numbers_and_is_consumed_once() {
             &live.owner,
             |_| "paired",
             |job, _| {
-                let Job::Share(share, length, Resolution::P1080) = job else {
+                let Job::Share(share, length, Profile::P1080) = job else {
                     panic!()
                 };
                 assert_eq!(length, ShareLength::UpTo65Minutes);
@@ -265,72 +289,115 @@ fn inventory_exposes_only_dimensions_and_numbers_and_is_consumed_once() {
 }
 
 #[test]
-fn host_1440_requires_exact_selected_source_and_never_reuses_it_for_fallback() {
+fn dedicated_profiles_require_the_exact_selected_source_and_never_reuse_it_for_fallback() {
     let live = live(Role::Host);
     let mut desktop = package(&live);
-    for (width, height) in [(1920, 1080), (2560, 1080), (1920, 1440)] {
-        let mut choices = inventory();
-        choices[0].width = width;
-        choices[0].height = height;
-        desktop.phase = Phase::Ready(choices);
-        // Even though the other display could be shared at 1440p, the
-        // selected ordinal cannot be remapped or silently scaled up.
-        assert!(
-            desktop
-                .command("desktop_1440_trial_0", &live, false, |_| panic!())
-                .is_none()
-        );
-        assert!(!desktop.busy());
-        assert!(
-            desktop
-                .command("desktop_trial_0", &live, false, |_| panic!())
-                .is_none()
-        );
+    for name in ["1440", "1440_120", "1600_120", "1800_120"] {
+        let start = format!("desktop_{name}_trial_0");
+        for (width, height) in [
+            (1920, 1080),
+            (2560, 1080),
+            (1920, 1440),
+            (2880, 1600),
+            (2880, 1800),
+        ] {
+            let mut choices = inventory();
+            choices[0].width = width;
+            choices[0].height = height;
+            desktop.phase = Phase::Ready(choices);
+            // The second display is eligible. Never remap the chosen ordinal.
+            assert!(
+                desktop
+                    .command(&start, &live, false, |_| panic!())
+                    .is_none()
+            );
+            assert!(!desktop.busy());
+            assert!(
+                desktop
+                    .command("desktop_trial_0", &live, false, |_| panic!())
+                    .is_none()
+            );
+        }
     }
+}
 
-    for (command, expected) in [
-        ("desktop_1440_trial_1", ShareLength::Trial),
-        ("desktop_1440_session_1", ShareLength::UpTo65Minutes),
-    ] {
-        let mut choices = inventory();
-        choices[0].width = 1920;
-        choices[0].height = 1080;
-        desktop.phase = Phase::Ready(choices);
-        let start = Action::parse(command, Role::Host).unwrap();
-        desktop
-            .start(
-                start,
-                &live.owner,
-                |_| "paired",
-                move |job, _| {
-                    let Job::Share(share, length, Resolution::P1440) = &job else {
-                        panic!()
-                    };
-                    assert_eq!(*length, expected);
-                    assert!(matches!(share.endpoint, Endpoint::Host(_)));
+#[test]
+fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
+    for role in [Role::Host, Role::Laptop] {
+        let live = live(role);
+        let mut desktop = package(&live);
+        for (profile, suffix, host, laptop) in [
+            (Profile::P1080, "", 0xcd, 0xab),
+            (Profile::P1440, "-1440", 0xef, 0x89),
+            (Profile::P1440_120, "-1440-120", 0x10, 0x11),
+            (Profile::P1600_120, "-1600-120", 0x20, 0x21),
+            (Profile::P1800_120, "-1800-120", 0x30, 0x31),
+        ] {
+            for (mode, expected) in [
+                ("trial", ShareLength::Trial),
+                ("session", ShareLength::UpTo65Minutes),
+            ] {
+                let (index, program, pin) = match role {
+                    Role::Host => {
+                        let mut choices = inventory();
+                        choices[0].width = 1920;
+                        choices[0].height = 1080;
+                        desktop.phase = Phase::Ready(choices);
+                        (1, "video-share", host)
+                    }
+                    Role::Laptop => (0, "video-decode", laptop),
+                };
+                let command = format!("desktop{}_{mode}_{index}", suffix.replace('-', "_"));
+                let start = Action::parse(&command, role).unwrap();
+                desktop
+                    .start(
+                        start,
+                        &live.owner,
+                        |_| "paired",
+                        move |job, _| {
+                            let Job::Share(share, length, selected) = &job else {
+                                panic!()
+                            };
+                            assert_eq!(*length, expected);
+                            assert_eq!(*selected, profile);
+                            match role {
+                                Role::Host => assert!(matches!(share.endpoint, Endpoint::Host(_))),
+                                Role::Laptop => {
+                                    assert!(matches!(share.endpoint, Endpoint::Laptop(3)))
+                                }
+                            }
+                            assert_eq!(
+                                share.executable,
+                                std::env::temp_dir().join(format!("{program}{suffix}.exe"))
+                            );
+                            assert_eq!(share.expected_sha256, [pin; 32]);
+                            // Exercise the real dispatch with Stop set before any approval.
+                            assert!(matches!(
+                                job.execute(&AtomicBool::new(true)),
+                                Err(Failure::Cancelled)
+                            ));
+                            Err(match role {
+                                Role::Host => Failure::At(Stage::Connection),
+                                Role::Laptop => Failure::ViewerClosed,
+                            })
+                        },
+                    )
+                    .unwrap();
+                if role == Role::Laptop {
+                    assert_eq!(finish(&mut desktop), DesktopReply::State("viewer"));
+                } else {
                     assert_eq!(
-                        share.executable,
-                        std::env::temp_dir().join("video-share-1440.exe")
+                        finish(&mut desktop),
+                        DesktopReply::Failed("failed", "connection")
                     );
-                    assert_eq!(share.expected_sha256, [0xef; 32]);
-                    // Exercise the real dispatch with Stop set before any approval.
-                    assert!(matches!(
-                        job.execute(&AtomicBool::new(true)),
-                        Err(Failure::Cancelled)
-                    ));
-                    Err(Failure::At(Stage::Connection))
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            finish(&mut desktop),
-            DesktopReply::Failed("failed", "connection")
-        );
-        assert!(
-            desktop
-                .command("desktop_session_1", &live, false, |_| panic!())
-                .is_none()
-        );
+                    assert!(
+                        desktop
+                            .command("desktop_session_1", &live, false, |_| panic!())
+                            .is_none()
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -401,50 +468,28 @@ fn stop_discards_unreaped_inventory_but_never_masks_uncertain_cleanup() {
 }
 
 #[test]
-fn decoder_uses_fixed_pin_selected_adapter_and_explicit_duration_on_every_run() {
-    let live = live(Role::Laptop);
-    let mut desktop = package(&live);
-    for (action, expected, profile) in [
-        ("desktop_trial_0", ShareLength::Trial, Resolution::P1080),
-        (
-            "desktop_session_0",
-            ShareLength::UpTo65Minutes,
-            Resolution::P1080,
-        ),
-        (
-            "desktop_1440_trial_0",
-            ShareLength::Trial,
-            Resolution::P1440,
-        ),
-        (
-            "desktop_1440_session_0",
-            ShareLength::UpTo65Minutes,
-            Resolution::P1440,
-        ),
-    ] {
+fn high_rate_rechecks_pairing_before_either_role_can_launch() {
+    for role in [Role::Host, Role::Laptop] {
+        let live = live(role);
+        let mut desktop = package(&live);
+        if role == Role::Host {
+            desktop.phase = Phase::Ready(inventory());
+        }
+        let start = Action::parse("desktop_1800_120_session_0", role).unwrap();
         desktop
-            .start(
-                Action::parse(action, Role::Laptop).unwrap(),
-                &live.owner,
-                |_| "paired",
-                move |job, _| {
-                    let Job::Share(share, length, resolution) = job else {
-                        panic!()
-                    };
-                    assert_eq!(length, expected);
-                    assert_eq!(resolution, profile);
-                    assert!(matches!(share.endpoint, Endpoint::Laptop(3)));
-                    let (name, pin) = match profile {
-                        Resolution::P1080 => ("video-decode.exe", [0xab; 32]),
-                        Resolution::P1440 => ("video-decode-1440.exe", [0x89; 32]),
-                    };
-                    assert_eq!(share.executable, std::env::temp_dir().join(name));
-                    assert_eq!(share.expected_sha256, pin);
-                    Err(Failure::ViewerClosed)
-                },
-            )
+            .start(start, &live.owner, |_| "review", |_, _| panic!())
             .unwrap();
-        assert_eq!(finish(&mut desktop), DesktopReply::State("viewer"));
+        assert_eq!(
+            finish(&mut desktop),
+            DesktopReply::Failed("failed", "approval")
+        );
+        if role == Role::Host {
+            assert!(
+                desktop
+                    .command("desktop_1440_120_trial_0", &live, false, |_| panic!())
+                    .is_none()
+            );
+        }
     }
 }
 
@@ -477,11 +522,39 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
     };
     let elapsed = Duration::from_millis(28_321);
     assert_eq!(
-        counts(Role::Host, ShareLength::Trial, report(), elapsed),
+        counts(
+            Role::Host,
+            Profile::P1080,
+            ShareLength::Trial,
+            report(),
+            elapsed
+        ),
         (15, 3, 897, None, 28_321)
     );
     assert_eq!(
-        counts(Role::Laptop, ShareLength::UpTo65Minutes, report(), elapsed),
+        counts(
+            Role::Laptop,
+            Profile::P1440,
+            ShareLength::UpTo65Minutes,
+            report(),
+            elapsed
+        ),
         (3900, 3, 233997, Some(2), 28_321)
     );
+    for profile in [Profile::P1440_120, Profile::P1600_120, Profile::P1800_120] {
+        assert_eq!(
+            counts(Role::Host, profile, ShareLength::Trial, report(), elapsed),
+            (15, 3, 1797, None, 28_321)
+        );
+        assert_eq!(
+            counts(
+                Role::Laptop,
+                profile,
+                ShareLength::UpTo65Minutes,
+                report(),
+                elapsed
+            ),
+            (3900, 3, 467997, Some(2), 28_321)
+        );
+    }
 }

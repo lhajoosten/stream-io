@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../pattern/pattern.hpp"
+
 #include <cstdint>
 
 namespace windows_video {
@@ -9,9 +11,9 @@ namespace windows_video {
 enum class ShareDuration { trial, session };
 
 inline constexpr std::uint32_t session_seconds = 65 * 60;
-inline constexpr std::uint32_t session_ticks = session_seconds * 60;
+inline constexpr std::uint32_t session_ticks = session_seconds * pattern_rate;
 inline constexpr std::uint32_t session_budget_seconds = session_seconds + 15;
-static_assert(session_ticks == 234'000);
+static_assert(session_ticks == (pattern_rate == 120 ? 468'000 : 234'000));
 
 // Drain grace never extends the span of image acquisitions. Compare by
 // subtraction to keep absolute QPC microseconds safe near the upper limit.

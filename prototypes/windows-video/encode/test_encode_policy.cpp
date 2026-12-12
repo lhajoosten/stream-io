@@ -21,8 +21,9 @@ constexpr bool experimental = true;
 constexpr bool experimental = false;
 #endif
 
-// 100 fake QPC units per frame so one-unit boundary errors are observable.
+// 100 or 50 fake QPC units per frame so one-unit boundary errors are observable.
 constexpr std::uint64_t frequency = 6'000;
+constexpr auto frame_period = frequency / pattern_rate;
 constexpr std::uint64_t end = 15 * frequency;
 
 void check(bool passed, const char* message) {
@@ -430,8 +431,13 @@ void check_share_displays() {
     constexpr host_routing::OutputIdentity hd{1, 0, 0, 1920, 1080};
     const auto source = source_size(left, Purpose::share);
     check(source && source->width == 2560 && source->height == 1440 &&
-          encoded_size.width == (experimental ? 2560u : 1920u) &&
-          encoded_size.height == (experimental ? 1440u : 1080u) &&
+          encoded_size.width == (pattern_height > 1440 ? 2880u : experimental ? 2560u : 1920u) &&
+          encoded_size.height == (experimental ? pattern_height : 1080u) &&
+          picture_size.width * 9 == picture_size.height * 16 &&
+          picture_left == (pattern_height == 1600 ? 32u : 0u) &&
+          picture_top == (pattern_height == 1800 ? 90u : pattern_height == 1600 ? 8u : 0u) &&
+          !source_size({2, 0, 0, 2880, 1600}, Purpose::share) &&
+          !source_size({2, 0, 0, 2880, 1800}, Purpose::share) &&
           source_size(hd, Purpose::share).has_value() == !experimental &&
           (reject_output(selected, true, true, true, name, hd, hd, Purpose::share) != nullptr)
               == experimental &&
@@ -503,15 +509,21 @@ void check_share_policy() {
           !display::parse(static_cast<int>(extended.size()), extended.begin()) &&
           parse_encode_options(static_cast<int>(extended.size()), extended.begin()).mode ==
               EncodeMode::invalid, "explicit session selection");
-    constexpr std::string_view standard_trial = "VIEW1 0123456789ABCDEF\n";
-    constexpr std::string_view standard_session = "PLAY1 0123456789ABCDEF\n";
-    constexpr std::string_view high_trial = "QHD15 0123456789ABCDEF\n";
-    constexpr std::string_view high_session = "QHD65 0123456789ABCDEF\n";
-    constexpr auto greeting = experimental ? high_trial : standard_trial;
-    constexpr auto playing = experimental ? high_session : standard_session;
-    check(peer_hint(experimental ? standard_trial : high_trial).empty() &&
-          peer_hint(experimental ? standard_session : high_session, session->duration).empty(),
-          "accepted wrong desktop profile");
+    constexpr std::string_view trials[] = {"VIEW1 ", "QHD15 ", "H1415 ", "H1615 ", "H1815 "};
+    constexpr std::string_view sessions[] = {"PLAY1 ", "QHD65 ", "H1465 ", "H1665 ", "H1865 "};
+    constexpr auto profile = pattern_rate == 120
+        ? (pattern_height == 1440 ? 2u : pattern_height == 1600 ? 3u : 4u)
+        : (experimental ? 1u : 0u);
+    const auto greet = [](std::string_view marker) {
+        return std::string(marker) + "0123456789ABCDEF\n";
+    };
+    const auto greeting = greet(trials[profile]);
+    const auto playing = greet(sessions[profile]);
+    for (unsigned i = 0; i < 5; ++i) {
+        if (i == profile) continue;
+        check(peer_hint(greet(trials[i])).empty() &&
+              peer_hint(greet(sessions[i]), session->duration).empty(), "accepted wrong desktop profile");
+    }
     check(peer_hint(playing, session->duration) == "0123456789ABCDEF" &&
           peer_hint(playing, request->duration).empty() &&
           peer_hint(greeting, session->duration).empty() &&
@@ -578,7 +590,7 @@ void check_share_policy() {
                 if (grant.status(2) != State::sharing) throw std::runtime_error("stopped");
             });
         };
-        live::Stream stream(balanced);
+        live::Stream stream(share_preset);
         rejects([&] {
             stream.frame(0, 200, 201, "test", write);
             grant.cancel();
@@ -637,7 +649,7 @@ void check_display_updates() {
     check(!run.advance(0, [](unsigned, unsigned) { return 509; }), "early display EOS");
     check(run.request() && poll(510, 701, true) == 701, "submitted stale tick after delay");
     check(!run.advance(701, [](unsigned tick, unsigned) {
-        check(tick == 7, "wrong refreshed ID");
+        check(tick == 701 / frame_period, "wrong refreshed ID");
         return 702;
     }), "early display EOS");
     check(run.request() && !poll(703, 704, true) && attempts == 3, "repeated same tick");
@@ -645,7 +657,7 @@ void check_display_updates() {
     check(poll(end - 1, end, true) == end && idle(run, end) && !poll(end, end, true),
           "acquisition crossed deadline or continued into drain");
     Progress full(frequency);
-    for (unsigned i = 0; i < slots; ++i) submit(full, i, i * 100);
+    for (unsigned i = 0; i < slots; ++i) submit(full, i, i * frame_period);
     check(full.request() && !poll_due(full, 900, epoch, [](auto) -> bool {
         throw std::runtime_error("acquired with full queue");
     }, [] { return epoch + 900; }), "submitted with full queue");
@@ -656,7 +668,7 @@ void check_idle_share(ShareDuration duration) {
     constexpr std::uint64_t epoch = 20'000;
     Progress run(frequency, duration);
     CaptureUpdates<Purpose::share> share;
-    live::Stream wire(balanced, duration);
+    live::Stream wire(share_preset, duration);
     unsigned copies = 0;
     const auto observe = [&](std::optional<std::int64_t> present, std::uint64_t start,
                              bool masked = false) {
@@ -669,16 +681,16 @@ void check_idle_share(ShareDuration duration) {
 
     // Late first image, six seconds still, pointer activity, motion and idle again.
     std::uint64_t acquisition = 0;
-    constexpr unsigned ticks = 600;
+    constexpr unsigned ticks = 10 * pattern_rate;
     for (unsigned i = 0; i < ticks; ++i) {
-        const auto elapsed = 900 + i * 100ULL;
+        const auto elapsed = 900 + i * frame_period;
         const auto started = epoch + elapsed;
-        const bool changed = !i || (i >= 420 && i < 480);
+        const bool changed = !i || (i >= 7 * pattern_rate && i < 8 * pattern_rate);
         std::optional<std::int64_t> present;
         if (changed) {
             acquisition = started;
             present = started - 10;
-        } else if (i >= 360 && i < 420) {
+        } else if (i >= 6 * pattern_rate && i < 7 * pattern_rate) {
             present = 0;
         }
         check(run.request(), "lost idle credit");
@@ -686,7 +698,7 @@ void check_idle_share(ShareDuration duration) {
             return observe(present, started);
         }, [&] { return started + 1; });
         check(due && !run.advance(*due, [&](unsigned tick, unsigned) {
-            check(tick == (i ? i + 9 : 0) && share.source_qpc() == acquisition,
+            check(tick == (i ? i + 900 / frame_period : 0) && share.source_qpc() == acquisition,
                   "idle acquisition timestamp or encode tick changed");
             check(share.take(started + 2, epoch + run.duration(), frequency) &&
                   !share.take(started + 2, epoch + run.duration(), frequency),
@@ -698,7 +710,7 @@ void check_idle_share(ShareDuration duration) {
         wire.frame(tick, live::microseconds(share.source_qpc(), frequency),
                    live::microseconds(started + 3, frequency), "x", [](std::string_view) {});
     }
-    check(run.received() == ticks && copies == 61, "idle refresh copied the desktop again");
+    check(run.received() == ticks && copies == 1 + pattern_rate, "idle refresh copied the desktop again");
 
     const auto now = epoch + 62'000;
     check(!observe(now - 700, now) && !observe(std::nullopt, now + 50) &&
@@ -731,16 +743,17 @@ void check_session_schedule() {
     using namespace std::string_view_literals;
     constexpr auto session = ShareDuration::session;
     constexpr auto deadline = 3'900 * frequency;
-    static_assert(session_ticks == 234'000 && pts(session_ticks) == 39'000'000'000);
+    static_assert(session_ticks == (pattern_rate == 120 ? 468'000 : 234'000) &&
+                  pts(session_ticks) == 39'000'000'000);
     rejects([] { PatternSchedule schedule(frequency, 0, 3'900); });
     rejects([] { Progress invalid(0, ShareDuration::session); });
     rejects([] { Progress invalid(max_qpc_frequency + 1, ShareDuration::session); });
     rejects([] { live::Stream invalid(encode_presets[1], ShareDuration::session); });
 
     Progress run(frequency, session);
-    live::Stream wire(balanced, session);
+    live::Stream wire(share_preset, session);
     const auto discard = [](std::string_view) {};
-    live::Stream overrun(balanced, session);
+    live::Stream overrun(share_preset, session);
     overrun.frame(0, 100, 101, "x", discard);
     rejects([&] { overrun.frame(1, 3'900'000'101, 3'900'000'102, "x", discard); });
     overrun.frame(1, 3'900'000'100, 3'901'000'100, "x", discard);
@@ -751,7 +764,7 @@ void check_session_schedule() {
     // Run the entire session on a fake clock. No frame history or large
     // fixture is retained. The final output arrives during drain.
     for (unsigned tick = 0; tick < session_ticks; ++tick) {
-        const auto now = tick * 100ULL;
+        const auto now = tick * frame_period;
         submit(run, tick, now);
         check(!idle(run, now + 1) && run.expected_id() == tick && run.pending() == 1,
               "session order or duplicate submission");
@@ -759,9 +772,9 @@ void check_session_schedule() {
             check(idle(run, deadline) && !live::drained(run) && !idle(run, deadline + 1),
                   "session EOS transition");
         }
-        check(run.output(pts(tick), tick % 60 == 0, now + 100, 1),
+        check(run.output(pts(tick), tick % 60 == 0, now + frame_period, 1),
               "session output mismatch");
-        wire.frame(tick, now, now + 100, "x", discard);
+        wire.frame(tick, now, now + frame_period, "x", discard);
     }
     check(live::drained(run) && run.submitted() == session_ticks &&
           run.received() == session_ticks && run.peak_pending() == 1 &&
@@ -775,7 +788,8 @@ void check_session_schedule() {
     rejects([&] { wire.frame(session_ticks, deadline, deadline + 1, "x", discard); });
     std::string trailer;
     wire.finish([&](std::string_view bytes) { trailer += bytes; });
-    check(trailer == "END1\x00\x03\x92\x10"sv, "session count truncated");
+    check(trailer == (pattern_rate == 120 ? "END1\x00\x07\x24\x20"sv : "END1\x00\x03\x92\x10"sv),
+          "session count truncated");
 
     // At the highest admitted QPC frequency the next deadline and tick
     // products must remain exact, even after dropping almost all ticks.
@@ -788,8 +802,8 @@ void check_session_schedule() {
         check(tick == session_ticks - 1 && slot == 1, "session skipped final due tick");
         return last;
     }), "early session EOS");
-    check(!late.output(pts(233'999), false, last, 2) && late.output(0, true, last, 2) &&
-          late.output(pts(233'999), false, last, 2), "session reorder or gap");
+    check(!late.output(pts(session_ticks - 1), false, last, 2) && late.output(0, true, last, 2) &&
+          late.output(pts(session_ticks - 1), false, last, 2), "session reorder or gap");
     check(idle(late, late.duration()) && live::drained(late), "session drain failed");
 
     Progress crossed(frequency, session);
@@ -802,7 +816,7 @@ void check_session_schedule() {
           "session acquisition escaped deadline");
 
     Progress full(frequency, session);
-    for (unsigned i = 0; i < slots; ++i) submit(full, i, 100 * i);
+    for (unsigned i = 0; i < slots; ++i) submit(full, i, frame_period * i);
     for (unsigned i = 0; i < max_credits; ++i) check(full.request(), "session lost credit");
     check(!full.request() && !full.can_submit(deadline - 1) && !idle(full, deadline - 1) &&
           full.pending() == slots && full.peak_pending() == slots && idle(full, deadline),
@@ -812,19 +826,21 @@ void check_session_schedule() {
 void check_live_schedule() {
     Progress run(frequency);
     submit(run, 0, live::due(run, 505), 509);
-    submit(run, 5, live::due(run, 510), 512);
-    check(run.warmup().skipped == 4 && !live::drained(run), "late live start");
+    constexpr auto resumed = 510 / frame_period;
+    submit(run, resumed, live::due(run, 510), 512);
+    check(run.warmup().skipped == resumed - 1 && !live::drained(run), "late live start");
     check(run.output(0, true, 515, 10), "live first output");
     check(idle(run, live::due(run, end)) && !live::drained(run), "live pending at drain");
-    check(run.output(pts(5), false, end + 1, 10) && live::drained(run), "live drain");
+    check(run.output(pts(resumed), false, end + 1, 10) && live::drained(run), "live drain");
     Progress starved(frequency);
     check(starved.request() && idle(starved, live::due(starved, end)) &&
           !live::drained(starved), "empty live stream");
     check(live::microseconds(19'000'000'000'019, 10'000'000) == 1'900'000'000'001,
           "absolute QPC conversion overflow");
-    check(live::microseconds(1, 60) == 16'666, "QPC rounding");
+    check(live::microseconds(1, pattern_rate) == (pattern_rate == 120 ? 8'333 : 16'666),
+          "QPC rounding");
     rejects([] { live::microseconds(1, 0); });
-    rejects([] { live::microseconds(UINT64_MAX, 60); });
+    rejects([] { live::microseconds(UINT64_MAX, pattern_rate); });
 }
 
 void check_live_annex_b() {
@@ -853,7 +869,7 @@ void check_live_wire() {
     using namespace std::string_view_literals;
     std::string wire;
     const auto write = [&](std::string_view bytes) { wire.append(bytes); };
-    live::Stream stream(balanced);
+    live::Stream stream(share_preset);
     constexpr std::uint64_t time = 0x0102030405060708;
     rejects([&] { stream.finish(write); });
     rejects([&] { stream.frame(1, time, time, "x", write); });
@@ -863,28 +879,30 @@ void check_live_wire() {
     rejects([&] { stream.frame(0, time, time, large, write); });
     check(wire.empty(), "invalid live record escaped");
     stream.frame(0, time, time + 1, "\x00\n\xff"sv, write);
-    check(wire == "SIO1\0\0\0\0\x00\x7a\x12\x00"
-                  "\1\2\3\4\5\6\7\x08\1\2\3\4\5\6\7\x09"
-                  "\0\0\0\3\x00\n\xff"sv, "live record layout");
+    constexpr auto bitrate = pattern_rate == 120 ? "\x03\x93\x87\x00"sv : "\x00\x7a\x12\x00"sv;
+    check(wire.substr(0, 8) == "SIO1\0\0\0\0"sv && wire.substr(8, 4) == bitrate &&
+          wire.substr(12) == "\1\2\3\4\5\6\7\x08\1\2\3\4\5\6\7\x09"
+                             "\0\0\0\3\x00\n\xff"sv, "live record layout");
     wire.clear();
     rejects([&] { stream.frame(0, time, time + 2, "x", write); });
     rejects([&] { stream.frame(1, time - 1, time + 2, "x", write); });
     rejects([&] { stream.frame(1, time, time, "x", write); });
-    rejects([&] { stream.frame(900, time, time + 2, "x", write); });
+    rejects([&] { stream.frame(live::tick_limit, time, time + 2, "x", write); });
     large.pop_back();
-    stream.frame(899, time + 2, time + 2, large, write);
+    stream.frame(live::tick_limit - 1, time + 2, time + 2, large, write);
     check(wire.size() == 32 + live::max_payload &&
-          wire.substr(4, 8) == "\0\0\x03\x83\x00\x7a\x12\x00"sv &&
+          wire.substr(4, 4) == (pattern_rate == 120 ? "\0\0\x07\x07"sv : "\0\0\x03\x83"sv) &&
+          wire.substr(8, 4) == bitrate &&
           wire.substr(28, 4) == "\0\x10\0\0"sv, "live gap and maximum payload");
     wire.clear();
     stream.finish(write);
     check(wire == "END1\0\0\0\2"sv, "actual AU count");
 
-    live::Stream full(balanced);
-    for (unsigned i = 0; i < 900; ++i) full.frame(i, i, i, "x", [](std::string_view) {});
+    live::Stream full(share_preset);
+    for (unsigned i = 0; i < live::tick_limit; ++i) full.frame(i, i, i, "x", [](std::string_view) {});
     wire.clear();
     full.finish(write);
-    check(wire == "END1\0\0\3\x84"sv, "full trial count");
+    check(wire == (pattern_rate == 120 ? "END1\0\0\7\x08"sv : "END1\0\0\3\x84"sv), "full trial count");
 }
 
 void check_live_writes() {
@@ -915,19 +933,34 @@ void check_live_writes() {
 } // namespace
 
 int main() {
-    check_cli();
-    check_queue();
-    check_payload_window();
-    check_turnaround_boundaries();
-    check_turnaround_ranks();
-    check_invalid_times();
-    check_failed_submission();
-    check_limits();
+    if constexpr (pattern_rate == 60) {
+        check_cli();
+        check_queue();
+        check_payload_window();
+        check_turnaround_boundaries();
+        check_turnaround_ranks();
+        check_invalid_times();
+        check_failed_submission();
+        check_limits();
+        std::cout << "PASS synthetic encoder policy\n";
+    } else {
+        check(pts(0) == 0 && pts(1) == 83'333 && pts(2) == 166'666 && pts(3) == 250'000 &&
+              pts(1800) == 150'000'000, "120 fps timestamps");
+        rejects([] { live::Stream invalid(balanced); });
+        rejects([] { live::Stream invalid(balanced, ShareDuration::session); });
+        Progress run(frequency);
+        for (unsigned tick = 0; tick < 1800; ++tick) {
+            const auto time = tick * frame_period;
+            submit(run, tick, time);
+            check(run.output(pts(tick), tick % 60 == 0, time + 1, 1), "120 fps trial output");
+        }
+        check(idle(run, end) && live::drained(run) && run.received() == 1800 &&
+              run.turnaround().count == 1200, "120 fps trial drain");
+    }
     check_live_schedule();
     check_live_annex_b();
     check_live_wire();
     check_live_writes();
-    std::cout << "PASS synthetic encoder policy\n";
     check_display_scope();
     check_display_updates();
     check_idle_share(ShareDuration::trial);
@@ -938,6 +971,6 @@ int main() {
               << pattern_height << " share dimensions (simulated)\n";
     check_share_policy();
     check_session_schedule();
-    std::cout << "PASS 234000-tick display session limits and schedule (simulated)\n";
+    std::cout << "PASS " << session_ticks << "-tick display session limits and schedule (simulated)\n";
     std::cout << "PASS supervised display policy and pipe Stop (mocked)\n";
 }

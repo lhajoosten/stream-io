@@ -7,7 +7,8 @@ and notifications. The default is **15 seconds** (900 source ticks at
 60 Hz). Both owners may separately opt into **up to 65 minutes** for one
 attended session. Neither choice can extend an existing connection.
 The default is progressive 1920 × 1080 H.264 at 8,000,000 bps.
-The installed app also offers experimental 2560 × 1440 at the same rate.
+The installed app also offers experimental 2560 × 1440 at the same rate
+and three experimental 120 fps targets at 60,000,000 bps.
 No audio, input, saving, replay, automatic retries or fallback displays.
 The [generated trial](LIVE-TEST.md) and [local display check](../../prototypes/windows-video/encode/LOCAL-DISPLAY.md)
 remain independent. Their approvals never authorize sharing.
@@ -23,8 +24,9 @@ when two displays have the same size. Leave Windows display settings
 unchanged. Use a clean moving scene and keep private content off the
 selected display.
 
-Choose the same resolution and duration on both machines. The app uses
-the Balanced preset, 60 Hz source schedule and GDI reference viewer.
+Choose the same resolution, target frame rate and duration on both
+machines. All display paths use the GDI reference viewer. Both 60 fps
+options use the Balanced preset.
 
 - **1080p** calls `live::Share::run_window(length, cancel)`. The host
   sends a 1920 × 1080 stream from a 1920 × 1080 source or scales down a
@@ -36,6 +38,16 @@ the Balanced preset, 60 Hz source schedule and GDI reference viewer.
   or automatic fallback. A mismatch ends the attempt before either
   codec starts. Check both choices before starting again. This option
   does not establish hardware qualification or sustained frame rate.
+- **120 fps (experimental)** calls `run_window_120(length, height, cancel)`
+  with height 1440, 1600 or 1800. Use only a 2560 × 1440 source. The
+  H.264 Main outputs are 2560 × 1440 (level 5.2), 2880 × 1600 or
+  2880 × 1800 (level 6). The host fits the entire desktop into the
+  chosen frame, centered with even dimensions and black padding as
+  needed. Windows display settings stay unchanged. These modes use
+  separately pinned `video-share-H-120.exe` and `video-decode-H-120.exe`
+  with the chosen height in place of H. Unsupported configurations
+  fail without fallback. A 120 fps target does not establish capture,
+  decode, paint or physical refresh cadence.
 
 Each attempt opens a local
 **Review display share** dialog on each machine before listening or
@@ -157,6 +169,12 @@ after its acknowledgment may the host launch the sharing child.
 | 1080p · up to 65 minutes | `DSP2` | `--share-display-session` | `PLAY1` | `--live-display-session` | 0–233999 |
 | 1440p · 15 seconds | `DQP1` | `--share-display-once` | `QHD15` | `--live-display` | 0–899 |
 | 1440p · up to 65 minutes | `DQP2` | `--share-display-session` | `QHD65` | `--live-display-session` | 0–233999 |
+| 1440p120 · 15 seconds | `H141` | `--share-display-once` | `H1415` | `--live-display` | 0–1799 |
+| 1440p120 · up to 65 minutes | `H142` | `--share-display-session` | `H1465` | `--live-display-session` | 0–467999 |
+| 1600p120 · 15 seconds | `H161` | `--share-display-once` | `H1615` | `--live-display` | 0–1799 |
+| 1600p120 · up to 65 minutes | `H162` | `--share-display-session` | `H1665` | `--live-display-session` | 0–467999 |
+| 1800p120 · 15 seconds | `H181` | `--share-display-once` | `H1815` | `--live-display` | 0–1799 |
+| 1800p120 · up to 65 minutes | `H182` | `--share-display-session` | `H1865` | `--live-display-session` | 0–467999 |
 
 The local greeting is followed by a space, the leading 8 bytes of the
 authenticated laptop certificate's SHA-256 as 16 uppercase hex digits,
@@ -177,9 +195,22 @@ expire after five seconds, even in the longer mode. A stall, source
 change, bad frame, failed child or revoked permit aborts the attempt.
 The supervisor allows two seconds to confirm local cleanup.
 
-The [framing and numeric report](LIVE-TEST.md#protocol-and-limits) retain
-one outstanding access unit at most (1 MiB body), increasing tick IDs
-starting at zero with possible skips, verified decoder receipts and authenticated
+The 60 fps display modes retain one outstanding access unit at most
+(`FRM1`). The 120 fps modes use the [two-picture protocol](LIVE-TEST.md#protocol-and-limits)
+(`FRM2`) after the same first-picture consent exchange. The first
+validated picture is sent before reading another. The host checks approval
+on every send and waits for the oldest acknowledgment before a third
+read. The laptop checks approval before each decoder write, tracks at
+most 16 submitted pictures awaiting receipts and lets END bypass that
+limit for drain. Only adjacent picture probes may overlap. The host
+drains picture acknowledgments before END, and the laptop verifies the
+complete decoder receipt before acknowledging END. At 120 fps use
+`ShareLength::ticks_120()` and `Timing::ordered(true)`. The fixed 60 Mbps
+rate is independent of the report's synthetic preset field. Long runs
+at this target allow at most 468,000 frames and receipts and 468,003 probes.
+
+All modes enforce the 1 MiB body cap, increasing tick IDs starting at
+zero with possible skips, verified decoder receipts and authenticated
 close. The source can skip obsolete ticks under pressure. No arbitrary
 dependent H.264 pictures are dropped in transit. OS, codec and network
 queues are separate. Only numeric observations survive the transfer.
@@ -256,12 +287,12 @@ Only `loopback-fixture` replaces prompts with `--approve-once DIR` and
 a stdin byte for Stop. It rejects LAN addresses. The tests run the CLI,
 policy and TLS on 127.0.0.1 with disposable identities and stand-in codecs.
 They exercise matching duration, mismatch, interruption and near-end
-tick IDs. Disposable workers call both app APIs for both durations and
-verify refusal of mismatched resolutions, lengths, codec names and pins.
+tick IDs. Disposable workers call all app profiles for both durations and verify
+refusal of mismatched resolutions, rates, lengths, codec names and pins.
 The 1080p cases also cover Stop during simulated host review and Stop
 after the first delivered frame.
 The loopback build bypasses the GUI. Windows-only hidden dialog tests
 check the initial focus order, explicit decisions, Stop and expiry. Unit
-tests simulate all 234,000 IDs and numeric receipts and check a compact
+tests simulate all 234,000 or 468,000 IDs and numeric receipts and check a compact
 report without waiting 65 minutes. They cannot verify
 elapsed gameplay, device behavior, Windows consent or hardware timing.

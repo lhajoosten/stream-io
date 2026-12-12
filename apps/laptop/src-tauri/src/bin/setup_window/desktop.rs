@@ -26,14 +26,17 @@ pub enum DesktopReply {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Resolution {
+enum Profile {
     P1080,
     P1440,
+    P1440_120,
+    P1600_120,
+    P1800_120,
 }
 
 enum Action {
     List,
-    Start(Resolution, ShareLength, u32),
+    Start(Profile, ShareLength, u32),
     Poll,
     Stop,
 }
@@ -45,16 +48,22 @@ impl Action {
             "desktop_stop" => Some(Self::Stop),
             "desktop_list" if role == Role::Host => Some(Self::List),
             _ => {
-                let (resolution, start) = match name.strip_prefix("desktop_1440_") {
-                    Some(start) => (Resolution::P1440, start),
-                    None => (Resolution::P1080, name.strip_prefix("desktop_")?),
+                let (start, digits) = name.strip_prefix("desktop_")?.rsplit_once('_')?;
+                let (profile, mode) = match start.rsplit_once('_') {
+                    None => (Profile::P1080, start),
+                    Some(("1440", mode)) => (Profile::P1440, mode),
+                    Some(("1440_120", mode)) => (Profile::P1440_120, mode),
+                    Some(("1600_120", mode)) => (Profile::P1600_120, mode),
+                    Some(("1800_120", mode)) => (Profile::P1800_120, mode),
+                    _ => return None,
                 };
-                let (length, digits) = match start.strip_prefix("trial_") {
-                    Some(digits) => (ShareLength::Trial, digits),
-                    None => (ShareLength::UpTo65Minutes, start.strip_prefix("session_")?),
+                let length = match mode {
+                    "trial" => ShareLength::Trial,
+                    "session" => ShareLength::UpTo65Minutes,
+                    _ => return None,
                 };
                 let n = ordinal(digits)?;
-                (role == Role::Host || n == 0).then_some(Self::Start(resolution, length, n))
+                (role == Role::Host || n == 0).then_some(Self::Start(profile, length, n))
             }
         }
     }
@@ -62,7 +71,7 @@ impl Action {
 
 enum Job {
     List(PathBuf, [u8; 32], u32),
-    Share(Share, ShareLength, Resolution),
+    Share(Share, ShareLength, Profile),
 }
 
 enum Output {
@@ -76,24 +85,37 @@ impl Job {
             Self::List(path, pin, adapter) => {
                 list_displays(&path, pin, adapter).map(Output::Inventory)
             }
-            Self::Share(share, length, resolution) => {
+            Self::Share(share, length, profile) => {
                 let role = share.endpoint.role();
                 let start = Instant::now();
                 let cancelled = || stop.load(Ordering::Acquire);
-                let report = match resolution {
-                    Resolution::P1080 => share.run_window(length, cancelled),
-                    Resolution::P1440 => share.run_window_1440(length, cancelled),
+                let report = match profile {
+                    Profile::P1080 => share.run_window(length, cancelled),
+                    Profile::P1440 => share.run_window_1440(length, cancelled),
+                    Profile::P1440_120 => share.run_window_120(length, 1440, cancelled),
+                    Profile::P1600_120 => share.run_window_120(length, 1600, cancelled),
+                    Profile::P1800_120 => share.run_window_120(length, 1800, cancelled),
                 }?;
-                let counts = counts(role, length, report, start.elapsed());
+                let counts = counts(role, profile, length, report, start.elapsed());
                 Ok(Output::Result(DesktopReply::Complete(counts)))
             }
         }
     }
 }
 
-fn counts(role: Role, length: ShareLength, report: Report, elapsed: Duration) -> Counts {
+fn counts(
+    role: Role,
+    profile: Profile,
+    length: ShareLength,
+    report: Report,
+    elapsed: Duration,
+) -> Counts {
     // The native wire validator enforces distinct, increasing ticks inside
     // the selected budget. Paint markers are not physical refresh evidence.
+    let ticks = match profile {
+        Profile::P1080 | Profile::P1440 => length.ticks(),
+        Profile::P1440_120 | Profile::P1600_120 | Profile::P1800_120 => length.ticks_120(),
+    };
     let pictures = report.frames.len();
     let paints = (role == Role::Laptop).then(|| {
         report
@@ -105,7 +127,7 @@ fn counts(role: Role, length: ShareLength, report: Report, elapsed: Duration) ->
     (
         length.seconds(),
         pictures,
-        length.ticks() as usize - pictures,
+        ticks as usize - pictures,
         paints,
         elapsed.as_millis() as u64,
     )
@@ -146,6 +168,7 @@ enum Phase {
     Cleanup,
 }
 
+#[derive(Clone)]
 struct Codec {
     executable: PathBuf,
     pin: [u8; 32],
@@ -154,10 +177,12 @@ struct Codec {
 #[derive(Clone, Copy)]
 struct Pins<'a> {
     motion_host: &'a str,
-    host: &'a str,
-    laptop: &'a str,
-    host_1440: &'a str,
-    laptop_1440: &'a str,
+    // (host encoder, laptop decoder) for each view-only profile.
+    p1080: (&'a str, &'a str),
+    p1440: (&'a str, &'a str),
+    p1440_120: (&'a str, &'a str),
+    p1600_120: (&'a str, &'a str),
+    p1800_120: (&'a str, &'a str),
 }
 
 /// Only an installed hardware home has this capability. The synthetic
@@ -179,20 +204,39 @@ pub(super) struct Desktop {
     pub(super) motion: Arc<Motion>,
     p1080: Codec,
     p1440: Codec,
+    p1440_120: Codec,
+    p1600_120: Codec,
+    p1800_120: Codec,
     phase: Phase,
 }
 
 impl Desktop {
     pub(super) fn installed(owner: &Owner) -> Option<Self> {
-        // Packaging checks that all five ASCII pins survived release optimization.
+        // Packaging checks that all eleven ASCII pins survived release optimization.
         // Neither the runtime environment nor the supplied motion pin grants
         // access to any other desktop executable.
         let pins = Pins {
             motion_host: option_env!("STREAM_IO_HOME_ENCODE_SHA256")?,
-            host: option_env!("STREAM_IO_SHARE_SHA256")?,
-            laptop: option_env!("STREAM_IO_SHARE_DECODE_SHA256")?,
-            host_1440: option_env!("STREAM_IO_SHARE_1440_SHA256")?,
-            laptop_1440: option_env!("STREAM_IO_SHARE_DECODE_1440_SHA256")?,
+            p1080: (
+                option_env!("STREAM_IO_SHARE_SHA256")?,
+                option_env!("STREAM_IO_SHARE_DECODE_SHA256")?,
+            ),
+            p1440: (
+                option_env!("STREAM_IO_SHARE_1440_SHA256")?,
+                option_env!("STREAM_IO_SHARE_DECODE_1440_SHA256")?,
+            ),
+            p1440_120: (
+                option_env!("STREAM_IO_SHARE_1440_120_SHA256")?,
+                option_env!("STREAM_IO_SHARE_DECODE_1440_120_SHA256")?,
+            ),
+            p1600_120: (
+                option_env!("STREAM_IO_SHARE_1600_120_SHA256")?,
+                option_env!("STREAM_IO_SHARE_DECODE_1600_120_SHA256")?,
+            ),
+            p1800_120: (
+                option_env!("STREAM_IO_SHARE_1800_120_SHA256")?,
+                option_env!("STREAM_IO_SHARE_DECODE_1800_120_SHA256")?,
+            ),
         };
         Self::package(
             owner,
@@ -202,16 +246,6 @@ impl Desktop {
     }
 
     fn package(owner: &Owner, window: &Path, pins: Pins<'_>) -> Option<Self> {
-        let motion_host = parse_pin(pins.motion_host)?;
-        let host = parse_pin(pins.host)?;
-        let laptop = parse_pin(pins.laptop)?;
-        let host_1440 = parse_pin(pins.host_1440)?;
-        let laptop_1440 = parse_pin(pins.laptop_1440)?;
-        // A repeated digest could run the default binary for a 1440p
-        // request or substitute a desktop encoder for synthetic motion.
-        if host == host_1440 || laptop == laptop_1440 || [host, host_1440].contains(&motion_host) {
-            return None;
-        }
         if !window.is_absolute()
             || !window
                 .file_name()?
@@ -220,21 +254,33 @@ impl Desktop {
             return None;
         }
         let folder = window.parent()?;
-        let codec = |name: &str, pin| Codec {
-            executable: folder.join(name),
-            pin,
+        // A repeated digest could substitute a different profile or
+        // allow a desktop encoder to run as the synthetic motion helper.
+        let mut seen = std::collections::HashSet::new();
+        let mut unique_pin = |raw| {
+            let pin = parse_pin(raw)?;
+            seen.insert(pin).then_some(pin)
         };
-        let (motion, p1080, p1440) = match owner.role {
-            Role::Host => (
-                codec("video-encode.exe", motion_host),
-                codec("video-share.exe", host),
-                codec("video-share-1440.exe", host_1440),
-            ),
-            Role::Laptop => (
-                codec("video-decode.exe", laptop),
-                codec("video-decode.exe", laptop),
-                codec("video-decode-1440.exe", laptop_1440),
-            ),
+        let motion_host = unique_pin(pins.motion_host)?;
+        let mut codec = |suffix: &str, (host, laptop)| {
+            let host = unique_pin(host)?;
+            let laptop = unique_pin(laptop)?;
+            let (program, pin) = match owner.role {
+                Role::Host => ("video-share", host),
+                Role::Laptop => ("video-decode", laptop),
+            };
+            Some(Codec {
+                executable: folder.join(format!("{program}{suffix}.exe")),
+                pin,
+            })
+        };
+        let p1080 = codec("", pins.p1080)?;
+        let motion = match owner.role {
+            Role::Host => Codec {
+                executable: folder.join("video-encode.exe"),
+                pin: motion_host,
+            },
+            Role::Laptop => p1080.clone(),
         };
         if owner.executable != motion.executable || owner.pin != motion.pin {
             return None;
@@ -245,7 +291,10 @@ impl Desktop {
                 codec: motion,
             }),
             p1080,
-            p1440,
+            p1440: codec("-1440", pins.p1440)?,
+            p1440_120: codec("-1440-120", pins.p1440_120)?,
+            p1600_120: codec("-1600-120", pins.p1600_120)?,
+            p1800_120: codec("-1800-120", pins.p1800_120)?,
             phase: Phase::Ready(Vec::new()),
         })
     }
@@ -310,13 +359,13 @@ impl Desktop {
         let role = owner.role;
         let job = match action {
             Action::List => Job::List(self.p1080.executable.clone(), self.p1080.pin, owner.adapter),
-            Action::Start(resolution, length, index) => {
+            Action::Start(profile, length, index) => {
                 let endpoint = match role {
                     Role::Host => {
                         // Keep the original inventory order across profiles.
                         // The native helper rechecks this before capture.
                         let display = std::mem::take(displays).into_iter().nth(index as usize)?;
-                        if resolution == Resolution::P1440
+                        if profile != Profile::P1080
                             && (display.width, display.height) != (2560, 1440)
                         {
                             return None;
@@ -325,9 +374,12 @@ impl Desktop {
                     }
                     Role::Laptop => Endpoint::Laptop(owner.adapter),
                 };
-                let codec = match resolution {
-                    Resolution::P1080 => &self.p1080,
-                    Resolution::P1440 => &self.p1440,
+                let codec = match profile {
+                    Profile::P1080 => &self.p1080,
+                    Profile::P1440 => &self.p1440,
+                    Profile::P1440_120 => &self.p1440_120,
+                    Profile::P1600_120 => &self.p1600_120,
+                    Profile::P1800_120 => &self.p1800_120,
                 };
                 Job::Share(
                     Share {
@@ -336,7 +388,7 @@ impl Desktop {
                         expected_sha256: codec.pin,
                     },
                     length,
-                    resolution,
+                    profile,
                 )
             }
             _ => return None,

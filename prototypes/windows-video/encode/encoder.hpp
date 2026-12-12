@@ -31,9 +31,10 @@ using Clock = std::chrono::steady_clock;
 constexpr UINT frame_count = 6;
 constexpr UINT32 h264_main_profile = 77;
 #ifdef STREAM_IO_DESKTOP_1440
-// 160 x 90 macroblocks at 60 Hz requires 864,000 macroblocks/s.
+// At 120 Hz, 160 x 90 needs level 5.2. Both 180-wide pictures
+// exceed the 2,073,600 macroblocks/s limit and need level 6.
 constexpr UINT32 h264_desktop_level = decode_fixture::live::h264_level;
-static_assert(h264_desktop_level == 51);
+static_assert(h264_desktop_level == (pattern_rate == 60 ? 51 : pattern_height == 1440 ? 52 : 60));
 #endif
 constexpr DWORD max_stream_bytes = 8 * 1024 * 1024;
 constexpr auto event_timeout = std::chrono::seconds(10);
@@ -196,6 +197,18 @@ inline ComPtr<IMFMediaType> video_type(const GUID& subtype) {
     return type;
 }
 
+#ifdef STREAM_IO_DESKTOP_120
+inline bool matches_h264_type(IMFMediaType& media_type);
+
+inline void verify_desktop_profile(IMFTransform& transform, DWORD stream) {
+    ComPtr<IMFMediaType> current;
+    check(transform.GetOutputCurrentType(stream, current.GetAddressOf()), "get-desktop-h264-type");
+    if (!current || !matches_h264_type(*current.Get())) {
+        throw Failure{"unsupported-desktop-h264-profile", Exit::unsupported};
+    }
+}
+#endif
+
 inline void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& device,
                bool paced, EncodePreset preset) {
     auto output = video_type(MFVideoFormat_H264);
@@ -217,12 +230,24 @@ inline void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& de
     check(input->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709), "nv12-primaries");
     check(input->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709), "nv12-transfer");
     check(transform.SetInputType(streams.input, input.Get(), 0), "set-nv12-input", &device);
+#ifdef STREAM_IO_DESKTOP_120
+    verify_desktop_profile(transform, streams.output);
+#endif
     std::printf("negotiated=ok in_stream=%lu out_stream=%lu width=%d height=%d rate=%u/1 "
                 "h264_requested_profile=%u requested_bitrate=%u\n", streams.input, streams.output,
                 pattern_width, pattern_height, pattern_rate, h264_main_profile, average_bitrate);
 }
 
 inline bool matches_h264_type(IMFMediaType& media_type) {
+#ifdef STREAM_IO_DESKTOP_120
+    UINT32 bitrate = 0;
+    UINT32 aspect_x = 0;
+    UINT32 aspect_y = 0;
+    if (FAILED(media_type.GetUINT32(MF_MT_AVG_BITRATE, &bitrate)) ||
+        bitrate != pattern_bitrate ||
+        FAILED(MFGetAttributeRatio(&media_type, MF_MT_PIXEL_ASPECT_RATIO, &aspect_x, &aspect_y)) ||
+        !aspect_x || aspect_x != aspect_y) return false;
+#endif
 #ifdef STREAM_IO_DESKTOP_1440
     UINT32 level = 0;
     if (FAILED(media_type.GetUINT32(MF_MT_MPEG2_LEVEL, &level)) ||
@@ -259,6 +284,9 @@ inline void renegotiate_h264(IMFTransform& transform, ID3D11Device& device, DWOR
         check(result, "get-updated-h264-type", &device);
         if (matches_h264_type(*type.Get())) {
             check(transform.SetOutputType(stream, type.Get(), 0), "set-updated-h264-type", &device);
+#ifdef STREAM_IO_DESKTOP_120
+            verify_desktop_profile(transform, stream);
+#endif
             UINT32 header_size = 0;
             type->GetBlobSize(MF_MT_MPEG_SEQUENCE_HEADER, &header_size);
             std::printf("output_format_change=accepted width=%d height=%d rate=%u/1 "

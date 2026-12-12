@@ -100,7 +100,9 @@ public:
         wchar_t prompt[512]{};
         const auto count = std::swprintf(prompt, ARRAYSIZE(prompt),
             L"Share this entire screen (%ls) for %ls?\r\n"
-#ifdef STREAM_IO_DESKTOP_1440
+#ifdef STREAM_IO_DESKTOP_120
+            L"Experimental sharing (target 120 fps, 60 Mbps)\r\n"
+#elif defined(STREAM_IO_DESKTOP_1440)
             L"Experimental 1440p sharing\r\n"
 #endif
             L"%u x %u SDR desktop to %u x %u video\r\n"

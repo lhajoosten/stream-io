@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { desktopStart, readDesktop } from "../src/setup/desktop";
 
-const hostList = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", true);
-const host = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", false);
-const laptop = (reply: unknown) => readDesktop(reply, "desktop_status", "laptop", "session", false);
+const hostList = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", true, "1080p");
+const host = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", false, "1080p");
+const laptop = (reply: unknown) => readDesktop(reply, "desktop_status", "laptop", "session", false, "1440p");
 
 describe("paired desktop bridge", () => {
   it("preserves native order, allowing duplicate dimensions and nonconsecutive display numbers", () => {
@@ -45,6 +45,8 @@ describe("paired desktop bridge", () => {
       [["1", 1920, 1080]],
       [[1, 1920, 1440]],
       [[1, 3840, 2160]],
+      [[1, 2880, 1600]],
+      [[1, 2880, 1800]],
       Array.from({ length: 17 }, (_, i) => [i + 1, 1920, 1080]),
     ])
       expect(() => hostList(["listed", data])).toThrow();
@@ -69,7 +71,7 @@ describe("paired desktop bridge", () => {
     ])
       expect(() => host(reply)).toThrow();
     expect(() => laptop(["timeout", "encode"])).toThrow();
-    expect(() => readDesktop(["running", null], "desktop_stop", "host", "trial", false)).toThrow();
+    expect(() => readDesktop(["running", null], "desktop_stop", "host", "trial", false, "1080p")).toThrow();
   });
 
   it("requires the selected budget, local-only paints, integer measurements and consistent tick accounting", () => {
@@ -103,6 +105,48 @@ describe("explicit desktop starts", () => {
   const full = { index: 0, display: { number: 3, width: 1920, height: 1080 } };
   const high = { index: 15, display: { number: 1, width: 2560, height: 1440 } };
   for (const duration of ["trial", "session"] as const) {
+    for (const height of [1440, 1600, 1800] as const) {
+      it(`${duration} at ${height}p120 requires the full source and preserves ordinals on both devices`, () => {
+        const profile = `${height}p120` as const;
+        expect(desktopStart("host", high, profile, duration)).toBe(`desktop_${height}_120_${duration}_15`);
+        expect(desktopStart("laptop", undefined, profile, duration)).toBe(
+          `desktop_${height}_120_${duration}_0`,
+        );
+        for (const source of [undefined, full, { ...high, index: 16 }])
+          expect(desktopStart("host", source, profile, duration)).toBeUndefined();
+      });
+      it(`${duration} at ${height}p120 checks 120 fps accounting and refuses 60 fps results`, () => {
+        const seconds = duration === "trial" ? 15 : 3900;
+        const budget = duration === "trial" ? 1800 : 468000;
+        for (const role of ["host", "laptop"] as const) {
+          const paints = role === "host" ? null : 1;
+          const complete = (pictures: number, skipped: number) =>
+            readDesktop(
+              ["complete", [seconds, pictures, skipped, paints, 100]],
+              "desktop_status",
+              role,
+              duration,
+              false,
+              `${height}p120`,
+            );
+          expect(complete(budget, 0)).toMatchObject({ result: { pictures: budget, paints } });
+          expect(complete(1, budget - 1)).toMatchObject({ result: { pictures: 1, paints } });
+          expect(() => complete(budget / 2, 0)).toThrow();
+          expect(() => complete(budget + 1, -1)).toThrow();
+          expect(() => complete(0, budget)).toThrow();
+          expect(() =>
+            readDesktop(
+              ["complete", [seconds, budget, 0, paints, 100]],
+              "desktop_status",
+              role,
+              duration,
+              false,
+              "1440p",
+            ),
+          ).toThrow();
+        }
+      });
+    }
     it(`${duration} uses distinct resolution commands and the native ordinal`, () => {
       expect(desktopStart("host", full, "1080p", duration)).toBe(`desktop_${duration}_0`);
       expect(desktopStart("host", high, "1080p", duration)).toBe(`desktop_${duration}_15`);

@@ -749,8 +749,8 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
         // First AU has already passed framing and SPS checks before device selection.
         do {
             playback.pump();
-            const auto pts = static_cast<LONGLONG>(fixture::synthetic_pts(stream.tick));
-            const auto end = static_cast<LONGLONG>(fixture::synthetic_pts(stream.tick + 1));
+            const auto pts = static_cast<LONGLONG>(fixture::live::pts_100ns(stream.tick));
+            const auto end = static_cast<LONGLONG>(fixture::live::pts_100ns(stream.tick + 1));
             const auto sample = make_sample(stream.bytes.data(), static_cast<DWORD>(stream.bytes.size()),
                                             pts, end - pts, stream.idr);
             progress.submit(stream.tick);
@@ -870,8 +870,16 @@ int main(int argc, char** argv) {
     // The pinned experimental helper accepts the two approved desktop
     // pipes only. No adapter probes, file playback or synthetic modes.
     if (!live_mode) {
+#ifdef STREAM_IO_DESKTOP_120
+#define STREAM_IO_DECODE_NAME(height) "video-decode-" #height "-120.exe"
+#define STREAM_IO_DECODE_TARGET(height) STREAM_IO_DECODE_NAME(height)
+        std::fputs("usage: " STREAM_IO_DECODE_TARGET(STREAM_IO_DESKTOP_120)
+                   " --live-display <index> | --live-display-session <index> "
+                   "(approved 120 fps display byte pipe)\n", stderr);
+#else
         std::fputs("usage: video-decode-1440.exe --live-display <index> | "
                    "--live-display-session <index> (approved 1440p display byte pipe)\n", stderr);
+#endif
 #else
     if (!list && !probe && !decode_frames && !pre_eos && !live_mode) {
         std::fputs("usage: video-decode --list-adapters | --probe <index> | "
