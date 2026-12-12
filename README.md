@@ -1,68 +1,104 @@
 # Stream I/O
 
-[![Open the Stream I/O concept trailer — Leave the desk. Keep the game.](docs/media/stream-io-wide.png)](docs/media/stream-io-wide.mp4?raw=true)
+Stream I/O is a self-hosted game streaming platform built in Rust for
+low-latency play over your home network. The goal is to leave a game running
+on your Windows gaming PC and keep playing on a Windows laptop.
 
-**[Watch the concept trailer (22 seconds, MP4)](docs/media/stream-io-wide.mp4?raw=true)** · [Run the offline demo](prototypes/laptop-client-ui/README.md#run-and-test-locally)
+[![Leave the desk. Keep the game. Open the Stream I/O concept trailer.](docs/media/stream-io-wide.png)](docs/media/stream-io-wide.mp4?raw=true)
 
-We’re building Stream I/O so you can leave a game running on your Windows PC
-and keep playing on a Windows laptop over your home network. Today’s demo
-simulates the connection. Live game streaming is still in development.
+**[Watch the concept trailer (22 seconds, MP4)](docs/media/stream-io-wide.mp4?raw=true)** · [Try the offline demo](#try-the-offline-demo) · [Explore the Windows prototypes](#windows-prototypes)
 
-## What you can run today
+**Live gameplay is still in development.** You can try the interface in a
+browser on one computer. On Windows, a separate native build tests an
+encrypted connection between two paired devices. It carries no video,
+audio or remote input.
 
-| Area | Evidence on `main` | What it does not establish |
-| --- | --- | --- |
-| [Optional browser accounts](prototypes/account-service/README.md) | Run a self-hosted web profile with email verification, password reset and two-factor sign-in. Use Stalwart SMTP for mail or a disposable local mailbox for tests. | Live mail delivery, Windows app integration or permission to access a gaming PC. |
-| [Portable checks](tools/check-portable.sh) | C++ pattern and scheduler, conversion model, fixture validation and writing, frame accounting, and Python latency-scoring tests. | Windows APIs, GPU behavior, or live replay. |
-| [Offline video fixture](prototypes/windows-video/fixture-gen/README.md) | Generate and software-decode a synthetic 60-picture H.264 stream with a checked frame index and hashes. | Native decode before EOS, rendering, or network delivery. |
-| [Windows preflight](prototypes/windows-api-probe/README.md) and [DXGI metadata probe](prototypes/windows-dxgi-capture/README.md) | Hosted x64 MSVC builds, with safe rejection tests for the metadata probe. | Successful acquisition on the intended PC or laptop. |
-| [Windows encode reference](prototypes/windows-video/encode/README.md) and [decode reference](prototypes/windows-video/decode/README.md) | Hosted MSVC builds and documented local experiments using synthetic input. | A verified end-to-end video path on the intended devices. |
-| [Private laptop preview](prototypes/laptop-client-ui/README.md#private-normal-app-fixed-preview-build) | The normal Windows app entry point has an explicit private build feature for a fixed native test clip. [Hosted Windows CI](https://github.com/lhajoosten/stream-io/actions/runs/47271486470/job/144834884969) observed native Play, Stop, complete restart and normal close while active. | Default-feature availability, WebView preview status, real LAN or GPU validation, or a distributed binary. |
+## Try the offline demo
 
-CI runs on GitHub-hosted `windows-2022` and `ubuntu-24.04` runners.
-To run the portable suite locally, use Bash, a C++17 compiler, and Python 3
-from the repository root.
+You’ll need [Node.js 24.22.3](prototypes/laptop-client-ui/.nvmrc) and
+[npm 11.19.1](prototypes/laptop-client-ui/package.json). From the repository
+root, install the dependencies and start the local server.
 
-```bash
-bash tools/check-portable.sh
+```sh
+cd prototypes/laptop-client-ui
+npm ci
+npm run dev
 ```
 
-The [fixture recipe](prototypes/windows-video/fixture-gen/README.md) also uses
-FFmpeg, FFprobe, and libx264. It generates test media locally; no generated
-media is needed for the portable suite. Native Windows build and run steps
-are in the individual prototype guides. Use only a dedicated clean test
-output on an approved device for a capture experiment. For a headless
-laptop test, start with the [native decoder target check](docs/research/004-native-decoder-target-check.md).
+Open the local address Vite prints. The demo uses fictional PCs and a
+local illustration. You don’t need an account, a gaming PC or a second device.
+
+1. Select **Windows desktop** and choose **Connect to demo**. Look for the lighthouse.
+2. Open **Connection actions** → **Simulate interruption**. Choose **Retry**
+   to bring the picture back, then **Disconnect**.
+3. Choose **Everyday play** → **Pair a PC** to [rehearse both sides of
+   pairing and screen sharing](prototypes/laptop-client-ui/README.md#rehearse-everyday-play)
+   in the same tab.
+
+Stop the server with Ctrl+C. To check the interface, stay in the same directory.
+
+```sh
+npm run build
+npm run test:unit
+```
+
+The [client guide](prototypes/laptop-client-ui/README.md#run-and-test-locally)
+also covers browser tests and the default Windows shell.
+
+## Windows prototypes
+
+Before using real devices, follow the [physical test procedure](docs/operations/physical-test-handoff.md).
+The owner approves the machines and each test separately. Pairing alone
+doesn’t authorize a video test.
+
+| What to try | How it works |
+| --- | --- |
+| [Windows host](prototypes/lan-video-contract/native-session/README.md) and [laptop connection](prototypes/lan-video-contract/native-session/WINDOWS-LAB.md#approve-connect-and-stop) | The host starts idle. **Wait for laptop** opens a 60-second window for one attempt. Both devices verify each other using TLS 1.3. |
+| [Synthetic test scene](prototypes/lan-video-contract/setup-test/README.md) | A separate test sends 600 pre-encoded H.264 frames of color bars and a changing counter over the LAN. This test never captures the desktop. |
+| [Native player](prototypes/windows-video/decode/README.md#received-setup-test-for-190) | The laptop decodes the received frames with Media Foundation. The optional windowed player supports resizing and fullscreen. |
+
+Start with the [Windows build and pairing guide](prototypes/lan-video-contract/native-session/WINDOWS-LAB.md#windows-builds).
+The [Windows packaging guide](docs/release/windows-packaging.md) covers
+unsigned x64 preview ZIPs for the connection test. The test scene and
+player require separate builds.
+
+## How it fits together
+
+[Rust](docs/adr/0001-rust-engine-cpp-reference.md) powers the host and
+session code and is the preferred language for the streaming engine.
+The [React and TypeScript interface](prototypes/laptop-client-ui/) runs
+in a browser or the default Tauri shell. The native connection build uses
+a separate menu. The [C++ video reference](prototypes/windows-video/decode/README.md)
+lets us test Windows codecs and display frames outside the web interface.
+
+The [optional account service](prototypes/account-service/README.md)
+provides browser profiles. Signing in grants no access to a gaming PC.
 
 ## First playable milestone
 
-The [O001 spec](docs/spec/001-playable-lan.md) defines acceptance: 1080p60
-video with observed hardware encode and decode, a capture-to-presentation
-p95 target of 50 ms, game audio, authorized keyboard and mouse control, an
-authenticated and encrypted paired session, and a continuous 60-minute
-run. These gates must be demonstrated on the intended Windows PC and laptop;
-a successful hosted build or a software fixture run does not satisfy them.
-Use the [manual physical-test handoff](docs/operations/physical-test-handoff.md) to separate the requested
-owner action, separately approved scope, and sanitized evidence. A task or
-issue state is not hardware evidence.
+The [playable LAN spec](docs/spec/001-playable-lan.md#acceptance) sets
+these targets for the intended Windows PC and laptop. They still need
+independent verification on that hardware.
 
-A separate 1440p60 software loopback passed, but 1080p60 remains the first
-target-hardware milestone. For [Microsoft’s H.264 decoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder#format-constraints),
-DXVA above 1920×1088 depends on underlying hardware support. Verify the
-selected laptop GPU and driver before claiming 1440p hardware decode.
-
-Read the [Windows feasibility plan](docs/research/001-windows-video-feasibility.md)
-for the first synthetic video path and the
-[measurement protocol](docs/measurement/001-capture-to-presentation.md)
-for frame identity and latency evidence. The
-[architecture decision](docs/adr/0001-rust-engine-cpp-reference.md) records
-Rust as the preferred production engine language and C++ as an independent
-reference. An API or codec in a C++ probe is not a production commitment.
+- Stream 1080p at 60 fps with hardware encoding and decoding. Measure frame
+  delivery, drops and stalls.
+- Keep [capture-to-presentation latency](docs/measurement/001-capture-to-presentation.md)
+  at or below 50 ms at the 95th percentile.
+- Carry game audio and authorized keyboard and mouse input in the same
+  authenticated, encrypted session. Reject unpaired or revoked devices and
+  release held inputs on disconnect.
+- Sustain [60 minutes of continuous play](docs/measurement/002-endurance.md)
+  without reconnecting or restarting.
 
 ## Contributing
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md), the [repository constitution](AGENTS.md)
-and [OWNERS.md](OWNERS.md).
+and [ownership guide](OWNERS.md). Run the portable video and measurement
+checks from the repository root with Bash, a C++17 compiler and Python 3.
+
+```sh
+bash tools/check-portable.sh
+```
 
 ## License
 
