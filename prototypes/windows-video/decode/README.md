@@ -255,9 +255,11 @@ tests, minimization and resume, pointer alignment and game continuity.
 
 On an approved Windows laptop, follow the
 [setup supervisor procedure](../../lan-video-contract/setup-test/README.md).
-It runs `video-decode --show-received60 <index>` with the Rust laptop
-process as the sole writer and the decoder as the sole reader of a binary
-byte pipe. The supervisor must drain decoder diagnostics and enforce its
+The supervisor runs `video-decode --show-received60 <index>` for the
+default fixed popup or `video-decode --show-received-window60 <index>`
+for the opt-in resizable player. Both modes use the Rust laptop process
+as the sole writer and the decoder as the sole reader of a binary byte
+pipe. The supervisor must drain decoder diagnostics and enforce its
 child watchdog. The decoder owns no network connection or credentials.
 A standalone pipe can reproduce the fixed input, so decoder output alone
 cannot attest to a paired session or network delivery.
@@ -283,9 +285,20 @@ Synchronous native calls can overrun local checks. An interrupted writer
 can leave bounded pipe and decoder work in flight. Once a failure is
 detected, the decoder aborts without draining remaining pictures.
 
+The received player shares the [window check](#opt-in-window-check-for-202)
+fit, local menu, F11, Esc and cleanup behavior. It never uses the disk
+input path. The first verified picture opens the window. Only full,
+synchronous paints for new frame IDs count. Repaints on resize or
+fullscreen changes add no markers. A modal move, resize or menu loop
+can delay reads and trigger a timeout. No deadline is extended.
+
 Require both children to exit successfully. Decoder success means all 600
 ordered, validated GDI markers including pre-EOS output, clean input
-termination, `continuous_summary` and `status=received_complete frames=600`.
+termination, `continuous_summary` and a matching final status. Expect
+`status=received_complete frames=600` for the fixed popup. The received
+player must first report `player_mode=windowed` and finish with
+`status=received_window_complete frames=600`, even if currently fullscreen.
+The local disk check's `status=window_check_complete` is never valid here.
 `received_timing=within_limits` or `received_timing=outside_limits` reports
 the continuous diagnostic limits separately. A slow complete setup test
 can exit zero. The timing starts locally after decoder preparation and

@@ -4,6 +4,7 @@ import argparse
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -13,6 +14,10 @@ import time
 WATCHDOG_SECONDS = 120
 MAX_ELAPSED_100NS = WATCHDOG_SECONDS * 10_000_000
 MAX_DIAGNOSTICS = 4 * 1024 * 1024  # per stream, including discarded lines
+PLAYER_PLACEMENT = re.compile(
+    rb"player_mode=(windowed|fullscreen) x=-?\d{1,10} y=-?\d{1,10}"
+    rb" width=[1-9]\d{0,9} height=[1-9]\d{0,9}"
+)
 # ContinuousStats in windows-video/decode/continuous_contract.hpp
 PENDING_LIMIT = 60
 STALL_GAP = 1_000_000  # 100 ms in 100 ns units
@@ -127,10 +132,12 @@ def playback_rate(stats):
 
 @dataclass
 class Evidence:
+    windowed: bool = False
     # Each reader owns its fields until that reader finishes.
     connected: bool = False
     received: bool = False
     declined_or_failed: bool = False
+    player_started: bool = False
     timing: str = "unknown"
     stats: dict | None = None
     complete: bool = False
@@ -150,8 +157,20 @@ class Evidence:
     def decoder_line(self, line):
         if self.complete:
             raise ValueError
-        if line.startswith(b"received_timing="):
-            if self.timing != "unknown" or self.stats is not None:
+        if line.startswith(b"player_mode="):
+            # The first placement is windowed. Subsequent local toggles or
+            # display changes do not change the requested setup mode. Discard
+            # desktop coordinates along with other private diagnostics.
+            placement = PLAYER_PLACEMENT.fullmatch(line)
+            if (not self.windowed or self.timing != "unknown" or self.stats is not None
+                    or not placement or (not self.player_started and placement[1] != b"windowed")):
+                raise ValueError
+            self.player_started = True
+        elif line.startswith(b"window_timing="):
+            raise ValueError  # Local file playback is never a setup result.
+        elif line.startswith(b"received_timing="):
+            if (self.timing != "unknown" or self.stats is not None
+                    or self.windowed != self.player_started):
                 raise ValueError
             value = line.split(b"=", 1)[1]
             if value not in (b"within_limits", b"outside_limits"):
@@ -162,7 +181,9 @@ class Evidence:
                 raise ValueError
             self.stats = parse_summary(line)
         elif line.startswith(b"status="):
-            if line != b"status=received_complete frames=600" or self.stats is None:
+            expected = (b"status=received_window_complete frames=600" if self.windowed
+                        else b"status=received_complete frames=600")
+            if line != expected or self.stats is None or self.timing == "unknown":
                 raise ValueError
             self.complete = True
 
@@ -215,6 +236,7 @@ class Evidence:
 
     def report(self, reason):
         print(f"synthetic_setup={reason}",
+              "requested_view=windowed" if self.windowed else "requested_view=fixed",
               "connection=authenticated" if self.connected else "connection=unconfirmed",
               "received=600" if self.received else "received=incomplete_or_unconfirmed")
         if self.stats is not None:
@@ -232,7 +254,8 @@ class Evidence:
         stats = self.stats if self.consistent_summary() else {}
         result, action = self.result_and_action(reason)
         timing = self.timing.replace("_", " ") if reason == "complete" else "unknown"
-        print(f"Synthetic 1080p60 (600 pictures) - {result}")
+        view = "windowed" if self.windowed else "fixed"
+        print(f"Synthetic 1080p60 (600 pictures) - {result} - {view} requested")
         print("Authentication", "confirmed" if self.connected else "unconfirmed",
               "| Transfer", "600/600" if self.received else "unconfirmed")
         print("Native decode", stats.get("verified", "unknown"),
@@ -282,8 +305,8 @@ def monitor(children, readers, evidence, invalid, cancelled, deadline):
         time.sleep(0.025)
 
 
-def run(laptop, decoder, cancelled):
-    evidence = Evidence()
+def run(laptop, decoder, cancelled, *, windowed=False):
+    evidence = Evidence(windowed=windowed)
     invalid = threading.Event()
     children = {}
     readers = {}
@@ -333,7 +356,7 @@ def run(laptop, decoder, cancelled):
 
     if not cleaned:
         # A reader might still own its fields. Use no observations from it.
-        Evidence().player_report("cleanup_unconfirmed")
+        Evidence(windowed=windowed).player_report("cleanup_unconfirmed")
         return 1
     if cancelled():
         reason, code = "cancelled", 130
@@ -342,7 +365,7 @@ def run(laptop, decoder, cancelled):
     elif code == 0 and not evidence.valid():
         reason, code = "inconsistent_or_missing_evidence", 1
     if invalid.is_set():
-        evidence = Evidence()
+        evidence = Evidence(windowed=windowed)
     evidence.report(reason)
     return code
 
@@ -374,6 +397,8 @@ def main(argv=None):
     parser.add_argument("--decoder", type=Path, required=True)
     parser.add_argument("--fixture-dir", type=Path, required=True)
     parser.add_argument("--adapter-index", required=True)
+    parser.add_argument("--windowed", action="store_true",
+                        help="Fit received pictures in a resizable player (F11 toggles fullscreen, Esc exits).")
     args = parser.parse_args(argv)
     if sys.platform != "win32":
         print("Use this setup test only on the approved Windows laptop.", file=sys.stderr)
@@ -399,8 +424,9 @@ def main(argv=None):
 
     previous = signal.signal(signal.SIGINT, cancel)
     try:
-        return run([laptop, "laptop", fixture], [decoder, "--show-received60", str(int(index))],
-                   lambda: interrupted)
+        mode = "--show-received-window60" if args.windowed else "--show-received60"
+        return run([laptop, "laptop", fixture], [decoder, mode, str(int(index))],
+                   lambda: interrupted, windowed=args.windowed)
     finally:
         signal.signal(signal.SIGINT, previous)
 

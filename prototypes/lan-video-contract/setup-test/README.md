@@ -32,7 +32,9 @@ physical scanout, playable latency or sustained frame rate.
    Use the same reviewed source revision throughout. Stop on mismatch.
 4. On the laptop, complete that separately approved target check, including
    the x64 decoder build, adapter selection, probe and early-output test.
-   Require a primary display at least 1920 × 1080. Keep the absolute
+   The default fixed popup requires a primary display at least 1920 × 1080.
+   For `--windowed`, confirm an approved work area of at least 400 × 240
+   and record the resolution and scaling locally. Keep the absolute
    `$decoder` path to `video-decode.exe` and the confirmed `$adapter` index.
    Do not guess an index or switch adapters if anything fails.
 5. On **each device** use developer PowerShell at the repository root with
@@ -69,23 +71,46 @@ wait for `listener open for 60 seconds`.
 "host exit=$LASTEXITCODE"
 ```
 
-On the laptop, within that window, run the launcher from the repository
-root and confirm the separate laptop prompt. The receiving window opens
-at the top left of the primary display. Watch for the bars and changing
-counter, freezes or a blank window.
+On the laptop, within that window, run **one** launcher command from the
+repository root and confirm the separate laptop prompt. Watch for the bars
+and changing counter, freezes or a blank window. The default opens a fixed
+1920 × 1080 popup at the top left of the primary display.
 
 ```powershell
 python -I -B prototypes/lan-video-contract/setup-test/run_setup.py --laptop $setup --decoder $decoder --fixture-dir $fixture --adapter-index $adapter
 "laptop exit=$LASTEXITCODE"
 ```
 
-The launcher starts `video-decode.exe --show-received60 <index>`, then
+For the [#211](https://github.com/lhajoosten/stream-io/issues/211) player
+check, use this command instead. The host command stays the same.
+
+```powershell
+python -I -B prototypes/lan-video-contract/setup-test/run_setup.py --laptop $setup --decoder $decoder --fixture-dir $fixture --adapter-index $adapter --windowed
+"laptop exit=$LASTEXITCODE"
+```
+
+In the resizable window, check the following during the ten-second sequence.
+
+1. Resize briefly to wide and tall shapes. Expect the full picture below
+   the menu with 16:9 proportions and centered black borders as needed.
+2. With the window focused, click **Fullscreen (F11)**, then press **F11**
+   to restore the previous bounds. The menu stays available in borderless
+   fullscreen. Try **Windowed (F11)** to restore after a keyboard toggle.
+   The controls are local. They send no input to the host.
+3. Let playback finish. A long menu, move or resize can stall playback
+   and exhaust a deadline. Record any timing failure, clipping or freeze.
+   For each separately approved interruption trial, try one of **Exit (Esc)**,
+   Esc, close or minimize mid-stream. Require a nonzero result and cleanup.
+   Minimizing ends the test. There is no resume.
+
+The launcher starts `video-decode.exe --show-received60 <index>` or, for
+`--windowed`, `video-decode.exe --show-received-window60 <index>`, then
 `stream-io-setup-test.exe laptop <fixture-dir>`. A direct binary OS pipe
 carries the receiver's reference header and received pictures. Never use
 a PowerShell pipeline, save the pipe, or feed a local replay as a substitute.
 The launcher drains laptop stderr and decoder stdout concurrently with a
 4 MiB limit per stream and a 4096-byte line limit. It discards decoder
-stderr, adapter details and per-picture logs.
+stderr, adapter details, window coordinates and per-picture logs.
 
 **Cancel** by declining a prompt, using Esc, closing or minimizing the
 playback window, or pressing Ctrl+C in the launcher console. Stop the
@@ -123,9 +148,14 @@ latency. The launcher saves no report or logs. If cleanup is unconfirmed,
 it withholds all observations and prints only the player report.
 
 - Require host exit 0 with `setup test sent 600 pictures`, laptop exit 0,
-  `synthetic_setup=complete`, `connection=authenticated`, `received=600`,
+  `synthetic_setup=complete`, the matching `requested_view=fixed` or
+  `requested_view=windowed`, `connection=authenticated`, `received=600`,
   `native_decoded=600`, `distinct_gdi_blits=600` and `drops=0`. Verify
-  the expected visible content separately and report any discrepancy.
+  the expected visible content and controls separately. The requested view
+  identifies the selection even on failure. Completion requires the matching
+  [decoder receipt](../../windows-video/decode/README.md#received-setup-test-for-190)
+  and, in windowed mode, an initial windowed placement. Switching fullscreen
+  never changes this selection. Report any discrepancy.
 - Report `received_timing` separately. **outside_limits is a timing failure
   even with both exits 0.** The [fixed diagnostic limits](../../windows-video/decode/README.md#fixed-diagnostic-limits)
   include input deadlines, blit timing, cadence and stalls. Even
@@ -154,6 +184,6 @@ certificates, identifiers, logs and images private.
 
 From the repository root run `python3 -B prototypes/lan-video-contract/setup-test/test_run_setup.py`.
 Only isolated Python child processes stand in for the two executables.
-These checks cover binary pipe behavior, backpressure, privacy, invalid
-evidence, timing classification, partial rates, cancellation and cleanup.
+These checks cover binary pipe behavior, backpressure, privacy, mode mismatches,
+invalid evidence, timing classification, partial rates, cancellation and cleanup.
 They exercise no network, certificates, display or native codecs.
