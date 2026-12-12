@@ -327,7 +327,7 @@ void exercise_fullscreen_overlay() {
 
     const Bounds client{0, 0, 1920, 1080};
     const auto full = complete_blit(client, client, true, 1080);
-    const auto partial = complete_blit(client, {0, 0, 1920, 56}, true, 1080);
+    const auto partial = complete_blit(client, {0, 0, 1920, 56}, true, 56);
     Overlay controls;
     controls.reveal(start);
     controls.on_paint(full);
@@ -389,6 +389,33 @@ void exercise_fullscreen_overlay() {
     expect(keyboard.focus == Button::windowed, "reverse tab lost windowed action");
     keyboard.down(none, start + 8s);
     expect(keyboard.focus == none, "clicking picture kept stale keyboard focus");
+
+    // A clipped exposure can redraw both buttons without a full-client paint.
+    // Returning to the previous selection must not reuse its old focus border.
+    for (bool reverse : {true, false}) {
+        Overlay cycle;
+        const auto first = reverse ? Button::exit : Button::windowed;
+        cycle.tab(reverse, start);
+        cycle.on_paint(full);
+        cycle.tab(reverse, start);
+        cycle.on_paint(partial);
+        expect(cycle.activate(start) == none, "partial repaint armed a new selection");
+        cycle.tab(!reverse, start);
+        expect(cycle.focus == first && cycle.activate(start) == none,
+               "partial repaint allowed stale keyboard activation");
+        cycle.on_paint(full);
+        expect(cycle.activate(start) == first, "full repaint failed to restore keyboard access");
+
+        cycle.down(none, start);
+        expect(cycle.focus == none && cycle.painted_focus == none,
+               "picture click retained painted selection");
+        cycle.up(none, start);
+        cycle.on_paint(partial);
+        cycle.tab(reverse, start);
+        expect(cycle.activate(start) == none, "picture click reused stale focus");
+        cycle.on_paint(full);
+        expect(cycle.activate(start) == first, "lost keyboard access after picture click");
+    }
 }
 
 void exercise_interruptions() {

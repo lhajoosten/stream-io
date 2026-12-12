@@ -127,9 +127,16 @@ struct Overlay {
         return redraw;
     }
 
+    void set_focus(Button next) noexcept {
+        // A partial paint may already show a different selection. Even a
+        // return to the same button needs fresh full-paint confirmation.
+        painted_focus = Button::none;
+        focus = next;
+    }
+
     void down(Button target, Time now) noexcept {
         move(target, now);
-        focus = Button::none;
+        set_focus(Button::none);
         pressed = painted ? target : Button::none;
     }
 
@@ -145,7 +152,7 @@ struct Overlay {
         pressed = Button::none;
         const auto first = reverse ? Button::exit : Button::windowed;
         const auto last = reverse ? Button::windowed : Button::exit;
-        focus = focus == Button::none ? first : focus == first ? last : Button::none;
+        set_focus(focus == Button::none ? first : focus == first ? last : Button::none);
     }
 
     Button activate(Time now) noexcept {
