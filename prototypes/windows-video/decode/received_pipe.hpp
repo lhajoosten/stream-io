@@ -21,7 +21,8 @@ public:
         }
     }
 
-    auto reader(ContinuousPlayback* playback) {
+    template<class Playback>
+    auto reader(Playback* playback) {
         return [this, playback](BYTE* output, std::size_t size) {
             for (;;) {
                 if (playback) {
@@ -56,7 +57,7 @@ public:
     }
 
     PreEosInput reference() {
-        auto read = reader(nullptr);
+        auto read = reader<ContinuousPlayback>(nullptr);
         received_marker(read, "SIOVID01");
         std::array<BYTE, pre_eos_index_size> index;
         std::array<BYTE, pre_eos_stream_size> stream;
