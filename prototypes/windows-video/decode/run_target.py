@@ -68,11 +68,15 @@ def main(argv=None):
                          help="opt in to a single final-frame window for 100 to 5000 ms")
     display.add_argument("--show-continuous60", action="store_true",
                          help="opt in to ten seconds of paced synthetic 1080p60 native playback")
+    display.add_argument("--show-window60", action="store_true",
+                         help="opt in to a resizable ten-second synthetic player check")
     args = parser.parse_args(argv)
     if args.show_final_ms is not None and args.adapter_index is None:
         parser.error("--show-final-ms requires --adapter-index and --fixture-dir")
     if args.show_continuous60 and args.adapter_index is None:
         parser.error("--show-continuous60 requires --adapter-index and --fixture-dir")
+    if args.show_window60 and args.adapter_index is None:
+        parser.error("--show-window60 requires --adapter-index and --fixture-dir")
     if args.list_adapters == (args.fixture_dir is not None):
         parser.error("supply --fixture-dir with --adapter-index only")
     if sys.platform != "win32":
@@ -91,8 +95,9 @@ def main(argv=None):
         probe = run_native(decoder, ["--probe", args.adapter_index])
         if probe:
             return probe
-        if args.show_continuous60:
-            return run_native(decoder, ["--show-continuous60", args.adapter_index],
+        if args.show_continuous60 or args.show_window60:
+            option = "--show-window60" if args.show_window60 else "--show-continuous60"
+            return run_native(decoder, [option, args.adapter_index],
                               bundle, timeout=CONTINUOUS_DEADLINE)
         return run_native(decoder, ["--pre-eos60", args.adapter_index], bundle)
     except subprocess.TimeoutExpired as failure:

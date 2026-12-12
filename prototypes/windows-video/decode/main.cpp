@@ -189,6 +189,7 @@ struct DecodeInput {
     Clock::time_point deadline = Clock::time_point::max();
     bool continuous = false;
     fixture::ReceivedPipe* received = nullptr;
+    bool player = false;
 
     std::size_t total() const { return continuous ? fixture::continuous_frames : count; }
     LONGLONG pts(std::size_t index) const {
@@ -534,7 +535,7 @@ struct Decoder {
             const auto index = frame_index(*sample.Get());
             verify_surface(*sample.Get(), graphics, pattern, index, input.pts(index),
                            deadline, bridge ? &*bridge : nullptr,
-                           input.received ? &*playback : nullptr);
+                           (input.received || input.player) ? &*playback : nullptr);
             progress.verified_one(index);
             if (input.require_pre_eos && !progress.draining() && progress.early() == 1) {
                 std::printf("first_verified_pre_eos frame_id=%zu pts=%lld after_inputs=%zu\n",
@@ -578,7 +579,8 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
             throw Failure{"continuous-preparation-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
         }
         decoder.playback.emplace(progress, input.received ? input.received->deadline()
-                                                          : Clock::time_point::max());
+                                                          : Clock::time_point::max(),
+                                 input.player);
         decoder.deadline = decoder.playback->deadline();
     }
     for (std::size_t i = 0; i < input.total(); ++i) {
@@ -601,6 +603,9 @@ void decode(IMFTransform& transform, Streams streams, const VideoDevice& graphic
         // Never drain buffered pictures after a truncated or unclean close.
         auto read = input.received->reader(&*decoder.playback);
         fixture::received_end(read);
+    }
+    if (input.player) {
+        decoder.playback->pump();
     }
     if (input.require_pre_eos) {
         std::printf("pre_eos_summary verified=%zu submitted=%zu eos_sent=0 drain_sent=0\n",
@@ -705,7 +710,9 @@ int main(int argc, char** argv) {
                                   parse_adapter_index(argv[2], index);
     const bool received = argc == 3 && std::string_view(argv[1]) == "--show-received60" &&
                           parse_adapter_index(argv[2], index);
-    const bool continuous = received ||
+    const bool player = argc == 3 && std::string_view(argv[1]) == "--show-window60" &&
+                        parse_adapter_index(argv[2], index);
+    const bool continuous = received || player ||
                             (argc == 3 && std::string_view(argv[1]) == "--show-continuous60" &&
                              parse_adapter_index(argv[2], index));
     const bool pre_eos = preview || reference_bridge || continuous ||
@@ -717,6 +724,7 @@ int main(int argc, char** argv) {
                    "--pre-eos60 <index> < pinned-synthetic60-csv-then-h264 | "
                    "--reference-bgra60 <index> < pinned-synthetic60-csv-then-h264 | "
                    "--show-continuous60 <index> < pinned-synthetic60-regular-file | "
+                   "--show-window60 <index> < pinned-synthetic60-regular-file | "
                    "--show-received60 <index> (setup-test byte pipe) | "
                    "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
                    stderr);
@@ -771,13 +779,15 @@ int main(int argc, char** argv) {
                                        early_input->entries.data(), early_input->entries.size(),
                                        static_cast<LONGLONG>(fixture::pre_eos_end_pts), true,
                                        preview || reference_bridge, prepare_by, continuous,
-                                       pipe ? &*pipe : nullptr};
+                                       pipe ? &*pipe : nullptr, player};
                 run(selected, &data, preview ? &final_frame : nullptr);
                 if (received) {
                     if (Clock::now() >= pipe->deadline()) {
                         throw Failure{"received-timeout", Exit::error, HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
                     }
                     std::printf("status=received_complete frames=%zu\n", data.total());
+                } else if (player) {
+                    std::printf("status=window_check_complete frames=%zu\n", data.total());
                 } else if (continuous) {
                     std::printf("status=continuous_reference_complete frames=%zu\n", data.total());
                 } else {

@@ -2,6 +2,7 @@
 
 #include "continuous_contract.hpp"
 #include "continuous_window.hpp"
+#include "player_window.hpp"
 
 #include <chrono>
 #include <cinttypes>
@@ -15,8 +16,8 @@ public:
     using Clock = std::chrono::steady_clock;
 
     explicit ContinuousPlayback(const ReplayProgress& progress,
-                                Clock::time_point cutoff = Clock::time_point::max())
-        : progress_(progress), cutoff_(cutoff) {}
+                                Clock::time_point cutoff, bool player)
+        : progress_(progress), cutoff_(cutoff), player_(player) {}
 
     static void describe() {
         std::printf("continuous_profile fixture=synthetic-60 rate=60/1 frames=%zu "
@@ -52,14 +53,16 @@ public:
         return std::min(cutoff_, start_ + std::chrono::seconds(continuous_seconds + 10));
     }
 
-    void pump() const {
-        if (window_) {
+    void pump() {
+        if (player_window_) {
+            player_window_->pump();
+        } else if (window_) {
             window_->pump();
         }
         check_deadline();
     }
 
-    void pace(std::size_t index) const {
+    void pace(std::size_t index) {
         if (!ContinuousStats::can_submit(progress_)) {
             throw Failure{"continuous-pending-limit", Exit::error};
         }
@@ -82,10 +85,17 @@ public:
     void present(const std::vector<std::uint8_t>& frame) {
         const auto verified_at = elapsed();
         check_deadline();
-        if (!window_) {
-            window_.emplace(frame);
+        if (player_) {
+            if (!player_window_) {
+                player_window_.emplace(frame, deadline());
+            }
+            player_window_->present();
+        } else {
+            if (!window_) {
+                window_.emplace(frame);
+            }
+            window_->present();
         }
-        window_->present();
         const auto now = elapsed();
         stats_.presented(progress_, now);
         std::printf("continuous_output frame_id=%zu phase=%s verified_100ns=%" PRIu64
@@ -95,18 +105,21 @@ public:
     }
 
     void finish(bool received) {
-        if (window_) {
+        if (player_window_) {
+            player_window_->finish();
+        } else if (window_) {
             window_->finish();
         }
         check_deadline();
-        if (received) {
-            // Setup completion still requires every marker. Report timing
+        if (received || player_) {
+            // Setup and window checks still require every marker. Report timing
             // separately so callers cannot confuse it with qualification.
             if (stats_.blits != continuous_frames || !stats_.pre_eos_blits) {
-                throw Failure{"received-incomplete-blits", Exit::mismatch};
+                throw Failure{received ? "received-incomplete-blits" : "player-incomplete-blits",
+                              Exit::mismatch};
             }
             const auto* timing = stats_.within_limits() ? "within_limits" : "outside_limits";
-            std::printf("received_timing=%s\n", timing);
+            std::printf("%s_timing=%s\n", received ? "received" : "window", timing);
         } else if (!stats_.within_limits()) {
             throw Failure{"continuous-diagnostic-limits", Exit::mismatch};
         }
@@ -128,7 +141,9 @@ private:
     const Clock::time_point cutoff_;
     const Clock::time_point start_ = Clock::now();
     ContinuousStats stats_;
+    const bool player_;
     std::optional<ContinuousWindow> window_;
+    std::optional<PlayerWindow> player_window_;
 };
 
 } // namespace windows_video::decode_fixture

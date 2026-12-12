@@ -1,7 +1,11 @@
 #include "continuous_contract.hpp"
+#include "player_contract.hpp"
 #include "received_contract.hpp"
 
+#include <cstdlib>
 #include <iostream>
+#include <limits>
+#include <string_view>
 
 namespace {
 
@@ -231,6 +235,79 @@ void exercise_continuous() {
     expect(!stats.within_limits(), "more than 5% cadence outliers");
 }
 
+void exercise_player_geometry() {
+    using namespace player;
+    const auto limit = (std::numeric_limits<int>::max)();
+    expect(!fit_picture(0, 900).valid() && !fit_picture(200, -1).valid(),
+           "invalid player area");
+    const auto wide = fit_picture(2560, 1080);
+    const auto tall = fit_picture(1920, 1200);
+    expect(wide.left == 320 && wide.right == 2240 && wide.height() == 1080 &&
+               tall.top == 60 && tall.bottom == 1140 && tall.width() == 1920,
+           "wrong centered black borders");
+    for (int w : {1, 13, 401, 767, 1080, 1366, 1920, 3440, limit}) {
+        for (int h : {1, 17, 240, 607, 768, 1080, 1920, 2160, limit}) {
+            const auto picture = fit_picture(w, h);
+            expect(picture.valid() && picture.left >= 0 && picture.top >= 0 &&
+                       picture.right <= w && picture.bottom <= h &&
+                       (picture.width() == w || picture.height() == h) &&
+                       std::abs(w - picture.right - picture.left) <= 1 &&
+                       std::abs(h - picture.bottom - picture.top) <= 1 &&
+                       std::abs(9LL * picture.width() - 16LL * picture.height()) <= 8,
+                   "player fit cropped, stretched or misplaced frame");
+        }
+    }
+    const Bounds client{0, 0, 800, 600};
+    expect(complete_blit(client, client, true, 1080) &&
+               !complete_blit(client, client, false, 1080) &&
+               !complete_blit(client, {0, 0, 799, 600}, true, 1080) &&
+               !complete_blit(client, client, true, 0) &&
+               !complete_blit(client, client, true, -1) &&
+               !complete_blit({}, {}, true, 1080), "unpainted frame accepted");
+}
+
+void exercise_player_controls() {
+    using namespace player;
+    const Bounds monitor{-1920, 0, 0, 1080};
+    const Bounds work{-1920, 40, 0, 1080};
+    const Bounds start{-1600, 150, -500, 900};
+    const Bounds smaller{0, 0, 1000, 700};
+    const Bounds available{0, 0, 1000, 660};
+    const auto same = [](Bounds a, Bounds b) {
+        return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+    };
+    WindowState state;
+    state.request_toggle(true);
+    expect(!state.toggle && !state.fullscreen, "key repeat triggered fullscreen");
+    state.request_toggle();
+    expect(same(state.update(start, monitor, work), monitor) && state.fullscreen &&
+               !state.toggle, "fullscreen lost monitor origin");
+    state.request_toggle();
+    expect(same(state.update(monitor, monitor, work), start) && !state.fullscreen,
+           "lost windowed bounds");
+    state.request_toggle();
+    state.update(start, monitor, work);
+    state.display_changed = true;
+    expect(same(state.update(monitor, smaller, available), smaller) &&
+               same(state.saved, start) && !state.display_changed, "lost fullscreen restore point");
+    state.request_toggle();
+    expect(same(state.update(smaller, smaller, available), available),
+           "removed display left an unreachable window");
+    state.display_changed = true;
+    expect(same(state.update({900, 600, 1500, 900}, smaller, available),
+                {400, 360, 1000, 660}), "windowed bounds outside work area");
+    expect(!restore(start, {0, 0, minimum_width - 1, 700}).valid(), "work area too small");
+    state.stop(true);
+    state.stop();
+    state.request_toggle();
+    expect(!state.toggle && std::string_view(state.interruption) == "player-minimized",
+           "minimization was silently reversed");
+    WindowState restart;
+    expect(!restart.interruption && !restart.fullscreen, "stale player state");
+    restart.stop();
+    expect(std::string_view(restart.interruption) == "player-cancelled", "lost local exit");
+}
+
 void exercise_interruptions() {
     // Fresh instances model independent starts after stopping with pending work.
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -273,7 +350,9 @@ int main() {
         exercise_drain_only(6);
         exercise_continuous();
         exercise_interruptions();
-        std::cout << "pre-EOS fixture, received unit and phase checks passed\n";
+        exercise_player_geometry();
+        exercise_player_controls();
+        std::cout << "pre-EOS fixture, received unit, phase and player checks passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "pre-EOS test failed: " << error.what() << '\n';
