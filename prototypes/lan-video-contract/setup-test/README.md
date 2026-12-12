@@ -7,6 +7,11 @@ checks the received bytes, decodes them with Media Foundation and paints a
 native window. Expect color bars and a changing counter repeating ten times
 at a nominal 1080p60. The first second is the same as the last.
 
+Use the Rust launcher on the laptop. Once the binaries and fixture are
+ready, neither device needs Python to run this trial. The launcher is a
+separate console tool, with no entry point in the connection apps or
+offline interface.
+
 The host reads a pre-encoded fixture. This test exercises no capture, live
 encoder, audio, input, account service or default app mode. Native decode
 and GDI paint markers cannot establish dedicated hardware acceleration,
@@ -39,9 +44,10 @@ physical scanout, playable latency or sustained frame rate.
    Do not guess an index or switch adapters if anything fails.
 5. On **each device** use developer PowerShell at the repository root with
    the same x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Set `$fixture`
-   to that device's absolute fixture directory. Use Python 3.10+ on the
-   laptop. Build the owner command separately from the shell and from
-   all disposable tests. Never enable `loopback-fixture` here.
+   to that device's absolute fixture directory. Use ordinary drive-letter
+   paths on fixed local disks for the programs and fixtures. The launcher
+   rejects network paths, links and junctions. Build separately from the
+   shell and all disposable tests. Never enable `loopback-fixture` here.
 
 ```powershell
 git rev-parse HEAD
@@ -49,17 +55,21 @@ $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-msvc'
 Push-Location prototypes/lan-video-contract/native-session
 cargo fetch --locked --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
-cargo build --frozen --release --target-dir target --target x86_64-pc-windows-msvc --features setup-test --bin stream-io-setup-test
+cargo build --frozen --release --target-dir target --target x86_64-pc-windows-msvc --features setup-test --bin stream-io-setup-test --bin stream-io-setup-launcher
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 $setup = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-setup-test.exe).Path
+$launcher = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-setup-launcher.exe).Path
 Pop-Location
-Get-FileHash -LiteralPath $setup -Algorithm SHA256
-(Get-AuthenticodeSignature -LiteralPath $setup).Status
+foreach ($program in $setup, $launcher) {
+    Get-FileHash -LiteralPath $program -Algorithm SHA256
+    (Get-AuthenticodeSignature -LiteralPath $program).Status
+}
 ```
 
-Record hashes and signing status for both programs locally. Follow local
-execution policy. The launcher checks paths and filenames, so independently
-verify the binaries and their locations before running them.
+Record hashes and signing status for both programs locally, along with
+the decoder checks on the laptop. Follow local execution policy. The
+launcher checks paths and filenames. Verify the binaries independently
+and keep them in trusted locations throughout the attempt.
 
 ## One attempt
 
@@ -77,7 +87,7 @@ and changing counter, freezes or a blank window. The default opens a fixed
 1920 × 1080 popup at the top left of the primary display.
 
 ```powershell
-python -I -B prototypes/lan-video-contract/setup-test/run_setup.py --laptop $setup --decoder $decoder --fixture-dir $fixture --adapter-index $adapter
+& $launcher --laptop $setup --decoder $decoder --fixture-dir $fixture --adapter-index $adapter
 "laptop exit=$LASTEXITCODE"
 ```
 
@@ -85,7 +95,7 @@ For the [#211](https://github.com/lhajoosten/stream-io/issues/211) player
 check, use this command instead. The host command stays the same.
 
 ```powershell
-python -I -B prototypes/lan-video-contract/setup-test/run_setup.py --laptop $setup --decoder $decoder --fixture-dir $fixture --adapter-index $adapter --windowed
+& $launcher --laptop $setup --decoder $decoder --fixture-dir $fixture --adapter-index $adapter --windowed
 "laptop exit=$LASTEXITCODE"
 ```
 
@@ -93,10 +103,12 @@ In the resizable window, check the following during the ten-second sequence.
 
 1. Resize briefly to wide and tall shapes. Expect the full picture below
    the menu with 16:9 proportions and centered black borders as needed.
-2. With the window focused, click **Fullscreen (F11)**, then press **F11**
-   to restore the previous bounds. The menu stays available in borderless
-   fullscreen. Try **Windowed (F11)** to restore after a keyboard toggle.
-   The controls are local. They send no input to the host.
+2. With the window focused, click **Fullscreen (F11)**. Expect the menu to
+   disappear and two local buttons to hide after two idle seconds. Move
+   the pointer or press **Tab** to reveal them. Click **Windowed (F11)**
+   or press **F11** to restore the previous bounds. The controls send no
+   input to the host. Follow the [player checks](../../windows-video/decode/README.md#approved-windows-procedure)
+   for separately approved control trials.
 3. Let playback finish. A long menu, move or resize can stall playback
    and exhaust a deadline. Record any timing failure, clipping or freeze.
    For each separately approved interruption trial, try one of **Exit (Esc)**,
@@ -116,7 +128,7 @@ stderr, adapter details, window coordinates and per-picture logs.
 playback window, or pressing Ctrl+C in the launcher console. Stop the
 host with Ctrl+C if it is still waiting. The native receiver allows 60
 seconds for first data. The launcher has a 120-second watchdog for the
-two direct children including approvals, plus bounded cleanup. Let the
+two direct children including approvals, plus two seconds for cleanup. Let the
 launcher finish cleanup. Force-closing the console bypasses that cleanup.
 Check that both laptop children, window, host and listener are gone after
 every attempt. Remove temporary firewall access by the agreed expiry.
@@ -180,10 +192,26 @@ with commit, role-based environment, coarse stage outcomes, timing result,
 visible behavior and cleanup. Keep command lines, addresses, local paths,
 certificates, identifiers, logs and images private.
 
-## Portable checks
+## Developer comparison and portable checks
 
-From the repository root run `python3 -B prototypes/lan-video-contract/setup-test/test_run_setup.py`.
-Only isolated Python child processes stand in for the two executables.
+The original [Python launcher](run_setup.py) remains available for a
+separately approved lab comparison. With Python 3.10+ on the laptop,
+replace only `& $launcher` in the selected command with
+`python -I -B prototypes/lan-video-contract/setup-test/run_setup.py`.
+Use fresh processes and fresh consent for that attempt. Never switch
+launchers to retry a failure under the same approval.
+
+To exercise the Rust launcher with disposable processes, run the following
+in `prototypes/lan-video-contract/native-session` with the pinned Rust
+toolchain and dependencies already fetched for the development platform.
+
+```text
+cargo test --frozen --features setup-test --bin stream-io-setup-launcher
+```
+
+From the repository root check the comparison tool with
+`python3 -B prototypes/lan-video-contract/setup-test/test_run_setup.py`.
+Each suite uses isolated child processes in place of the two executables.
 These checks cover binary pipe behavior, backpressure, privacy, mode mismatches,
 invalid evidence, timing classification, partial rates, cancellation and cleanup.
 They exercise no network, certificates, display or native codecs.
