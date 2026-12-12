@@ -78,7 +78,16 @@ jobs:
           call :reject_decoder_environment WindowsSDKVersion 10.0.22621.0 || set "failed=1"
           call "%src%\decode\build_target.cmd" "%out%\decode" || set "failed=1"
           call :bridge_vectors || set "failed=1"
+          call :player_window || set "failed=1"
           exit /b %failed%
+
+          :player_window
+          pushd "%out%" || exit /b 1
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fetest-player-window.exe "%src%\decode\test_player_window.cpp" /link /MACHINE:X64 user32.lib gdi32.lib
+          set "player_exit=%ERRORLEVEL%"
+          echo target=player-window compile_exit=%player_exit%
+          popd
+          exit /b %player_exit%
 
           :bridge_vectors
           pushd "%out%" || exit /b 1
@@ -144,6 +153,22 @@ jobs:
           $bin = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/test-presentation-bridge.exe'
           & $bin
           if ($LASTEXITCODE -ne 0) { throw "Bridge vectors failed: $LASTEXITCODE" }
+      - name: Exercise the live player HWND with synthetic BGRA frames
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/test-player-window.exe'
+          $os = Get-CimInstance Win32_OperatingSystem -Property Caption,Version,BuildNumber
+          $vm = Get-CimInstance Win32_ComputerSystem -Property Model,NumberOfLogicalProcessors
+          Write-Output "os=$($os.Caption) version=$($os.Version) build=$($os.BuildNumber)"
+          Write-Output "hosted_model=$($vm.Model) logical_processors=$($vm.NumberOfLogicalProcessors)"
+          $graphics = Get-CimInstance Win32_VideoController -Property Name,DriverVersion
+          if (!$graphics) { Write-Output 'graphics=not-reported' }
+          foreach ($card in $graphics) {
+            Write-Output "graphics=$($card.Name) driver=$($card.DriverVersion)"
+          }
+          Write-Output "player_window_sha256=$((Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash)"
+          python -B prototypes/windows-video/decode/test_player_window.py $bin
       - name: Reject malformed pre-EOS fixture inputs before device selection
         shell: pwsh
         run: |

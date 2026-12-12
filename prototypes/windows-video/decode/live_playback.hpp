@@ -72,6 +72,14 @@ struct Playback {
     std::vector<std::uint8_t> pixels;
     std::optional<PlayerWindow> window; // destroyed before its borrowed pixels and counters
 
+    static void configure_dpi() {
+        if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) &&
+            !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),
+                                          DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+            throw Failure{"live-dpi-awareness", Exit::unsupported};
+        }
+    }
+
     void pump() {
         if (window) {
             window->pump();
@@ -108,6 +116,13 @@ struct Playback {
         progress.verified(paint != 0, stale, stream.ended);
         report.send("FRAME %u %" PRIu64 " %" PRIu64 "\n", static_cast<unsigned>(tick),
                     decoded, paint);
+    }
+
+    void interrupt() {
+        if (window) {
+            window->interrupt(); // clear and check closure before slow MFT cleanup
+            window.reset();
+        }
     }
 
     void finish() {

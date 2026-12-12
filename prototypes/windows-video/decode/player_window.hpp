@@ -147,6 +147,10 @@ public:
     }
 
 private:
+    // The Windows smoke test observes the owning HWND and paint state
+    // without searching for other windows or reading the desktop.
+    friend struct PlayerWindowProbe;
+
     void close() {
         if (!window_.close() || !klass_.unregister()) {
             throw Failure{"player-window-cleanup", Exit::error};

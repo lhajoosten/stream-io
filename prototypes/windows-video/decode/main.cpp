@@ -712,10 +712,7 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
         pull();
         playback.finish();
     } catch (...) {
-        if (playback.window) {
-            playback.window->interrupt(); // clear and check closure before slow MFT cleanup
-            playback.window.reset();
-        }
+        playback.interrupt();
         throw;
     }
     streaming.finish();
@@ -836,11 +833,7 @@ int main(int argc, char** argv) {
             if (!live->next()) {
                 throw fixture::ReceivedMismatch{"live-empty"};
             }
-            if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) &&
-                !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),
-                                              DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
-                throw Failure{"live-dpi-awareness", Exit::unsupported};
-            }
+            fixture::live::Playback::configure_dpi();
         }
         // The separate owner approval wait precedes the preparation budget.
         std::optional<fixture::ReceivedPipe> pipe;
