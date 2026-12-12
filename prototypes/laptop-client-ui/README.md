@@ -52,6 +52,20 @@ The default launch always shows the original demo picker.
    **Change PC address** on the laptop also requires fresh pairing.
    Use **Preferences** in each idle role to review or reset local choices.
 
+### Mark a rough moment during play
+
+Tab to **Mark a stutter** and press Enter or Space, or click it while
+practicing. Focus and motion stay as they were. Mark again to replace the
+previous reading. **Diagnostics** shows the marked session time and up to
+five recent local animation samples. A mark before the first sample shows
+unknown data. Video health and the cause of the stutter remain unknown.
+
+Close Diagnostics with Escape to keep the mark, or choose **Return to now**
+to clear it and resume current readings. Selecting a scripted example also
+clears the mark. The reading stays in memory only until its oldest sample
+(or an empty mark) reaches ten minutes or the session ends, whichever comes
+first. No picture, sound, input or mark goes into the session summary.
+
 ### Practice input in the illustration
 
 At the simulated gaming PC, check **Allow input** before **Approve sharing**.

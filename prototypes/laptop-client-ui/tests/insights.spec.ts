@@ -113,6 +113,118 @@ async function pair(page: Page) {
   );
 }
 
+test("marks once without interrupting play, replaces the snapshot and returns to current readings", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-01-02T00:00:00Z") });
+  await pair(page);
+  await choose(page, "Return home", "Connect", "Review on gaming PC", "Approve sharing");
+  await page.clock.pauseAt(new Date("2026-01-02T00:01:00Z"));
+  await choose(page, "View on laptop");
+  const mark = page.getByRole("button", { name: "Mark a stutter" });
+  const status = page.locator(".sp-top").getByRole("status");
+  const dialog = page.getByRole("dialog", { name: "Diagnostics" });
+  const storage = () => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  const before = await storage();
+  await status.evaluate((node) => {
+    const observer = new MutationObserver(() => {
+      node.dataset.changes = String(Number(node.dataset.changes ?? 0) + 1);
+    });
+    observer.observe(node, { childList: true, characterData: true, subtree: true });
+  });
+  await page.keyboard.press("Tab");
+  await expect(mark).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.clock.runFor(1200);
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(mark).toBeFocused();
+  await expect(status).toContainText("Marked at 00:00");
+  await expect(status).toHaveAttribute("data-changes", "1");
+  await expect(dialog).toHaveCount(0);
+  await choose(page, "Diagnostics");
+  await expect(dialog).toContainText("No sample yet");
+  await expect(dialog).toContainText("Unknown · missing");
+  await expect(dialog).toContainText("Insufficient data");
+  await page.keyboard.press("Escape");
+  await page.clock.runFor(1000);
+  await mark.press("Space");
+  await expect(mark).toBeFocused();
+  await expect(status).toContainText("Marked at 00:02");
+  await page.clock.runFor(1500);
+  await expect(status).toHaveAttribute("data-changes", "2");
+  await expect(page.locator(".sp-cadence")).toContainText(/[1-9]\d* updates\/s/);
+  await choose(page, "Pause motion");
+  await page.clock.runFor(6500);
+  await choose(page, "Diagnostics");
+  await expect(dialog.getByRole("status")).toContainText("Marked at 00:02");
+  await expect(dialog).toContainText("Health · Unknown");
+  await expect(dialog.getByRole("listitem")).toHaveCount(2);
+  await expect(dialog.locator(".ins-rates strong")).toHaveText(/[1-9]\d* updates\/s/);
+  await choose(page, "Return to now");
+  await expect(dialog.getByRole("listitem")).toHaveCount(5);
+  await expect(dialog.locator(".ins-rates strong")).toHaveText("0 updates/s");
+  await page.keyboard.press("Escape");
+  await expect(status).toBeEmpty();
+  expect(await storage()).toBe(before);
+
+  await mark.press("Enter");
+  // The oldest interval was at 6 s. Expire it while Diagnostics is closed.
+  await page.clock.fastForward(596_000);
+  await expect(status).toBeEmpty();
+  await expect(page.getByRole("button", { name: "Show controls" })).toBeVisible();
+  await mark.press("Enter");
+  await expect(status).not.toBeEmpty();
+  await page.keyboard.press("Tab");
+  await choose(page, "Disconnect");
+  await page.clock.resume();
+  await choose(page, "Last session");
+  await expect(page.getByRole("main")).not.toContainText("Marked at");
+  await choose(page, "Back to home", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop");
+  await expect(status).toBeEmpty();
+  await choose(page, "Diagnostics");
+  await expect(dialog).not.toContainText("Marked at");
+});
+
+test("keeps the mark, simulation label and disconnect accessible in compact fullscreen", async ({
+  page,
+}, testInfo) => {
+  await pair(page);
+  await choose(page, "Return home", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop");
+  await page.emulateMedia({ reducedMotion: "reduce", forcedColors: "active" });
+  await choose(page, "Fullscreen");
+  const mark = page.getByRole("button", { name: "Mark a stutter" });
+  const disconnect = page.getByRole("button", { name: "Disconnect" });
+  for (const [width, height, zoom] of [
+    [600, 400, 1],
+    [320, 750, 1],
+    [1280, 720, 2],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate((scale) => {
+      document.documentElement.style.zoom = String(scale);
+    }, zoom);
+    await mark.press("Enter");
+    await expect(mark).toBeFocused();
+    await expect(mark).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Resume motion" })).toBeVisible();
+    const label = page.getByText("Simulated play", { exact: true });
+    await expect(label).toBeInViewport({ ratio: 1 });
+    const controls = (await page.locator(".sp-top").boundingBox())!;
+    expect((await label.boundingBox())!.y).toBeGreaterThan(controls.y + controls.height);
+    await expect(page.locator(".sp-top")).toContainText("Marked at");
+    expect(await page.locator(".sp-live").evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(
+      true,
+    );
+    for (let i = 0; i < 6; i++) await page.keyboard.press("Tab");
+    await expect(disconnect).toBeFocused();
+    await expect(disconnect).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath(`mark-fullscreen-${width}.png`) });
+  }
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
+});
+
 test("keeps keyboard focus in view when marking a stutter at 200% zoom", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await pair(page);
@@ -167,7 +279,7 @@ test("marks the preview, inspects separate examples and clears a private summary
   const dialog = page.getByRole("dialog", { name: "Diagnostics" });
   const view = dialog.getByRole("combobox", { name: "View" });
   await expect(dialog).toContainText("0 updates/s");
-  await choose(page, "Mark a stutter");
+  await dialog.getByRole("button", { name: "Mark a stutter" }).click();
   await expect(dialog).toContainText("Insufficient data");
   await expect(dialog.getByRole("status")).toContainText("Marked at");
   await choose(page, "Return to now");

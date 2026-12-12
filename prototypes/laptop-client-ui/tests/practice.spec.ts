@@ -242,6 +242,9 @@ test("practice keeps controls available at idle and ends at the letterbox", asyn
   await expect(button(page, "Stop practice")).toBeVisible();
   await expect(button(page, "Disconnect")).toBeVisible();
   await expect(target(page)).toBeFocused();
+  await choose(page, "Mark a stutter");
+  await expect(target(page)).toBeFocused();
+  await expect(page.locator(".sp-top").getByRole("status")).toContainText("Marked at");
   const screen = page.locator(".sp-screen");
   const { width, height } = (await screen.boundingBox())!;
   expect(width - (await picture(page).boundingBox())!.width).toBeGreaterThan(40);

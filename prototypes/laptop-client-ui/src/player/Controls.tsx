@@ -1,7 +1,38 @@
 import type { Ref } from "react";
+import { Icon } from "../Icon";
+import { duration } from "../insights/Metrics";
 import { Actions } from "../ui/Actions";
 import { Button } from "../ui/Button";
 import type { Reason } from ".";
+
+export function MarkControl({ elapsedMs, onMark }: { elapsedMs?: number; onMark: () => void }) {
+  const message = elapsedMs === undefined ? undefined : `Marked at ${duration(elapsedMs)}`;
+  return (
+    <>
+      <Button
+        className="sp-mark"
+        variant="secondary"
+        leading={<Icon name="clock" />}
+        aria-describedby="sp-mark-help"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onMark}
+      >
+        <span className="grid items-center text-left leading-tight max-[491px]:flex max-[491px]:flex-wrap max-[491px]:gap-2">
+          Mark a stutter
+          <span aria-hidden="true" className="text-xs font-normal text-muted tabular-nums">
+            {message ?? "View in Diagnostics"}
+          </span>
+        </span>
+      </Button>
+      <span className="sr-only" id="sp-mark-help">
+        Replace the last mark with recent counts. No screen or sound is recorded.
+      </span>
+      <span role="status" className="sr-only">
+        {message && <span key={elapsedMs}>{message}. View in Diagnostics.</span>}
+      </span>
+    </>
+  );
+}
 
 const testCases = [
   ["Missing host", "Host unavailable"],

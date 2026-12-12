@@ -1,7 +1,7 @@
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
 import { useControlBar, useFullscreen, useMotion } from "./usePlayback";
-import { SimulationCases, PlaybackStatus, PracticeControl } from "./Controls";
+import { MarkControl, SimulationCases, PlaybackStatus, PracticeControl } from "./Controls";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../Icon";
 import { Diagnostics, useDiagnostics } from "../insights";
@@ -97,6 +97,7 @@ export function Playback({
                 }}
               />
             )}
+            <MarkControl elapsedMs={readings.mark?.elapsedMs} onMark={readings.markNow} />
             <Button
               variant="secondary"
               onClick={() => stop("Host stopped sharing")}
