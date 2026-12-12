@@ -1,0 +1,229 @@
+import type { ReactNode } from "react";
+import { AccountField, Form } from "./Controls";
+import { restore, signIn, submit, verifyCode } from "./api";
+import { Button } from "../ui/Button";
+import { Frame } from "./Frame";
+import type { FlowActions } from "./Flow";
+
+export type SignInStep =
+  | { kind: "signin" | "restore" | "signup" | "email" | "resend" | "verified" | "otp" | "backup" | "lost" }
+  | { kind: "verify"; token: string };
+
+type SignInProps = FlowActions & {
+  page: SignInStep;
+  email: string;
+  setEmail: (value: string) => void;
+  resent: boolean;
+  setResent: (value: boolean) => void;
+  back: ReactNode;
+  cancel: ReactNode;
+  local: ReactNode;
+};
+
+export function SignIn({
+  page,
+  email,
+  setEmail,
+  resent,
+  setResent,
+  back,
+  cancel,
+  local,
+  go,
+  fail,
+  done,
+  changed,
+}: SignInProps) {
+  const { kind } = page;
+  switch (page.kind) {
+    case "signin":
+      return (
+        <Frame title="Welcome back" text="Sign in to Stream I/O or play locally without an account.">
+          <Form
+            action="Sign in"
+            fail={fail}
+            send={async (get, signal) => {
+              const address = get("email");
+              setEmail(address);
+              const active = await signIn(signal, address, get("password"));
+              if (active) done(active);
+              else {
+                changed(null);
+                go({ kind: "otp" });
+              }
+            }}
+          >
+            <AccountField field="email" initial={email} />
+            <AccountField
+              field="password"
+              action={
+                <Button variant="link" onClick={() => go({ kind: "forgot" })}>
+                  Forgot password?
+                </Button>
+              }
+            />
+          </Form>
+          <div className="account-or">or</div>
+          {local}
+          <p className="account-center">
+            New to Stream I/O?{" "}
+            <Button variant="link" onClick={() => go({ kind: "signup" })}>
+              Create an account
+            </Button>
+          </p>
+        </Frame>
+      );
+    case "restore":
+      return (
+        <Frame
+          icon="person"
+          title="Resume a session"
+          text="Check this browser for an active account session on this server."
+        >
+          <Form action="Check session" fail={fail} send={async (_, signal) => done(await restore(signal))} />
+          <Button variant="link" onClick={() => go({ kind: "signin" })}>
+            Sign in
+          </Button>
+          {cancel}
+        </Frame>
+      );
+    case "signup":
+      return (
+        <Frame
+          title="Create an account"
+          text="The server owner stores your name, email and sign-in details. Verify your email to use your profile across devices. Pairing stays local."
+        >
+          <Form
+            action="Create account"
+            fail={fail}
+            send={async (get, signal) => {
+              const address = get("email");
+              await submit("sign-up/email", signal, {
+                name: get("name"),
+                email: address,
+                password: get("create"),
+              });
+              setEmail(address);
+              setResent(false);
+              go({ kind: "email" });
+            }}
+          >
+            <AccountField field="name" />
+            <AccountField field="email" initial={email} />
+            <AccountField field="create" />
+          </Form>
+          {back}
+        </Frame>
+      );
+    case "email":
+    case "resend":
+      return (
+        <Frame
+          icon="mail"
+          title={kind === "email" ? "Check your email" : "Verification link expired"}
+          text={
+            kind === "email" ? (
+              <>
+                Use the verification link for <bdi>{email}</bdi> within an hour. If your email is already
+                verified, return to sign in.
+              </>
+            ) : (
+              "This link expired or is invalid. Request a new email to verify your account."
+            )
+          }
+        >
+          <Form
+            action="Resend email"
+            fail={fail}
+            send={async (get, signal) => {
+              const address = email || get("email");
+              await submit("send-verification-email", signal, { email: address });
+              setEmail(address);
+              setResent(true);
+              go({ kind: "email" });
+            }}
+          >
+            {!email && <AccountField field="email" />}
+          </Form>
+          {resent && <p role="status">If verification is needed, look for a new link in your inbox.</p>}
+          {back}
+        </Frame>
+      );
+    case "verify": {
+      const { token } = page;
+      return (
+        <Frame
+          icon="mail"
+          title="Verify your email"
+          text="Confirm that you requested this Stream I/O account. Only continue if you recognize the request."
+        >
+          <Form
+            action="Verify email"
+            fail={fail}
+            send={async (_, signal) => {
+              await submit("verify-email", signal, { token });
+              go({ kind: "verified" });
+            }}
+          />
+          {back}
+        </Frame>
+      );
+    }
+    case "verified":
+      return (
+        <Frame icon="shield" title="Email verified" text="You can now sign in with your password.">
+          {back}
+        </Frame>
+      );
+    case "otp":
+    case "backup": {
+      const backup = kind === "backup";
+      return (
+        <Frame
+          icon={backup ? "key" : "phone"}
+          title={backup ? "Use a recovery code" : "Two-factor verification"}
+          text={
+            backup ? (
+              "Enter one unused recovery code, including the hyphen. Each code works once."
+            ) : (
+              <>
+                Enter a fresh six-digit code from your authenticator app for <bdi>{email}</bdi>. Codes change
+                every 30 seconds.
+              </>
+            )
+          }
+        >
+          <Form
+            action="Verify and sign in"
+            fail={fail}
+            send={async (get, signal) => {
+              done(await verifyCode(signal, get(backup ? "backup" : "otp"), backup));
+            }}
+          >
+            <AccountField field={backup ? "backup" : "otp"} />
+          </Form>
+          <Button variant="link" onClick={() => go({ kind: backup ? "otp" : "backup" })}>
+            {backup ? "Use my authenticator" : "Use a recovery code"}
+          </Button>
+          {backup && (
+            <Button variant="link" onClick={() => go({ kind: "lost" })}>
+              I don’t have either method
+            </Button>
+          )}
+          {back}
+        </Frame>
+      );
+    }
+    case "lost":
+      return (
+        <Frame
+          icon="lock"
+          title="Sign-in is blocked"
+          text="You need your authenticator or an unused recovery code. A password reset won’t remove this step. You can still play locally with your existing pairings and approvals."
+        >
+          {local}
+          {back}
+        </Frame>
+      );
+  }
+}

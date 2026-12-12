@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
+import { Button } from "./ui/Button";
 
 const themes = [
   { id: "ocean", name: "Ocean Depths", tone: "Dark" },
@@ -19,9 +20,13 @@ function savedTheme(preferenceKey: string) {
 }
 
 function Swatch({ theme }: { theme: Theme }) {
-  return theme.id === "system"
-    ? <Icon name="monitor" />
-    : <span aria-hidden="true" className="swatch" data-theme={theme.id} />;
+  return theme.id === "system" ? (
+    <span data-slot="system" className="inline-flex">
+      <Icon name="monitor" />
+    </span>
+  ) : (
+    <span aria-hidden="true" className="swatch" data-theme={theme.id} />
+  );
 }
 
 export function useAppearance(role: "laptop" | "host") {
@@ -63,28 +68,47 @@ export function ThemePicker({ disabled }: { disabled: boolean }) {
   }, [selected]);
 
   return (
-    <div onBlur={({ currentTarget, relatedTarget }) => {
-      if (relatedTarget && !currentTarget.contains(relatedTarget)) menu.current?.hidePopover();
-    }}>
-      <button type="button" className="theme-trigger" disabled={disabled}
-        popoverTarget="themes" aria-label={`Theme: ${selected.name}`}>
-        <Swatch theme={selected} />
+    <div
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (relatedTarget && !currentTarget.contains(relatedTarget)) menu.current?.hidePopover();
+      }}
+    >
+      <Button
+        variant="quiet"
+        leading={<Swatch theme={selected} />}
+        trailing={<Icon name="down" />}
+        className="theme-trigger"
+        disabled={disabled}
+        popoverTarget="themes"
+        aria-label={`Theme: ${selected.name}`}
+      >
         <span className="theme-name">{selected.name}</span>
-        <Icon name="down" />
-      </button>
+      </Button>
       <div id="themes" ref={menu} popover="auto">
         <fieldset>
           <legend>Theme</legend>
           {themes.map((theme) => (
             <label key={theme.id}>
-              <input className="sr-only" type="radio" name="theme" checked={selected === theme}
+              <input
+                className="sr-only"
+                type="radio"
+                name="theme"
+                checked={selected === theme}
                 // Let the browser focus the current choice on every popover open.
-                ref={(radio) => { if (radio) radio.autofocus = selected === theme; }}
-                onChange={() => choose(theme)} aria-label={theme.name} />
+                ref={(radio) => {
+                  if (radio) radio.autofocus = selected === theme;
+                }}
+                onChange={() => choose(theme)}
+                aria-label={theme.name}
+              />
               <Swatch theme={theme} />
               {theme.name}
               <small>{theme.tone}</small>
-              {selected === theme && <Icon name="check" />}
+              {selected === theme && (
+                <span data-slot="check" className="ml-auto inline-flex text-accent">
+                  <Icon name="check" />
+                </span>
+              )}
             </label>
           ))}
         </fieldset>

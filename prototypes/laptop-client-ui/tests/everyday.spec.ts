@@ -3,7 +3,15 @@ import { expect, test, type Page } from "@playwright/test";
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 const practiceKey = "stream-io.rehearsal.v1";
-const pairSteps = ["Everyday play", "Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop"];
+const pairSteps = [
+  "Everyday play",
+  "Pair a PC",
+  "Continue on gaming PC",
+  "Compare on laptop",
+  "Confirm PC",
+  "Switch to gaming PC",
+  "Confirm laptop",
+];
 
 async function choose(page: Page, ...actions: string[]) {
   for (const action of actions) await button(page, action).click();
@@ -28,7 +36,10 @@ async function connect(page: Page) {
   }
 }
 
-test("guided setup explains each role, resumes only confirmed steps and keeps the demo separate", async ({ page, baseURL }) => {
+test("guided setup explains each role, resumes only confirmed steps and keeps the demo separate", async ({
+  page,
+  baseURL,
+}) => {
   const requests: string[] = [];
   await page.route("**/*", (route) => {
     if (new URL(route.request().url()).origin === baseURL) return route.continue();
@@ -92,7 +103,7 @@ test("rejects mismatches, expired confirmations and stale resumes", async ({ pag
   await choose(page, "Resume setup");
   await expect(page.getByRole("status")).toContainText("expired");
   await choose(page, ...pairSteps.slice(1, 5), "Cancel setup");
-  await page.evaluate(key => localStorage.removeItem(key), practiceKey);
+  await page.evaluate((key) => localStorage.removeItem(key), practiceKey);
   await choose(page, "Resume setup");
   await expect(button(page, "Pair a PC")).toBeVisible();
   await expect(button(page, "Connect")).toHaveCount(0);
@@ -145,7 +156,9 @@ test("the laptop waits for the PC and either role can end a request by keyboard"
   await expect(page.getByText("Paired · Not connected")).toBeVisible();
 });
 
-test("cancel blocks stale completion, changed endpoint needs new pairing, corrupt data cannot connect", async ({ page }) => {
+test("cancel blocks stale completion, changed endpoint needs new pairing, corrupt data cannot connect", async ({
+  page,
+}) => {
   await start(page);
   await choose(page, ...pairSteps, "Return home", "Connect", "Cancel");
   await page.clock.runFor(2000);
@@ -160,14 +173,16 @@ test("cancel blocks stale completion, changed endpoint needs new pairing, corrup
   await expect(button(page, "Pair a PC")).toBeVisible();
   await choose(page, ...pairSteps.slice(1, 4));
   await expect(page.getByRole("heading", { name: /Host at endpoint B/ })).toBeVisible();
-  await page.evaluate(key => localStorage.setItem(key, "broken"), practiceKey);
+  await page.evaluate((key) => localStorage.setItem(key, "broken"), practiceKey);
   await page.reload();
   await choose(page, "Everyday play");
   await expect(page.getByText(/Unreadable practice pairing/)).toBeVisible();
   await expect(button(page, "Connect")).toHaveCount(0);
 });
 
-test("host approvals are independent, stop closes once, and display loss requires a fresh selection", async ({ page }) => {
+test("host approvals are independent, stop closes once, and display loss requires a fresh selection", async ({
+  page,
+}) => {
   await start(page);
   await choose(page, ...pairSteps, "Return home");
   await connect(page);
@@ -243,10 +258,14 @@ test("revocation immediately blocks a relaunch during teardown", async ({ page }
   await expect(button(page, "Pair a PC")).toBeVisible();
 });
 
-test("blocked storage is explicit, playback and practice start from safe defaults on reload", async ({ page }) => {
+test("blocked storage is explicit, playback and practice start from safe defaults on reload", async ({
+  page,
+}) => {
   await page.addInitScript(() => {
     Object.defineProperty(window, "localStorage", {
-      get() { throw new DOMException("Unavailable", "SecurityError"); },
+      get() {
+        throw new DOMException("Unavailable", "SecurityError");
+      },
     });
   });
   await start(page);
@@ -258,7 +277,9 @@ test("blocked storage is explicit, playback and practice start from safe default
   await expect(button(page, "Pair a PC")).toBeVisible();
 });
 
-test("setup and host controls fit across themes and keep keyboard focus under forced colors", async ({ page }) => {
+test("setup and host controls fit across themes and keep keyboard focus under forced colors", async ({
+  page,
+}) => {
   await start(page);
   await choose(page, "Everyday play");
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -297,7 +318,10 @@ test("an interrupted forget stays blocked until the laptop finishes removal", as
   await expect(button(page, "Pair a PC")).toBeVisible();
 });
 
-test("saved pairing cannot replace a fresh check when another window has revoked access", async ({ page, context }) => {
+test("saved pairing cannot replace a fresh check when another window has revoked access", async ({
+  page,
+  context,
+}) => {
   await start(page);
   await choose(page, ...pairSteps, "Return home");
   const other = await context.newPage();
@@ -316,10 +340,12 @@ async function panelBounds(page: Page, selector: string, widths: number[], break
   await expect(panels).toHaveCount(2);
   for (const width of widths) {
     await page.setViewportSize({ width, height: 720 });
-    const [left, right] = await panels.evaluateAll(nodes => nodes.map(node => {
-      const { x, y, width, bottom, right } = node.getBoundingClientRect();
-      return { x, y, width, bottom, right };
-    }));
+    const [left, right] = await panels.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const { x, y, width, bottom, right } = node.getBoundingClientRect();
+        return { x, y, width, bottom, right };
+      }),
+    );
     const context = selector + " at " + width + "px";
     expect(left.width, context).toBeGreaterThan(0);
     expect(left.width, context).toBeCloseTo(right.width, 1);
@@ -351,7 +377,9 @@ test("demo panel edges match through selection, preview and expanded actions", a
   await expect(button(page, "Simulate interruption")).toBeInViewport({ ratio: 1 });
 });
 
-test("setup, saved PC and host cards have equal bounds with separate simulation controls", async ({ page }) => {
+test("setup, saved PC and host cards have equal bounds with separate simulation controls", async ({
+  page,
+}) => {
   await start(page);
   await choose(page, ...pairSteps.slice(0, 2));
   await panelBounds(page, cards, sizes);

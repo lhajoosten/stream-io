@@ -66,7 +66,9 @@ test("fits the host selection and controls on a narrow screen", async ({ page })
   expect(width).toBe(320);
 });
 
-test("cancels a single pending demo, reconnects to the same host and switches via the picker", async ({ page }) => {
+test("cancels a single pending demo, reconnects to the same host and switches via the picker", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   const externalRequests = await blockExternalRequests(page);
   await page.clock.install({ time: new Date("2026-01-01T12:00:00Z") });
@@ -157,7 +159,12 @@ async function openRecoveryDemo(page: Page) {
 }
 
 for (const outcome of [
-  { start: "Simulate timeout", duration: 2000, next: "Retry Windows desktop", status: "Connection timed out · Windows desktop" },
+  {
+    start: "Simulate timeout",
+    duration: 2000,
+    next: "Retry Windows desktop",
+    status: "Connection timed out · Windows desktop",
+  },
   { start: "Connect to demo", duration: 650, next: "Disconnect", status: "Demo preview active" },
 ]) {
   for (const input of ["Space", "mouse", "Shift+Tab"]) {
@@ -235,7 +242,9 @@ test("a timeout allows just one explicit same-host retry, then only the picker",
   expect(requests).toEqual([]);
 });
 
-test("canceling a timeout retry invalidates its deadline even when reopening the same host", async ({ page }) => {
+test("canceling a timeout retry invalidates its deadline even when reopening the same host", async ({
+  page,
+}) => {
   const { button, status, artwork, requests } = await openRecoveryDemo(page);
   await button("Simulate timeout").press("Enter");
   await page.clock.runFor(2000);
@@ -308,11 +317,15 @@ test("recovery actions fit the viewer on laptop, narrow and intermediate layouts
       await page.setViewportSize({ width, height: width === 1280 ? 720 : 750 });
       const fits = await page.evaluate(() => {
         const panel = document.querySelector(".viewer")!.getBoundingClientRect();
-        return document.documentElement.scrollWidth === innerWidth &&
+        return (
+          document.documentElement.scrollWidth === innerWidth &&
           [...document.querySelectorAll("footer button")].every((button) => {
             const box = button.getBoundingClientRect();
-            return box.left >= panel.left && box.right <= panel.right && button.scrollWidth <= button.clientWidth;
-          });
+            return (
+              box.left >= panel.left && box.right <= panel.right && button.scrollWidth <= button.clientWidth
+            );
+          })
+        );
       });
       expect(fits, `actions fit at ${width}px`).toBe(true);
     }
@@ -334,7 +347,9 @@ test("recovery actions fit the viewer on laptop, narrow and intermediate layouts
   expect(requests).toEqual([]);
 });
 
-test("keyboard theme choices apply immediately, persist and follow the system only on request", async ({ page }) => {
+test("keyboard theme choices apply immediately, persist and follow the system only on request", async ({
+  page,
+}) => {
   const requests = await blockExternalRequests(page);
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
@@ -384,7 +399,9 @@ test("keyboard theme choices apply immediately, persist and follow the system on
 test("blocked theme storage leaves the selected host and session usable", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(window, "localStorage", {
-      get() { throw new DOMException("Storage denied", "SecurityError"); },
+      get() {
+        throw new DOMException("Storage denied", "SecurityError");
+      },
     });
   });
   const { button, status, artwork } = await openRecoveryDemo(page);
@@ -403,10 +420,16 @@ test("blocked theme storage leaves the selected host and session usable", async 
   await expect(button("Theme: Ocean Depths")).toBeVisible();
 });
 
-test("the picker and main action fit small screens and retain visible forced-color focus", async ({ page }) => {
+test("the picker and main action fit small screens and retain visible forced-color focus", async ({
+  page,
+}) => {
   await page.goto("/");
   const picker = page.getByRole("button", { name: /^Theme:/ });
-  for (const [width, height] of [[1280, 720], [375, 812], [320, 750]]) {
+  for (const [width, height] of [
+    [1280, 720],
+    [375, 812],
+    [320, 750],
+  ]) {
     await page.setViewportSize({ width, height });
     await expect(page.getByRole("button", { name: "Connect to demo" })).toBeInViewport({ ratio: 1 });
     await picker.press("Enter");

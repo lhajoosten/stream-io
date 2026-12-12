@@ -25,18 +25,31 @@ export function Devices({ paired = false }: { paired?: boolean }) {
       <path d="m170 55 27 9 5-3 25 15 13-7 21 15 72-20v40H170Z" fill="var(--ridge)" />
       <path d="M170 76q34-9 85 12l78-12v30H170Z" fill="var(--shore)" />
       <path d="M170 83q71 16 163 9v15H170Z" fill="var(--forest)" />
-      <path d="M31 135V60q0-6 6-6h113q6 0 6 6v75" fill="var(--forest)" stroke="url(#ep-case)" strokeWidth="2" />
+      <path
+        d="M31 135V60q0-6 6-6h113q6 0 6 6v75"
+        fill="var(--forest)"
+        stroke="url(#ep-case)"
+        strokeWidth="2"
+      />
       <path d="M36 60h115v70H36Z" fill="url(#ep-sky)" />
       <path d="m36 102 20-12 12 9 29-19 33 23 21-7v34H36Z" fill="var(--peaks)" />
       <path d="m36 113 40-11 22 7 28-14 25 13v22H36Z" fill="var(--ridge)" />
       <path d="M36 102q47 19 115 16v12H36Z" fill="var(--shore)" />
       <path d="M18 134h151q0 8-11 8H29q-11 0-11-8Z" fill="url(#ep-case)" stroke="var(--shore)" />
       <path d="M78 135h31l-4 3H82Z" fill="var(--shore)" />
-      <path d="M92 48V35q0-9 10-9h54" stroke="var(--accent)" strokeWidth="2" strokeDasharray={paired ? undefined : "4 5"} fill="none" />
-      {paired && <g transform="translate(125 26)">
-        <circle r="13" fill="var(--accent)" />
-        <path d="m-6 0 4 4 8-9" stroke="var(--on-accent)" strokeWidth="2.5" fill="none" />
-      </g>}
+      <path
+        d="M92 48V35q0-9 10-9h54"
+        stroke="var(--accent)"
+        strokeWidth="2"
+        strokeDasharray={paired ? undefined : "4 5"}
+        fill="none"
+      />
+      {paired && (
+        <g transform="translate(125 26)">
+          <circle r="13" fill="var(--accent)" />
+          <path d="m-6 0 4 4 8-9" stroke="var(--on-accent)" strokeWidth="2.5" fill="none" />
+        </g>
+      )}
     </svg>
   );
 }

@@ -22,29 +22,30 @@ async function exercise(browser, fixture, currentCode) {
   let allowAccounts = false;
   let unexpectedRequest = false;
   let pageError = false;
-  page.on("pageerror", () => { pageError = true; });
-  await page.context().routeWebSocket("**/*", socket => {
+  page.on("pageerror", () => {
+    pageError = true;
+  });
+  await page.context().routeWebSocket("**/*", (socket) => {
     unexpectedRequest = true;
     return socket.close();
   });
-  await page.context().route("**/*", route => {
+  await page.context().route("**/*", (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const asset = request.method() === "GET" &&
-      (url.pathname === "/" || url.pathname.startsWith("/assets/"));
+    const asset = request.method() === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"));
     const account = allowAccounts && url.pathname.startsWith("/api/auth/");
     if (url.origin === origin && !url.search && (asset || account)) return route.continue();
     unexpectedRequest = true;
     return route.abort();
   });
 
-  const button = name => page.getByRole("button", { name, exact: true });
+  const button = (name) => page.getByRole("button", { name, exact: true });
   const click = async (...names) => {
     for (const name of names) await button(name).click();
   };
-  const tab = name => page.getByRole("tab", { name, exact: true }).click();
-  const field = name => page.getByLabel(name, { exact: true });
-  const heading = name => expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  const tab = (name) => page.getByRole("tab", { name, exact: true }).click();
+  const field = (name) => page.getByLabel(name, { exact: true });
+  const heading = (name) => expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
 
   step = "opening local play without an account request";
   await page.goto(origin);
@@ -55,8 +56,16 @@ async function exercise(browser, fixture, currentCode) {
     await heading("Welcome back");
     await button("Continue locally").press("Enter");
   }
-  await click("Pair a PC", "Continue on gaming PC", "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop",
-    "Return home", "Preferences");
+  await click(
+    "Pair a PC",
+    "Continue on gaming PC",
+    "Compare on laptop",
+    "Confirm PC",
+    "Switch to gaming PC",
+    "Confirm laptop",
+    "Return home",
+    "Preferences",
+  );
   await tab("Streaming");
   const preference = page.getByRole("radio", { name: "Low Latency" });
   await preference.check();
@@ -67,8 +76,17 @@ async function exercise(browser, fixture, currentCode) {
     await page.setViewportSize({ width: 360, height: 740 });
     const section = field("Preferences section");
     async function checkSections() {
-      for (const label of ["General", "Devices", "Streaming", "Audio", "Input", "Appearance",
-        "Diagnostics", "Security", "Account"]) {
+      for (const label of [
+        "General",
+        "Devices",
+        "Streaming",
+        "Audio",
+        "Input",
+        "Appearance",
+        "Diagnostics",
+        "Security",
+        "Account",
+      ]) {
         await section.selectOption({ label });
         await expect(section).toHaveValue(label);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -109,9 +127,16 @@ async function exercise(browser, fixture, currentCode) {
     const password = () => `Aa1!${randomBytes(20).toString("base64url")}`;
     const first = password();
     const replacement = password();
-    const storage = () => page.evaluate(() => JSON.stringify([localStorage, sessionStorage].map(
-      store => Object.keys(store).sort().map(key => [key, store.getItem(key)]),
-    )));
+    const storage = () =>
+      page.evaluate(() =>
+        JSON.stringify(
+          [localStorage, sessionStorage].map((store) =>
+            Object.keys(store)
+              .sort()
+              .map((key) => [key, store.getItem(key)]),
+          ),
+        ),
+      );
     const device = await storage();
 
     async function openMail(kind, action) {
@@ -137,7 +162,7 @@ async function exercise(browser, fixture, currentCode) {
       await click("Sign out", "Sign out");
       await expect(button("Sign in")).toBeVisible();
       await expect(page.getByText(email)).toHaveCount(0);
-      expect(await storage() === device).toBe(true);
+      expect((await storage()) === device).toBe(true);
     }
 
     step = "registering from the local profile";
@@ -187,7 +212,7 @@ async function exercise(browser, fixture, currentCode) {
     await heading("Two-factor is on");
     await click("Return to Security");
     await expect(page.locator("li code")).toHaveCount(0);
-    expect(await storage() === device).toBe(true);
+    expect((await storage()) === device).toBe(true);
     await signOut();
 
     step = "using a recovery code and checking the saved profile";

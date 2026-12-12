@@ -6,9 +6,23 @@ test("grades only complete continuous windows and requires sustained failure and
   const values = [10, 10, 10, 10, 10, 0, 0, 0, 0, 0, 10, 10, 10, 10, 10, 10, 10];
   const samples = values.map((presented, i) => ({ presented, elapsedMs: 1000 * (i + 1) }));
   expect(samples.map((_, i) => fixtureHealth(samples.slice(0, i + 1)))).toEqual([
-    "Unknown", "Unknown", "Unknown", "Unknown", "Stable", "Stable",
-    "Unstable", "Unstable", "Unstable", "Unstable", "Unstable", "Unstable",
-    "Unstable", "Unstable", "Unstable", "Unstable", "Stable",
+    "Unknown",
+    "Unknown",
+    "Unknown",
+    "Unknown",
+    "Stable",
+    "Stable",
+    "Unstable",
+    "Unstable",
+    "Unstable",
+    "Unstable",
+    "Unstable",
+    "Unstable",
+    "Unstable",
+    "Unstable",
+    "Unstable",
+    "Unstable",
+    "Stable",
   ]);
   expect(fixtureHealth([...samples, { elapsedMs: 18_000 }])).toBe("Unknown");
   expect(fixtureHealth([...samples, { elapsedMs: 19_000, presented: 10 }])).toBe("Unknown");
@@ -63,13 +77,20 @@ test("keeps only safe aggregate fields and fixed reasons in a terminal summary",
   expect(JSON.stringify(session.inspect(1500))).not.toContain("canary");
   session.record({ elapsedMs: 2000 }, 2000);
   expect(session.finish("Connection lost", 2500)).toEqual({
-    kind: "test", reason: "Connection lost", interruptions: 1, elapsedMs: 2500,
-    updates: 15, observedMs: 1500,
+    kind: "test",
+    reason: "Connection lost",
+    interruptions: 1,
+    elapsedMs: 2500,
+    updates: 15,
+    observedMs: 1500,
   });
   const clean = new Session("play", 2500);
   expect(clean.inspect(2500).intervals).toHaveLength(0);
   expect(clean.finish("Disconnected", 3000)).toMatchObject({
-    updates: 0, observedMs: 0, interruptions: 0, elapsedMs: 500,
+    updates: 0,
+    observedMs: 0,
+    interruptions: 0,
+    elapsedMs: 500,
   });
   expect(clean.finish("canary", 3000).reason).toBe("Session ended");
 });
@@ -80,16 +101,33 @@ async function choose(page: Page, ...steps: string[]) {
 
 async function pair(page: Page) {
   await page.goto("/");
-  await choose(page, "Everyday play", "Pair a PC", "Continue on gaming PC",
-    "Compare on laptop", "Confirm PC", "Switch to gaming PC", "Confirm laptop");
+  await choose(
+    page,
+    "Everyday play",
+    "Pair a PC",
+    "Continue on gaming PC",
+    "Compare on laptop",
+    "Confirm PC",
+    "Switch to gaming PC",
+    "Confirm laptop",
+  );
 }
 
 test("keeps keyboard focus in view when marking a stutter at 200% zoom", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await pair(page);
   await page.addStyleTag({ content: "html { zoom: 2 }" });
-  await choose(page, "Return home", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop",
-    "Fullscreen", "Exit fullscreen", "Diagnostics");
+  await choose(
+    page,
+    "Return home",
+    "Connect",
+    "Review on gaming PC",
+    "Approve sharing",
+    "View on laptop",
+    "Fullscreen",
+    "Exit fullscreen",
+    "Diagnostics",
+  );
   const dialog = page.getByRole("dialog", { name: "Diagnostics" });
   const close = dialog.getByRole("button", { name: "Close diagnostics" });
   const mark = dialog.getByRole("button", { name: "Mark a stutter" });
@@ -106,7 +144,7 @@ test("keeps keyboard focus in view when marking a stutter at 200% zoom", async (
   // Chromium may visit browser chrome and the scrollable dialog before its first control.
   for (let i = 0; i < 3; i++) {
     await page.keyboard.press("Tab");
-    if (await dialog.evaluate(el => document.hasFocus() && document.activeElement !== el)) break;
+    if (await dialog.evaluate((el) => document.hasFocus() && document.activeElement !== el)) break;
   }
   await expect(close).toBeFocused();
   await expect(close).toBeInViewport({ ratio: 1 });
@@ -117,7 +155,15 @@ test("keeps keyboard focus in view when marking a stutter at 200% zoom", async (
 test("marks the preview, inspects separate examples and clears a private summary", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await pair(page);
-  await choose(page, "Return home", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop", "Diagnostics");
+  await choose(
+    page,
+    "Return home",
+    "Connect",
+    "Review on gaming PC",
+    "Approve sharing",
+    "View on laptop",
+    "Diagnostics",
+  );
   const dialog = page.getByRole("dialog", { name: "Diagnostics" });
   const view = dialog.getByRole("combobox", { name: "View" });
   await expect(dialog).toContainText("0 updates/s");
@@ -134,7 +180,7 @@ test("marks the preview, inspects separate examples and clears a private summary
   await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
   await view.selectOption("Missing measurements");
   await expect(dialog).toContainText("Unknown · missing");
-  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await view.selectOption("Stale measurements");
   await expect(dialog).toContainText("Unknown · stale");
   await page.keyboard.press("Escape");
@@ -151,8 +197,18 @@ test("marks the preview, inspects separate examples and clears a private summary
 
 test("reports a short interruption, then replaces it on a fresh synthetic test", async ({ page }) => {
   await pair(page);
-  await choose(page, "Return home", "Connect", "Review on gaming PC", "Approve sharing", "View on laptop",
-    "Simulate", "Lost connection", "Back to home", "Last session");
+  await choose(
+    page,
+    "Return home",
+    "Connect",
+    "Review on gaming PC",
+    "Approve sharing",
+    "View on laptop",
+    "Simulate",
+    "Lost connection",
+    "Back to home",
+    "Last session",
+  );
   await expect(page.getByRole("heading", { name: "Connection lost" })).toBeVisible();
   await expect(page.getByText("Interruptions").locator("..")).toContainText("1");
   await choose(page, "Back to home", "Test your setup", "Cancel test", "Last session");
