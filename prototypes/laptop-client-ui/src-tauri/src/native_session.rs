@@ -7,7 +7,7 @@ use std::{
 use stream_io_laptop_shell::session_state::{
     Action, Completion, Outcome, SessionState, Stop, Token,
 };
-use stream_io_native_session::{LaptopPairing, Role, SavedPc, desktop};
+use stream_io_native_session::{LaptopPairing, SavedPc, desktop};
 use tauri::{
     App, Manager, WebviewWindowBuilder, Window, Wry,
     menu::{Menu, MenuItem, Submenu},
@@ -17,17 +17,7 @@ use tauri::{
 type State = Arc<Mutex<SessionState<SavedPc>>>;
 
 fn directory() -> Option<PathBuf> {
-    use std::path::{Component, Prefix};
-    let dir = desktop::directory().ok()?;
-    // Never follow a UNC profile supplied through LOCALAPPDATA.
-    match dir.components().next() {
-        Some(Component::Prefix(root))
-            if matches!(root.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
-        {
-            Some(dir)
-        }
-        _ => None,
-    }
+    desktop::directory().ok()
 }
 
 fn saved_pairing() -> SavedPc {
@@ -36,9 +26,9 @@ fn saved_pairing() -> SavedPc {
 
 fn label(pc: &SavedPc) -> String {
     match pc.status() {
-        LaptopPairing::Missing => "No pairing saved on this laptop".into(),
+        LaptopPairing::Missing => "No pairing saved · Pair a PC".into(),
         LaptopPairing::Approved => format!(
-            "“{}” — Approved here — PC availability unchecked",
+            "“{}” — Saved here — PC availability unchecked",
             pc.name().unwrap()
         ),
         LaptopPairing::Revoked => "Pairing revoked on this laptop".into(),
@@ -61,7 +51,7 @@ macro_rules! notice {
 fn pairing_notice(pc: &SavedPc) -> &'static str {
     match pc.status() {
         LaptopPairing::Missing => {
-            notice!("No pairing saved. Approve both devices before connecting.")
+            notice!("Choose Pair a PC in Native session. Check both devices before connecting.")
         }
         LaptopPairing::Revoked => {
             notice!("Approval revoked here. Review a new pairing before connecting.")
@@ -71,7 +61,7 @@ fn pairing_notice(pc: &SavedPc) -> &'static str {
         }
         LaptopPairing::Approved => {
             notice!(
-                "Saved pairing or name may have changed. Check Native session before connecting."
+                "Approval saved here. Check the PC, then choose Test setup. Availability not checked."
             )
         }
     }
@@ -119,6 +109,7 @@ struct PairingMenu {
     status: MenuItem<Wry>,
     connect: MenuItem<Wry>,
     manage: MenuItem<Wry>,
+    setup: MenuItem<Wry>,
     rename: MenuItem<Wry>,
     forget: MenuItem<Wry>,
 }
@@ -155,6 +146,7 @@ impl PairingMenu {
         self.connect.set_enabled(idle && approved && !retry)?;
         self.retry.set_enabled(retry)?;
         self.manage.set_enabled(idle && !approved)?;
+        self.setup.set_enabled(idle && approved)?;
         self.rename.set_enabled(idle && approved)?;
         self.forget.set_enabled(idle && approved)?;
         self.forget.set_text(if idle {
@@ -172,9 +164,17 @@ impl PairingMenu {
         }
         let pc = saved_pairing();
         let current = pc == *self.displayed.lock().unwrap();
+        let mut handoff = None;
         match (action, current, directory(), pc.status()) {
-            ("manage-pair", true, Some(_), status) if status != LaptopPairing::Approved => {
-                desktop::manage(Role::Laptop);
+            ("manage-pair", true, Some(dir), status) if status != LaptopPairing::Approved => {
+                if let Some(approved) = desktop::pair_pc()
+                    && state.lock().unwrap().may_apply_review()
+                {
+                    handoff = Some((desktop::test_setup(&approved, &dir), approved));
+                }
+            }
+            ("setup-pair", true, Some(dir), LaptopPairing::Approved) => {
+                handoff = Some((desktop::test_setup(&pc, &dir), pc));
             }
             ("rename-pair", true, Some(dir), LaptopPairing::Approved) if owner.is_some() => {
                 desktop::rename_pc(owner.unwrap(), &pc, &dir);
@@ -185,7 +185,25 @@ impl PairingMenu {
             _ => desktop::changed(),
         }
         state.lock().unwrap().end_review();
-        self.refresh(window, state);
+        if let Some((choice, reviewed)) = handoff {
+            let current = saved_pairing();
+            let script = match choice {
+                _ if reviewed != current => {
+                    notice!("Pairing changed. Refresh and check both devices before testing.")
+                }
+                None => {
+                    notice!("Setup unavailable. Check your profile and approval before retrying.")
+                }
+                Some(true) => notice!(
+                    "On the PC, choose Wait for laptop. Then use Native session to connect here."
+                ),
+                Some(false) => pairing_notice(&current),
+            };
+            let _ = self.update(state, current);
+            self.announce(window, script);
+        } else {
+            self.refresh(window, state);
+        }
     }
 
     fn connect(&self, window: &Window, state: &State, action: Action) {
@@ -303,7 +321,7 @@ pub fn attach<'a>(
 ) -> tauri::Result<(WebviewWindowBuilder<'a, Wry, App<Wry>>, State)> {
     let saved = saved_pairing();
     let approved = saved.status() == LaptopPairing::Approved;
-    let initial_notice = (!approved).then(|| pairing_notice(&saved));
+    let initial_notice = Some(pairing_notice(&saved));
     let status = MenuItem::with_id(app, "pair-status", label(&saved), false, None::<&str>)?;
     let refresh = MenuItem::with_id(
         app,
@@ -315,8 +333,15 @@ pub fn attach<'a>(
     let manage = MenuItem::with_id(
         app,
         "manage-pair",
-        "Approve or recover pairing…",
+        "Approve or recover pairing · Pair a PC…",
         !approved,
+        None::<&str>,
+    )?;
+    let setup = MenuItem::with_id(
+        app,
+        "setup-pair",
+        "Test setup (no media)…",
+        approved,
         None::<&str>,
     )?;
     let rename = MenuItem::with_id(
@@ -350,6 +375,7 @@ pub fn attach<'a>(
             &status,
             &refresh,
             &manage,
+            &setup,
             &rename,
             &connect,
             &retry,
@@ -368,6 +394,7 @@ pub fn attach<'a>(
         status,
         connect,
         manage,
+        setup,
         rename,
         forget,
     };
@@ -383,7 +410,7 @@ pub fn attach<'a>(
             }
         })
         .on_menu_event(move |window, event| match event.id().as_ref() {
-            "manage-pair" | "rename-pair" | "forget-pair" => {
+            "manage-pair" | "setup-pair" | "rename-pair" | "forget-pair" => {
                 items.review(window, &event_state, event.id().as_ref());
             }
             "refresh-pair" => items.refresh(window, &event_state),
@@ -432,6 +459,17 @@ mod tests {
         assert!(!html.contains("<script"));
         assert!(html.contains("Retry this PC once"));
         assert!(html.contains("Cancel connection"));
+        for step in [
+            "Pair a PC",
+            "Test setup",
+            "return home",
+            "offline demo",
+            "private LAN",
+            "owner-only profiles",
+            "Reopen to resume",
+        ] {
+            assert!(html.contains(step));
+        }
 
         let pc = SavedPc::unreadable();
         for action in [Action::Connect, Action::Retry] {

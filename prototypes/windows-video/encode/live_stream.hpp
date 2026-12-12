@@ -1,0 +1,109 @@
+#pragma once
+
+#include "encode_policy.hpp"
+
+#include <limits>
+#include <stdexcept>
+
+namespace windows_video::live {
+
+inline constexpr std::uint32_t max_payload = 1u << 20;
+inline constexpr unsigned tick_limit =
+    (sustained::warmup_seconds + sustained::measured_seconds) * pattern_rate;
+static_assert(tick_limit == 900);
+
+// A late first credit still starts at tick zero. Resume latest-due
+// scheduling immediately afterwards and never postpone the EOS deadline.
+inline std::uint64_t due(const sustained::Progress& progress, std::uint64_t now) {
+    const auto end = (sustained::warmup_seconds + sustained::measured_seconds) * progress.frequency();
+    return !progress.submitted() && now < end ? 0 : now;
+}
+
+// A completed live trial does not qualify the sustained cadence thresholds.
+inline bool drained(const sustained::Progress& progress) {
+    return progress.draining() && !progress.pending() && progress.received();
+}
+
+// Absolute QPC, not a stream-relative timestamp. Separate the whole seconds
+// before scaling so converting a long-running host cannot wrap the product.
+inline std::uint64_t microseconds(std::uint64_t counter, std::uint64_t frequency) {
+    if (frequency < pattern_rate || frequency > max_qpc_frequency) {
+        throw std::invalid_argument("live QPC frequency");
+    }
+    const auto seconds = counter / frequency;
+    const auto tail = counter % frequency * 1'000'000 / frequency;
+    if (seconds > (std::numeric_limits<std::uint64_t>::max() - tail) / 1'000'000) {
+        throw std::overflow_error("live QPC time");
+    }
+    return seconds * 1'000'000 + tail;
+}
+
+template <typename UInt>
+void big_endian(char* to, UInt value) {
+    for (auto i = sizeof(value); i; --i) {
+        to[i - 1] = static_cast<char>(value & 0xff);
+        value >>= 8;
+    }
+}
+
+// One owner, no queue. Invoke write with borrowed views that remain valid
+// through the call only. Any write failure aborts the trial.
+class Stream {
+public:
+    explicit Stream(EncodePreset preset) : bitrate_(preset.bitrate_bps) {}
+
+    template <typename Write>
+    void frame(std::uint32_t tick, std::uint64_t source, std::uint64_t encoded,
+               std::string_view payload, Write write) {
+        if (tick >= tick_limit || (count_ ? tick <= last_tick_ : tick != 0) ||
+            source < last_source_ || encoded < source || encoded < last_encoded_ ||
+            payload.empty() || payload.size() > max_payload) {
+            throw std::invalid_argument("live frame");
+        }
+        char header[32] = {'S', 'I', 'O', '1'};
+        big_endian(header + 4, tick);
+        big_endian(header + 8, bitrate_);
+        big_endian(header + 12, source);
+        big_endian(header + 20, encoded);
+        big_endian(header + 28, static_cast<std::uint32_t>(payload.size()));
+        write(std::string_view(header, sizeof header));
+        write(payload);
+        ++count_;
+        last_tick_ = tick;
+        last_source_ = source;
+        last_encoded_ = encoded;
+    }
+
+    template <typename Write>
+    void finish(Write write) const {
+        if (!count_) throw std::invalid_argument("empty live stream");
+        char trailer[8] = {'E', 'N', 'D', '1'};
+        big_endian(trailer + 4, count_);
+        write(std::string_view(trailer, sizeof trailer));
+    }
+
+private:
+    const std::uint32_t bitrate_;
+    std::uint32_t count_ = 0;
+    std::uint32_t last_tick_ = 0;
+    std::uint64_t last_source_ = 0;
+    std::uint64_t last_encoded_ = 0;
+};
+
+// A single deadline covers the entire record, even on trickle progress.
+// write must be nonblocking and throw on disconnect.
+template <typename Deadline, typename Now, typename Write, typename Wait>
+void write_all(std::string_view data, Deadline deadline, Now now, Write write, Wait wait) {
+    while (!data.empty()) {
+        if (now() >= deadline) throw std::runtime_error("live pipe timeout");
+        const auto written = write(data);
+        if (written > data.size()) throw std::runtime_error("live pipe count");
+        if (written) {
+            data.remove_prefix(written);
+        } else {
+            wait();
+        }
+    }
+}
+
+} // namespace windows_video::live

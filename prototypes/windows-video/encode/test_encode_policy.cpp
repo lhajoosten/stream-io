@@ -1,8 +1,11 @@
+#include "annex_b.hpp"
 #include "encode_policy.hpp"
+#include "live_stream.hpp"
 
 #include <initializer_list>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -44,6 +47,10 @@ void check_cli() {
         check(request.mode == EncodeMode::paced && request.index == 7 &&
               std::string_view(request.preset.name) == name && request.preset.bitrate_bps == bps,
               "wrong preset");
+        const auto live = parse({"exe", "--live-synthetic", "7", "--preset", name});
+        check(live.mode == EncodeMode::live && live.index == 7 &&
+              std::string_view(live.preset.name) == name && live.preset.bitrate_bps == bps,
+              "wrong live preset");
     };
     preset("Balanced", 8'000'000);
     preset("Low Latency", 5'000'000);
@@ -51,7 +58,14 @@ void check_cli() {
     for (const auto* name : {"", "balanced", "Balanced ", "auto", "8000000"}) {
         check(mode({"exe", "--sustained", "1", "--preset", name}) == EncodeMode::invalid,
               "invalid preset");
+        check(mode({"exe", "--live-synthetic", "1", "--preset", name}) == EncodeMode::invalid,
+              "invalid live preset");
     }
+    check(mode({"exe", "--live-synthetic", "1"}) == EncodeMode::invalid, "implicit live preset");
+    check(mode({"exe", "--live-synthetic", "1", "--output", "file"}) == EncodeMode::invalid,
+          "live fixture");
+    check(mode({"exe", "--live-synthetic", "-1", "--preset", "Balanced"}) == EncodeMode::invalid,
+          "invalid live adapter");
     for (const auto* other : {"--probe", "--adapter", "--list-adapters"}) {
         check(mode({"exe", other, "1", "--preset", "Balanced"}) == EncodeMode::invalid,
               "preset outside sustained mode");
@@ -301,6 +315,119 @@ void check_limits() {
                    "sustained-submission-stall");
 }
 
+template <typename Action>
+void rejects(Action action) {
+    try {
+        action();
+    } catch (const std::exception&) {
+        return;
+    }
+    throw std::runtime_error("expected rejection");
+}
+
+void check_live_schedule() {
+    Progress run(frequency);
+    submit(run, 0, live::due(run, 505), 509);
+    submit(run, 5, live::due(run, 510), 512);
+    check(run.warmup().skipped == 4 && !live::drained(run), "late live start");
+    check(run.output(0, true, 515, 10), "live first output");
+    check(idle(run, live::due(run, end)) && !live::drained(run), "live pending at drain");
+    check(run.output(pts(5), false, end + 1, 10) && live::drained(run), "live drain");
+    Progress starved(frequency);
+    check(starved.request() && idle(starved, live::due(starved, end)) &&
+          !live::drained(starved), "empty live stream");
+    check(live::microseconds(19'000'000'000'019, 10'000'000) == 1'900'000'000'001,
+          "absolute QPC conversion overflow");
+    check(live::microseconds(1, 60) == 16'666, "QPC rounding");
+    rejects([] { live::microseconds(1, 0); });
+    rejects([] { live::microseconds(UINT64_MAX, 60); });
+}
+
+void check_live_annex_b() {
+    using namespace std::string_view_literals;
+    AnnexBMarkers markers;
+    // Synthetic NAL prefixes and slice headers, not decodable pictures.
+    const auto idr = "\0\0\1\x67\x4d\0\0\1\x68\x80\0\0\1\x65\xb8"sv;
+    const auto p = "\0\0\0\1\x41\xc0"sv;
+    const auto b = "\0\0\1\x41\xa0"sv;
+    check(check_annex_b_sample(idr, true, markers, true) && markers.idr, "live first IDR");
+    check(check_annex_b_sample(p, false, markers, true), "live P slice");
+    check(!check_annex_b_sample(p, true, markers, true), "first P slice");
+    check(!check_annex_b_sample(idr.substr(5), true, markers, true), "missing SPS");
+    auto wrong = std::string(idr);
+    wrong[4] = 100;
+    check(!check_annex_b_sample(wrong, true, markers, true), "unexpected SPS profile");
+    check(check_annex_b_sample(b, false, markers) && !check_annex_b_sample(b, false, markers, true),
+          "B rejection limited to live mode");
+    check(!check_annex_b_sample(std::string(p).append(b), false, markers, true), "later B slice");
+    check(!live_slice("\x9c", false) && !live_slice("\xc0", true) &&
+          !live_slice("\x80", false) && !live_slice("\0\0\1"sv, false),
+          "B-only, P IDR or malformed slice");
+}
+
+void check_live_wire() {
+    using namespace std::string_view_literals;
+    std::string wire;
+    const auto write = [&](std::string_view bytes) { wire.append(bytes); };
+    live::Stream stream(balanced);
+    constexpr std::uint64_t time = 0x0102030405060708;
+    rejects([&] { stream.finish(write); });
+    rejects([&] { stream.frame(1, time, time, "x", write); });
+    rejects([&] { stream.frame(0, time, time - 1, "x", write); });
+    rejects([&] { stream.frame(0, time, time, "", write); });
+    std::string large(live::max_payload + 1, 'a');
+    rejects([&] { stream.frame(0, time, time, large, write); });
+    check(wire.empty(), "invalid live record escaped");
+    stream.frame(0, time, time + 1, "\x00\n\xff"sv, write);
+    check(wire == "SIO1\0\0\0\0\x00\x7a\x12\x00"
+                  "\1\2\3\4\5\6\7\x08\1\2\3\4\5\6\7\x09"
+                  "\0\0\0\3\x00\n\xff"sv, "live record layout");
+    wire.clear();
+    rejects([&] { stream.frame(0, time, time + 2, "x", write); });
+    rejects([&] { stream.frame(1, time - 1, time + 2, "x", write); });
+    rejects([&] { stream.frame(1, time, time, "x", write); });
+    rejects([&] { stream.frame(900, time, time + 2, "x", write); });
+    large.pop_back();
+    stream.frame(899, time + 2, time + 2, large, write);
+    check(wire.size() == 32 + live::max_payload &&
+          wire.substr(4, 8) == "\0\0\x03\x83\x00\x7a\x12\x00"sv &&
+          wire.substr(28, 4) == "\0\x10\0\0"sv, "live gap and maximum payload");
+    wire.clear();
+    stream.finish(write);
+    check(wire == "END1\0\0\0\2"sv, "actual AU count");
+
+    live::Stream full(balanced);
+    for (unsigned i = 0; i < 900; ++i) full.frame(i, i, i, "x", [](std::string_view) {});
+    wire.clear();
+    full.finish(write);
+    check(wire == "END1\0\0\3\x84"sv, "full trial count");
+}
+
+void check_live_writes() {
+    int time = 0;
+    const auto now = [&] { return time; };
+    const auto wait = [&] { ++time; };
+    std::string wire;
+    live::write_all("record", 5, now, [&](std::string_view data) {
+        if (!time) return 0u;
+        wire.append(data.substr(0, 2));
+        return 2u;
+    }, wait);
+    check(wire == "record" && time == 1, "partial pipe write");
+    rejects([&] { live::write_all("x", 5, now, [](auto) { return 0u; }, wait); });
+    check(time == 5, "blocked writer deadline");
+    rejects([&] {
+        live::write_all("record", 7, now, [&](auto) { ++time; return 1u; }, wait);
+    });
+    check(time == 7, "trickle reset deadline");
+    rejects([&] {
+        live::write_all("x", 10, now, [](auto) -> unsigned {
+            throw std::runtime_error("broken pipe");
+        }, wait);
+    });
+    check(time == 7, "disconnect retried");
+}
+
 } // namespace
 
 int main() {
@@ -308,9 +435,13 @@ int main() {
     check_queue();
     check_payload_window();
     check_turnaround_boundaries();
-    check_invalid_times();
     check_turnaround_ranks();
+    check_invalid_times();
     check_failed_submission();
     check_limits();
+    check_live_schedule();
+    check_live_annex_b();
+    check_live_wire();
+    check_live_writes();
     std::cout << "PASS synthetic encoder policy\n";
 }

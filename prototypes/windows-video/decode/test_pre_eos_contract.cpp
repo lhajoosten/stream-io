@@ -1,4 +1,5 @@
 #include "continuous_contract.hpp"
+#include "live_contract.hpp"
 #include "player_contract.hpp"
 #include "received_contract.hpp"
 
@@ -235,6 +236,146 @@ void exercise_continuous() {
     expect(!stats.within_limits(), "more than 5% cadence outliers");
 }
 
+void exercise_live_stream() {
+    // Main-profile 1080p60 SPS/PPS from a synthetic libx264 color frame.
+    // The test slices exercise prefixes only. No codec or hardware is modeled.
+    const std::uint8_t first_bytes[]{
+        0, 0, 0, 1, 0x67, 0x4d, 0x40, 0x2a, 0xd9, 0, 0x78, 2, 0x27, 0xe5, 0xc0, 0x44,
+        0, 0, 3, 0, 4, 0, 0, 3, 1, 0xe0, 0x3c, 0x60, 0xc9, 0x20, 0, 0, 0, 1, 0x68,
+        0xeb, 0xc3, 0xcb, 0x20, 0, 0, 1, 0x65, 0xb8
+    };
+    const std::string first(reinterpret_cast<const char*>(first_bytes), sizeof(first_bytes));
+    const std::string p("\x00\x00\x01\x41\xe0", 5);
+    const auto be = [](std::uint64_t value, int bytes = 4) {
+        std::string result;
+        while (bytes) {
+            result.push_back(static_cast<char>((value >> (8 * --bytes)) & 255));
+        }
+        return result;
+    };
+    const auto unit = [&](std::uint32_t tick, const std::string& data, unsigned rate = 8'000'000) {
+        return "SIO1" + be(tick) + be(rate) + be(100 + tick, 8) + be(101 + tick, 8)
+               + be(data.size()) + data;
+    };
+    const auto parse = [](std::string_view wire) {
+        live::Stream stream;
+        auto read = [&](std::uint8_t* output, std::size_t size) {
+            const auto count = std::min({wire.size(), size, std::size_t{2}});
+            std::memcpy(output, wire.data(), count);
+            wire.remove_prefix(count);
+            return count;
+        };
+        while (stream.next(read)) {
+            expect(stream.bytes.size() <= live::byte_limit && !stream.ended,
+                   "unexpected live buffer or phase");
+        }
+        return stream;
+    };
+    const auto one = unit(0, first);
+    const auto two = unit(899, p);
+    const auto end = "END1" + be(2);
+    const auto trial = one + two + end;
+    const auto verified = parse(trial);
+    expect(verified.ended && verified.count == 2 && verified.tick == 899 &&
+               verified.gaps == 898 && verified.payload_bytes == first.size() + p.size() &&
+               std::wstring_view(live::preset(verified.bitrate)) == L"Balanced",
+           "live wire identity lost");
+    expect(parse(unit(0, first, 5'000'000) + "END1" + be(1)).idr &&
+               parse(unit(0, first, 12'000'000) + "END1" + be(1)).count == 1,
+           "valid preset or single unit rejected");
+    std::string maximum = one;
+    for (unsigned tick = 1; tick < live::tick_limit; ++tick) {
+        maximum += unit(tick, p);
+    }
+    expect(parse(maximum + "END1" + be(900)).count == 900, "full trial rejected");
+    for (std::size_t length = 0; length < trial.size(); ++length) {
+        rejects<ReceivedMismatch>([&] { parse(std::string_view(trial).substr(0, length)); });
+    }
+    for (const auto& bad : {
+            "END1" + be(0), trial + "x", one + end, one + unit(900, p) + end,
+            one + unit(0, p) + end, unit(1, first) + two + end,
+            unit(0, first, 6'000'000) + two + end, one + unit(1, p, 5'000'000) + end,
+            unit(0, p) + two + end, one + unit(1, p + p) + end,
+            one + unit(1, std::string("\x00\x00\x01\x41\xa8", 5)) + end, // B
+            one + unit(1, std::string("\x00\x00\x01\x41", 4)) + end,
+            one + unit(1, p + std::string(64, '\0') + '\x01') + end,
+            unit(0, "") + two + end,
+            one + unit(1, std::string(live::byte_limit + 1, 'x')) + end}) {
+        rejects<ReceivedMismatch>([&] { parse(bad); });
+    }
+    for (auto offset : {0, 19, 32 + 5, 32 + 10, 32 + 25, 32 + 34, 32 + 42}) {
+        auto bad = trial;
+        bad[offset] ^= 0x10;
+        rejects<ReceivedMismatch>([&] { parse(bad); });
+    }
+    auto backward = unit(1, p);
+    backward.replace(12, 8, be(99, 8));
+    rejects<ReceivedMismatch>([&] { parse(one + backward + end); });
+
+    expect(!live::obsolete(0, 6) && live::obsolete(0, 7) && !live::obsolete(899, 899),
+           "obsolete threshold drifted");
+    live::Progress progress;
+    rejects<ReceivedMismatch>([&] { progress.expected(0); });
+    progress.submit(0);
+    progress.submit(899);
+    rejects<ReceivedMismatch>([&] { progress.expected(synthetic_pts(899)); });
+    expect(progress.expected(0) == 0, "missing first output");
+    progress.verified(false, false, false); // minimized
+    rejects<ReceivedMismatch>([&] { progress.expected(0); });
+    expect(progress.expected(synthetic_pts(899)) == 899, "source gap lost");
+    progress.verified(true, false, true);
+    expect(progress.hidden == 1 && progress.paints == 1 && !progress.complete(verified),
+           "hidden or drain-only run credited");
+    live::Progress restored;
+    restored.submit(0);
+    restored.verified(true, false, false);
+    restored.submit(899);
+    restored.verified(false, true, true);
+    expect(restored.complete(verified) && restored.paints == 1 && restored.superseded == 1,
+           "failed to account for superseded picture");
+    live::Progress full;
+    for (unsigned i = 0; i < live::pending_limit; ++i) {
+        full.submit(i);
+    }
+    rejects<ReceivedMismatch>([&] { full.submit(99); });
+    for (unsigned i = 0; i < 50; ++i) {
+        expect(full.expected(synthetic_pts(i)) == i, "pending order corrupted");
+        full.verified(true, false, false);
+        full.submit(static_cast<std::uint32_t>(i + live::pending_limit));
+    }
+}
+
+void exercise_live_controls() {
+    using namespace player;
+    WindowState state;
+    state.resize(true, true);
+    expect(state.minimized && !state.interruption, "live minimize ended session");
+    state.resize(false, true);
+    expect(state.display_changed && !state.minimized && !state.interruption,
+           "restore skipped geometry recheck");
+    state.stop();
+    state.resize(false, true);
+    expect(state.interruption && !state.toggle, "restore undid stop");
+    Overlay overlay;
+    const Overlay::Time start{};
+    for (auto target : {Button::windowed, Button::diagnostics, Button::exit}) {
+        const auto bounds = button_bounds(target, minimum_width, true);
+        expect(hit_test(minimum_width, bounds.left, bounds.top, true) == target,
+               "unreachable live control");
+        overlay.tab(false, start, true);
+        expect(overlay.activate(start) == Button::none, "activated unpainted selection");
+        overlay.on_paint(true);
+        expect(overlay.activate(start) == target, "lost local keyboard action");
+    }
+    overlay.tab(true, start, true);
+    expect(overlay.focus == Button::diagnostics, "reverse navigation skipped diagnostics");
+    overlay.set_focus(Button::none);
+    overlay.diagnostics = true;
+    expect(!overlay.expire(start + std::chrono::seconds(3)), "active diagnostics expired");
+    overlay.diagnostics = false;
+    expect(overlay.expire(start + std::chrono::seconds(3)), "idle controls retained");
+}
+
 void exercise_player_geometry() {
     using namespace player;
     const auto limit = (std::numeric_limits<int>::max)();
@@ -460,10 +601,12 @@ int main() {
         exercise_drain_only(6);
         exercise_continuous();
         exercise_interruptions();
+        exercise_live_stream();
+        exercise_live_controls();
         exercise_player_geometry();
         exercise_player_controls();
         exercise_fullscreen_overlay();
-        std::cout << "pre-EOS fixture, received unit, phase and player checks passed\n";
+        std::cout << "pre-EOS, received, live stream, phase and player checks passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "pre-EOS test failed: " << error.what() << '\n';

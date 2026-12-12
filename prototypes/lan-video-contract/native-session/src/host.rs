@@ -57,6 +57,22 @@ pub(super) struct Control {
 }
 
 impl Control {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            progress: Mutex::new(Progress {
+                phase: Phase::Preparing,
+                cancelled: false,
+            }),
+            started: Instant::now(),
+        })
+    }
+
+    pub(super) fn stop(&self) {
+        let mut progress = self.lock();
+        progress.phase = Phase::Stopping;
+        progress.cancelled = true;
+    }
+
     // Never hold this lock over policy, network I/O, a join or a UI call.
     fn lock(&self) -> MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(|e| e.into_inner())
@@ -113,13 +129,7 @@ impl HostSession {
         if self.status != Status::Idle {
             return;
         }
-        let control = Arc::new(Control {
-            progress: Mutex::new(Progress {
-                phase: Phase::Preparing,
-                cancelled: false,
-            }),
-            started: Instant::now(),
-        });
+        let control = Control::new();
         let owner = control.clone();
         match thread::Builder::new().spawn(move || owner.run(dir, window)) {
             Ok(worker) => {
@@ -132,9 +142,7 @@ impl HostSession {
 
     pub fn stop(&mut self) {
         if let Some((control, _)) = &self.worker {
-            let mut progress = control.lock();
-            progress.phase = Phase::Stopping;
-            progress.cancelled = true;
+            control.stop();
         }
     }
 

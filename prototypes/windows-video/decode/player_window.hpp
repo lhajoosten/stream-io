@@ -3,6 +3,9 @@
 #include "../conversion/synthetic_nv12.hpp"
 #include "../present/owned_window.hpp"
 #include "player_contract.hpp"
+#include "live_contract.hpp"
+
+#include <cwchar>
 
 #include <windowsx.h>
 
@@ -17,8 +20,13 @@ class PlayerWindow {
 public:
     using Clock = std::chrono::steady_clock;
 
-    PlayerWindow(const std::vector<std::uint8_t>& pixels, Clock::time_point deadline)
-        : frame_{pixels}, deadline_(deadline), window_{nullptr, frame_} {
+    PlayerWindow(const std::vector<std::uint8_t>& pixels, Clock::time_point deadline,
+                 const live::Stream* stream = nullptr, const live::Progress* progress = nullptr)
+        : frame_{pixels}, stream_(stream), progress_(progress), deadline_(deadline),
+          window_{nullptr, frame_} {
+        if ((stream_ == nullptr) != (progress_ == nullptr)) {
+            throw Failure{"player-diagnostics", Exit::error};
+        }
         if (pixels.size() != present_reference::bgra_size) {
             throw Failure{"player-frame-size", Exit::mismatch};
         }
@@ -37,11 +45,15 @@ public:
         if (!window_.handle) {
             throw Failure{"player-create-window", Exit::error};
         }
-        attach_menu(window_.handle);
+        if (!stream_) {
+            attach_menu(window_.handle);
+        }
         reposition();
         check();
         ShowWindow(window_.handle, SW_SHOWNORMAL);
-        check_menu();
+        if (!stream_) {
+            check_menu();
+        }
     }
 
     PlayerWindow(const PlayerWindow&) = delete;
@@ -62,9 +74,12 @@ public:
         }
         // PeekMessage can also dispatch sent messages and return no queued work.
         check();
+        if (stream_ && minimized()) {
+            return; // Do not save an iconic restore rectangle.
+        }
         if (state_.toggle || state_.display_changed) {
             reposition();
-            if (!state_.fullscreen) {
+            if (!state_.fullscreen && !stream_) {
                 check_menu();
             }
             check();
@@ -77,16 +92,25 @@ public:
         }
     }
 
-    void present() {
+    bool present() {
         pump();
+        if (stream_ && minimized()) {
+            return false;
+        }
+        picture_ = true;
         // Ignore incidental/partial repaints, even if they drew the same
         // bridge pixels during the pump. Require our own full synchronous paint.
         frame_.blitted = false;
-        if (!InvalidateRect(window_.handle, nullptr, FALSE) || !UpdateWindow(window_.handle) ||
-            !frame_.blitted || !GdiFlush()) {
+        const bool drawn = InvalidateRect(window_.handle, nullptr, FALSE) &&
+                           UpdateWindow(window_.handle) && frame_.blitted && GdiFlush();
+        check();
+        if (stream_ && minimized()) {
+            return false;
+        }
+        if (!drawn || !IsWindowVisible(window_.handle)) {
             throw Failure{"player-incomplete-paint", Exit::error};
         }
-        check();
+        return true;
     }
 
     void finish() {
@@ -101,6 +125,10 @@ private:
     static constexpr UINT toggle_id = 1;
     static constexpr UINT exit_id = 2;
     using Button = player::Button;
+
+    bool minimized() const {
+        return state_.minimized || IsIconic(window_.handle);
+    }
 
     void check() const {
         if (state_.interruption) {
@@ -157,7 +185,7 @@ private:
         }
         if (toggle) {
             const DWORD style = state_.fullscreen ? WS_POPUP : window_style;
-            if (state_.fullscreen) {
+            if (state_.fullscreen && !stream_) {
                 const auto menu = GetMenu(hwnd);
                 if (!menu || !SetMenu(hwnd, nullptr) || !DestroyMenu(menu)) {
                     throw Failure{"player-menu-detach", Exit::error};
@@ -168,7 +196,7 @@ private:
                 GetLastError() != ERROR_SUCCESS) {
                 throw Failure{"player-toggle", Exit::error};
             }
-            if (!state_.fullscreen) {
+            if (!state_.fullscreen && !stream_) {
                 attach_menu(hwnd);
             }
         }
@@ -188,6 +216,8 @@ private:
                 client.bottom != target.height()) {
                 throw Failure{"player-fullscreen-client", Exit::error};
             }
+        }
+        if (state_.fullscreen || stream_) {
             overlay_.layout_changed();
             overlay_.reveal(Clock::now());
         }
@@ -200,8 +230,11 @@ private:
         if (!SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT)) || !SetBkMode(dc, TRANSPARENT)) {
             return false;
         }
-        for (auto button : {Button::windowed, Button::exit}) {
-            const auto box = player::button_bounds(button, width);
+        for (auto button : {Button::windowed, Button::diagnostics, Button::exit}) {
+            const auto box = player::button_bounds(button, width, stream_ != nullptr);
+            if (!box.valid()) {
+                continue;
+            }
             RECT rect{box.left, box.top, box.right, box.bottom};
             if (!RectVisible(dc, &rect)) {
                 continue;
@@ -210,11 +243,44 @@ private:
             const bool pressed = overlay_.pressed == button && overlay_.hover == button;
             const auto background = GetSysColorBrush(hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE);
             const auto text = GetSysColor(hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT);
-            const auto label = button == Button::windowed ? L"Windowed (F11)" : L"Exit (Esc)";
+            const auto label = button == Button::windowed
+                ? (state_.fullscreen ? L"Windowed (F11)" : L"Fullscreen (F11)")
+                : button == Button::diagnostics ? L"Diagnostics"
+                : stream_ ? L"Disconnect (Esc)" : L"Exit (Esc)";
             if (!FillRect(dc, &rect, background) || SetTextColor(dc, text) == CLR_INVALID ||
                 !DrawTextW(dc, label, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE) ||
                 ((pressed || overlay_.focus == button) && !DrawFocusRect(dc, &rect))) {
                 return false;
+            }
+        }
+        if (stream_) {
+            const int left = std::max(0, width / 2 - 240);
+            RECT panel{left, 46, width - left, overlay_.diagnostics ? 148 : 100};
+            if (RectVisible(dc, &panel)) {
+                wchar_t text[380];
+                const int used = std::swprintf(text, 380,
+                    L"Requested: %ls (%u Mbps) | 1080p60 mode\n"
+                    L"Mute unavailable: video only. Remote input off.\n"
+                    L"Disconnect stops streaming. The game stays open.",
+                    live::preset(stream_->bitrate),
+                    static_cast<unsigned>(stream_->bitrate / 1'000'000));
+                if (used < 0 || used >= 380) {
+                    return false;
+                }
+                if (overlay_.diagnostics &&
+                    std::swprintf(text + used, 380 - used,
+                        L"\nVerified: %zu   GDI paints: %zu   Hidden: %zu"
+                        L"\nSource skips: %zu   Stale: %zu   Peak pending: %zu"
+                        L"\nReceived: %zu KiB   Display FPS unknown",
+                        progress_->decoded, progress_->paints, progress_->hidden, stream_->gaps,
+                        progress_->superseded, progress_->peak, stream_->payload_bytes / 1024) < 0) {
+                    return false;
+                }
+                if (!FillRect(dc, &panel, GetSysColorBrush(COLOR_WINDOW)) ||
+                    SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT)) == CLR_INVALID ||
+                    !DrawTextW(dc, text, -1, &panel, DT_CENTER | DT_NOPREFIX)) {
+                    return false;
+                }
             }
         }
         return true;
@@ -226,6 +292,9 @@ private:
         RECT client{};
         if (!dc || !GetClientRect(hwnd, &client)) {
             frame_.failed = true;
+        } else if (stream_ && (!picture_ || state_.minimized)) {
+            FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            frame_.blitted = false;
         } else if (!IsRectEmpty(&ps.rcPaint)) {
             const auto fit = player::fit_picture(client.right, client.bottom);
             BITMAPINFO dib{};
@@ -263,6 +332,8 @@ private:
     void invoke(Button button) noexcept {
         if (button == Button::exit) {
             state_.stop();
+        } else if (button == Button::diagnostics && stream_) {
+            overlay_.diagnostics = !overlay_.diagnostics;
         } else if (button == Button::windowed) {
             state_.request_toggle();
         }
@@ -275,7 +346,7 @@ private:
             frame_.failed = true;
             return;
         }
-        const auto target = player::hit_test(client.right, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        const auto target = player::hit_test(client.right, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), stream_ != nullptr);
         const auto now = Clock::now();
         if (msg == WM_LBUTTONDOWN) {
             overlay_.down(target, now);
@@ -315,7 +386,7 @@ private:
                 self->state_.stop();
                 return 0;
             case WM_COMMAND:
-                if (self->state_.fullscreen || lp || HIWORD(wp)) {
+                if (self->stream_ || self->state_.fullscreen || lp || HIWORD(wp)) {
                     return 0;
                 }
                 if (LOWORD(wp) == exit_id) {
@@ -330,9 +401,10 @@ private:
                     self->state_.stop();
                 } else if (wp == VK_F11) {
                     self->state_.request_toggle(repeat);
-                } else if (self->state_.fullscreen && !repeat) {
+                } else if ((self->state_.fullscreen || self->stream_) && !repeat) {
                     if (wp == VK_TAB) {
-                        self->overlay_.tab(GetKeyState(VK_SHIFT) < 0, Clock::now());
+                        self->overlay_.tab(GetKeyState(VK_SHIFT) < 0, Clock::now(),
+                                           self->stream_ != nullptr);
                     } else if (wp == VK_SPACE || wp == VK_RETURN) {
                         self->invoke(self->overlay_.activate(Clock::now()));
                     } else {
@@ -345,7 +417,7 @@ private:
             case WM_MOUSEMOVE:
             case WM_LBUTTONDOWN:
             case WM_LBUTTONUP:
-                if (self->state_.fullscreen) {
+                if (self->state_.fullscreen || self->stream_) {
                     self->pointer(hwnd, msg, lp);
                     return 0;
                 }
@@ -360,13 +432,20 @@ private:
                 InvalidateRect(hwnd, nullptr, FALSE);
                 break;
             case WM_SIZE:
+                self->state_.resize(wp == SIZE_MINIMIZED, self->stream_ != nullptr);
                 if (wp == SIZE_MINIMIZED) {
-                    self->state_.stop(true);
+                    self->picture_ = false;
+                    self->overlay_ = {};
                 } else {
                     self->overlay_.layout_changed();
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 return 0;
+            case WM_DPICHANGED:
+                if (!self->stream_) {
+                    break;
+                }
+                [[fallthrough]];
             case WM_DISPLAYCHANGE:
             case WM_SETTINGCHANGE:
                 self->overlay_.layout_changed();
@@ -384,6 +463,9 @@ private:
 
     present_reference::WindowClass klass_{GetModuleHandleW(nullptr), false};
     present_reference::WindowFrame frame_;
+    const live::Stream* stream_;
+    const live::Progress* progress_;
+    bool picture_ = true;
     player::WindowState state_{};
     player::Overlay overlay_{};
     const Clock::time_point deadline_;

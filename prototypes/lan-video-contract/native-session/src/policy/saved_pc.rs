@@ -57,10 +57,66 @@ impl SavedPc {
     /// Read only saved local approval, never credentials or the peer. This
     /// is advisory. Only connect validates the profile and authenticates.
     pub fn load(dir: &Path) -> Self {
-        Self::read(dir).unwrap_or_else(|_| Self::unreadable())
+        Self::for_role(dir, Role::Laptop)
     }
 
-    fn read(dir: &Path) -> Result<Self> {
+    pub(crate) fn for_role(dir: &Path, role: Role) -> Self {
+        Self::read(dir, role).unwrap_or_else(|_| Self::unreadable())
+    }
+
+    /// Explicit local setup check. Never open a socket, reserve a session,
+    /// or infer remote approval from this result. The host uses this same
+    /// check behind its private desktop wrapper.
+    pub fn checked_here(&self, dir: &Path) -> bool {
+        let Some(policy) = &self.approval else {
+            return false;
+        };
+        if Self::for_role(dir, policy.role) != *self {
+            return false;
+        }
+        let Ok(profile) = crate::Profile::load(dir, policy.role) else {
+            return false;
+        };
+        profile.binding() == policy.binding
+            && profile
+                .try_authorized(|| {
+                    if dir.join(NEXT).try_exists()? {
+                        return Err("interrupted enrollment".into());
+                    }
+                    Ok(())
+                })
+                .is_ok()
+    }
+
+    /// Re-read both approval and credentials around every modal decision.
+    /// The caller can only offer a local guide. No reservation is created.
+    #[cfg(any(
+        all(windows, not(feature = "loopback-fixture")),
+        all(test, feature = "loopback-fixture")
+    ))]
+    pub(crate) fn setup_choice(
+        &self,
+        dir: &Path,
+        choose: impl FnOnce() -> bool,
+        instructions: impl FnOnce(),
+    ) -> Option<bool> {
+        if !self.checked_here(dir) {
+            return None;
+        }
+        let test = choose();
+        if !self.checked_here(dir) {
+            return None;
+        }
+        if test {
+            instructions();
+            if !self.checked_here(dir) {
+                return None;
+            }
+        }
+        Some(test)
+    }
+
+    fn read(dir: &Path, role: Role) -> Result<Self> {
         let missing = Self::empty(LaptopPairing::Missing);
         match dir.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(missing),
@@ -81,20 +137,23 @@ impl SavedPc {
         }
         let guard = File::open(lock)?;
         guard.try_lock_shared()?;
-        Self::under_lock(dir, &guard)
+        Self::under_lock(dir, &guard, role)
     }
 
-    fn under_lock(dir: &Path, guard: &File) -> Result<Self> {
+    fn under_lock(dir: &Path, guard: &File, role: Role) -> Result<Self> {
         if dir.join(NEXT).try_exists()? {
             return Err("interrupted enrollment".into());
         }
-        let policy = Policy::load(dir, Role::Laptop)?;
+        let policy = Policy::load(dir, role)?;
         let mut permit = Vec::new();
         guard.take(33).read_to_end(&mut permit)?;
         Ok(match policy.active {
             true if permit == policy.binding => Self {
                 status: LaptopPairing::Approved,
-                name: Some(read_name(dir, &policy).unwrap_or_else(|_| "Gaming PC".into())),
+                name: Some(match role {
+                    Role::Laptop => read_name(dir, &policy).unwrap_or_else(|_| "Gaming PC".into()),
+                    Role::Host => "Laptop".into(),
+                }),
                 approval: Some(policy),
             },
             false if permit.is_empty() => Self::empty(LaptopPairing::Revoked),
@@ -113,7 +172,7 @@ impl SavedPc {
             .write(true)
             .open(dir.join(LOCK))?;
         guard.try_lock()?;
-        if self != &Self::under_lock(dir, &guard)? {
+        if self != &Self::under_lock(dir, &guard, Role::Laptop)? {
             return Err("pairing changed".into());
         }
         Ok((guard, approval))
@@ -143,7 +202,7 @@ impl SavedPc {
             drop(reserve(dir)?);
         }
         if !confirm(&format!(
-            "Forget “{name}” on this laptop?\n\nThis revokes local approval and removes the local name. \
+            "Forget “{name}” on this laptop?\n\nThis revokes local approval and removes the local name and saved playback preference. \
              The PC’s approval is unchanged. Reconnecting requires a new PC key, certificate and approval. \
              Previous keys stay blocked.\n\nChoose No to keep this PC."
         )) {
@@ -160,7 +219,7 @@ impl SavedPc {
     pub fn begin_connection(&self, dir: &Path) -> Result<LaptopAttempt> {
         self.approval.as_ref().ok_or("not approved")?;
         let reservation = reserve(dir)?;
-        if self != &Self::read(dir)? {
+        if self != &Self::read(dir, Role::Laptop)? {
             return Err("pairing changed".into());
         }
         Ok(LaptopAttempt {
@@ -206,7 +265,7 @@ pub(super) fn reserve(dir: &Path) -> Result<File> {
 }
 
 pub(super) fn clear_name(dir: &Path) -> Result<()> {
-    for record in [NAME, STAGE] {
+    for record in [NAME, STAGE, "live.quality", "live.quality.next"] {
         match fs::remove_file(dir.join(record)) {
             Err(e) if e.kind() == ErrorKind::NotFound => (),
             result => result?,
@@ -249,4 +308,153 @@ fn read_name(dir: &Path, policy: &Policy) -> Result<String> {
         return Err("damaged or stale PC name".into());
     }
     Ok(name.to_owned())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn only_a_current_confirmed_forget_removes_the_playback_preference() {
+        let path = std::env::temp_dir().join(format!("sio-forget-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let scratch = Scratch(path);
+        let dir = &scratch.0;
+        let mut policy = Policy {
+            active: true,
+            role: Role::Laptop,
+            binding: [1; 32],
+            keys: vec![[2; 32]],
+        };
+        policy.save(dir).unwrap();
+        fs::write(dir.join(LOCK), policy.binding).unwrap();
+        let records = [NAME, STAGE, "live.quality", "live.quality.next"].map(|name| dir.join(name));
+        for file in &records {
+            fs::write(file, b"damaged").unwrap();
+        }
+        let pc = SavedPc::load(dir);
+        assert_eq!(pc.status(), LaptopPairing::Approved);
+        assert!(!pc.checked_here(dir)); // missing credentials
+        assert!(!pc.forget(dir, |_| false).unwrap());
+        assert!(records.iter().all(|p| p.exists()));
+        policy.binding = [3; 32];
+        policy.save(dir).unwrap();
+        fs::write(dir.join(LOCK), policy.binding).unwrap();
+        assert!(pc.forget(dir, |_| true).is_err());
+        assert!(records.iter().all(|p| p.exists()));
+        assert!(SavedPc::load(dir).forget(dir, |_| true).unwrap());
+        assert!(records.iter().all(|p| !p.exists()));
+        assert_eq!(SavedPc::load(dir).status(), LaptopPairing::Revoked);
+
+        policy.role = Role::Host;
+        policy.save(dir).unwrap();
+        assert_eq!(
+            SavedPc::for_role(dir, Role::Host).status(),
+            LaptopPairing::Unreadable
+        );
+        fs::write(dir.join(LOCK), policy.binding).unwrap();
+        let laptop = SavedPc::for_role(dir, Role::Host);
+        assert_eq!(laptop.status(), LaptopPairing::Approved);
+        assert_eq!(laptop.name(), Some("Laptop"));
+        assert_eq!(SavedPc::load(dir).status(), LaptopPairing::Unreadable);
+        fs::write(dir.join(NEXT), b"interrupted").unwrap();
+        assert_eq!(
+            SavedPc::for_role(dir, Role::Host).status(),
+            LaptopPairing::Unreadable
+        );
+    }
+}
+
+#[cfg(all(test, feature = "loopback-fixture"))]
+#[test]
+#[ignore = "requires a fresh disposable root from tests/run_owned_pair.py prepare()"]
+fn setup_handoff_rechecks_only_the_current_local_pair() {
+    use crate::{Change, guided_review};
+    let root = PathBuf::from(std::env::var_os("STREAM_IO_FIXTURE_ROOT").unwrap());
+    for (role, local, peer) in [
+        (Role::Laptop, "laptop", "host"),
+        (Role::Host, "host", "laptop"),
+    ] {
+        let dir = root.join(format!("handoff-{local}"));
+        fs::create_dir(&dir).unwrap();
+        for (src, dest) in [
+            ("root", "root"),
+            (local, "identity"),
+            (&format!("{local}-key"), "identity-key"),
+            (peer, "peer"),
+        ] {
+            fs::copy(
+                root.join(format!("{src}.der")),
+                dir.join(format!("{dest}.der")),
+            )
+            .unwrap();
+        }
+        let address = dir.join("host-address.txt");
+        fs::write(&address, "127.0.0.1:23456").unwrap();
+        fs::write(dir.join("client-ip.txt"), "127.0.0.1").unwrap();
+        let load = || SavedPc::for_role(&dir, role);
+        assert_eq!(
+            guided_review(&dir, role, |_| true, |_| false).unwrap(),
+            Change::Declined
+        );
+        assert_eq!(load().setup_choice(&dir, || panic!(), || panic!()), None);
+        assert_eq!(
+            guided_review(&dir, role, |_| true, |_| true).unwrap(),
+            Change::Approved
+        );
+        let saved = load();
+        assert_eq!(saved.setup_choice(&dir, || false, || panic!()), Some(false));
+        let mut shown = false;
+        assert_eq!(
+            load().setup_choice(&dir, || true, || shown = true),
+            Some(true)
+        );
+        assert!(shown);
+        assert!(!dir.join(SESSION).exists());
+        assert_eq!(
+            saved.setup_choice(
+                &dir,
+                || {
+                    fs::write(&address, "127.0.0.1:23457").unwrap();
+                    true
+                },
+                || panic!()
+            ),
+            None
+        );
+        fs::write(&address, "127.0.0.1:23456").unwrap();
+        assert_eq!(
+            saved.setup_choice(
+                &dir,
+                || true,
+                || {
+                    let target = if role == Role::Host {
+                        "peer.der"
+                    } else {
+                        "identity.der"
+                    };
+                    fs::copy(root.join("expired.der"), dir.join(target)).unwrap();
+                    if role == Role::Laptop {
+                        fs::copy(root.join("expired-key.der"), dir.join("identity-key.der"))
+                            .unwrap();
+                    }
+                }
+            ),
+            None
+        );
+        assert_eq!(load().setup_choice(&dir, || panic!(), || panic!()), None);
+        assert_eq!(
+            guided_review(&dir, role, |_| true, |_| true).unwrap(),
+            Change::Revoked
+        );
+        assert_eq!(saved.setup_choice(&dir, || panic!(), || panic!()), None);
+    }
 }

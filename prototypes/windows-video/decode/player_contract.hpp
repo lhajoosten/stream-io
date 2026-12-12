@@ -50,11 +50,18 @@ constexpr Bounds restore(Bounds saved, Bounds work) {
     return {x, y, x + w, y + h};
 }
 
-enum class Button { none, windowed, exit };
+enum class Button { none, windowed, diagnostics, exit };
 
 // Same client coordinates for drawing and hit testing. No child windows,
 // reserved strip or change to the picture's fit when the controls appear.
-constexpr Bounds button_bounds(Button button, int width) {
+constexpr Bounds button_bounds(Button button, int width, bool live = false) {
+    if (live) {
+        const int unit = std::min(width / 3, 160);
+        const int x = (width - 3 * unit) / 2;
+        const int offset = button == Button::windowed ? 0 : button == Button::diagnostics ? 1 : 2;
+        return button == Button::none ? Bounds{} :
+               Bounds{x + unit * offset + 2, 8, x + unit * (offset + 1) - 2, 44};
+    }
     const int center = width / 2;
     if (button == Button::windowed) {
         return {center - 136, 12, center + 12, 56};
@@ -65,9 +72,9 @@ constexpr Bounds button_bounds(Button button, int width) {
     return {};
 }
 
-constexpr Button hit_test(int width, int x, int y) {
-    for (auto button : {Button::windowed, Button::exit}) {
-        const auto rect = button_bounds(button, width);
+constexpr Button hit_test(int width, int x, int y, bool live = false) {
+    for (auto button : {Button::windowed, Button::diagnostics, Button::exit}) {
+        const auto rect = button_bounds(button, width, live);
         if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
             return button;
         }
@@ -81,6 +88,7 @@ struct Overlay {
     using Time = std::chrono::steady_clock::time_point;
     bool visible = false;
     bool painted = false;
+    bool diagnostics = false;
     Button hover = Button::none;
     Button pressed = Button::none;
     Button focus = Button::none;
@@ -93,7 +101,7 @@ struct Overlay {
     }
 
     bool expire(Time now) noexcept {
-        if (visible && now >= hide_at && hover == Button::none &&
+        if (visible && !diagnostics && now >= hide_at && hover == Button::none &&
             pressed == Button::none && focus == Button::none) {
             *this = {};
             return true;
@@ -147,12 +155,16 @@ struct Overlay {
         return action;
     }
 
-    void tab(bool reverse, Time now) noexcept {
+    void tab(bool reverse, Time now, bool live = false) noexcept {
         reveal(now);
         pressed = Button::none;
         const auto first = reverse ? Button::exit : Button::windowed;
         const auto last = reverse ? Button::windowed : Button::exit;
-        set_focus(focus == Button::none ? first : focus == first ? last : Button::none);
+        if (live && focus == first) {
+            set_focus(Button::diagnostics);
+        } else {
+            set_focus(focus == Button::none ? first : focus == last ? Button::none : last);
+        }
     }
 
     Button activate(Time now) noexcept {
@@ -171,6 +183,7 @@ struct WindowState {
     bool fullscreen = false;
     bool toggle = false;
     bool display_changed = false;
+    bool minimized = false;
     const char* interruption = nullptr;
 
     void request_toggle(bool key_repeat = false) noexcept {
@@ -179,10 +192,20 @@ struct WindowState {
         }
     }
 
-    void stop(bool minimized = false) noexcept {
+    void stop(bool due_to_minimize = false) noexcept {
         if (!interruption) {
-            interruption = minimized ? "player-minimized" : "player-cancelled";
+            interruption = due_to_minimize ? "player-minimized" : "player-cancelled";
         }
+    }
+
+    void resize(bool iconic, bool live) noexcept {
+        if (iconic && !live) {
+            stop(true);
+        }
+        if (live && minimized && !iconic) {
+            display_changed = true;
+        }
+        minimized = iconic;
     }
 
     Bounds update(Bounds current, Bounds monitor, Bounds work) {

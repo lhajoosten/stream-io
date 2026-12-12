@@ -2,17 +2,11 @@
 //! state. Synthetic events can change only the position and two button states.
 use std::fmt::Write;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Action {
-    Left,
-    Right,
-    A(bool),
-    B(bool),
-}
+pub(super) use stream_io_native_session::control_trial::Action;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
-    PairNew,
+    StartSession,
     Disconnect,
     Revoke,
     Approve,
@@ -86,7 +80,7 @@ impl Fixture {
                 self.session = None;
                 self.stop("Pairing revoked. Pair a new simulated session.")
             }
-            PairNew => self.replace(true, true),
+            StartSession => self.replace(true, true),
             Approve => self.approve(),
             Simulate(action) => self.simulate(action),
         };

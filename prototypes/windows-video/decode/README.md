@@ -339,3 +339,98 @@ deadlines and EOF using synthetic records. Hosted Windows checks rejection
 of disk input, malformed and stalled pipes before device selection.
 Successful native playback and interruption still require the approved
 target run.
+
+## Live synthetic player for the authenticated trial
+
+`video-decode.exe --live-synthetic <adapter>` is a separate child mode for
+`stream-io-live-test`. The laptop supervisor must authenticate and authorize
+this trial before launching it. The child trusts its parent to own both pipes.
+It cannot establish peer identity, authorize a session or infer revocation
+from EOF. Do not expose it directly to the network. The pinned fixture and
+received-pipe checks above retain their existing formats and stop on minimize
+where applicable. This mode has no file argument, capture, audio or remote input.
+
+### Pipe contract
+
+Give the child the sole synchronous byte-pipe read end on stdin. All integers
+are big endian. Each `SIO1` record contains the following fields in order.
+
+| Field | Constraints |
+| --- | --- |
+| Source tick, u32 | First 0, strictly increasing through at most 899. Gaps are preserved. |
+| Requested bps, u32 | Constant per trial. Low Latency 5,000,000, Balanced 8,000,000 or High Quality 12,000,000. |
+| Source and encode times, two u64 | Host QPC microseconds, each monotonic, encode at or after generation. |
+| Length, u32 and bytes | 1 through 1,048,576 bytes of Annex B H.264, one picture per unit. |
+
+Finish with `END1`, the actual u32 record count (1–900), then **close stdin**.
+An ordinary EOF, wrong count, trailing byte or pipe failure prevents the
+drain. On cancellation close the pipe and supervise child shutdown. Drain
+stdout concurrently, keep stderr separate and drain or discard it. Enforce an
+external hard timeout and reap the child even if a driver, Win32 modal loop
+or synchronous output write blocks. The child checks a 30-second monotonic
+budget and a five-second pipe idle timeout after first data while pumping
+messages between reads and nonblocking staging-map attempts.
+
+The first unit passes validation before DXGI selection. Every unit passes
+bounded framing and H.264 prefix checks before MFT submission. Require SPS
+and PPS before the first IDR, progressive Main, 1920 × 1088 cropped to
+1920 × 1080, square pixels and 60 Hz when specified, and raster-order I/P
+slices. Optional VUI fields can be absent. The prefix checks do not implement
+a full H.264 decoder. The inbox MFT receives a low-latency request and the
+same D3D11 surface and device checks used by the fixture path. Each output
+must match the next source tick's `floor(tick * 10000000 / 60)` timestamp,
+eight bar samples and the three changing counter digits before display.
+These samples check the synthetic pattern without authenticating the media.
+
+The reader holds one compressed unit at a time. At most 16 inputs may await
+output. Reaching that limit blocks further submission by failing the trial.
+Verify reference pictures even when a newer submission is more than six
+source ticks ahead. In that case skip the obsolete picture's BGRA copy
+and paint. A single owned BGRA frame backs the HWND.
+
+Stdout contains only ASCII records with LF terminators in source order.
+
+```text
+FRAME <tick> <decoded_qpc_us> <paint_qpc_us_or_zero>
+DONE <actual_au_count>
+```
+
+The first time samples laptop QPC after MFT output. Emit a record only
+after verification. A positive second time samples QPC after the first
+explicit full-client GDI blit and flush. Hidden and superseded pictures
+get zero. Incidental repaints earn no additional records. Never subtract
+a host timestamp from a laptop timestamp without calibration. These markers
+do not establish scanout, observed display FPS, hardware performance or
+end-to-end latency. Require matching records, `DONE` and exit 0. Success
+also requires exact EOF, every output verified, at least one full paint before
+drain and successful player closure. Local disconnect exits 5. Treat all
+nonzero exits and missing or incomplete reports as interrupted or failed.
+
+### Local controls and Windows checks still required
+
+The live window uses a local overlay in both modes. Move the pointer or press
+Tab to reveal it. Tab and Shift+Tab select controls. Enter and Space activate
+a painted selection. F11 toggles fullscreen. Escape, Disconnect or closing
+the window ends this trial. The controls identify the requested preset,
+explain why mute and input are unavailable and show the effect of disconnect.
+Diagnostics displays observed unit, paint, skip, backlog and payload counts.
+Idle controls hide after two seconds unless hovered, pressed, focused or
+showing Diagnostics. A first click on hidden controls only reveals them.
+
+Minimizing this **live** mode keeps decoding while the trial lasts. Restore
+checks placement against the current monitor and waits for a new frame.
+The player closes and clears the HWND before decoder flush on a detected
+interruption. The supervisor owns cause reporting, confirmed cleanup and any
+fresh authorized connection. A broken pipe alone cannot distinguish a host
+stop, permission change or lost connection. No automatic reconnect occurs.
+
+`bash tools/check-portable.sh` runs the mocked short reader, H.264 prefix,
+sequence, saturation, hidden-paint accounting, geometry and navigation tests.
+For Windows checks follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
+and use the approved synthetic supervisor only. Check both aspect ratios,
+small windows, forced colors, enlarged text, per-monitor v2 DPI changes,
+display removal, fullscreen transitions, minimize and restore. Verify no
+hidden credit, no stale picture on restore, immediate cleanup on interruption,
+local disconnect and a new trial after confirmed child exit. Confirm paths
+and timings separately on target hardware. Neither cross-compilation nor the
+portable tests verify Windows behavior or meet physical acceptance gates.

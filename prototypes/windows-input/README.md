@@ -1,10 +1,12 @@
 # Synthetic control window
 
-This standalone Rust fixture exercises local approval and release behavior
-for [#204](https://github.com/lhajoosten/stream-io/issues/204). The target
-is one number and two simulated buttons inside the dialog. Stream I/O's
-transport stays view-only. The fixture has no network connection, input
-capture, injection, global shortcuts, event log or persistent state.
+The target is one number and two simulated buttons inside a Windows dialog.
+The [#204](https://github.com/lhajoosten/stream-io/issues/204) local simulation
+uses no network. A separate [paired trial](#paired-trial) for
+[#82](https://github.com/lhajoosten/stream-io/issues/82) uses the existing
+native session library. Both modes start with control off. Neither captures
+or injects input, uses global shortcuts or can target a game or the OS.
+Ordinary connections, video and setup stay view-only.
 
 ## Headless checks
 
@@ -18,14 +20,21 @@ cargo test --locked --offline --bin stream-io-input-fixture
 ```
 
 On Windows the build fetches the locked Microsoft `windows` 0.62.2 bindings
-(MIT or Apache-2.0) for Win32 dialogs and the process module. CI links the
+(MIT or Apache-2.0) for Win32 dialogs and the process module. The local
+native-session dependency reuses the repository's pinned rustls, webpki
+and ring stack for mutual TLS. CI links the
 executable and runs only headless tests on `windows-2022`. The test step
 logs the Windows version, Rust target, compiler and Cargo versions alongside
 the command and individual test results. With the dependency cache and the
-Rust MSVC target installed, cross-check from Linux with
-`cargo check --locked --offline --all-targets --target x86_64-pc-windows-msvc`.
+Rust MSVC target installed, a Linux host can lint the Rust portion
+without linking ring's native code. This does not produce a runnable binary.
 
-Tests exercise unpaired and unauthenticated sessions, approval with and
+```sh
+cargo clippy --frozen --all-targets --target x86_64-pc-windows-msvc \
+  --config 'target.x86_64-pc-windows-msvc.ring_core_0_17_14_.rustc-link-lib=[]' -- -D warnings
+```
+
+Local simulation tests exercise unpaired and unauthenticated sessions, approval with and
 without window focus, simultaneous holds, movement bounds, stale grants,
 out-of-order events, counter exhaustion and cleanup. Each simulated event
 must match the current session, grant and exact next sequence starting at 1.
@@ -44,7 +53,7 @@ direct Rust calls. The test ends the modal dialog during
 before it can appear or receive focus, then checks destruction. There is no
 interactive loop or launch of the owner executable.
 
-## Owner-operated exercise on Windows
+## Owner-operated local simulation on Windows
 
 **Manual verification remains open.** The hidden test cannot verify visible
 rendering, actual foreground changes, keyboard navigation or pointer clicks.
@@ -73,8 +82,87 @@ executable refuses to open the dialog when the `CI` variable is set.
    the session, requiring pairing before a new approval.
 6. Close the window and relaunch. Check that the initial state is restored.
 
-Pairing, authentication and revocation are in-memory assumptions. Local
+In this mode, pairing, authentication and revocation are in-memory assumptions. Local
 button notifications and counters provide no security boundary. A visible
 run checks only the fixture. Actual Windows interaction, authenticated remote
 control, input latency and the physical [#82](https://github.com/lhajoosten/stream-io/issues/82)
 gate remain unverified without separate owner evidence.
+
+## Paired trial
+
+### Disposable checks
+
+Use Rust 1.100.1, Python and OpenSSL. Run from
+`prototypes/lan-video-contract/native-session` with dependencies cached.
+Run these commands sequentially because Cargo feature variants can replace
+the host executable in a shared target directory.
+
+```sh
+cargo test --frozen --features loopback-fixture --lib
+python3 -B tests/control_trial.py
+python3 -B tests/run_owned_pair.py
+```
+
+The Python runners generate temporary identities for 127.0.0.1 only and
+remove them on exit. The control runner exercises real TLS, host and laptop
+workers and synthetic targets without a window. Cases include delayed
+approval, replay, incomplete responses, revocation during a round, disconnect,
+reconnect, wrong pins and rejection in both directions between the ordinary
+and trial protocols. The other runner checks existing session behavior.
+
+### Manual check on a separately approved Windows pair
+
+Use dedicated, already enrolled [native test profiles](../lan-video-contract/native-session/README.md)
+and an approved private LAN. Close other test listeners first. From
+`prototypes/windows-input`, after the locked build, launch the matching role
+on each machine. The executable refuses interactive runs when CI is set.
+
+```powershell
+# On the host
+cargo run --frozen -- --trial-host PATH_TO_HOST_TEST_PROFILE
+# On the laptop
+cargo run --frozen -- --trial-laptop PATH_TO_LAPTOP_TEST_PROFILE
+```
+
+1. Both windows should show **Control OFF**. On the host choose **Listen**.
+   Within 30 seconds choose **Connect** on the laptop. Both windows must
+   remain in the foreground on their respective desktops. Check that the host
+   reports a verified laptop, with control still off. Pressing A on the
+   laptop now must have no effect, even after approval.
+2. On the host, only if expecting that connection, select **Approve locally**.
+   Verify **Control ON** on both machines and zero events. Click **Move
+   right**, **Press A** and **Press B** on the laptop. Expect position 1,
+   event 3 and both buttons held on the host. **Release A** should leave B.
+3. Select **Stop** or press Escape inside the host dialog. Check immediately
+   for **Control OFF** and no held buttons. Further commands and approval
+   must have no effect. Close and reopen both dialogs for a fresh attempt.
+4. Repeat with both buttons held. In separate trials switch away from
+   either window, minimize it, close the laptop dialog or interrupt the
+   test connection. Confirm release on the host and no automatic restart.
+   Stop withdraws this grant only. Enrollment changes use the separate
+   native pair tools. The disposable tests cover permanent revocation.
+
+Record revision, Windows versions, scaling and pass/fail per step without
+recording identities or input. Visible Windows verification, real device
+control and latency remain open.
+
+### Safety and bounds
+
+The trial requires a fresh pinned TLS 1.3 session and the isolated `CTL1`
+opening. A single worker owns one connection for up to 120 seconds. Approval
+belongs only to that connection. Each request includes the session, exact
+next round, authorization bit and fresh random challenge. The response echoes
+the request and adds one of six fixture actions or idle. No action may answer
+a pre-approval challenge. Both peers recheck enrollment on every round.
+The host holds its policy lock across the target update and serializes
+local stop and application under a short state lock, with no I/O under it.
+
+The laptop queues at most 16 actions and terminates on overflow. The host
+waits 40 ms between rounds. An invalid reply, a missing or incomplete
+response (750 ms round budget), policy failure or loss ends the grant and
+clears both holds. The UI refreshes every 50 ms. A stale UI (two-second
+budget) also ends the trial. These are software limits, without real-time
+guarantees. Local host stop clears the target's holds synchronously. A
+laptop stop may leave an action already in flight until the host detects
+disconnect. Shutdown joins the worker after the dialog closes. Laptop
+startup may still be completing a bounded network operation at that point.

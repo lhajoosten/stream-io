@@ -1,0 +1,139 @@
+#pragma once
+
+#include "live_h264.hpp"
+#include "received_contract.hpp"
+
+#include <algorithm>
+#include <vector>
+
+namespace windows_video::decode_fixture::live {
+
+constexpr std::size_t tick_limit = 900;
+constexpr std::size_t byte_limit = 1u << 20;
+constexpr std::size_t pending_limit = 16;
+
+// A newer submission more than 100 ms ahead supersedes the older picture.
+// Both IDs have already passed the 0..899 source-tick bound.
+constexpr bool obsolete(std::uint32_t tick, std::uint32_t latest) {
+    return latest > tick + 6;
+}
+
+constexpr const wchar_t* preset(std::uint32_t rate) {
+    switch (rate) {
+    case 5'000'000: return L"Low Latency";
+    case 8'000'000: return L"Balanced";
+    case 12'000'000: return L"High Quality";
+    default: return nullptr;
+    }
+}
+
+// One reusable compressed AU. Nothing in this layer accepts a file name or
+// network address. The supervisor owns authentication and session lifetime.
+struct Stream {
+    std::vector<std::uint8_t> bytes;
+    std::uint32_t tick = 0;
+    std::uint32_t bitrate = 0;
+    std::uint64_t source = 0;
+    std::uint64_t encoded = 0;
+    std::size_t count = 0;
+    std::size_t gaps = 0;
+    std::size_t payload_bytes = 0;
+    bool idr = false;
+    bool ended = false;
+
+    template<class Read>
+    bool next(Read& read) {
+        std::array<std::uint8_t, 32> header;
+        received_exact(read, header.data(), 8);
+        const auto id = static_cast<std::uint32_t>(received_be(header.data() + 4, 4));
+        if (std::memcmp(header.data(), "END1", 4) == 0) {
+            std::uint8_t extra;
+            if (ended || !count || id != count || read(&extra, 1)) {
+                throw ReceivedMismatch{"live-end"};
+            }
+            ended = true;
+            return false;
+        }
+        if (ended || std::memcmp(header.data(), "SIO1", 4) != 0 ||
+            id >= tick_limit || (count ? id <= tick : id != 0)) {
+            throw ReceivedMismatch{"live-sequence"};
+        }
+        received_exact(read, header.data() + 8, header.size() - 8);
+        const auto rate = static_cast<std::uint32_t>(received_be(header.data() + 8, 4));
+        const auto start = received_be(header.data() + 12, 8);
+        const auto finish = received_be(header.data() + 20, 8);
+        const auto size = received_be(header.data() + 28, 4);
+        if (!preset(rate) || finish < start || !size || size > byte_limit ||
+            (count && (rate != bitrate || start < source || finish < encoded))) {
+            throw ReceivedMismatch{"live-header"};
+        }
+        bytes.resize(static_cast<std::size_t>(size));
+        received_exact(read, bytes.data(), bytes.size());
+        AnnexBMarkers markers;
+        if (!check_picture({reinterpret_cast<const char*>(bytes.data()), bytes.size()},
+                           !count, markers)) {
+            throw ReceivedMismatch{"live-h264"};
+        }
+        idr = markers.idr;
+        tick = id;
+        bitrate = rate;
+        source = start;
+        encoded = finish;
+        gaps = tick - count;
+        ++count;
+        payload_bytes += bytes.size();
+        return true;
+    }
+};
+
+// The decoder may retain references to submitted samples, so fail closed
+// before unbounded accumulation. Never skip a reference picture on input.
+struct Progress {
+    std::array<std::uint32_t, pending_limit> ticks{};
+    std::size_t submitted = 0;
+    std::size_t decoded = 0;
+    std::size_t paints = 0;
+    std::size_t early_paints = 0;
+    std::size_t hidden = 0;
+    std::size_t superseded = 0;
+    std::size_t peak = 0;
+
+    void submit(std::uint32_t tick) {
+        if (submitted - decoded >= ticks.size()) {
+            throw ReceivedMismatch{"live-pending-limit"};
+        }
+        ticks[submitted++ % ticks.size()] = tick;
+        peak = std::max(peak, submitted - decoded);
+    }
+
+    std::uint32_t expected(std::int64_t pts) const {
+        const auto tick = ticks[decoded % ticks.size()];
+        if (decoded == submitted || pts < 0 || static_cast<std::uint64_t>(pts) != synthetic_pts(tick)) {
+            throw ReceivedMismatch{"live-output-identity"};
+        }
+        return tick;
+    }
+
+    void verified(bool painted, bool obsolete, bool draining) {
+        if (decoded >= submitted || (painted && obsolete)) {
+            throw ReceivedMismatch{"live-unexpected-output"};
+        }
+        ++decoded;
+        if (painted) {
+            ++paints;
+            if (!draining) {
+                ++early_paints;
+            }
+        } else if (obsolete) {
+            ++superseded;
+        } else {
+            ++hidden;
+        }
+    }
+
+    bool complete(const Stream& stream) const {
+        return stream.ended && stream.count == submitted && submitted == decoded && early_paints;
+    }
+};
+
+} // namespace windows_video::decode_fixture::live
