@@ -81,11 +81,24 @@ function parseRequest(data: unknown): Request {
   return { pairId, quality, working };
 }
 
-export function forgetPlaybackPreferences() {
+export function forgetPlaybackPreferences(attempt: number) {
   try {
-    localStorage.removeItem(pairKey);
+    const saved = localStorage.getItem(pairKey);
+    if (saved === null || saved === "null") return true;
+    try {
+      if (parseRequest(JSON.parse(saved)).pairId !== attempt) return true;
+    } catch {
+      // Malformed data cannot supply a quality choice for another attempt.
+    }
+    try {
+      localStorage.removeItem(pairKey);
+    } catch {
+      // Deletion and replacement can fail independently.
+    }
+    if (localStorage.getItem(pairKey) === saved) localStorage.setItem(pairKey, "null");
+    return localStorage.getItem(pairKey) !== saved;
   } catch {
-    // A replacement rehearsal has a different pairId even if removal failed.
+    return false;
   }
 }
 

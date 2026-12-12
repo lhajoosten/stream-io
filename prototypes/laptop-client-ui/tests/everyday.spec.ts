@@ -52,20 +52,24 @@ test("guided setup explains each role, resumes only confirmed steps and keeps th
   await expect(page.getByText("Idle", { exact: true })).toBeVisible();
   await choose(page, "Start on laptop");
   await expect(page.getByText(/supported decoder/)).toBeVisible();
-  await choose(page, "Cancel setup", "Resume setup");
+  await expect(page.getByText(/Pausing keeps only confirmed steps/)).toBeVisible();
+  await page.getByRole("combobox").selectOption("Studio PC");
+  await choose(page, "Pause setup", "Resume setup");
+  await expect(page.getByRole("combobox")).toHaveValue("Gaming PC");
   await page.getByRole("combobox").selectOption("Den PC");
   await choose(page, "Continue on gaming PC");
   await expect(page.getByText(/supported encoder/)).toBeVisible();
-  await choose(page, "Cancel setup");
+  await choose(page, "Pause setup");
   await page.reload();
   await choose(page, "Everyday play", "Resume setup");
   await expect(heading(page)).toHaveText("Prepare your gaming PC");
   await page.getByRole("combobox").selectOption("Travel laptop");
   await choose(page, "Compare on laptop");
   await expect(page.getByRole("heading", { name: /Den PC · Host at endpoint A/ })).toBeVisible();
-  await choose(page, "Confirm PC", "Cancel setup", "Resume setup");
+  await expect(page.getByText(/timer keeps running/)).toBeVisible();
+  await choose(page, "Confirm PC", "Pause setup", "Resume setup");
   await expect(heading(page)).toHaveText("Waiting for confirmation on the gaming PC");
-  await choose(page, "Switch to gaming PC", "Cancel setup", "Resume setup", "Switch to gaming PC");
+  await choose(page, "Switch to gaming PC", "Pause setup", "Resume setup", "Switch to gaming PC");
   await expect(heading(page)).toHaveText("Check the laptop");
   await choose(page, "Confirm laptop");
   await expect(button(page, "Test your setup")).toBeVisible();
@@ -98,11 +102,11 @@ test("rejects mismatches, expired confirmations and stale resumes", async ({ pag
   await page.clock.runFor(120_000);
   await expect(page.getByRole("status")).toContainText("expired");
   await expect(button(page, "Confirm laptop")).toHaveCount(0);
-  await choose(page, ...pairSteps.slice(1, 5), "Cancel setup");
+  await choose(page, ...pairSteps.slice(1, 5), "Pause setup");
   await page.clock.runFor(120_001);
   await choose(page, "Resume setup");
   await expect(page.getByRole("status")).toContainText("expired");
-  await choose(page, ...pairSteps.slice(1, 5), "Cancel setup");
+  await choose(page, ...pairSteps.slice(1, 5), "Pause setup");
   await page.evaluate((key) => localStorage.removeItem(key), practiceKey);
   await choose(page, "Resume setup");
   await expect(button(page, "Pair a PC")).toBeVisible();
@@ -258,6 +262,160 @@ test("revocation immediately blocks a relaunch during teardown", async ({ page }
   await expect(button(page, "Pair a PC")).toBeVisible();
 });
 
+const qualityKey = "stream-io.laptop.quality.v1";
+
+async function blockRemoval(page: Page, mode: "throw" | "noop", blockWrites = false) {
+  await page.evaluate(
+    ({ mode, blockWrites }) => {
+      function fail() {
+        if (mode === "throw") throw new DOMException("Unavailable", "SecurityError");
+      }
+      Storage.prototype.removeItem = fail;
+      if (blockWrites) {
+        const setItem = Storage.prototype.setItem;
+        window.addEventListener(
+          "restore-writes",
+          () => {
+            Storage.prototype.setItem = setItem;
+          },
+          { once: true },
+        );
+        Storage.prototype.setItem = fail;
+      }
+    },
+    { mode, blockWrites },
+  );
+}
+
+async function saved(page: Page, key = practiceKey) {
+  return page.evaluate((name) => localStorage.getItem(name), key);
+}
+
+async function expectRemovedAfterRestart(page: Page) {
+  await page.reload();
+  await choose(page, "Everyday play");
+  await expect(button(page, "Pair a PC")).toBeVisible();
+  await expect(button(page, "Connect")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await choose(page, "Host center");
+  await expect(button(page, "Approve sharing")).toHaveCount(0);
+  await expect(button(page, "Stop sharing")).toHaveCount(0);
+}
+
+for (const host of [false, true]) {
+  const remove = host ? "Revoke laptop access" : "Forget this PC";
+  const confirm = host ? "Confirm revocation" : "Confirm forget";
+  const success = host ? "Laptop blocked" : "PC removed";
+
+  test(`${remove} preserves cancellation and replaces the bookmark if deletion throws`, async ({ page }) => {
+    await start(page);
+    await choose(page, ...pairSteps, "Return home", "Preferences");
+    await page.getByRole("tab", { name: "Streaming" }).click();
+    await page.getByRole("radio", { name: "Low Latency" }).check();
+    await choose(page, "Back");
+    if (host) await choose(page, "Host center");
+    const bookmark = await saved(page);
+    const quality = await saved(page, qualityKey);
+    expect(quality).toContain("Low Latency");
+    await blockRemoval(page, "throw");
+    await choose(page, remove, "Cancel");
+    expect(await saved(page)).toBe(bookmark);
+    expect(await saved(page, qualityKey)).toBe(quality);
+    await choose(page, remove, confirm);
+    await expect(page.getByRole("status")).toContainText(success);
+    expect(await saved(page)).toBe("null");
+    expect(await saved(page, qualityKey)).toBe("null");
+    await expectRemovedAfterRestart(page);
+  });
+
+  test(`${remove} verifies silent deletion failure through delayed cleanup`, async ({ page }) => {
+    await start(page);
+    await choose(page, ...pairSteps, "Return home");
+    await connect(page);
+    await choose(page, "Approve sharing");
+    await page.getByText("Simulation controls").click();
+    await page.getByLabel("Delay cleanup confirmation").check();
+    if (!host) await choose(page, "Laptop");
+    await blockRemoval(page, "noop");
+    await choose(page, remove, confirm);
+    await page.clock.runFor(751);
+    await expect(heading(page)).toHaveText("Cleanup unconfirmed");
+    await expect(button(page, "Connect")).toHaveCount(0);
+    if (host) expect(await saved(page)).toBe("null");
+    else expect(await saved(page)).toContain("removing");
+    await choose(page, "Retry cleanup");
+    await page.clock.runFor(751);
+    await expect(page.getByRole("status")).toContainText(success);
+    expect(await saved(page)).toBe("null");
+    await expectRemovedAfterRestart(page);
+  });
+
+  test(`${remove} reports failure when neither write works and retries safely`, async ({ page }) => {
+    await start(page);
+    await choose(page, ...pairSteps, "Return home");
+    await connect(page);
+    await page.getByLabel("Allow audio").check();
+    await page.getByLabel("Allow input").check();
+    await choose(page, "Approve sharing");
+    if (!host) await choose(page, "Laptop");
+    const original = await saved(page);
+    await blockRemoval(page, host ? "noop" : "throw", true);
+    await choose(page, remove, confirm);
+    await page.clock.runFor(751);
+    await expect(page.getByRole("alert")).toContainText("Removal incomplete");
+    await expect(page.getByText(new RegExp(success))).toHaveCount(0);
+    await expect(button(page, "Connect")).toHaveCount(0);
+    await expect(button(page, "View on laptop")).toHaveCount(0);
+    await expect(button(page, "Retry removal")).toBeFocused();
+    expect(await saved(page)).toBe(original);
+    await choose(page, "Retry removal");
+    await expect(button(page, "Retry removal")).toBeVisible();
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("restore-writes"));
+    });
+    await choose(page, "Retry removal");
+    await expect(page.getByRole("status")).toContainText("Practice pairing removed");
+    if (host) await choose(page, "Laptop");
+    await choose(page, "Last session");
+    await expect(page.locator(".ins-card h2")).toHaveText(host ? "Host stopped sharing" : "Disconnected");
+    await expectRemovedAfterRestart(page);
+  });
+}
+
+test("an interrupted player cannot report a durable revocation when writes fail", async ({ page }) => {
+  await start(page);
+  await choose(page, ...pairSteps, "Return home");
+  await connect(page);
+  await choose(page, "Approve sharing", "View on laptop");
+  await blockRemoval(page, "throw", true);
+  await choose(page, "Simulate", "Revoke access");
+  await page.clock.runFor(751);
+  await expect(page.getByRole("alert")).toContainText("Removal incomplete");
+  await expect(page.getByText("Access revoked", { exact: true })).toHaveCount(0);
+  await expect(button(page, "Retry removal")).toBeFocused();
+  await page.evaluate(() => window.dispatchEvent(new Event("restore-writes")));
+  await choose(page, "Retry removal");
+  await page.clock.runFor(751);
+  await expectRemovedAfterRestart(page);
+});
+
+test("a failed removal cannot erase a newer pairing in another tab", async ({ page, context }) => {
+  await start(page);
+  await choose(page, ...pairSteps, "Return home");
+  await blockRemoval(page, "throw", true);
+  await choose(page, "Forget this PC", "Confirm forget");
+  await expect(button(page, "Retry removal")).toBeFocused();
+  const other = await context.newPage();
+  await other.goto("/");
+  await choose(other, "Everyday play", "Forget this PC", "Confirm forget", "Pair a PC");
+  await other.getByRole("combobox").selectOption("Den PC");
+  await choose(other, ...pairSteps.slice(2), "Return home");
+  await expect(button(page, "Retry removal")).toHaveCount(0);
+  await expect(page.getByText("Den PC", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Not checked/)).toBeVisible();
+  expect(await saved(page)).toContain("Den PC");
+});
+
 test("blocked storage is explicit, playback and practice start from safe defaults on reload", async ({
   page,
 }) => {
@@ -272,6 +430,9 @@ test("blocked storage is explicit, playback and practice start from safe default
   await choose(page, ...pairSteps, "Return home");
   await expect(page.getByText(/Storage unavailable\. Changes apply here only/)).toBeVisible();
   await expect(page.getByText("Balanced", { exact: true })).toBeVisible();
+  await choose(page, "Forget this PC", "Confirm forget");
+  await expect(page.getByText(/Removal incomplete/)).toBeVisible();
+  await expect(button(page, "Retry removal")).toBeFocused();
   await page.reload();
   await choose(page, "Everyday play");
   await expect(button(page, "Pair a PC")).toBeVisible();
