@@ -11,11 +11,13 @@ Use the [physical test handoff](physical-test-handoff.md) before touching either
 
 ## Check the gaming PC
 
-**Stream I/O Host** opens idle. The one paired device has the local label **Laptop**. Screen sharing, audio and remote input stay off. There is no live thumbnail.
+**Stream I/O Host** opens idle. Screen sharing, audio and remote input stay off. There is no live thumbnail.
 
-- The display check is optional. Choose a monitor from **Display on this PC**, then **Approve display**. This confirms your choice for this window only. It grants no capture permission. Unavailable, ambiguous or cloned outputs can be absent.
+- **Laptop name** starts as **Laptop** for a saved approval. You can enter a nickname for this window only. Use 1–24 characters with at least one letter or number. A–Z, a–z, digits, hyphens and internal spaces are allowed. The name stays on this PC and cannot grant access. It clears when pairing changes, verification fails or the window closes.
+- The display check is optional. Choose a monitor from **Display on this PC**, then **Approve display**. This confirms your choice for one connection test only. It grants no capture permission. Unavailable, ambiguous or cloned outputs can be absent.
 - Changing the selection, changing display topology or removing the monitor clears confirmation. The host checks Windows display notifications and polls the monitor list every two seconds. **Recheck** also checks local pairing and credentials. If these cannot be verified, repeat the check before approving a display.
-- Choose **Wait for laptop**. Display controls lock while the connection worker runs. An observed display change clears the choice without switching monitors. The connection carries no picture and can continue. Reopen after stopping to choose again.
+- Choose **Wait for laptop**. Name and display controls lock while the connection worker runs. An observed display change clears the choice without switching monitors. The connection carries no picture and can continue.
+- After cleanup, review the pairing and choose a display again if desired. **Wait again** starts a fresh 60-second wait. If pairing or displays change before you click, review the updated choices first. If cleanup is unconfirmed, close the window and check the host.
 
 ## Connect or stop
 

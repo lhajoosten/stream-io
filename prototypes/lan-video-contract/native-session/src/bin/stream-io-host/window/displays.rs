@@ -39,12 +39,20 @@ impl Selection {
         self.confirmed = self.chosen == Some(index);
     }
 
-    pub fn locked_status(&self) -> &'static str {
-        if self.confirmed {
-            "Display approved locally for this check only. No capture."
-        } else {
-            "No display approved. Reopen to choose again."
-        }
+    pub fn locked_status(&self) -> String {
+        let Some(monitor) = self
+            .chosen
+            .filter(|_| self.confirmed)
+            .and_then(|i| self.monitors.get(i))
+        else {
+            return "No display approved. You can choose again after this test.".into();
+        };
+        // The disabled combo may clip long names. Repeat the display in
+        // the status and escape mnemonic markers in the User32 label.
+        format!(
+            "Approved for this test only. No capture.\r\n{}",
+            monitor.label.replace('&', "&&")
+        )
     }
 
     pub fn status(&self) -> &'static str {
@@ -53,7 +61,7 @@ impl Selection {
         } else if self.changed {
             "Selection cleared. Choose a display again."
         } else if self.confirmed {
-            self.locked_status()
+            "Display approved locally for this check only. No capture."
         } else if self.chosen.is_some() {
             "Review your choice, then choose Approve display."
         } else {
@@ -211,6 +219,20 @@ pub(crate) mod tests {
         s.choose(usize::MAX);
         s.approve(usize::MAX);
         assert!(!s.confirmed);
+    }
+
+    #[test]
+    fn locked_summary_only_names_a_current_approved_display() {
+        let mut s = Selection::default();
+        let mut monitors = screens(&["a", "b"]);
+        monitors[1].label = "Display 2 · A&B".into();
+        s.refresh(monitors, false);
+        s.choose(1);
+        assert!(!s.locked_status().contains("Display 2"));
+        s.approve(1);
+        assert!(s.locked_status().contains("Display 2 · A&&B"));
+        s.refresh(screens(&["a", "new"]), false);
+        assert!(s.locked_status().contains("No display approved"));
     }
 
     #[test]
