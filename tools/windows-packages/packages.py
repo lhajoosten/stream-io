@@ -89,6 +89,11 @@ keys or profiles. Stop if the instructions or credentials are unavailable.
 3. Choose Disconnect on the laptop. The session expires after two minutes.
    Disconnecting and removing these files both preserve local approval.
    Revoke on each device separately. Never clear a profile for recovery.
+
+See LICENSE.md from the source revision for the original project code and
+documentation. These terms exclude Stream I/O brand assets (including logos,
+wordmark and app icon), trailer and poster. No trademark rights are granted.
+Third-party material retains its own terms. See THIRD-PARTY-NOTICES.txt.
 """.encode()
 
     def files(self, role, binaries, notices):

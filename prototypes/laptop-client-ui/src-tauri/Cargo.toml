@@ -2,6 +2,7 @@
 name = "stream-io-laptop-shell"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 default-run = "stream-io-laptop-shell"
 
