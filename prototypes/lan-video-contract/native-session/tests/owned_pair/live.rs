@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{Read, Write};
+use std::net::TcpStream;
 
 fn codecs() -> PathBuf {
     fixtures().join("codecs")
@@ -223,6 +224,83 @@ fn reject_truncation_trailers_disagreement_failed_exit_and_stalls() {
         assert!(!laptop.join("live.quality").exists());
         released();
     }
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn stop_during_stalled_tls_handshake() {
+    fn stop(mut trial: Host) {
+        let mut errors = trial.0.stderr.take().unwrap();
+        let mut output = trial.0.stdout.take().unwrap();
+        // Keep the peer open throughout. Stop must join the worker before
+        // the two-second cleanup limit or five-second socket deadline.
+        thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        trial.0.stdin.as_mut().unwrap().write_all(b"!").unwrap();
+        trial.finish(false);
+        let elapsed = start.elapsed();
+        let mut message = String::new();
+        errors.read_to_string(&mut message).unwrap();
+        assert!(message.contains("Live test Cancelled."), "{message}");
+        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+        println!("Stop during stalled TLS took {elapsed:?}");
+        assert_eq!(output.read(&mut [0]).unwrap(), 0);
+        assert!(!codecs().join("encoded").exists());
+        assert!(!codecs().join("decoded").exists());
+    }
+
+    clear();
+    let (host, _) = pair("live-stop-host");
+    let endpoint = fs::read_to_string(host.join("host-address.txt"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut server = start(&host, "Balanced", 0);
+    let stalled = TcpStream::connect_timeout(&endpoint, Duration::from_secs(2)).unwrap();
+    let mut status = String::new();
+    BufReader::new(server.0.stderr.as_mut().unwrap())
+        .read_line(&mut status)
+        .unwrap();
+    assert_eq!(status.trim(), "connection received; authenticating");
+    stop(server);
+    drop(stalled);
+    // The host may still own TIME_WAIT after sending the first FIN.
+    assert!(TcpStream::connect_timeout(&endpoint, Duration::from_secs(1)).is_err());
+
+    let (host, laptop) = pair("live-stop-laptop");
+    let endpoint = fs::read_to_string(host.join("host-address.txt")).unwrap();
+    let listener = TcpListener::bind(endpoint).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let client = Host(
+        command("laptop", &laptop, "Balanced", 0)
+            .arg("--save-working")
+            .spawn()
+            .unwrap(),
+    );
+    let until = Instant::now() + Duration::from_secs(3);
+    let (mut stalled, _) = loop {
+        match listener.accept() {
+            Ok(pair) => break pair,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < until, "laptop did not connect");
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("accept failed: {error}"),
+        }
+    };
+    drop(listener);
+    stalled.set_nonblocking(false).unwrap();
+    stalled
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    // Observe the TLS ClientHello, then deliberately withhold the reply.
+    let mut byte = [0];
+    stalled.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [22]);
+    stop(client);
+    assert!(!laptop.join("live.quality").exists());
+    drop(stalled);
+    complete(&host, &laptop, "Balanced", false, 8_000_000);
 }
 
 #[test]

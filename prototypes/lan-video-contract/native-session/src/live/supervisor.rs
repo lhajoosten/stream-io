@@ -1,12 +1,12 @@
 //! The caller owns the only child. The I/O worker can block on pipes or
 //! TLS but cannot launch, save or retry independently after cancellation.
 use super::{Approved, Failure, IO_TIMEOUT, LISTEN, Profile, Report, Result, Role, Stage};
+use crate::{DeadlineSocket, host::Control};
 use std::{
     net::{Shutdown, TcpStream},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, Sender, SyncSender},
     },
     thread,
@@ -33,7 +33,7 @@ enum Event {
 
 pub(super) struct Watch {
     events: SyncSender<Event>,
-    pub stop: Arc<AtomicBool>,
+    pub control: Arc<Control>,
 }
 
 impl Watch {
@@ -48,9 +48,14 @@ impl Watch {
     pub fn admit(&self) -> Result<()> {
         self.send(Event::Admit)
     }
-    pub fn connected(&self, tcp: &TcpStream) -> Result<()> {
-        tcp.set_nodelay(true)?;
-        self.send(Event::Connected(tcp.try_clone()?))
+    pub fn connected(&self, socket: &mut DeadlineSocket) -> Result<()> {
+        // Poll only through the handshake and opening acknowledgment.
+        // Keep the transfer path free of per-packet polling delays.
+        self.control.io_phase()?;
+        socket.tcp.set_nonblocking(false)?;
+        socket.poll_control = None;
+        socket.tcp.set_nodelay(true)?;
+        self.send(Event::Connected(socket.tcp.try_clone()?))
     }
     pub fn progress(&self, stage: Stage) -> Result<()> {
         self.send(Event::Progress(stage, Instant::now() + IO_TIMEOUT))
@@ -77,9 +82,9 @@ pub(super) fn run(
     let (tx, rx) = mpsc::sync_channel(2);
     let watch = Watch {
         events: tx,
-        stop: Arc::new(AtomicBool::new(false)),
+        control: Control::new(),
     };
-    let stop = watch.stop.clone();
+    let control = watch.control.clone();
     let worker = thread::Builder::new()
         .spawn(move || super::transfer(trial, watch))
         .map_err(|_| Failure::At(Stage::Setup))?;
@@ -148,7 +153,7 @@ pub(super) fn run(
             Err(RecvTimeoutError::Disconnected) => break Ok(()),
         }
     };
-    stop.store(true, Ordering::Release);
+    control.stop();
     drop(rx);
     drop(waiting);
     if let Some(tcp) = socket {

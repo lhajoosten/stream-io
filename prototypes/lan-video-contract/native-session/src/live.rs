@@ -7,13 +7,12 @@ mod wire;
 
 use self::{approval::Approved, decoder::Receipt, supervisor::Watch, wire::Stream};
 use super::{
-    Events, IO_TIMEOUT, Profile, Result, Role, SessionId, close_client, close_host_inner,
-    open_client, open_host_while, receive, record,
+    Events, IO_TIMEOUT, Profile, Result, Role, SessionId, close_client_inner, close_host_inner,
+    open_client_while, open_host_while, receive, record,
 };
 pub use approval::{Preset, Request};
 use std::{
     io::{self, Read, Write},
-    sync::atomic::Ordering,
     thread,
     time::Duration,
 };
@@ -70,9 +69,10 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     let opening = trial.preset.opening();
     let mut stream = Stream::new(trial.preset);
     let mut timing = Timing::default();
-    let active = || !watch.stop.load(Ordering::Acquire);
+    let mut control = Events::Window(watch.control.clone());
+    let cancelled = || watch.control.io_phase().is_err();
     let check = |profile: &Profile| -> Result<()> {
-        if !active() || profile.binding() != trial.binding {
+        if cancelled() || profile.binding() != trial.binding {
             return Err("approval changed".into());
         }
         profile.try_authorized(|| Ok(()))
@@ -80,16 +80,16 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     watch.admit()?;
     let profile = match trial.request.role {
         Role::Host => {
-            let mut status = io::stderr();
             let (profile, mut tls, id) = open_host_while(
                 &trial.dir,
                 LISTEN,
                 opening,
-                &mut Events::Console(&mut status),
+                &mut control,
+                Some(&mut io::stderr()),
                 |profile| check(profile).is_ok(),
             )?;
             check(&profile)?;
-            watch.connected(&tls.sock.tcp)?;
+            watch.connected(&mut tls.sock)?;
             tls.sock.phase(Duration::from_secs(30), IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
             timing.exchange(&profile, &mut tls, &id, b"PRE1", &[])?;
@@ -126,14 +126,16 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 Ok(())
             })?;
             receive(&mut tls, b"CLOS", &id)?;
-            close_host_inner(&profile, tls, id, &Events::Console(&mut io::sink()))?;
+            close_host_inner(&profile, tls, id, &control)?;
             profile
         }
         Role::Laptop => {
-            check(&Profile::load(&trial.dir, Role::Laptop)?)?;
-            let (profile, mut tls, id) = open_client(&trial.dir, &watch.stop, opening)?;
+            let profile = Profile::load(&trial.dir, Role::Laptop)?;
             check(&profile)?;
-            watch.connected(&tls.sock.tcp)?;
+            let (profile, mut tls, id) =
+                open_client_while(profile, cancelled, opening, true, Some(&control))?;
+            check(&profile)?;
+            watch.connected(&mut tls.sock)?;
             tls.sock.phase(Duration::from_secs(30), IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
             let h1 = timing.begin(&mut tls, &id, b"PRE1")?;
@@ -183,7 +185,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             timing.ack(&profile, &mut tls, &id, h1, c2)?;
             receive(&mut tls, b"LAST", &id)?;
             timing.previous(&mut tls)?;
-            close_client(&profile, tls, id)?;
+            close_client_inner(&profile, tls, id, &control)?;
             profile
         }
     };
