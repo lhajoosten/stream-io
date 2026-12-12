@@ -68,6 +68,8 @@ jobs:
           set "failed=0"
           call :build conversion "d3d11.lib dxgi.lib dxguid.lib" || set "failed=1"
           call :build encode "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib" || set "failed=1"
+          rem Separate display executable is compile-only. Never start a capture trial here.
+          call :build display "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib user32.lib" || set "failed=1"
           call :reject_decoder_environment VSCMD_ARG_HOST_ARCH x86 || set "failed=1"
           call :reject_decoder_environment VSCMD_ARG_TGT_ARCH x86 || set "failed=1"
           call :reject_decoder_environment VCToolsVersion 14.43.0 || set "failed=1"
@@ -97,9 +99,11 @@ jobs:
           setlocal
           set "target=%~1"
           set "libs=%~2"
+          set "entry=%target%\main.cpp"
+          if "%target%"=="display" set "entry=encode\display.cpp"
           mkdir "%out%\%target%" || exit /b 1
           pushd "%out%\%target%" || exit /b 1
-          cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-%target%.exe "%src%\%target%\main.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 %libs%
+          cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-%target%.exe "%src%\%entry%" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 %libs%
           set "build_exit=%ERRORLEVEL%"
           echo target=%target% compile_exit=%build_exit%
           if "%build_exit%"=="0" (
@@ -115,7 +119,7 @@ jobs:
           COMPILE_OUTCOME: ${{ steps.build.outcome }}
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video'
-          foreach ($target in 'conversion','encode','decode') {
+          foreach ($target in 'conversion','encode','display','decode') {
             $binary = Join-Path $out "$target/video-$target.exe"
             $headersFile = Join-Path $out "$target/headers.txt"
             if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or

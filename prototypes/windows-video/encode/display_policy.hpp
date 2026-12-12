@@ -1,0 +1,129 @@
+#pragma once
+
+#include "../../windows-dxgi-capture/host_routing.hpp"
+#include "live_stream.hpp"
+
+namespace windows_video::display {
+
+// This command has its own executable. No synthetic, file or pipe modes.
+struct Selection {
+    std::uint32_t adapter{};
+    std::uint32_t output{};
+    host_routing::Expected expected{};
+    std::string_view display;
+};
+
+inline std::optional<Selection> parse(int argc, const char* const* argv) {
+    Selection s{};
+    const auto index = [](std::string_view token, std::uint32_t& result) {
+        return parse_adapter_index(token, result) && (token.size() == 1 || token.front() != '0');
+    };
+    if (argc != 7 || std::string_view(argv[1]) != "--local-display-once" ||
+        !index(argv[2], s.adapter) || !index(argv[3], s.output) ||
+        !host_routing::parse_expected(argv[4], argv[5], s.expected) ||
+        !s.expected.device || !(s.expected.luid.high || s.expected.luid.low) ||
+        !host_routing::valid_display(argv[6])) {
+        return std::nullopt;
+    }
+    s.display = argv[6];
+    return s;
+}
+
+inline const char* reject_output(const Selection& selection, bool attached, bool current,
+                                 bool upright_sdr, std::wstring_view device_name,
+                                 const host_routing::OutputIdentity& actual,
+                                 const host_routing::OutputIdentity& original) {
+    if (const auto* reason = host_routing::strict_output_rejection(
+            attached, current, device_name, selection.display, actual, original)) {
+        return reason;
+    }
+    if (!upright_sdr || std::int64_t(actual.right) - actual.left != pattern_width ||
+        std::int64_t(actual.bottom) - actual.top != pattern_height) {
+        return "display-mode";
+    }
+    return nullptr;
+}
+
+// Run only in this process, under one fresh local decision. Check the same
+// retained route on both sides of the modal prompt, before any DXGI lease.
+template <typename Verify, typename Prompt, typename Run>
+void approved_run(Verify verify, Prompt prompt, Run run) {
+    verify();
+    if (!prompt()) throw std::runtime_error("display consent declined or expired");
+    verify();
+    run();
+}
+
+// One per successful AcquireNextFrame, including mouse-only updates. The
+// native ReleaseFrame method is nonthrowing. Error unwinding is terminal.
+template <typename Duplication>
+class Lease {
+public:
+    explicit Lease(Duplication& duplication) : duplication_(duplication) {}
+    Lease(const Lease&) = delete;
+    Lease& operator=(const Lease&) = delete;
+    ~Lease() {
+        if (held_) (void)duplication_.ReleaseFrame();
+    }
+
+    auto release() {
+        if (!held_) throw std::logic_error("display lease already released");
+        held_ = false;
+        return duplication_.ReleaseFrame();
+    }
+
+private:
+    Duplication& duplication_;
+    bool held_ = true;
+};
+
+// A timeout or unusable update leaves the credit intact. Recompute the
+// latest due tick after the API calls and never submit past the deadline.
+template <typename Acquire, typename Clock>
+std::optional<std::uint64_t> poll_due(const sustained::Progress& progress,
+                                      std::uint64_t now, std::uint64_t epoch,
+                                      Acquire acquire, Clock clock) {
+    if (progress.draining()) return std::nullopt;
+    const auto duration = (sustained::warmup_seconds + sustained::measured_seconds) *
+                          progress.frequency();
+    if (now >= duration) return now;
+    if (!progress.can_submit(live::due(progress, now))) return std::nullopt;
+    const bool fresh = acquire(epoch + duration);
+    const auto next = clock();
+    if (next < epoch || next - epoch < now) throw std::runtime_error("display clock regressed");
+    if (next - epoch >= duration) return next - epoch;
+    if (!fresh) return std::nullopt;
+    return live::due(progress, next - epoch);
+}
+
+// Never repeat a previous desktop image. Skip pointer-only, pre-epoch and
+// obsolete updates without spending an encoder credit. A protected frame or
+// invalid clock terminates the trial, including during pointer updates.
+struct Updates {
+    std::uint64_t last = 0;
+    unsigned skipped = 0;
+    unsigned pointer_only = 0;
+
+    bool accept(std::int64_t presented, bool masked, std::uint64_t now,
+                std::uint64_t epoch, std::uint64_t frequency) {
+        if (masked) throw std::runtime_error("protected display content");
+        const auto timestamp = static_cast<std::uint64_t>(presented);
+        if (presented < 0 || timestamp > now || now < epoch ||
+            (timestamp && timestamp < last)) {
+            throw std::runtime_error("invalid display clock");
+        }
+        if (!timestamp) {
+            ++pointer_only;
+            return false;
+        }
+        const bool duplicate = last == timestamp;
+        last = timestamp;
+        if (duplicate || last < epoch || now - last > frequency / 10) {
+            ++skipped;
+            return false;
+        }
+        return true;
+    }
+};
+
+} // namespace windows_video::display

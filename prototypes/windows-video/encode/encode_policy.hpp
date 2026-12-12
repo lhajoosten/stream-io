@@ -124,6 +124,11 @@ public:
         return true;
     }
 
+    bool can_submit(std::uint64_t now) const {
+        return !draining() && credits_ && pending() < slots &&
+               now >= schedule_.next_deadline() && now < schedule_.duration();
+    }
+
     // Submit only the newest due tick, waiting for both a credit and a free slot.
     // The callback returns the time ProcessInput succeeded. A throw stops the run.
     // Return true exactly once, immediately before sending EOS.
