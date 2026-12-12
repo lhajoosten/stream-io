@@ -2,7 +2,7 @@
 
 For a new pair use [First Run](FIRST-RUN.md). Choose LAN discovery or explicitly opt into Bluetooth discovery on both devices. Enter the gaming PC’s six-digit code on the laptop, compare both screens and approve on each. Either method requires a private LAN.
 
-This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks a single gaming PC and laptop after pairing. The separate no-media test does not discover peers, enroll devices over the network, change the firewall, capture the desktop or send media or input. It implements the [local enrollment policy](../../../docs/spec/003-lan-device-enrollment.md) in an opt-in shell mode. The default shell still runs the offline demo. The private fixed preview is a separate build and takes precedence if enabled.
+This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks a single gaming PC and laptop after pairing. The separate no-media test does not discover peers, enroll devices over the network, change the firewall, capture the desktop or send media or input. It implements the [local enrollment policy](../../../docs/spec/005-lan-device-enrollment.md) in an opt-in shell mode. The default shell still runs the offline demo. The private fixed preview is a separate build and takes precedence if enabled.
 
 ## Disposable verification
 

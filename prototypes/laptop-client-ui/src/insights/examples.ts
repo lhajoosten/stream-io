@@ -21,7 +21,7 @@ export const examples = {
 export type Example = keyof typeof examples;
 type Health = "Unknown" | "Stable" | "Unstable";
 
-// Offline policy from docs/spec/002-local-diagnostics.md. Never grade an
+// Offline policy from docs/spec/004-local-diagnostics.md. Never grade an
 // intentionally idle source or apply this threshold to the local animation.
 export function fixtureHealth(samples: Sample[]): Health {
   let health: Health = "Unknown";

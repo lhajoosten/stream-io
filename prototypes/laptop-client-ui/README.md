@@ -261,7 +261,7 @@ The optional browser bookmark `stream-io.rehearsal.v1` contains only preset
 labels, a fictional endpoint letter, the step, a timestamp and a random rehearsal number. It is editable
 tutorial progress. It has no authority over access, authentication, sessions
 or devices. Expiry and comparison examples are scripted. Genuine checks
-belong to [native enrollment](../../docs/spec/003-lan-device-enrollment.md).
+belong to [native enrollment](../../docs/spec/005-lan-device-enrollment.md).
 Never use this flow with real identifiers. Reload drops every active action
 and permission. A forget interrupted during cleanup must be finished before
 pairing again.
