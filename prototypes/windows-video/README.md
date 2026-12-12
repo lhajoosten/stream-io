@@ -12,14 +12,15 @@ The acquisition and frame identifiers follow the [measurement plan](../../docs/m
 ## Build and run
 
 From the repository root in Bash on Linux or WSL, with a C++17 compiler and
-Node 24.22.3 for tests.
+Rust 1.100.1 for tests.
 
 ```sh
 src=prototypes/windows-video
 build=$(mktemp -d)
 c++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
   "$src/main.cpp" "$src/fixture_index.cpp" -o "$build/fixture-check"
-node "$src/test_fixture_index.mjs" "$build/fixture-check"
+rustc --edition=2024 --test "$src/test_fixture_index.rs" -o "$build/fixture-index-harness"
+STREAM_IO_FIXTURE_CHECK="$build/fixture-check" "$build/fixture-index-harness"
 ```
 
 Use the same executable for a standalone check. This example authors a
@@ -50,22 +51,24 @@ the build and tests from the same source bytes.
 ```sh
 git rev-parse HEAD
 c++ --version
-node --version
+rustc --version
 sha256sum -- "$src/README.md" "$src/fixture_index.cpp" "$src/fixture_index.hpp" \
-  "$src/main.cpp" "$src/test_fixture_index.mjs"
+  "$src/main.cpp" "$src/test_fixture_index.rs"
 sha256sum -- "$build/example.csv" "$build/example.h264"
 ```
 
-The implementation was exercised on WSL with GCC 13.3.0 and Node 24.22.3.
+The implementation was exercised on WSL with GCC 13.3.0 and Rust 1.100.1.
 On Windows, run the equivalent commands from an MSVC Developer Command Prompt
-at the repository root, with Node 24.22.3 on `PATH`.
+at the repository root, with Rust 1.100.1 on `PATH`.
 
 ```bat
 set "src=%CD%\prototypes\windows-video"
 set "build=%TEMP%\stream-io-fixture-check"
 mkdir "%build%"
 pushd "%build%"
-cl /nologo /std:c++17 /EHsc /O2 /W4 /Fe:fixture-check.exe "%src%\main.cpp" "%src%\fixture_index.cpp" && node "%src%\test_fixture_index.mjs" "%build%\fixture-check.exe"
+set "STREAM_IO_FIXTURE_CHECK=%build%\fixture-check.exe"
+cl /nologo /std:c++17 /EHsc /O2 /W4 /Fe:fixture-check.exe "%src%\main.cpp" "%src%\fixture_index.cpp" && rustc --edition=2024 --test "%src%\test_fixture_index.rs" -o fixture-index-harness.exe && fixture-index-harness.exe
+set "STREAM_IO_FIXTURE_CHECK="
 popd
 ```
 

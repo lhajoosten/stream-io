@@ -83,7 +83,7 @@ independent verification on that hardware.
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md), the [repository constitution](AGENTS.md)
 and [ownership guide](OWNERS.md). Run the portable video and measurement
-checks from the repository root with Bash, a C++17 compiler, Node 24.22.3 and
+checks from the repository root with Bash, a C++17 compiler, Rust 1.100.1 and
 Python 3.
 
 ```sh
