@@ -66,5 +66,16 @@ and [OWNERS.md](OWNERS.md).
 
 ## License
 
-This repository is publicly visible. All rights reserved. Public access
-does not grant an open-source license. See [LICENSE.md](LICENSE.md).
+The [MIT License](LICENSE.md) covers Stream I/O’s original code and
+documentation. Include the copyright and permission notices in all copies
+or substantial portions of this work.
+
+- Third-party dependencies and other third-party material retain their own
+  terms. The project grant excludes [bundled third-party license texts](tools/windows-packages/licenses/)
+  and third-party notices generated for web builds and Windows packages.
+- The grant excludes the [concept trailer](docs/media/stream-io-wide.mp4),
+  its [poster](docs/media/stream-io-wide.png) and Stream I/O brand assets,
+  including the logos, wordmark and [app icon](prototypes/laptop-client-ui/src-tauri/icons/icon.ico).
+  It grants no trademark rights.
+
+For an earlier release, consult the license at that revision.

@@ -26,6 +26,14 @@ criteria are in the [playable LAN spec](docs/spec/001-playable-lan.md).
    expanding device access, collecting real desktop content or changing
    network exposure.
 
+## Licensing contributions
+
+Submit original code and documentation under the [MIT License](LICENSE.md).
+Check that you have the right to contribute the work on those terms.
+Identify any third-party material in your pull request, cite its source
+and terms, and preserve the applicable notices. See the [license scope](README.md#license)
+for exclusions, including brand assets and promotional media.
+
 ## Verify the change
 
 Run the repository's portable suite from the root of your worktree:

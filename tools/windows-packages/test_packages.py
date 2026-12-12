@@ -218,7 +218,7 @@ class Rehearsal(unittest.TestCase):
         sha = commit(source)
         git(root, "clone", "-q", "source", "tools-revision")
         tools = root / "tools-revision"
-        (tools / "tools.txt").write_bytes(b"new")
+        (tools / "LICENSE.md").write_bytes(b"Different workflow license")
         main = commit(tools)
         with chdir(tools):
             release.check_landing("v1.2.3", sha, main)
@@ -262,7 +262,12 @@ class Rehearsal(unittest.TestCase):
             for role in PROGRAMS:
                 with ZipFile(BytesIO(assets[preview.filename(role)])) as package:
                     self.assertIn(b"Example notice", package.read("THIRD-PARTY-NOTICES.txt"))
-                    self.assertIn(b"No video", package.read("README.txt"))
+                    self.assertEqual(package.read("LICENSE.md"), b"License")
+                    instructions = package.read("README.txt")
+                    self.assertIn(b"No video", instructions)
+                    self.assertIn(b"LICENSE.md", instructions)
+                    self.assertIn(b"brand assets", instructions)
+                    self.assertIn(b"THIRD-PARTY-NOTICES.txt", instructions)
                     self.assertNotIn(b"excluded", assets[preview.filename(role)])
 
         # Simulate the publisher's fresh tools checkout with the downloaded files.
