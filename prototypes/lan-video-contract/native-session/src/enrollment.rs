@@ -148,7 +148,7 @@ impl Role {
     fn approval_saved(self) -> String {
         self.status(match self {
             Self::Host => {
-                "Approval saved here.\n\nCheck the laptop under Native session (no media) → Approve or revoke pairing. \
+                "Approval saved here.\n\nCheck local approval under Native session (no media) on the laptop. \
                 Once both devices approve, open stream-io-host.exe on this PC for the connection test."
             }
             Self::Laptop => {

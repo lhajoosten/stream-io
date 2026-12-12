@@ -78,6 +78,30 @@ class Packages(unittest.TestCase):
     def publish(self):
         release.publish(self.api, self.preview, 17, self.checksum, self.folder)
 
+    def test_both_zip_guides_cover_the_native_menu_and_local_revocation(self):
+        for role in PROGRAMS:
+            archive_bytes = self.assets[self.preview.filename(role)]
+            with self.subTest(role=role), ZipFile(BytesIO(archive_bytes)) as package:
+                guide = " ".join(package.read("README.txt").decode().split())
+                self.assertNotIn("Approve or revoke pairing", guide)
+                self.assertIn("Native session (no media) > Approve or recover pairing", guide)
+                self.assertIn("Refresh local pairing", guide)
+                self.assertIn("Rename this PC changes only the local display name", guide)
+                self.assertIn("PC availability unchecked", guide)
+                self.assertIn("starts idle", guide)
+                wait = guide.index("Wait for laptop")
+                deadline = guide.index("60 seconds")
+                connect = guide.index("Connect to paired gaming PC")
+                self.assertLess(wait, deadline)
+                self.assertLess(deadline, connect)
+                self.assertLess(connect, guide.index("Disconnect"))
+                self.assertLess(guide.index("Disconnect"), guide.index("Forget this PC"))
+                self.assertIn("disconnect first and wait for all laptop sessions to end", guide)
+                self.assertIn("No is the default", guide)
+                self.assertIn("revokes approval on this laptop only", guide)
+                self.assertIn("clears the local name", guide)
+                self.assertIn("new PC key and certificate", guide)
+
     def test_only_three_assets_identical_retry_and_resume(self):
         self.publish()
         expected = [*self.assets, CHECKSUMS]

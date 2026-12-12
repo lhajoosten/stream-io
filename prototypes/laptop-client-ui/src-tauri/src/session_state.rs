@@ -9,6 +9,7 @@ pub type Token = Arc<AtomicBool>;
 pub struct SessionState {
     active: Option<Token>,
     closing: bool,
+    reviewing: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Completion {
@@ -18,8 +19,30 @@ pub enum Completion {
     Failed,
 }
 impl SessionState {
+    pub fn idle(&self) -> bool {
+        !self.closing && self.active.is_none() && !self.reviewing
+    }
+
+    // A native dialog pumps messages. Fence reentrant menu events without
+    // holding a mutex over the prompt, then recheck before applying Forget.
+    pub fn begin_review(&mut self) -> bool {
+        if !self.idle() {
+            return false;
+        }
+        self.reviewing = true;
+        true
+    }
+
+    pub fn may_apply_review(&self) -> bool {
+        self.reviewing && !self.closing && self.active.is_none()
+    }
+
+    pub fn end_review(&mut self) {
+        self.reviewing = false;
+    }
+
     pub fn can_connect(&self, approved: bool) -> bool {
-        approved && !self.closing && self.active.is_none()
+        approved && self.idle()
     }
     pub fn start(&mut self, approved: bool) -> Option<Token> {
         if !self.can_connect(approved) {
@@ -68,6 +91,29 @@ impl SessionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn owner_changes_require_idle_even_while_cancelling_or_in_a_modal_loop() {
+        let mut state = SessionState::default();
+        let token = state.start(true).unwrap();
+        assert!(!state.begin_review());
+        assert!(state.may_show_connected(&token));
+        assert!(!state.begin_review());
+        assert!(state.disconnect());
+        assert!(!state.begin_review());
+        assert_eq!(state.complete(&token, true), Completion::Disconnected);
+        assert!(state.begin_review());
+        assert!(state.start(true).is_none());
+        assert!(!state.begin_review());
+        assert!(state.may_apply_review());
+        state.end_review();
+        assert!(!state.may_apply_review());
+        assert!(state.begin_review());
+        assert!(!state.close_requested());
+        assert!(!state.may_apply_review());
+        state.end_review();
+        assert!(!state.begin_review());
+    }
+
     #[test]
     fn stale_menu_approval_cannot_start_a_worker() {
         let mut state = SessionState::default();

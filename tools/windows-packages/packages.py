@@ -81,14 +81,28 @@ It requires owner-only NTFS profiles, separate credentials on each PC,
 OpenSSL and a trusted way to verify public certificate hashes. Never share
 keys or profiles. Stop if the instructions or credentials are unavailable.
 
-1. Gaming PC: open stream-io-pair.exe. Laptop: open stream-io-laptop-shell.exe
-   and choose Native session (no media) > Approve or revoke pairing.
+1. On the gaming PC, open stream-io-pair.exe. On the laptop, open
+   stream-io-laptop-shell.exe. To approve a new pair, choose
+   Native session (no media) > Approve or recover pairing.
    On each device verify all addresses and fingerprints before approving.
-2. On the gaming PC start stream-io-host.exe and confirm the one-time wait.
-   Within 60 seconds choose Connect to paired gaming PC on the laptop.
-3. Choose Disconnect on the laptop. The session expires after two minutes.
-   Disconnecting and removing these files both preserve local approval.
-   Revoke on each device separately. Never clear a profile for recovery.
+   If your menus differ, follow the linked guide for this build.
+2. On the laptop, choose Refresh local pairing to check approval here.
+   The menu shows "PC availability unchecked" even after local approval.
+   Rename this PC changes only the local display name.
+3. On the gaming PC, open stream-io-host.exe. It starts idle. Choose
+   Wait for laptop. Within 60 seconds choose Connect to paired gaming PC
+   on the laptop. For another attempt, reopen the host and choose
+   Wait for laptop again.
+4. Choose Disconnect on the laptop to end the test or Stop on the PC to
+   interrupt it. The session expires after two minutes. Disconnecting
+   and removing the extracted files both preserve approval.
+
+To remove the PC, disconnect first and wait for all laptop sessions to end.
+Choose Forget this PC in the laptop menu. No is the default and keeps the
+pairing. Yes revokes approval on this laptop only and clears the local name.
+To pair again, prepare a new PC key and certificate, then repeat approval.
+To revoke on the gaming PC, open stream-io-pair.exe there and review
+revocation separately. Never clear a profile for recovery.
 
 See LICENSE.md from the source revision for the original project code and
 documentation. These terms exclude Stream I/O brand assets (including logos,
