@@ -12,14 +12,14 @@ The acquisition and frame identifiers follow the [measurement plan](../../docs/m
 ## Build and run
 
 From the repository root in Bash on Linux or WSL, with a C++17 compiler and
-Python 3.8 or newer for tests.
+Node 24.22.3 for tests.
 
 ```sh
 src=prototypes/windows-video
 build=$(mktemp -d)
 c++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
   "$src/main.cpp" "$src/fixture_index.cpp" -o "$build/fixture-check"
-python3 "$src/test_fixture_index.py" "$build/fixture-check"
+node "$src/test_fixture_index.mjs" "$build/fixture-check"
 ```
 
 Use the same executable for a standalone check. This example authors a
@@ -50,22 +50,22 @@ the build and tests from the same source bytes.
 ```sh
 git rev-parse HEAD
 c++ --version
-python3 --version
+node --version
 sha256sum -- "$src/README.md" "$src/fixture_index.cpp" "$src/fixture_index.hpp" \
-  "$src/main.cpp" "$src/test_fixture_index.py"
+  "$src/main.cpp" "$src/test_fixture_index.mjs"
 sha256sum -- "$build/example.csv" "$build/example.h264"
 ```
 
-The implementation was exercised on WSL with GCC 13.3.0 and Python 3.14.8.
-For a future Windows run, the intended equivalent build and test commands are
-the following, from an MSVC Developer Command Prompt at the repository root.
+The implementation was exercised on WSL with GCC 13.3.0 and Node 24.22.3.
+On Windows, run the equivalent commands from an MSVC Developer Command Prompt
+at the repository root, with Node 24.22.3 on `PATH`.
 
 ```bat
 set "src=%CD%\prototypes\windows-video"
 set "build=%TEMP%\stream-io-fixture-check"
 mkdir "%build%"
 pushd "%build%"
-cl /nologo /std:c++17 /EHsc /O2 /W4 /Fe:fixture-check.exe "%src%\main.cpp" "%src%\fixture_index.cpp" && python "%src%\test_fixture_index.py" "%build%\fixture-check.exe"
+cl /nologo /std:c++17 /EHsc /O2 /W4 /Fe:fixture-check.exe "%src%\main.cpp" "%src%\fixture_index.cpp" && node "%src%\test_fixture_index.mjs" "%build%\fixture-check.exe"
 popd
 ```
 

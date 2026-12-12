@@ -8,7 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_compile_options(-O2 -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
 
 enable_testing()
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_program(NODE_EXECUTABLE NAMES node REQUIRED)
 
 set(video "${CMAKE_CURRENT_SOURCE_DIR}/../../prototypes/windows-video")
 
@@ -33,7 +33,7 @@ add_library(fixture-index OBJECT "${video}/fixture_index.cpp")
 add_executable(fixture-check "${video}/main.cpp")
 target_link_libraries(fixture-check PRIVATE fixture-index)
 add_test(NAME fixture-index-test
-    COMMAND Python3::Interpreter -B "${video}/test_fixture_index.py" $<TARGET_FILE:fixture-check>)
+    COMMAND "${NODE_EXECUTABLE}" "${video}/test_fixture_index.mjs" $<TARGET_FILE:fixture-check>)
 
 add_portable_test(fixture-writer-test test_fixture_writer.cpp)
 target_link_libraries(fixture-writer-test PRIVATE fixture-index)
