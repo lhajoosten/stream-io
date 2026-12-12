@@ -257,14 +257,7 @@ with commit, role-based environment, coarse stage outcomes, timing result,
 visible behavior and cleanup. Keep command lines, addresses, local paths,
 certificates, identifiers, logs and images private.
 
-## Developer comparison and portable checks
-
-The original [Python launcher](run_setup.py) remains available for a
-separately approved lab comparison. With Python 3.10+ on the laptop,
-replace only `& $launcher` in the selected command with
-`python -I -B prototypes/lan-video-contract/setup-test/run_setup.py`.
-Use fresh processes and fresh consent for that attempt. Never switch
-launchers to retry a failure under the same approval.
+## Developer checks
 
 To exercise the Rust launcher with disposable processes, run the following
 in `prototypes/lan-video-contract/native-session` with the pinned Rust
@@ -274,9 +267,7 @@ toolchain and dependencies already fetched for the development platform.
 cargo test --frozen --features setup-test --lib
 ```
 
-From the repository root check the comparison tool with
-`python3 -B prototypes/lan-video-contract/setup-test/test_run_setup.py`.
-Each suite uses isolated child processes in place of the two executables.
+The suite uses isolated child processes in place of the two executables.
 These checks cover binary pipe behavior, backpressure, privacy, mode mismatches,
 invalid evidence, timing classification, partial rates, cancellation and cleanup.
 They exercise no network, certificates, display or native codecs.

@@ -72,8 +72,7 @@ session logic and [starts the synthetic setup test](prototypes/lan-video-contrac
 The [reference video player](prototypes/windows-video/decode/README.md)
 uses C++. We build the [demo interface](prototypes/laptop-client-ui/)
 with React and TypeScript for the browser and Tauri shell. Developers
-use Python to [compare launchers](prototypes/lan-video-contract/setup-test/README.md#developer-comparison-and-portable-checks)
-and [analyze latency](tools/latency-score/README.md).
+use Python to [analyze latency](tools/latency-score/README.md).
 
 The [optional account service](prototypes/account-service/README.md)
 provides browser profiles. Signing in grants no access to a gaming PC.
