@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.3.0
+
+### ✨ Features
+
+- fit the authenticated setup stream to the laptop window ([#214](https://github.com/lhajoosten/stream-io/pull/214)) by [@lhajoosten](https://github.com/lhajoosten)
+- show the native session and let the owner stop it ([#219](https://github.com/lhajoosten/stream-io/pull/219)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- return focus to rejected two-factor codes ([#220](https://github.com/lhajoosten/stream-io/pull/220)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- package separate Windows host and laptop previews ([#221](https://github.com/lhajoosten/stream-io/pull/221)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.2.0...v0.3.0](https://github.com/lhajoosten/stream-io/compare/v0.2.0...v0.3.0)
+
 ## v0.2.0
 
 ### ✨ Features
