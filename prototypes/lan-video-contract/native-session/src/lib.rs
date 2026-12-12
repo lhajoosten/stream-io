@@ -9,7 +9,7 @@ mod policy;
 mod private_storage;
 #[cfg(any(feature = "loopback-fixture", feature = "setup-test"))]
 pub mod synthetic_video;
-pub use enrollment::{Change, Role, review};
+pub use enrollment::{Change, ReviewError, Role, guided_review, review};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,

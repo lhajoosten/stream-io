@@ -17,6 +17,9 @@ use stream_io_native_session::{Change, Role, connect, review};
 #[path = "owned_pair/setup.rs"]
 mod setup;
 
+#[path = "owned_pair/progress.rs"]
+mod progress;
+
 #[path = "owned_pair/video.rs"]
 mod video;
 
@@ -48,16 +51,19 @@ fn profile(name: &str, local: &str, peer: &str, port: u16) -> PathBuf {
     dir
 }
 
+fn check_approval(dir: &Path, prompt: &str) {
+    assert!(prompt.starts_with("Approve"));
+    for file in ["identity.der", "peer.der", "root.der"] {
+        let hash = ring::digest::digest(&ring::digest::SHA256, &fs::read(dir.join(file)).unwrap());
+        let expected: String = hash.as_ref().iter().map(|b| format!("{b:02X}")).collect();
+        assert!(prompt.replace(' ', "").contains(&expected));
+    }
+    assert!(prompt.contains(&fs::read_to_string(dir.join("host-address.txt")).unwrap()));
+}
+
 fn approve(dir: &Path, role: Role) {
     let result = review(dir, role, |prompt| {
-        assert!(prompt.starts_with("Approve"));
-        for file in ["identity.der", "peer.der", "root.der"] {
-            let hash =
-                ring::digest::digest(&ring::digest::SHA256, &fs::read(dir.join(file)).unwrap());
-            let expected: String = hash.as_ref().iter().map(|b| format!("{b:02X}")).collect();
-            assert!(prompt.replace(' ', "").contains(&expected));
-        }
-        assert!(prompt.contains(&fs::read_to_string(dir.join("host-address.txt")).unwrap()));
+        check_approval(dir, prompt);
         true
     });
     assert!(matches!(result, Ok(Change::Approved)));

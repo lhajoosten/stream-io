@@ -97,10 +97,7 @@ impl Profile {
     // fingerprints. Never include these in titles, logs, or diagnostics.
     fn prompt(&self) -> String {
         let (host, laptop) = self.ordered();
-        let peer = match self.role {
-            Role::Host => "laptop",
-            Role::Laptop => "gaming PC",
-        };
+        let peer = self.role.peer();
         let fingerprint = |cert: &[u8]| -> String {
             sha256(cert)
                 .chunks(4)
@@ -129,11 +126,132 @@ pub enum Change {
     Revoked,
 }
 
+impl Role {
+    fn peer(self) -> &'static str {
+        match self {
+            Self::Host => "laptop",
+            Self::Laptop => "gaming PC",
+        }
+    }
+
+    fn status(self, message: &str) -> String {
+        let device = match self {
+            Self::Host => "Gaming PC (host)",
+            Self::Laptop => "Laptop (client)",
+        };
+        format!(
+            "{device} — {message}\n\n\
+            The other device’s approval and availability are unchecked. This window won’t connect."
+        )
+    }
+
+    fn approval_saved(self) -> String {
+        self.status(match self {
+            Self::Host => {
+                "Approval saved here.\n\nCheck the laptop under Native session (no media) → Approve or revoke pairing. \
+                Once both devices approve, open stream-io-host.exe on this PC for the connection test."
+            }
+            Self::Laptop => {
+                "Approval saved here.\n\nCheck Stream I/O Pair on the gaming PC. \
+                Once both devices approve and the PC is waiting, choose Connect to paired gaming PC on this laptop."
+            }
+        })
+    }
+
+    fn revoked(self) -> String {
+        self.status(&format!(
+            "Pairing revoked here.\n\nTo pair again, prepare a new {} key and certificate first.",
+            self.peer()
+        ))
+    }
+
+    fn progress(self, saved: Option<&policy::Policy>) -> String {
+        let (status, action) = match saved {
+            Some(p) if p.active => (self.approval_saved(), "revocation"),
+            Some(_) => (self.revoked(), "a new approval"),
+            None => (
+                self.status(&format!(
+                    "No approval saved here.\n\nHave the {} ready to compare addresses and fingerprints.",
+                    self.peer()
+                )),
+                "approval",
+            ),
+        };
+        format!("{status}\n\nContinue to review {action}? Choose No to close without changes.")
+    }
+}
+
+impl Change {
+    pub fn guidance(&self, role: Role) -> Option<String> {
+        match self {
+            Self::Declined => None,
+            Self::Approved => Some(role.approval_saved()),
+            Self::Revoked => Some(role.revoked()),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReviewError {
+    Unreadable,
+    Changed,
+    Failed,
+}
+
+impl ReviewError {
+    pub fn guidance(&self, role: Role) -> String {
+        role.status(match self {
+            Self::Unreadable => {
+                "Cannot read local pairing status.\n\nKeep both apps offline and check the owner-only profile. \
+                Do not delete pairing files."
+            }
+            Self::Changed => {
+                "Pairing changed during review.\n\nReopen pairing to check the latest local status."
+            }
+            Self::Failed => {
+                "Pairing change failed.\n\nStop both apps and do not reconnect. \
+                Check the owner-only profile and retry any failed revocation."
+            }
+        })
+    }
+}
+
+fn checked_snapshot(dir: &Path, role: Role) -> Result<Option<policy::Policy>> {
+    super::check_storage(dir)?;
+    policy::snapshot(dir, role)
+}
+
+/// Entry point for the local owner dialogs. Progress only reads saved policy.
+/// No credentials are loaded until approval review. Neither dialog holds a lock.
+pub fn guided_review(
+    dir: &Path,
+    role: Role,
+    proceed: impl FnOnce(&str) -> bool,
+    confirm: impl FnOnce(&str) -> bool,
+) -> std::result::Result<Change, ReviewError> {
+    let before = checked_snapshot(dir, role).map_err(|_| ReviewError::Unreadable)?;
+    if !proceed(&role.progress(before.as_ref())) {
+        return Ok(Change::Declined);
+    }
+    // Compare the entire record. A replacement can have the same active flag.
+    if checked_snapshot(dir, role).map_err(|_| ReviewError::Unreadable)? != before {
+        return Err(ReviewError::Changed);
+    }
+    confirm_change(dir, role, before, confirm).map_err(|_| ReviewError::Failed)
+}
+
 /// Only an explicit local owner action may call this function. Revocation
 /// must remain possible when a credential has expired or been removed.
 pub fn review(dir: &Path, role: Role, confirm: impl FnOnce(&str) -> bool) -> Result<Change> {
-    super::check_storage(dir)?;
-    let before = policy::snapshot(dir, role)?;
+    confirm_change(dir, role, checked_snapshot(dir, role)?, confirm)
+}
+
+fn confirm_change(
+    dir: &Path,
+    role: Role,
+    before: Option<policy::Policy>,
+    confirm: impl FnOnce(&str) -> bool,
+) -> Result<Change> {
     if before.as_ref().is_some_and(|p| p.active) {
         if !confirm(
             "Revoke this pairing and end any active connection? Pairing again requires a new peer key.",

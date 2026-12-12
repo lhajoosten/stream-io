@@ -16,7 +16,7 @@ cargo test --frozen
 python -E -B tests/run_owned_pair.py
 ```
 
-The Python entry point runs the otherwise ignored tests with fresh short-lived synthetic certificates under a disposable private directory. It starts only the test host executable and Rust client on 127.0.0.1. The fixture build rejects LAN addresses and omits the Windows dialogs. The standard build rejects loopback, and neither build installs trust. The fixture exercises full TLS 1.3, both exact pins, missing credentials, mismatched profiles, disconnect, reconnect, revocation from either side, failed persistence, stale approval and key rotation. It checks listener expiry and process cleanup. Delete no user profiles. Keep only the test revision and coarse outcomes.
+The Python entry point runs the otherwise ignored tests with fresh short-lived synthetic certificates under a disposable private directory. It starts only the test host executable and Rust client on 127.0.0.1. The fixture build rejects LAN addresses and scripts the two owner choices in place of Windows dialogs. It checks read-only progress on both roles, cancellation at either step, missing credentials, unreadable records and a replacement saved while progress is open. The standard build rejects loopback, and neither build installs trust. The fixture exercises full TLS 1.3, both exact pins, missing credentials, mismatched profiles, disconnect, reconnect, revocation from either side, failed persistence, stale approval and key rotation. It checks listener expiry and process cleanup. Delete no user profiles. Keep only the test revision and coarse outcomes.
 
 ### Optional synthetic video on loopback
 
@@ -128,16 +128,29 @@ Get-FileHash root.der,peer.der,identity.der -Algorithm SHA256
 
 Both machines must independently compare host `root.der` to laptop `root.der`, host `identity.der` to laptop `peer.der`, and host `peer.der` to laptop `identity.der`. Verify the SAN IP, EKU and validity as well with `openssl x509 -inform DER -in identity.der -text -noout` and likewise `peer.der`. Confirm the owner-only ACLs and contents before use. This process trusts only these exact enrolled public certificates and the private CA, not system roots. Expiry requires a new owner-managed enrollment. No remote rotation or revocation mechanism exists.
 
+## Check local progress
+
+On the gaming PC open **Stream I/O Pair** (`stream-io-pair.exe`). On the laptop open `stream-io-laptop-shell.exe` and choose **Native session (no media) → Approve or revoke pairing**. The first window shows the role and saved local policy only. It never writes the profile, opens a listener or contacts the other device. It does not check credentials, connection readiness or approval on the other device.
+
+| Local status | Next step |
+| --- | --- |
+| No approval saved | Prepare both profiles and review approval below. |
+| Approval saved | Check the other device separately. Choose **No** here to keep this approval. |
+| Pairing revoked | Prepare a replacement with a new peer key before reviewing a fresh approval. |
+| Cannot read local pairing status | Keep both apps offline. Check the owner-only profile and follow the recovery instructions below. No change is offered. |
+
+**No** is the default at both steps. **Yes** on the first window only continues to review. If the policy changes while the window is open, close it and start again. A saved approval can still appear after an interrupted write, even if admission is blocked. Always follow the recovery instructions after a failed change.
+
 ## Approve, connect and stop
 
-1. On the gaming PC open `stream-io-pair.exe`. On the laptop open `stream-io-laptop-shell.exe` and choose **Native session (no media) → Approve or revoke pairing**. On both devices compare the exact two addresses, port and every group of all three SHA-256 fingerprints through the authorized channel. Select **No** on any discrepancy. Each local **Yes** authorizes just this pair. No listener or connection opens during approval.
+1. On each device needing approval, continue from local progress to the separate approval question. Compare the exact two addresses, port and every group of all three SHA-256 fingerprints through the authorized channel. If one device already approved, compare against that device’s original verified addresses and public certificate hashes as above. Stop if you cannot verify them. Select **No** on any discrepancy. Only **Yes** on the approval question saves this pair locally. Check both local approvals before continuing.
 2. With the approved private route and temporary firewall scope confirmed, open `stream-io-host.exe` on the PC and confirm the 60-second wait. The console alternative is `& $hostExe $pair 60` with an explicit 1–300 second window. The listener drops after one accepted socket, including a rejected peer. A wrong source, expired wait or failed authentication ends the attempt. The host checks both the source IP and the approved laptop certificate.
 3. On the laptop choose **Connect to paired gaming PC**. Require Connected in the title and a TLS 1.3 connected indication on the host. Hold idle at least two seconds. Select **Disconnect**. Require Disconnected on both sides and a successful host exit. Open a new listener and explicitly reconnect. Test closing the window both while connecting and during a session. The session expires after two minutes. Stop all owned processes, check listener cleanup, and remove temporary rules by the agreed expiry.
 4. Record only coarse outcomes, including whether the states matched. Never export private addresses, peer names, fingerprints, session identifiers, credentials or application traffic. Hardware and Windows GUI evidence must be collected independently. The hosted no-media test cannot establish either.
 
 ## Revoke, recover and replace
 
-On the gaming PC reopen **Stream I/O Pair** to revoke a lost laptop. On the laptop use **Approve or revoke pairing** to remove access to the PC. An active policy presents a revocation prompt even if certificates have expired. Confirm locally. Disconnect alone preserves pairing. Expect an active test to end without a clean disconnect result after revocation.
+On the gaming PC reopen **Stream I/O Pair** to revoke a lost laptop. On the laptop use **Approve or revoke pairing** to remove access to the PC. From **Approval saved**, continue to the separate revocation question. Confirm locally even if certificates have expired or credentials are missing. Revocation applies only here. Disconnect alone preserves pairing. Expect an active test to end without a clean disconnect result after revocation.
 
 The directory must remain local, unsynchronized and restricted to the owner. The Windows checks require a single allow entry for the current user, inherited by files and folders. Never edit, restore or transfer the policy files. A checksummed versioned policy binds the local role, exact certificates, root and endpoint. It contains no private key. A cross-process lock serializes changes with each control write. Idle workers poll for revoked authorization every 50 ms. Authentication and close phases each have a five-second I/O deadline. Revocation invalidates the permit before replacing the policy. Bytes already queued cannot be recalled.
 

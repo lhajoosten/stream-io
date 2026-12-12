@@ -1,5 +1,5 @@
 //! Native owner prompts, separate from the WebView and its simulated hosts.
-use super::{Change, Result, Role, review};
+use super::{Result, ReviewError, Role, guided_review};
 use std::path::PathBuf;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_TASKMODAL, MB_YESNO,
@@ -28,18 +28,19 @@ pub fn confirm(question: &str) -> bool {
 }
 
 pub fn manage(role: Role) {
-    let result = directory().and_then(|dir| review(&dir, role, confirm));
-    let message = match result {
-        Ok(Change::Declined) => return,
-        Ok(Change::Approved) => "Pairing approved. Connect separately to start a no-media session.",
-        Ok(Change::Revoked) => "Pairing revoked. New connections are blocked.",
-        Err(_) => {
-            dialog(
-                "Pairing change failed. Stop both apps and do not reconnect. Check the owner-only profile and retry any failed revocation.",
-                MB_ICONWARNING | MB_OK,
-            );
-            return;
+    let proceed =
+        |message: &str| dialog(message, MB_ICONINFORMATION | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+    let result = directory()
+        .map_err(|_| ReviewError::Unreadable)
+        .and_then(|dir| guided_review(&dir, role, proceed, confirm));
+    match result {
+        Ok(change) => {
+            if let Some(message) = change.guidance(role) {
+                dialog(&message, MB_ICONINFORMATION | MB_OK);
+            }
         }
-    };
-    dialog(message, MB_ICONINFORMATION | MB_OK);
+        Err(error) => {
+            dialog(&error.guidance(role), MB_ICONWARNING | MB_OK);
+        }
+    }
 }
