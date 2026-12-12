@@ -1,0 +1,65 @@
+name: Upkeep inventory
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * 1"
+  pull_request:
+    paths: [".github/workflows/upkeep.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      UPKEEP_SHA: 044e9ea729b03831a057dea8a228ad7d23d8f79b # v0.8.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: consumer
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: binary
+        with:
+          path: bin/upkeep
+          key: upkeep-ubuntu24-${{ runner.arch }}-${{ env.UPKEEP_SHA }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.binary.outputs.cache-hit != 'true'
+        with:
+          repository: lhajoosten/upkeep-bot
+          ref: ${{ env.UPKEEP_SHA }}
+          path: tool
+          persist-credentials: false
+      - name: Build locked Upkeep on cache miss
+        if: steps.binary.outputs.cache-hit != 'true'
+        working-directory: tool
+        run: |
+          cargo build --locked --release -p upkeep-cli
+          install -D target/release/upkeep ../bin/upkeep
+      - name: Inventory dependencies and reusable workflows offline
+        shell: bash
+        run: |
+          bin/upkeep --version
+          mkdir reports
+          for command in scan inventory workflow-pins; do
+            status=0
+            args=()
+            if [[ "$command" == scan ]]; then args=(--format json); fi
+            bin/upkeep "$command" --path consumer "${args[@]}" > "reports/$command.json" || status=$?
+            case "$status" in
+              0) result=complete ;;
+              4) result=partial; echo "::warning::Incomplete $command coverage. Review the report." ;;
+              *) exit "$status" ;;
+            esac
+            jq -e 'type == "object"' "reports/$command.json" >/dev/null
+            echo "- $command coverage: $result" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upkeep-inventory
+          path: reports/*.json
+          if-no-files-found: error
+          retention-days: 14
