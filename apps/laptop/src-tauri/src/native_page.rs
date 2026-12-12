@@ -1,5 +1,4 @@
-//! Native mode serves exactly two static assets. It cannot load the demo's
-//! host picker, grant capabilities, invoke commands, or select a profile.
+//! The laptop shell serves only the static connection instructions and stylesheet.
 use std::borrow::Cow;
 use tauri::{
     Assets, Wry,

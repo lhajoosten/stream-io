@@ -495,7 +495,7 @@ mod tests {
             "First Run",
             "Test setup",
             "return home",
-            "offline demo",
+            "Screen, audio and input stay off",
             "private LAN",
             "Show code",
             "Enter code",

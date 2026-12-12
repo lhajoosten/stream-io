@@ -1,6 +1,6 @@
 # Pair one laptop and check the connection
 
-Use the [physical test handoff](physical-test-handoff.md) before touching either Windows device. Use a private LAN and the same reviewed build on both machines. For practice without profiles, open the separate offline demo.
+Use the [physical test handoff](physical-test-handoff.md) before touching either Windows device. Use a private LAN and the same reviewed build on both machines.
 
 - **New pair with First Run** — [show a six-digit code on the gaming PC](../../crates/session/FIRST-RUN.md), enter it on the laptop, compare both screens and approve on each. LAN discovery is the default. To use Bluetooth discovery, select **Bluetooth** on both. Both choices require a private LAN. Once both show **Paired here**, go to [Check the gaming PC](#check-the-gaming-pc) for a separately approved connection test. There’s no need to make another profile.
 - **Existing local profiles** — the steps below recheck saved approvals as described in the [Windows lab](../../crates/session/WINDOWS-LAB.md). Keep the keys on their respective devices. The standalone Pair utility and native laptop pairing controls let you review or revoke local approvals. For a missing or revoked pair they direct you to First Run.

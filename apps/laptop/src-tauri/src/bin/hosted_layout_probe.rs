@@ -17,7 +17,7 @@ use tauri::{
 mod hosted_menu_intent;
 #[path = "../offline_navigation.rs"]
 mod offline_navigation;
-use offline_navigation::allow_demo_navigation;
+use offline_navigation::allow_embedded_navigation;
 
 type ProbeResult<T> = Result<T, Box<dyn Error>>;
 
@@ -291,7 +291,7 @@ fn run(root: PathBuf) -> ProbeResult<()> {
             let initial = Split::measure(parent)?;
             let origin = PhysicalPosition::new(0, 0);
             let builder = WebviewBuilder::from_config(config)
-                .on_navigation(allow_demo_navigation)
+                .on_navigation(allow_embedded_navigation)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false);
             let view = window.add_child(builder, origin, initial.web)?;

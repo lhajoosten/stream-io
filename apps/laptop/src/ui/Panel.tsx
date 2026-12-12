@@ -18,9 +18,3 @@ export function Panel({ header, footer, children, className = "", ...props }: Pa
     </section>
   );
 }
-
-export function PanelPair({ className = "", ...props }: ComponentPropsWithRef<"div">) {
-  return (
-    <div {...props} data-slot="panel-pair" className={`grid grid-cols-(--panel-pair) ${className}`.trim()} />
-  );
-}

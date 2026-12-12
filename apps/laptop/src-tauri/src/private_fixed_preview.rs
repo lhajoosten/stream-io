@@ -18,7 +18,7 @@ use tauri::{
     window::WindowBuilder,
 };
 
-use crate::offline_navigation::allow_demo_navigation;
+use crate::offline_navigation::allow_embedded_navigation;
 
 // Keep the standalone painter identical to the validated reference.
 #[rustfmt::skip]
@@ -169,14 +169,14 @@ impl Surface {
 
 fn title(status: Status) -> &'static str {
     match status {
-        Status::Idle => "Stream I/O Laptop Demo | Fixed preview ready",
-        Status::Preparing => "Stream I/O Laptop Demo | Preparing fixed clip",
-        Status::Playing => "Stream I/O Laptop Demo | Playing fixed clip (slow motion)",
-        Status::Paused => "Stream I/O Laptop Demo | Fixed preview paused",
-        Status::Stopping => "Stream I/O Laptop Demo | Stopping fixed preview",
-        Status::Stopped => "Stream I/O Laptop Demo | Fixed preview stopped",
-        Status::Complete => "Stream I/O Laptop Demo | Fixed preview complete",
-        Status::Unavailable => "Stream I/O Laptop Demo | Fixed preview unavailable (reopen app)",
+        Status::Idle => "Stream I/O Laptop | Fixed preview ready",
+        Status::Preparing => "Stream I/O Laptop | Preparing fixed clip",
+        Status::Playing => "Stream I/O Laptop | Playing fixed clip (slow motion)",
+        Status::Paused => "Stream I/O Laptop | Fixed preview paused",
+        Status::Stopping => "Stream I/O Laptop | Stopping fixed preview",
+        Status::Stopped => "Stream I/O Laptop | Fixed preview stopped",
+        Status::Complete => "Stream I/O Laptop | Fixed preview complete",
+        Status::Unavailable => "Stream I/O Laptop | Fixed preview unavailable (reopen app)",
     }
 }
 
@@ -290,7 +290,10 @@ impl Player {
             && window
                 .hwnd()
                 .is_ok_and(|hwnd| hwnd.0 as isize == self.parent)
-            && self.web.url().is_ok_and(|url| allow_demo_navigation(&url))
+            && self
+                .web
+                .url()
+                .is_ok_and(|url| allow_embedded_navigation(&url))
     }
 
     fn set_status(&mut self, status: Status) -> Trial<()> {
@@ -612,7 +615,7 @@ pub(crate) fn run(context: Context<Wry>) -> Trial<()> {
             let size = window.inner_size()?;
             let web = window.add_child(
                 WebviewBuilder::from_config(config)
-                    .on_navigation(allow_demo_navigation)
+                    .on_navigation(allow_embedded_navigation)
                     .on_new_window(|_, _| NewWindowResponse::Deny)
                     .on_download(|_, _| false),
                 PhysicalPosition::new(0, 0),

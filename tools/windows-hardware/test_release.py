@@ -228,7 +228,8 @@ class Rehearsal(unittest.TestCase):
         self.env.update(GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/42/merge",
                         GITHUB_REF_PROTECTED="false")
         for branch, sha, host in (("refactor/move-laptop-app", self.laptop_move, LEGACY_HOST),
-                                  ("refactor/session-layout", self.main, HOST)):
+                                  ("refactor/session-layout", self.main, HOST),
+                                  ("refactor/retire-offline-demo", self.main, HOST)):
             with self.subTest(branch=branch):
                 git(".", "checkout", "--quiet", "--detach", sha)
                 head = dict(repo=self.repo, ref=branch, sha=sha)

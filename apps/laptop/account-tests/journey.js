@@ -2,20 +2,11 @@
 // contain form values, recovery codes and mail links, even for passing steps.
 import { randomBytes } from "node:crypto";
 import { chromium, expect } from "@playwright/test";
-import { preview } from "vite";
+import { currentCode, startFixture } from "../../../prototypes/account-service/test/fixture.js";
 
-const offline = process.argv.includes("--offline");
 let step = "checking that DEBUG and PWDEBUG are disabled";
 
-async function startOffline() {
-  const server = await preview({ preview: { host: "127.0.0.1", port: 0 }, logLevel: "silent" });
-  return {
-    origin: `http://127.0.0.1:${server.httpServer.address().port}`,
-    close: () => server.close(),
-  };
-}
-
-async function exercise(browser, fixture, currentCode) {
+async function exercise(browser, fixture) {
   const { origin } = fixture;
   const page = await browser.newPage({ serviceWorkers: "block" });
   page.setDefaultTimeout(7500);
@@ -47,78 +38,32 @@ async function exercise(browser, fixture, currentCode) {
   const field = (name) => page.getByLabel(name, { exact: true });
   const heading = (name) => expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
 
-  step = "opening local play without an account request";
+  step = "opening signed-out settings without an account request";
   await page.goto(origin);
-  if (offline) {
-    await expect(button("Sign in")).toHaveCount(0);
-    await click("Everyday play");
-  } else {
-    await heading("Welcome back");
-    await button("Continue locally").press("Enter");
-  }
-  await click(
-    "Pair a PC",
-    "Continue on gaming PC",
-    "Compare on laptop",
-    "Confirm PC",
-    "Switch to gaming PC",
-    "Confirm laptop",
-    "Return home",
-    "Preferences",
-  );
-  await tab("Streaming");
-  const preference = page.getByRole("radio", { name: "Low Latency" });
-  await preference.check();
-  if (offline) {
-    await expect(page.getByRole("tab", { name: "Account" })).toHaveCount(0);
-  } else {
-    step = "checking narrow preferences on both devices";
-    await page.setViewportSize({ width: 360, height: 740 });
-    const section = field("Preferences section");
-    async function checkSections() {
-      for (const label of [
-        "General",
-        "Devices",
-        "Streaming",
-        "Audio",
-        "Input",
-        "Appearance",
-        "Diagnostics",
-        "Security",
-        "Account",
-      ]) {
-        await section.selectOption({ label });
-        await expect(section).toHaveValue(label);
-        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      }
-      await expect(button("Sign in")).toBeVisible();
-    }
-    await checkSections();
-    await click("Back", "Host center", "Preferences");
-    await checkSections();
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await click("Back", "Laptop", "Preferences");
-    await tab("Account");
-    expect(unexpectedRequest).toBe(false);
-    allowAccounts = true;
-    await exerciseAccount();
-    allowAccounts = false;
-  }
+  await heading("Welcome back");
+  await page.getByRole("button", { name: /^Theme:/ }).click();
+  await field("Mint Breeze").press("Space");
+  await page.keyboard.press("Escape");
+  await button("Account settings").press("Enter");
+  await heading("Account settings");
 
-  step = "checking saved pairing, preferences and sharing defaults";
-  await tab("Streaming");
-  await expect(preference).toBeChecked();
-  await click("Back", "Connect");
-  await heading("Waiting for Gaming PC to approve");
-  await expect(button("Approve sharing")).toHaveCount(0);
-  await click("Review on gaming PC");
-  await heading("Request from Laptop");
-  await expect(button("Approve sharing")).toBeVisible();
-  for (const name of ["Allow audio", "Allow input"]) {
-    await expect(page.getByRole("checkbox", { name })).not.toBeChecked();
+  step = "checking narrow account settings";
+  await page.setViewportSize({ width: 360, height: 740 });
+  const section = field("Account settings section");
+  for (const label of ["Security", "Account"]) {
+    await section.selectOption(label);
+    await expect(page.getByRole("tabpanel", { name: label, exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
-  await click("Decline");
-  await expect(button("Connect")).toBeVisible();
+  await expect(button("Resume a session")).toBeVisible();
+  expect(unexpectedRequest).toBe(false);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  allowAccounts = true;
+  await exerciseAccount();
+  allowAccounts = false;
+  await heading("Account settings");
+  await expect(page.getByRole("button", { name: "Theme: Mint Breeze" })).toBeVisible();
   expect(unexpectedRequest).toBe(false);
   expect(pageError).toBe(false);
 
@@ -165,7 +110,7 @@ async function exercise(browser, fixture, currentCode) {
       expect((await storage()) === device).toBe(true);
     }
 
-    step = "registering from the local profile";
+    step = "registering from signed-out settings";
     await click("Sign in", "Create an account");
     await field("Display name").fill("Test player");
     await field("Email address").fill(email);
@@ -181,7 +126,6 @@ async function exercise(browser, fixture, currentCode) {
 
     step = "signing in and editing the profile";
     await signIn(first);
-    await click("Preferences");
     await tab("Account");
     await click("Edit name");
     await expect(field("Display name")).toHaveValue("Test player");
@@ -220,7 +164,6 @@ async function exercise(browser, fixture, currentCode) {
     await signIn(first);
     await click("Use a recovery code");
     await field("Recovery code").fill(recovery);
-    // Signing in from Preferences returns directly to the Account section.
     await click("Verify and sign in");
     await expect(page.getByText("Updated player", { exact: true }).first()).toBeVisible();
     await signOut();
@@ -241,7 +184,7 @@ async function exercise(browser, fixture, currentCode) {
     await signIn(replacement);
     // Use the next accepted time step so fast runs never replay enrollment.
     await field("Authenticator code").fill(await currentCode(uri, 1));
-    await click("Verify and sign in", "Preferences");
+    await click("Verify and sign in");
     await signOut();
   }
 }
@@ -249,15 +192,12 @@ async function exercise(browser, fixture, currentCode) {
 async function run() {
   if (process.env.DEBUG || process.env.PWDEBUG) throw new Error();
   step = "starting the local fixture";
-  const { startFixture, currentCode } = offline
-    ? { startFixture: startOffline }
-    : await import("../../../prototypes/account-service/test/fixture.js");
   const fixture = await startFixture();
   try {
     step = "starting Chromium";
     const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
     try {
-      await exercise(browser, fixture, currentCode);
+      await exercise(browser, fixture);
     } finally {
       await browser.close();
     }
@@ -268,7 +208,7 @@ async function run() {
 
 try {
   await run();
-  console.log(offline ? "Offline journey passed" : "Account journey passed");
+  console.log("Account journey passed");
 } catch {
   // Never log Playwright errors. They can include the page URL and form input.
   console.error(`Journey failed while ${step}`);

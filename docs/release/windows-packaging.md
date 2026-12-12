@@ -62,9 +62,9 @@ Get-AuthenticodeSignature -FilePath .\*.exe | Select-Object Path, Status
 
 Device use requires [physical preflight](../operations/physical-test-handoff.md) and an existing pair approved on both devices on a private LAN. The ZIPs omit [First Run](../../crates/session/FIRST-RUN.md). For a new pair, use First Run from the same reviewed revision on both devices and confirm **Paired here** on each. Follow the [connection and revocation guide](../../crates/session/WINDOWS-LAB.md). Use matching builds, ordinary users, owner-only NTFS profiles and Evergreen WebView2 on the laptop. Never bypass Windows trust warnings. Disconnecting or removing a ZIP does not revoke a pairing.
 
-## Build the existing laptop demo locally
+## Build the native laptop shell locally
 
-The [ordinary laptop workflow](../../.github/workflows/laptop-client-windows-shell.yml) builds the separate offline React demo without the native session menu. Its [Tauri configuration](../../apps/laptop/src-tauri/tauri.conf.json) disables bundling. Its optional [startup smoke](https://github.com/lhajoosten/stream-io/pull/69) requires an eligible hosted desktop and may report **NOT RUN**.
+The [ordinary laptop workflow](../../.github/workflows/laptop-client-windows-shell.yml) builds the default native connection shell and exercises the session menu. Its [Tauri configuration](../../apps/laptop/src-tauri/tauri.conf.json) disables bundling. Its optional [startup smoke](https://github.com/lhajoosten/stream-io/pull/69) requires an eligible hosted desktop and may report **NOT RUN**.
 
 Start from an exact reviewed commit in a clean, restricted checkout. Use Windows x64, the versions in [`.nvmrc`](../../apps/laptop/.nvmrc) and [`package.json`](../../apps/laptop/package.json), an x64 Visual Studio 2022 developer prompt with MSVC **14.44** and Windows SDK **10.0.26100.0**, and the Rust toolchain pinned in [`rust-toolchain.toml`](../../apps/laptop/src-tauri/rust-toolchain.toml). The current pins are Node **24.22.3**, npm **11.19.1**, and Rust **1.100.1**. Confirm that the toolchain outputs are the expected native x64 ones before building. Use already provisioned, approved tooling rather than installing into a recipient’s machine.
 
@@ -78,7 +78,7 @@ node --version
 npm --version
 cd apps\laptop
 npm ci --ignore-scripts --no-audit --no-fund
-npm run build
+npm run build:native
 cd src-tauri
 set "TAURI_CONFIG="
 set "CARGO_TARGET_DIR=%TEMP%\stream-io-shell-%RANDOM%-%RANDOM%"
@@ -138,9 +138,9 @@ Before approval to deliver, verify Authenticode on the final executable(s) and i
 | Symptom | First safe check |
 | --- | --- |
 | Windows refuses to start the file | Check expected role, x64 target, exact digest, approved signer/status and endpoint policy. Stop if blocked. Record the loader error; never disable Defender or SmartScreen. |
-| Window opens blank or closes early | Verify the actual Evergreen Runtime version and fresh test profile, then confirm the build revision and mode. Only the offline demo needs `npm run build`. A headless or inaccessible desktop can make an optional smoke report **NOT RUN** rather than a runtime pass. Do not reset a real user’s profile to diagnose a hosted fixture. |
+| Window opens blank or closes early | Verify the actual Evergreen Runtime version and fresh test profile, then confirm the build revision and mode. Rebuild the connection HTML and stylesheet with `npm run build:native` before compiling the shell. A headless or inaccessible desktop can make an optional smoke report **NOT RUN** rather than a runtime pass. Do not reset a real user’s profile to diagnose a hosted fixture. |
 | Works on a builder, fails on clean Windows | Check PE architecture and dependency imports, SDK versus target OS assumptions, and actual WebView2/VC runtime availability. If an app prerequisite is confirmed, use its approved official installer or package policy; never grab an arbitrary missing DLL. |
 | Local build succeeded but there is no installer | Expected: bundling is disabled. The executable is under `%CARGO_TARGET_DIR%\x86_64-pc-windows-msvc\release`; this workflow does not emit a setup file or upload it. |
-| App starts but there is no host/stream | Expected for the current offline demo. Verify the candidate’s role and feature scope; do not open a port or start a probe to make the demo connect. |
+| Connection shell starts with no video | The connection preview tests the encrypted session without media. Use the role-specific [hardware test kit](hardware-test-guide.md) for view-only desktop sharing. |
 
 **Open decisions:** authorized recipients and private channel, supported Windows builds and architectures, version/app IDs and storage paths for real host/client, dependency and notice inventories, installer format and install scope per role, Evergreen remediation policy, publisher/timestamp/revocation plan, and upgrade/data ownership. Keep these open until approved and tested. No delivery date or Windows support guarantee is implied by this runbook.

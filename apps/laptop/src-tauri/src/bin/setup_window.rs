@@ -11,7 +11,7 @@ mod control;
 mod offline_navigation;
 
 #[cfg(windows)]
-use offline_navigation::allow_demo_navigation;
+use offline_navigation::allow_embedded_navigation;
 #[cfg(windows)]
 use std::{
     borrow::Cow,
@@ -32,7 +32,7 @@ use tauri::{
     webview::NewWindowResponse,
 };
 
-// Never embed the offline or account application in an IPC-enabled window.
+// The IPC-enabled window serves its own setup assets.
 #[cfg(windows)]
 struct SetupPage;
 #[cfg(windows)]
@@ -88,7 +88,7 @@ fn context(title: &str) -> Context<Wry> {
 #[cfg(windows)]
 fn allowed(label: &str, url: &Url, body: &InvokeBody) -> bool {
     label == "main"
-        && allow_demo_navigation(url)
+        && allow_embedded_navigation(url)
         && matches!(body, InvokeBody::Json(value) if value.as_object().is_some_and(|o| o.is_empty()))
 }
 
@@ -137,7 +137,7 @@ fn main() {
                 .incognito(true)
                 .devtools(false)
                 .on_navigation(move |url| {
-                    allow_demo_navigation(url) && !opened.swap(true, Ordering::Relaxed)
+                    allow_embedded_navigation(url) && !opened.swap(true, Ordering::Relaxed)
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false)

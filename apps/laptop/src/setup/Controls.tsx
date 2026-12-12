@@ -2,7 +2,7 @@ import { SetupIcon } from "./SetupIcon";
 import { Children, type ComponentPropsWithRef, type ReactNode, type Ref } from "react";
 
 // The setup executable embeds only this entry point. Keep these shared
-// replay and live controls independent of the offline demo and its theme.
+// replay and live controls independent of the separate account interface.
 type Content = { children: ReactNode };
 const emphasis = "text-slate-950 dark:text-slate-100";
 const accent = "text-teal-700 dark:text-teal-300";

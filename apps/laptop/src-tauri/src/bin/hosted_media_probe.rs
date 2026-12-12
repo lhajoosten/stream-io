@@ -677,7 +677,7 @@ fn main() -> Trial<()> {
             let origin = PhysicalPosition::new(0, 0);
             let web = window.add_child(
                 WebviewBuilder::from_config(config)
-                    .on_navigation(offline_navigation::allow_demo_navigation)
+                    .on_navigation(offline_navigation::allow_embedded_navigation)
                     .on_new_window(|_, _| NewWindowResponse::Deny)
                     .on_download(|_, _| false),
                 origin,

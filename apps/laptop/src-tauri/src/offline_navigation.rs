@@ -3,7 +3,7 @@
 use tauri::Url;
 
 /// Reject links and arguments outside the pinned Windows asset origin.
-pub(crate) fn allow_demo_navigation(url: &Url) -> bool {
+pub(crate) fn allow_embedded_navigation(url: &Url) -> bool {
     // The pinned Windows Tauri runtime maps the embedded protocol to HTTPS.
     url.scheme() == "https"
         && url.host_str() == Some("tauri.localhost")

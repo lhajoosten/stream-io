@@ -26,10 +26,11 @@ body:
     attributes:
       label: Where did this happen?
       options:
-        - Offline demo
-        - Native Windows session
-        - Both
-        - Other or before a session started
+        - Windows First Run or device pairing
+        - Windows desktop sharing
+        - Windows connection test
+        - Optional account service
+        - Other
     validations:
       required: true
   - type: input

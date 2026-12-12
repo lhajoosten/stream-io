@@ -11,7 +11,7 @@ export default defineConfig({
     launchOptions: executablePath ? { executablePath } : {},
   },
   webServer: {
-    command: "npm run preview -- --config vite.setup.config.ts --port 4191 --strictPort",
+    command: "npm run preview -- --port 4191 --strictPort",
     url: baseURL,
     reuseExistingServer: false,
   },

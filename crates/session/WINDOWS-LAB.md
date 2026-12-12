@@ -2,7 +2,7 @@
 
 For a new pair use [First Run](FIRST-RUN.md). Choose LAN discovery or explicitly opt into Bluetooth discovery on both devices. Enter the gaming PC’s six-digit code on the laptop, compare both screens and approve on each. Either method requires a private LAN.
 
-This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks a single gaming PC and laptop after pairing. The separate no-media test does not discover peers, enroll devices over the network, change the firewall, capture the desktop or send media or input. It implements the [local enrollment policy](../../docs/spec/005-lan-device-enrollment.md) in an opt-in shell mode. The default shell still runs the offline demo. The private fixed preview is a separate build and takes precedence if enabled.
+This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks a single gaming PC and laptop after pairing. The separate no-media test does not discover peers, enroll devices over the network, change the firewall, capture the desktop or send media or input. It implements the [local enrollment policy](../../docs/spec/005-lan-device-enrollment.md) in the default laptop shell. The private fixed preview uses a separate build mode.
 
 ## Disposable verification
 
@@ -71,9 +71,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Dependency install failed' }
 npm run build:native
 if ($LASTEXITCODE -ne 0) { throw 'Native page build failed' }
 Set-Location src-tauri
-cargo test --release --locked --target-dir target --target x86_64-pc-windows-msvc --features native-session
+cargo test --release --locked --target-dir target --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE -ne 0) { throw 'Shell tests failed' }
-cargo build --release --locked --target-dir target --target x86_64-pc-windows-msvc --features native-session --bin stream-io-laptop-shell
+cargo build --release --locked --target-dir target --target x86_64-pc-windows-msvc --bin stream-io-laptop-shell
 if ($LASTEXITCODE -ne 0) { throw 'Laptop build failed' }
 $clientExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-laptop-shell.exe).Path
 Pop-Location
@@ -83,7 +83,7 @@ foreach ($image in $pairExe, $hostExe, $clientExe) {
 }
 ```
 
-The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `npm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. The [Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml) covers the demo and private preview separately.
+The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `npm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. The [Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml) covers the default connection shell and private preview separately.
 
 The session library pins rustls and webpki with the ring provider. They supply TLS, certificate checks, randomness and SHA-256 without system roots. The existing locked windows-sys release supplies Windows owner dialogs, access checks and certificate Key Usage inspection. The application adds no new protocol downgrade or system trust path. A build does not sign the binaries. Follow existing execution policy, including any required signing and verification. Record the final revision, binary hashes, signing status, Windows version and authorized environment separately from connection outcomes.
 

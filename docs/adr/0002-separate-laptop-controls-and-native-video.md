@@ -1,10 +1,11 @@
 # 0002 — Keep laptop controls separate from the native video surface
 
-**Status: proposed.** This decision does not authorize hardware access, capture, or a new WebView capability.
+**Status: proposed.** The offline demo references in this ADR describe the retired
+prototype. This decision does not authorize hardware access, capture, or a new WebView capability.
 
 ## Decision
 
-Keep Tauri/React responsible for controls and session status. Keep decoded frames, graphics ownership, and presentation on the native side; do not send pixels through WebView IPC. The offline demo stays embedded and local, with no executable or path selection, shell command, or navigation from preview data. Keep the independent C++ reference from [ADR 0001](0001-rust-engine-cpp-reference.md) for feasibility and comparisons, not as the product renderer.
+Keep Tauri/React responsible for controls and session status. Keep decoded frames, graphics ownership, and presentation on the native side; do not send pixels through WebView IPC. The original proposal kept the offline demo embedded and local, with no executable or path selection, shell command, or navigation from preview data. Keep the independent C++ reference from [ADR 0001](0001-rust-engine-cpp-reference.md) for feasibility and comparisons, not as the product renderer.
 
 Do not build a throwaway broker just to launch the same software fixture that [#61](https://github.com/lhajoosten/stream-io/pull/61) already checks directly on hosted Windows. If a separate native fixture control becomes useful before renderer integration, make it an explicit, fixed, argument-free intent from the embedded main view. It must not be the demo “Connect” action, consume a demo host as an adapter, accept WebView-supplied paths or arguments, or start more than one operation at a time. Test changed control and trust boundaries, not merely whether a subprocess launches.
 

@@ -20,7 +20,8 @@ commit in your report. You do not need to repeat an unsafe test.
 ## What to include
 
 - Name the affected component and revision, the operating system and whether
-  you used the offline demo or a native session.
+  the issue occurred in device pairing, a Windows session or the optional
+  account service.
 - Describe the access needed, what you expected, what happened and who
   could be affected.
 - Give the shortest safe steps to reproduce the problem with synthetic

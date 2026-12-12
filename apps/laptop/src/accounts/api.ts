@@ -32,11 +32,7 @@ const messages: Record<string, string> = {
 
 export class AccountError extends Error {
   constructor(public code: string) {
-    super(
-      Object.hasOwn(messages, code)
-        ? messages[code]
-        : "Account service unavailable. Try again later. You can still play locally.",
-    );
+    super(Object.hasOwn(messages, code) ? messages[code] : "Account service unavailable. Try again later.");
   }
 }
 

@@ -62,6 +62,7 @@ def select(env, event, publishing):
             ("o001/panel120", "main"): DESKTOP_RC,
             ("refactor/move-laptop-app", "main"): preview,
             ("refactor/session-layout", "main"): preview,
+            ("refactor/retire-offline-demo", "main"): preview,
         }
         branches = pr["head"]["ref"], pr["base"]["ref"]
         require(branches in tags, "Unexpected rehearsal")
