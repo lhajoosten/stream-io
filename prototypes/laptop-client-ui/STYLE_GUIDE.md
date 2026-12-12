@@ -232,12 +232,12 @@ npm run test:setup
 npm run test:accounts
 ```
 
-`npm run lint` runs the [Tailwind guard](scripts/lint-tailwind.ts) and
-Oxlint. The guard checks application sources, static pages, build configuration
-and native code, including new files in the Git checkout. See the
-[positive and negative samples](unit/tailwind.test.ts). Review generated
-markup and dynamic values as well, since static checks cannot prove the
-behavior of arbitrary code. Oxlint checks correctness, hook ordering,
+`npm run lint` uses Oxlint to reject JSX style props, style elements and
+stylesheet imports outside the Tailwind entry points. A small
+[file check](scripts/lint-tailwind.ts) also flags tracked and new nonignored
+stylesheets, inline markup and common DOM style writes, including in native
+pages. See the [examples](unit/tailwind.test.ts). Review dynamic styles and
+generated markup manually. Oxlint also checks correctness, hook ordering,
 dependencies and component identity. Run `npm run fmt` to apply Oxfmt to the
 frontend code, tests and tool configs. Vitest runs only the tests in
 [unit](unit). Playwright exercises the built entry points. The optional
