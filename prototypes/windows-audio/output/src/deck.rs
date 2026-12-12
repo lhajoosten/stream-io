@@ -31,6 +31,14 @@ enum Command {
     Revoke,
 }
 
+fn in_bar(cmd: Command) -> bool {
+    matches!(cmd, Command::Mute | Command::Unmute)
+}
+
+fn release_pad(compact: bool, foreground: bool, focused: bool) -> bool {
+    compact || !foreground || !focused
+}
+
 // Names are validated for length, uniqueness and safe display by the
 // endpoint enumerator. Never infer a selection from the first/default row.
 #[derive(Clone, Copy)]
@@ -110,14 +118,39 @@ fn diagnostics(status: Status) -> String {
     )
 }
 
-fn audio_status(status: Status, audio: &AudioStatus) -> String {
-    use AudioState::*;
-    let state = channel(
+fn audio_permission(status: Status) -> &'static str {
+    channel(
         status.audio,
         status.local_audio,
         status.peer_audio,
         status.audio_revoked,
-    );
+    )
+}
+
+fn input_permission(status: Status) -> &'static str {
+    channel(
+        status.input,
+        status.local_input,
+        status.peer_input,
+        status.input_revoked,
+    )
+}
+
+fn permissions(status: Status, audio: &AudioStatus) -> String {
+    let sound = audio_permission(status);
+    let input = input_permission(status);
+    let warning = match audio.state {
+        AudioState::Lost => " (lost)",
+        AudioState::Failed => " (failed)",
+        AudioState::Unconfirmed => " (check output)",
+        _ => "",
+    };
+    format!("Audio {sound}{warning}   ·   Test input {input}")
+}
+
+fn audio_status(status: Status, audio: &AudioStatus) -> String {
+    use AudioState::*;
+    let state = audio_permission(status);
     let route = match audio.state {
         Off => "off",
         Loading => "listing outputs…",
@@ -127,7 +160,7 @@ fn audio_status(status: Status, audio: &AudioStatus) -> String {
         Lost => "lost — choose again",
         Failed => "failed — choose again",
         Closing => "closing",
-        Unconfirmed => "stop unconfirmed — check device",
+        Unconfirmed => "unavailable — verify device stopped",
     };
     format!("Audio {state}   ·   Local route {route}")
 }
@@ -140,6 +173,9 @@ fn counters(audio: &AudioStatus) -> String {
 }
 
 fn volume(audio: &AudioStatus) -> String {
+    if audio.state == AudioState::Unconfirmed {
+        return "Verify output stopped".into();
+    }
     let mute = if audio.muted { "Muted" } else { "Sound on" };
     format!("{mute}   ·   Level {}/5", audio.level)
 }
@@ -155,12 +191,7 @@ fn timing(audio: &AudioStatus) -> String {
 }
 
 fn target(role: Role, status: Status) -> String {
-    let state = channel(
-        status.input,
-        status.local_input,
-        status.peer_input,
-        status.input_revoked,
-    );
+    let state = input_permission(status);
     let held = match (status.a, status.b) {
         (true, true) => "A + B",
         (true, false) => "A",
