@@ -1,6 +1,7 @@
 # Share one display with a paired laptop
 
-`stream-io-share` runs one **view-only** Windows session for [#272](https://github.com/lhajoosten/stream-io/issues/272).
+The installed hardware app and `stream-io-share` each run one **view-only**
+Windows session for [#272](https://github.com/lhajoosten/stream-io/issues/272).
 The host can send the **whole selected desktop**, including visible overlays
 and notifications. The default is **15 seconds** (900 source ticks at
 60 Hz). Both owners may separately opt into **up to 65 minutes** for one
@@ -12,7 +13,33 @@ remain independent. Their approvals never authorize sharing.
 The separate [gameplay API](GAMEPLAY.md) requires its own opening and
 fresh local decisions for optional playback audio and the owned test pad.
 
-## Owner-operated Windows procedure
+## Share from the installed hardware app
+
+Follow the [paired app walkthrough](../../../docs/release/hardware-test-guide.md#share-your-desktop-from-the-app)
+on two attended, privately owned PCs. Find displays on the gaming PC
+checks metadata only. Choose the exact Windows display number, even
+when two displays have the same size. A 2560 × 1440 source is scaled to
+1920 × 1080 for the stream. Leave the Windows display settings unchanged.
+Use a clean moving scene and keep private content off the selected display.
+
+The native worker calls `live::Share::run_window(length, cancel)` once
+with the Balanced preset and GDI reference viewer. It opens a local
+**Review display share** dialog on each machine before listening or
+connecting. Check the peer, fingerprints, action and duration. Scroll
+if necessary. Initial Enter makes no decision. Choose **Approve once**
+within 60 seconds, or decline with **Cancel**, Esc or close. After the
+laptop connects and authenticates, the gaming PC still requires a separate
+native capture decision within 30 seconds. Verify the physical monitor,
+dimensions and laptop fingerprint prefix before sharing.
+
+Use **Stop** in the app on either machine, including during native review.
+Keep the native sharing control visible. **Stop sharing** on the gaming PC
+and **Disconnect** in the viewer work independently of the app interface.
+Wait for cleanup before another attempt. Every new attempt requires fresh
+decisions. Neither a motion test nor a completed trial grants permission
+for a longer connection. For hardware qualification use the procedure below.
+
+## Owner-operated Windows console procedure
 
 1. Follow the [physical handoff](../../../docs/operations/physical-test-handoff.md).
    Obtain separate approval for these devices, exact builds, LAN route and
@@ -28,8 +55,8 @@ fresh local decisions for optional playback audio and the owned test pad.
 3. Review the [display route](../../windows-dxgi-capture/README.md#metadata-only-nvidia-host-routing-check)
    independently on this boot. Use the approved NVIDIA adapter index,
    output index, PCI device ID, boot-local LUID and exact Windows display
-   suffix for one active, upright 8-bit SDR 1920 × 1080 output. Use the
-   approved laptop decoder adapter. Stop on any mismatch.
+   suffix for one active, upright 8-bit SDR 1920 × 1080 or 2560 × 1440
+   output. Use the approved laptop decoder adapter. Stop on any mismatch.
 4. Build the [sharing encoder](../../windows-video/encode/SHARE-DISPLAY.md),
    [viewer](../../windows-video/decode/README.md) and supervisor from the
    same reviewed revision. From this directory use the [lab toolchain](WINDOWS-LAB.md)
@@ -213,6 +240,10 @@ Only `loopback-fixture` replaces prompts with `--approve-once DIR` and
 a stdin byte for Stop. It rejects LAN addresses. The tests run the CLI,
 policy and TLS on 127.0.0.1 with disposable identities and stand-in codecs.
 They exercise matching duration, mismatch, interruption and near-end
-tick IDs. Unit tests simulate all 234,000 IDs and numeric receipts and
-check a compact report without waiting 65 minutes. They cannot verify
+tick IDs. Two disposable workers also call `run_window` for both durations,
+Stop during simulated host review and Stop after the first delivered frame.
+The loopback build bypasses the GUI. Windows-only hidden dialog tests
+check the initial focus order, explicit decisions, Stop and expiry. Unit
+tests simulate all 234,000 IDs and numeric receipts and check a compact
+report without waiting 65 minutes. They cannot verify
 elapsed gameplay, device behavior, Windows consent or hardware timing.

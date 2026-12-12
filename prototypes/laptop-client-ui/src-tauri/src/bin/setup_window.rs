@@ -94,7 +94,7 @@ fn allowed(label: &str, url: &Url, body: &InvokeBody) -> bool {
 
 #[cfg(windows)]
 fn main() {
-    use control::{Controller, Reply};
+    use control::{Controller, DesktopReply, Reply};
     let controller = Controller::new(std::env::args_os().skip(1));
     let script = controller.initialization();
     let title = controller.title();
@@ -120,6 +120,12 @@ fn main() {
                 Some(Reply::Replay(reply)) => invoke.resolver.resolve(reply),
                 Some(Reply::Live(reply)) => invoke.resolver.resolve(*reply),
                 Some(Reply::Home(reply)) => invoke.resolver.resolve(reply),
+                Some(Reply::Desktop(reply)) => match reply {
+                    DesktopReply::State(label) => invoke.resolver.resolve((label, ())),
+                    DesktopReply::Failed(label, stage) => invoke.resolver.resolve((label, stage)),
+                    DesktopReply::Listed(list) => invoke.resolver.resolve(("listed", list)),
+                    DesktopReply::Complete(counts) => invoke.resolver.resolve(("complete", counts)),
+                },
                 None => invoke.resolver.reject("Setup action unavailable"),
             }
             true

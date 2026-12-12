@@ -124,21 +124,57 @@ impl Owner {
     }
 }
 
+// Use the same isolated pair and codecs to cover the app's public API
+// without constructing a gameplay session or granting optional channels.
+fn window(request: Share, case: &str, host: bool, length: ShareLength) {
+    use stream_io_native_session::live::{Presenter, Preset};
+
+    let cancel_here = matches!(
+        (case, host),
+        ("window-pending", true) | ("window-stop", false)
+    );
+    let marker = codecs().join(if case == "window-pending" {
+        "encoded"
+    } else {
+        "active"
+    });
+    let result = request.run_window(length, || cancel_here && marker.exists());
+    if matches!(case, "window-trial" | "window-long") {
+        let report = result.unwrap();
+        assert_eq!(report.preset, Preset::Balanced);
+        assert_eq!(report.presenter, Presenter::Reference);
+        assert!(!report.saved);
+        assert_eq!(report.frames.len(), 2);
+        let last = if case == "window-long" { 233_999 } else { 4 };
+        assert_eq!(report.frames[1].tick, last);
+    } else if cancel_here {
+        assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    } else {
+        assert_ne!(result.unwrap_err(), Failure::Cleanup);
+    }
+}
+
 fn endpoint(case: &str, host: bool) {
     let role = if host { Role::Host } else { Role::Laptop };
     let suffix = if host { "server" } else { "client" };
     let dir = fixtures().join(format!("play-{case}-{suffix}"));
-    let length = if case == "long" || (host && case == "wrong-length") {
+    let length = if matches!(case, "long" | "window-long") || (host && case == "wrong-length") {
         ShareLength::UpTo65Minutes
     } else {
         ShareLength::Trial
     };
     let adapter = match case {
-        "pending" if host => "13",
+        "pending" | "window-pending" if host => "13",
+        "window-trial" => "0",
+        "window-long" => "17",
+        "window-stop" => "16",
         "timeout" => "21",
         _ => "20",
     };
     let request = request(&dir, role, adapter);
+    if case.starts_with("window-") {
+        return window(request, case, host, length);
+    }
     if case == "view-only" && host {
         assert!(request.run(|| false).is_err());
         return;
@@ -215,7 +251,7 @@ fn launch(case: &str, host: bool, dir: &Path) -> Command {
         .env("STREAM_IO_FIXTURE_HINT", hint)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if case == "long" {
+    if matches!(case, "long" | "window-long") {
         child.env("STREAM_IO_FIXTURE_SESSION", "1");
     }
     child
@@ -234,6 +270,10 @@ fn one_authenticated_display_and_optional_channels() {
     for case in [
         "trial",
         "long",
+        "window-trial",
+        "window-long",
+        "window-pending",
+        "window-stop",
         "wrong-length",
         "view-only",
         "pending",
@@ -260,6 +300,9 @@ fn one_authenticated_display_and_optional_channels() {
             assert!(!codecs().join("encoded").exists());
             assert!(!codecs().join("decoded").exists());
         }
+        if case == "window-stop" {
+            fs::remove_file(codecs().join("active")).unwrap();
+        }
         clean(&host, &laptop);
     }
 }
@@ -267,7 +310,22 @@ fn one_authenticated_display_and_optional_channels() {
 #[test]
 #[ignore = "uses disposable approved loopback pair only"]
 fn local_cancel_and_role_confusion_do_not_admit() {
+    clear();
     let (host, laptop) = pair("play-local");
+    for (dir, role) in [(&host, Role::Host), (&laptop, Role::Laptop)] {
+        for stop_at in [1, 2] {
+            let polls = std::cell::Cell::new(0);
+            let result = request(dir, role, "0").run_window(ShareLength::Trial, || {
+                polls.set(polls.get() + 1);
+                polls.get() >= stop_at
+            });
+            assert_eq!(result.unwrap_err(), Failure::Cancelled);
+            assert_eq!(polls.get(), stop_at);
+            assert!(!dir.join("share.active").exists());
+        }
+    }
+    assert!(!codecs().join("encoded").exists());
+    assert!(!codecs().join("decoded").exists());
     let (session, handle) = Session::new(Role::Laptop);
     let result =
         request(&host, Role::Host, "20").run_gameplay(ShareLength::Trial, session, || false);
@@ -287,5 +345,7 @@ fn local_cancel_and_role_confusion_do_not_admit() {
         request(&host, Role::Host, "20").run_gameplay(ShareLength::Trial, session, || false);
     assert_eq!(result.unwrap_err(), Failure::At(Stage::Approval));
     assert_eq!(handle.reason(), Some(Reason::Revoked));
+    let denied = request(&host, Role::Host, "0").run_window(ShareLength::Trial, || false);
+    assert_eq!(denied.unwrap_err(), Failure::At(Stage::Approval));
     clean(&host, &laptop);
 }

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { DesktopAction } from "./desktop";
 import type { LiveAction } from "./live";
 
 export type ReplayAction = "setup_start" | "setup_status" | "setup_stop" | "setup_clear";
-type Action = ReplayAction | LiveAction;
+type Action = ReplayAction | LiveAction | DesktopAction;
 type HomeAction = "home_status" | "home_manage" | `home_adapter_${number}`;
 type Bridge = { invoke(action: Action | HomeAction): Promise<unknown> };
 // The pinned Tauri runtime supplies this argument-free bridge. The role
@@ -11,10 +12,12 @@ const shell = window as Window & {
   __TAURI_INTERNALS__?: Bridge;
   __SETUP_LIVE__?: unknown;
   __STREAM_HOME__?: unknown;
+  __STREAM_DESKTOP__?: unknown;
 };
 export const bridge = shell.__TAURI_INTERNALS__;
 export const liveRole = shell.__SETUP_LIVE__;
 export const homeMode = shell.__STREAM_HOME__;
+export const desktopMode = homeMode === true && shell.__STREAM_DESKTOP__ === true;
 
 type Protocol<A extends Action, S> = {
   status: A;

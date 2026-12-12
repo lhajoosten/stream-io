@@ -20,11 +20,40 @@ the Windows steps on both machines. Start on the gaming PC. Compare
 the safety numbers before approving. **Review pairing** opens the local
 pairing controls. After they close, the app checks status again.
 
-**Paired here** means the local device has a valid pairing. Test presets
-are available immediately. Use **Adapter** to choose the approved local
-index (0–15, initially 0) before review. The index applies to this
-window only. Pairing and adapter changes never start a test. If the
-app cannot confirm an adapter change, close and reopen it.
+**Paired here** means the local device has a valid pairing. Use
+**Adapter** to choose the approved local index (0–15, initially 0).
+The index applies to this window only. Pairing and adapter changes
+never start a stream. If the app cannot confirm an adapter change,
+close and reopen it.
+
+### View a desktop in the Windows hardware kit
+
+Follow the [desktop sharing checks](../lan-video-contract/native-session/SHARE.md)
+first, including the separate generated **Motion test**. Use **Back to
+desktop** to leave the motion presets. Sharing is view-only on your
+private LAN. No sound or remote control. Hide private content and
+notifications before sharing. Stay present throughout.
+
+1. On the gaming PC choose **Find displays**. This checks display metadata
+   only. Choose the exact display to share, even if only one is listed.
+   Supported NVIDIA sources are upright 8-bit SDR displays at 1920 × 1080
+   or 2560 × 1440. Both target 1080p60 at 8 Mbps with the GDI laptop player.
+2. On both devices choose **15 seconds** (default) or explicitly opt into
+   **Up to 65 minutes** for this session. Choose **Share desktop** on
+   the PC and verify the separate approval prompt. After approval, choose
+   **Watch desktop** on the laptop and approve within 60 seconds.
+3. On the PC verify the exact display and paired laptop in the capture
+   prompt within 30 seconds. Decline any mismatch. Keep the Stop control
+   visible. The laptop viewer opens separately.
+4. **Stop** requests cancellation. Closing the app also requests Stop.
+   Check both devices and verify that capture, playback and listening
+   have ended before another attempt. Compare exchanged pictures and
+   skipped source ticks. Local elapsed time includes approval. Distinct
+   laptop GDI paints cannot establish physical presentation or sustained
+   frame rate. **Back to home** rechecks pairing and clears the display
+   choice. Every new attempt requires fresh approvals.
+
+### Test generated motion
 
 The same setup window also supports direct launches for the
 [pinned laptop replay](../lan-video-contract/setup-test/README.md#optional-laptop-setup-window)

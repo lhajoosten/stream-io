@@ -63,37 +63,40 @@ struct Panel {
     wchar_t text[320]{};
 
     bool format(const Stream& stream, const Progress& progress, bool diagnostics,
-                bool picture) noexcept {
+                bool picture, player::Sizing sizing = player::Sizing::fit) noexcept {
         constexpr auto size = sizeof(text) / sizeof(*text);
         const auto name = preset(stream.bitrate);
         if (!name) {
             return false;
         }
+        const auto view = sizing == player::Sizing::fit ? L"View: Fit" :
+            sizing == player::Sizing::one_to_one ? L"View: 1:1" :
+            L"View: Fit until there is room for 1:1";
         int used;
         const bool display = is_display(stream.source_kind);
         const auto capabilities = display
             ? L"Shared display. Check session controls for other permissions."
             : L"Video only. Mute and remote input unavailable.";
         if (!picture) {
-            used = std::swprintf(text, size, L"Waiting for video\n%ls",
+            used = std::swprintf(text, size, L"%ls\nWaiting for video\n%ls", view,
                 diagnostics ? L"Diagnostics need a current picture." : capabilities);
         } else if (diagnostics) {
             used = std::swprintf(text, size,
-                L"Received %zu   %ls %zu\n"
+                L"%ls\nReceived %zu   %ls %zu\n"
                 L"%ls %zu   Hidden %zu   Skipped %zu\n"
                 L"Source skips %zu   Superseded %zu\n"
                 L"Pending %zu   Peak %zu\n"
                 L"%zu KiB received   Display FPS unknown",
-                stream.count, display ? L"Decoded" : L"Verified", progress.decoded,
+                view, stream.count, display ? L"Decoded" : L"Verified", progress.decoded,
                 stream.source_kind == Source::synthetic_d3d11 ? L"DXGI accepts" : L"GDI paints",
                 progress.accepted, progress.hidden, progress.skipped,
                 stream.gaps, progress.superseded, progress.submitted - progress.decoded,
                 progress.peak, stream.payload_bytes / 1024);
         } else {
             used = std::swprintf(text, size,
-                L"H.264 Main   1920 × 1080\n"
+                L"%ls\nH.264 Main   1920 × 1080\n"
                 L"%ls   %u Mbps requested\n%ls",
-                name, static_cast<unsigned>(stream.bitrate / 1'000'000), capabilities);
+                view, name, static_cast<unsigned>(stream.bitrate / 1'000'000), capabilities);
         }
         if (used < 0 || static_cast<std::size_t>(used) >= size) {
             return false;

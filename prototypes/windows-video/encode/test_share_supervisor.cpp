@@ -1,7 +1,8 @@
-// Hosted Windows smoke for the real control pipe only. No UI, capture,
+// Hosted Windows smoke for the control pipe and generated descriptors. No UI, capture,
 // adapters, Media Foundation, executable launch, profile or network.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "display_capture.hpp"
 #include "share_owner.hpp"
 
 #include <cstdio>
@@ -64,7 +65,47 @@ void rejects(std::string_view stage, Check verify) {
     throw std::runtime_error("expected share guard rejection");
 }
 
+void check_desktop_descriptors() {
+    using namespace windows_video::display;
+    DXGI_OUTPUT_DESC1 screen{};
+    screen.DesktopCoordinates = {-2560, -180, 0, 1260};
+    screen.Rotation = DXGI_MODE_ROTATION_IDENTITY;
+    screen.ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    screen.BitsPerColor = 8;
+    require(upright_sdr(screen));
+    const auto source = source_size(identity(screen), Purpose::share).value();
+    const auto content = desktop_content(source);
+    require(content.InputWidth == 2560 && content.InputHeight == 1440 &&
+            content.OutputWidth == 1920 && content.OutputHeight == 1080 &&
+            content.InputFrameRate.Numerator == 60 && content.InputFrameRate.Denominator == 1 &&
+            content.OutputFrameRate.Numerator == 60 && content.OutputFrameRate.Denominator == 1);
+    const auto full = full_rect(source);
+    const auto target = full_rect(encoded_size);
+    require(!full.left && !full.top && full.right == 2560 && full.bottom == 1440 &&
+            !target.left && !target.top && target.right == 1920 && target.bottom == 1080);
+    D3D11_TEXTURE2D_DESC texture{};
+    texture.Width = 2560;
+    texture.Height = 1440;
+    texture.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    texture.MipLevels = texture.ArraySize = texture.SampleDesc.Count = 1;
+    require(matches_source(texture, source) && !matches_source(texture, encoded_size));
+    texture.Width = 1920;
+    texture.Height = 1080;
+    require(!matches_source(texture, source) && matches_source(texture, encoded_size));
+    texture.Format = DXGI_FORMAT_NV12;
+    require(!matches_source(texture, encoded_size));
+    screen.BitsPerColor = 10;
+    require(!upright_sdr(screen));
+    screen.BitsPerColor = 8;
+    screen.ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    require(!upright_sdr(screen));
+    screen.ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    screen.Rotation = DXGI_MODE_ROTATION_ROTATE90;
+    require(!upright_sdr(screen));
+}
+
 void exercise() {
+    check_desktop_descriptors();
     for (bool extra : {false, true}) {
         Channel channel;
         channel.send("VIEW1 01234567");

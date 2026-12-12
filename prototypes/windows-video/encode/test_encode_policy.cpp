@@ -396,6 +396,66 @@ void check_display_scope() {
     check(calls == "vyvrvyvr", "consent reused");
 }
 
+void check_share_displays() {
+    using namespace windows_video::display;
+    constexpr auto flag = "--list-share-displays";
+    const auto list = [](std::initializer_list<const char*> args) {
+        return share::parse_inventory(static_cast<int>(args.size()), args.begin());
+    };
+    check(list({"exe", flag, "0"}) == 0 && list({"exe", flag, "15"}) == 15 &&
+          !list({"exe", flag}) && !list({"exe", flag, "0", "extra"}) &&
+          !list({"exe", "--share-display-once", "0"}) &&
+          parse({"exe", flag, "0"}).mode == EncodeMode::invalid, "inventory CLI");
+    for (const auto* token : {"", "00", "+1", "-1", "16", "1 ", "4294967296"}) {
+        check(!list({"exe", flag, token}), "invalid inventory adapter");
+    }
+
+    constexpr auto name = LR"(\\.\DISPLAY42)";
+    check(share::display_label(name) == "DISPLAY42" &&
+          share::display_label(LR"(\\.\DISPLAY01)").empty() &&
+          share::display_label(L"DISPLAY1").empty() &&
+          share::display_label(L"\\\\.\\DISPLAY1\n").empty() &&
+          share::display_label(L"\\\\.\\DISPLAY\u0131").empty(), "non-canonical display name");
+
+    constexpr host_routing::Expected expected{0x2704, {0, 0x16e4e}};
+    constexpr Selection selected{0, 1, expected, "DISPLAY42"};
+    constexpr host_routing::OutputIdentity left{1, -2560, -180, 0, 1260};
+    constexpr host_routing::OutputIdentity right{2, 0, 0, 2560, 1440};
+    constexpr host_routing::OutputIdentity hd{1, 0, 0, 1920, 1080};
+    const auto source = source_size(left, Purpose::share);
+    check(source && source->width == 2560 && source->height == 1440 &&
+          encoded_size.width == 1920 && encoded_size.height == 1080 &&
+          source_size(hd, Purpose::share).value().width == encoded_size.width &&
+          !source_size(left, Purpose::local) &&
+          !source_size({2, 0, 0, 1440, 2560}, Purpose::share) &&
+          !source_size({2, 0, 0, 2560, 1080}, Purpose::share) &&
+          !source_size({2, 0, 0, 3840, 2160}, Purpose::share) &&
+          !source_size({2, INT32_MIN, 0, INT32_MAX, 1440}, Purpose::share),
+          "unexpected capture or encoded dimensions");
+    const auto blocked = [&](host_routing::OutputIdentity actual, bool sdr = true) {
+        return reject_output(selected, true, true, sdr, name, actual, left, Purpose::share);
+    };
+    check(!blocked(left) && blocked(left, false) && blocked(right) && blocked(hd) &&
+          blocked({1, -2560, 0, 0, 1440}) &&
+          reject_output(selected, true, false, true, name, left, left, Purpose::share) &&
+          reject_output(selected, true, true, true, LR"(\\.\DISPLAY1)", left, left, Purpose::share),
+          "changed share route accepted");
+
+    const auto first = share::inventory_line({0, 0, expected, "DISPLAY1"}, *source);
+    const auto second = share::inventory_line(selected, *source);
+    check(first + second == "DISPLAY1 0 0x2704 00000000:00016E4E 2560 1440\n"
+                            "DISPLAY42 1 0x2704 00000000:00016E4E 2560 1440\n",
+          "dual display inventory");
+    const auto largest = share::inventory_line(
+        {15, 15, {0xabcd, {0xf0000000, 0xffffffff}}, "DISPLAY99999"}, encoded_size);
+    check(largest == "DISPLAY99999 15 0xABCD F0000000:FFFFFFFF 1920 1080\n" &&
+          largest.size() <= 80 && largest.size() * share::inventory_limit <= 1280,
+          "inventory bounds");
+    rejects([&] { share::inventory_line({0, 16, expected, "DISPLAY1"}, *source); });
+    rejects([&] { share::inventory_line({0, 1, expected, "DISPLAY1\n"}, *source); });
+    rejects([&] { share::inventory_line({0, 1, {}, "DISPLAY1"}, *source); });
+}
+
 void check_share_policy() {
     using namespace display::share;
     const auto select = [](std::initializer_list<const char*> args) {
@@ -777,6 +837,8 @@ int main() {
     check_display_scope();
     check_display_updates();
     std::cout << "PASS local display policy (simulated)\n";
+    check_share_displays();
+    std::cout << "PASS dual display selection, inventory and downscale dimensions (simulated)\n";
     check_share_policy();
     check_session_schedule();
     std::cout << "PASS 234000-tick display session limits and schedule (simulated)\n";

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../present/nv12_reference.hpp"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -37,13 +39,18 @@ constexpr Bounds fit_picture(int width, int height) {
     return {x, y, x + static_cast<int>(w), y + static_cast<int>(h)};
 }
 
-// The picture fills one dimension. Either border can be empty, including
-// a one-pixel difference after rounding. Keep all clears outside the blit.
-constexpr std::array<Bounds, 2> picture_borders(int width, int height, Bounds fit) {
-    if (fit.width() == width) {
-        return {{{0, 0, width, fit.top}, {0, fit.bottom, width, height}}};
-    }
-    return {{{0, 0, fit.left, height}, {fit.right, 0, width, height}}};
+enum class Sizing { fit, one_to_one, fit_down };
+
+struct Layout {
+    Bounds picture;
+    Sizing sizing;
+};
+
+// In 1:1 all four edges may need clearing. Assign the corners to the
+// horizontal strips so every pixel outside the picture is cleared once.
+constexpr std::array<Bounds, 4> picture_borders(int width, int height, Bounds fit) {
+    return {{{0, 0, width, fit.top}, {0, fit.bottom, width, height},
+             {0, fit.top, fit.left, fit.bottom}, {fit.right, fit.top, width, fit.bottom}}};
 }
 
 constexpr int minimum_width = 400;
@@ -80,22 +87,28 @@ constexpr Bounds restore(Bounds saved, Bounds work, unsigned from = base_dpi,
     return {x, y, x + w, y + h};
 }
 
-enum class Button { none, windowed, diagnostics, exit };
+enum class Button { none, windowed, diagnostics, sizing, exit };
+constexpr std::array buttons{Button::windowed, Button::diagnostics, Button::sizing, Button::exit};
 
 // Same client coordinates for drawing and hit testing. No child windows,
 // reserved strip or change to the picture's fit when the controls appear.
 constexpr Bounds button_bounds(Button button, int width, bool live = false,
                                unsigned dpi = base_dpi) {
     if (live) {
-        const int unit = std::min(width / 3, scaled(160, dpi));
+        constexpr int count = static_cast<int>(buttons.size());
+        const int unit = std::min(width / count, scaled(160, dpi));
         const int inset = scaled(2, dpi);
         if (unit <= 2 * inset || button == Button::none) {
             return {};
         }
-        const int x = (width - 3 * unit) / 2;
-        const int offset = button == Button::windowed ? 0 : button == Button::diagnostics ? 1 : 2;
-        return {x + unit * offset + inset, scaled(8, dpi),
-                x + unit * (offset + 1) - inset, scaled(44, dpi)};
+        int x = (width - count * unit) / 2;
+        for (auto action : buttons) {
+            if (button == action) {
+                return {x + inset, scaled(8, dpi), x + unit - inset, scaled(44, dpi)};
+            }
+            x += unit;
+        }
+        return {};
     }
     const int center = width / 2;
     if (button == Button::windowed) {
@@ -108,7 +121,7 @@ constexpr Bounds button_bounds(Button button, int width, bool live = false,
 }
 
 constexpr Button hit_test(int width, int x, int y, bool live = false, unsigned dpi = base_dpi) {
-    for (auto button : {Button::windowed, Button::diagnostics, Button::exit}) {
+    for (auto button : buttons) {
         const auto rect = button_bounds(button, width, live, dpi);
         if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
             return button;
@@ -193,13 +206,17 @@ struct Overlay {
     void tab(bool reverse, Time now, bool live = false) noexcept {
         reveal(now);
         pressed = Button::none;
-        const auto first = reverse ? Button::exit : Button::windowed;
-        const auto last = reverse ? Button::windowed : Button::exit;
-        if (live && focus == first) {
-            set_focus(Button::diagnostics);
-        } else {
-            set_focus(focus == Button::none ? first : focus == last ? Button::none : last);
+        bool next = focus == Button::none;
+        for (std::size_t i = 0; i < buttons.size(); ++i) {
+            const auto action = buttons[reverse ? buttons.size() - 1 - i : i];
+            if (!live && action != Button::windowed && action != Button::exit) continue;
+            if (next) {
+                set_focus(action);
+                return;
+            }
+            next = focus == action;
         }
+        set_focus(Button::none);
     }
 
     Button activate(Time now) noexcept {
@@ -217,10 +234,24 @@ struct WindowState {
     Bounds saved{};
     unsigned saved_dpi = base_dpi;
     bool fullscreen = false;
+    bool one_to_one = false;
     bool toggle = false;
     bool display_changed = false;
     bool minimized = false;
     const char* interruption = nullptr;
+
+    // Per-monitor v2 supplies physical client pixels. Scale only the UI.
+    // Keep the user's choice across a smaller window, minimize or DPI move.
+    constexpr Layout layout(int width, int height) const {
+        constexpr int w = present_reference::width;
+        constexpr int h = present_reference::visible_height;
+        if (one_to_one && width >= w && height >= h) {
+            const int x = (width - w) / 2;
+            const int y = (height - h) / 2;
+            return {{x, y, x + w, y + h}, Sizing::one_to_one};
+        }
+        return {fit_picture(width, height), one_to_one ? Sizing::fit_down : Sizing::fit};
+    }
 
     void request_toggle(bool key_repeat = false) noexcept {
         if (!key_repeat && !interruption) {

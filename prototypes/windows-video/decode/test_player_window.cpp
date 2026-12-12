@@ -28,6 +28,7 @@ struct MockPresenter {
     unsigned waits = 0;
     PresentOutcome outcome = PresentOutcome::accepted;
     bool skip_blank_once = false;
+    bool resize_once = false;
     bool lose_device = false;
     bool lost = false;
     bool closed = false;
@@ -77,6 +78,13 @@ struct MockPresenter {
         owner = hwnd;
         if (video) {
             ++video_draws;
+            if (resize_once && video_id) {
+                resize_once = false;
+                // Simulate reentrant layout invalidation before submission,
+                // even if the new client ends up at the original size.
+                SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(client.right, client.bottom));
+                if (!current()) return PresentOutcome::other;
+            }
             if (lose_device) {
                 lost = true;
                 return PresentOutcome::other;
@@ -108,6 +116,10 @@ struct PlayerWindowProbe {
     void reset_schedule() const { player.slots_ = {}; }
     HWND handle() const { return player.window_.handle; }
     bool diagnostics() const { return player.overlay_.diagnostics; }
+    bool one_to_one() const { return player.state_.one_to_one; }
+    player::Bounds sizing_button(int width) const {
+        return button_bounds(player::Button::sizing, width, true, player.font_.scale);
+    }
     bool visible() const { return player.picture_.visible; }
     live::Picture picture() const { return player.picture_; }
     bool blitted() const { return player.frame_.blitted; }
@@ -226,6 +238,32 @@ void check_scaled_bars(Playback& playback, PlayerWindowProbe probe, PatternFrame
     }
 }
 
+void check_pixel_size(Playback& playback, PlayerWindowProbe probe) {
+    constexpr RECT client{0, 0, 2880, 1800};
+    Canvas canvas;
+    canvas.create(client);
+    const auto dc = canvas.dc;
+    std::fill(playback.pixels.begin(), playback.pixels.end(), std::uint8_t{0xff});
+    playback.pixels[4] = 0; // blue channel of the second pixel
+    constexpr auto white = RGB(255, 255, 255);
+    require(!probe.one_to_one() && probe.draw(dc, client, false) &&
+            GetPixel(dc, 0, 89) == 0 && GetPixel(dc, 0, 90) == white &&
+            GetPixel(dc, 2879, 1709) == white && GetPixel(dc, 2879, 1710) == 0, "fit-2880");
+    SendMessageW(probe.handle(), WM_KEYDOWN, VK_F8, 1);
+    require(probe.one_to_one() && probe.draw(dc, client, false) &&
+            GetPixel(dc, 480, 360) == white && GetPixel(dc, 481, 360) == RGB(255, 255, 0) &&
+            GetPixel(dc, 482, 360) == white && GetPixel(dc, 2399, 1439) == white,
+            "physical-pixels");
+    require(GetPixel(dc, 479, 360) == 0 && GetPixel(dc, 480, 359) == 0 &&
+            GetPixel(dc, 2400, 1439) == 0 && GetPixel(dc, 2399, 1440) == 0,
+            "four-borders");
+    SendMessageW(probe.handle(), WM_KEYDOWN, VK_F8, 1);
+    require(!probe.one_to_one() && probe.draw(dc, client, false) &&
+            GetPixel(dc, 479, 360) == white && GetPixel(dc, 480, 359) == white &&
+            GetPixel(dc, 2400, 1439) == white && GetPixel(dc, 2399, 1440) == white,
+            "fit-restored");
+}
+
 void check_bars(Playback& playback, PlayerWindowProbe probe) {
     constexpr RECT client{0, 0, 1920, 1200};
     constexpr auto fit = player::fit_picture(client.right, client.bottom);
@@ -263,6 +301,7 @@ void check_bars(Playback& playback, PlayerWindowProbe probe) {
         }
     }
     check_scaled_bars(playback, probe, frame);
+    check_pixel_size(playback, probe);
     std::fputs("fixed and scaled bars, border refresh, controls and motion passed\n", stderr);
 }
 
@@ -293,6 +332,26 @@ void check_layout(Playback& playback, PlayerWindowProbe probe) {
     std::fprintf(stderr, "monitor=%ldx%ld dpi=%u\n", width, height, dpi);
     require(dpi && AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd),
                                                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2), "dpi");
+    require(!probe.one_to_one(), "initial-fit");
+    key(playback, VK_TAB);
+    key(playback, VK_TAB);
+    key(playback, VK_TAB);
+    key(playback, VK_RETURN);
+    require(probe.one_to_one(), "keyboard-sizing");
+    key(playback, VK_SPACE);
+    require(!probe.one_to_one(), "keyboard-fit");
+    key(playback, VK_F8);
+    SendMessageW(hwnd, WM_KEYDOWN, VK_F8, 1 | (1L << 30));
+    require(probe.one_to_one(), "sizing-shortcut-repeat");
+
+    RECT client{};
+    require(GetClientRect(hwnd, &client) != 0, "sizing-client");
+    const auto button = probe.sizing_button(client.right);
+    const auto point = MAKELPARAM(button.left + button.width() / 2, button.top + button.height() / 2);
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(hwnd, WM_LBUTTONUP, 0, point);
+    require(!probe.one_to_one() && playback.progress.accepted == 1, "pointer-fit");
+    key(playback, VK_F8);
     require(SetWindowPos(hwnd, nullptr, work.left, work.top, work.right - work.left,
                          work.bottom - work.top, SWP_NOZORDER | SWP_NOACTIVATE) != 0, "resize");
     playback.pump();
@@ -320,7 +379,8 @@ void check_layout(Playback& playback, PlayerWindowProbe probe) {
     require(probe.layout_pending(), "display-change");
     playback.pump();
     const auto fullscreen = rectangle(hwnd);
-    require(EqualRect(&fullscreen, &monitor) && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_POPUP),
+    require(probe.one_to_one() && EqualRect(&fullscreen, &monitor) &&
+            (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_POPUP),
             "fullscreen-bounds");
     key(playback, VK_F11);
     const auto windowed = rectangle(hwnd);
@@ -336,7 +396,7 @@ void check_layout(Playback& playback, PlayerWindowProbe probe) {
     sample(playback, delayed);
     require(!IsIconic(hwnd) && !probe.visible() && playback.progress.hidden == 2, "late-restore");
     sample(playback);
-    require(probe.visible() && probe.blitted(), "fresh-restore");
+    require(probe.one_to_one() && probe.visible() && probe.blitted(), "fresh-restore");
     std::fputs("resize, DPI hints, fullscreen, minimize and fresh restore passed\n", stderr);
 }
 
@@ -392,6 +452,7 @@ void check_interrupt(Playback& playback, HWND hwnd, std::string_view mode) {
             require(PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0, "post-close");
             playback.pump();
         } else if (mode == "disconnect") {
+            key(playback, VK_TAB);
             key(playback, VK_TAB);
             key(playback, VK_TAB);
             key(playback, VK_TAB);
@@ -457,9 +518,10 @@ void check_gpu_drop(Playback& playback, PlayerWindowProbe probe) {
     gpu.pace = MockPresenter::Pace::ready;
     gpu.outcome = PresentOutcome::occluded;
     sample(playback);
-    gpu.outcome = PresentOutcome::other;
-    sample(playback);
     gpu.outcome = PresentOutcome::accepted;
+    gpu.resize_once = true;
+    sample(playback);
+    require(!gpu.resize_once && playback.progress.accepted == 3, "reentrant-layout-credit");
     sample(playback);
     require(probe.picture().tick == 8 && gpu.polls == 8 && gpu.waits == 2 &&
             playback.progress.skipped == 4 && playback.progress.accepted == 4, "pace-recovery");

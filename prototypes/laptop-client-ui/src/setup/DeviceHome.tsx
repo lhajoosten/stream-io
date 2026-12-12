@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { bridge } from "./bridge";
+import { bridge, desktopMode } from "./bridge";
 import { Actions, Button, Heading, Note, Screen, Steps } from "./Controls";
+import { Desktop } from "./DesktopHome";
 import { Presets } from "./LiveOptions";
 import type { Choice, Role } from "./live";
 
 type Props = {
   role: Role;
+  motion: boolean;
+  setMotion: (enabled: boolean) => void;
   adapter: number;
   setAdapter: (adapter: number) => void;
   initial?: Choice;
@@ -27,9 +30,11 @@ function readStatus(value: unknown) {
   }
 }
 
+const link =
+  "min-h-9 cursor-pointer font-semibold underline underline-offset-4 hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 dark:hover:text-teal-300";
 const adapters = Array.from({ length: 16 }, (_, index) => index);
 
-export function DeviceHome({ role, adapter, setAdapter, initial, choose }: Props) {
+export function DeviceHome({ role, motion, setMotion, adapter, setAdapter, initial, choose }: Props) {
   const [status, setStatus] = useState<Status>("checking");
   const [selection, setSelection] = useState<"idle" | "changing" | "unchanged">("idle");
   const changing = selection === "changing";
@@ -54,7 +59,7 @@ export function DeviceHome({ role, adapter, setAdapter, initial, choose }: Props
       closed = true;
       window.clearTimeout(timer);
     };
-  }, [status]);
+  }, [status, motion]);
 
   async function manage() {
     setStatus("managing");
@@ -84,13 +89,13 @@ export function DeviceHome({ role, adapter, setAdapter, initial, choose }: Props
   const waiting = status === "checking" || status === "managing";
   const controls = (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm dark:border-slate-700 dark:bg-slate-900">
+      {desktopMode && motion && (
+        <button type="button" disabled={changing} className={link} onClick={() => setMotion(false)}>
+          Back to desktop
+        </button>
+      )}
       <strong className="text-teal-700 dark:text-teal-300">Paired here</strong>
-      <button
-        type="button"
-        disabled={changing}
-        className="min-h-9 cursor-pointer font-semibold underline underline-offset-4 hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 dark:hover:text-teal-300"
-        onClick={manage}
-      >
+      <button type="button" disabled={changing} className={link} onClick={manage}>
         Review pairing
       </button>
       <label className="flex items-center gap-2 sm:ml-auto">
@@ -110,6 +115,20 @@ export function DeviceHome({ role, adapter, setAdapter, initial, choose }: Props
       {selection === "unchanged" && <span role="status">Adapter unchanged. Check your selection.</span>}
     </div>
   );
+
+  if (status === "paired" && desktopMode && !motion) {
+    return (
+      <Desktop
+        key={`${adapter}-${selection}`}
+        role={role}
+        adapter={adapter}
+        controls={controls}
+        changing={changing}
+        motion={() => setMotion(true)}
+        back={() => setStatus("checking")}
+      />
+    );
+  }
 
   return (
     <Screen ref={main} compact={status === "paired"}>
@@ -137,13 +156,13 @@ export function DeviceHome({ role, adapter, setAdapter, initial, choose }: Props
             </span>
             <Button onClick={manage}>Pair devices</Button>
           </Actions>
-          <Note>Pairing alone never starts a test or grants access to your desktop, audio or input.</Note>
+          <Note>Pairing alone never grants access to your desktop, audio or input.</Note>
         </>
       )}
       {status === "review" && (
         <>
           <Heading>Check your pairing</Heading>
-          <p>Review the saved approval on this device. Compare both devices before starting a new test.</p>
+          <p>Review the saved approval on this device. Compare both devices before starting a new session.</p>
           <Actions align="end">
             <Button onClick={manage}>Review pairing</Button>
           </Actions>
@@ -152,10 +171,7 @@ export function DeviceHome({ role, adapter, setAdapter, initial, choose }: Props
       {status === "unavailable" && (
         <>
           <Heading>Pairing status unavailable</Heading>
-          <p>
-            Finish any open pairing steps and check again. Tests stay off until this device confirms the
-            pairing.
-          </p>
+          <p>Finish any open pairing steps and check again. Pairing is required to continue.</p>
           <Actions align="end">
             <Button onClick={() => setStatus("checking")}>Check again</Button>
           </Actions>
@@ -164,7 +180,7 @@ export function DeviceHome({ role, adapter, setAdapter, initial, choose }: Props
       {status === "restart" && (
         <div role="alert">
           <Heading>Adapter selection unconfirmed</Heading>
-          <p>Close and reopen Stream I/O before choosing an adapter or starting a test.</p>
+          <p>Close and reopen Stream I/O before choosing an adapter or starting a session.</p>
         </div>
       )}
     </Screen>

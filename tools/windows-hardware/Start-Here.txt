@@ -1,8 +1,9 @@
 Stream I/O  |  Windows x64 hardware preview
 
-Start with generated motion. It shows a moving box on the laptop without
-sharing your desktop. Only the owners operate these tests, in person, on
-a private LAN. Each test is optional and needs fresh approval on both PCs.
+Already paired on this verified build? Open Stream-IO Host on the gaming
+PC and Stream-IO Laptop on the laptop, check Review pairing and go to 3.
+Only the device owners should run these tests, in person, on a private
+LAN. Each test needs fresh approval on both PCs.
 
 1. Install one role on each PC. Use the same reviewed release on both.
 
@@ -45,21 +46,35 @@ a private LAN. Each test is optional and needs fresh approval on both PCs.
    pairing on each PC. Check both apps show Paired here. Pairing
    alone does not start a stream. See the guide for one-sided approvals.
 
-3. Identify each graphics adapter using the guide. Check Adapter on each
-   PC, changing 0 if necessary. Select Balanced and Review test on both.
-   Verify the settings and local codec hash at each approval prompt.
+3. To view the real desktop, read Hardware-Test-Guide.txt steps 3 and 5.
+   Check Adapter on each PC. Keep 0 only for the confirmed local GPU.
+   Prepare a clean moving scene. Everything on the chosen monitor can
+   be shared, including notifications. Stay present and keep Stop visible.
 
-   Gaming PC   Choose Start live test, then Send test once.
-   Laptop      Within 60 seconds choose Start live test, then View test
-               once. Compare results on both PCs.
+   Gaming PC   Choose Find displays. Match the intended Display number
+               and size. Use one eligible NVIDIA output in 8-bit SDR,
+               1920 x 1080 or 2560 x 1440. Stop if unsure.
+   Both        Choose 15 seconds. Check each local approval against the
+               paired device, addresses, codec hash, action and duration.
+   Gaming PC   Choose Share desktop, then Approve once.
+   Laptop      Within 60 seconds choose Watch desktop, then Approve once.
+   Gaming PC   Within 30 seconds check the monitor, dimensions and laptop
+               fingerprint prefix again. Choose Share display once.
 
-   Stop test ends motion. Read the separate display and gameplay steps
-   before sharing anything real. Sharing covers the whole chosen desktop.
-   Optional audio includes all playback on one output. Input moves only
-   the built-in test target. It cannot play your game or control Windows.
+   Expect view-only GDI video at a requested 1080p60, 8 Mbps. No audio
+   or remote control. In the viewer, Fit fills the available space while
+   preserving proportions. Use 1:1 to center the 1080p picture when it
+   fits. Leave Windows scaling and resolution unchanged.
 
-Stop sharing or Disconnect ends a display test. Check both machines have
-stopped. Before retiring a device, revoke pairing on both via Review
-pairing. Use Stream-IO Uninstaller in that role's Start menu folder or
-remove the role in Windows Settings > Apps. Removing software leaves
-local credentials and approvals in place.
+   Use Stop in either app, Stop sharing on the PC or
+   Disconnect in the viewer. Check both machines have stopped. Compare
+   the results. For a fresh attended session choose Up to 65 minutes on
+   both sides and approve the longer duration again at each prompt.
+
+   To send a generated moving box instead, choose Motion test on each PC
+   and follow step 4 in the guide. It does not share your desktop.
+
+Before retiring a device, revoke pairing on both via Review pairing.
+Use Stream-IO Uninstaller in that role's Start menu folder or remove the
+role in Windows Settings > Apps. Removing software leaves local credentials
+and approvals in place.

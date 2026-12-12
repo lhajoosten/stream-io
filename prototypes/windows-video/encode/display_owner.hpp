@@ -139,6 +139,28 @@ inline host_routing::OutputIdentity identity(const DXGI_OUTPUT_DESC1& desc) {
             static_cast<std::int32_t>(rect.right), static_cast<std::int32_t>(rect.bottom)};
 }
 
+inline host_routing::Adapter adapter_identity(const DXGI_ADAPTER_DESC1& desc) {
+    return {desc.VendorId, desc.DeviceId,
+            {static_cast<std::uint32_t>(desc.AdapterLuid.HighPart),
+             static_cast<std::uint32_t>(desc.AdapterLuid.LowPart)},
+            (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) != 0};
+}
+
+inline bool upright_sdr(const DXGI_OUTPUT_DESC1& desc) {
+    return desc.Rotation == DXGI_MODE_ROTATION_IDENTITY &&
+           desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 && desc.BitsPerColor == 8;
+}
+
+inline void verify_monitor(const DXGI_OUTPUT_DESC1& desc) {
+    MONITORINFOEXW monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(desc.Monitor, &monitor) ||
+        !EqualRect(&monitor.rcMonitor, &desc.DesktopCoordinates) ||
+        local_name(monitor.szDevice) != local_name(desc.DeviceName)) {
+        throw Failure{"display-monitor-changed", Exit::unsupported};
+    }
+}
+
 // DXGI enumeration can be stale. Require a single active physical path
 // for this GDI source on the same adapter. Never follow a clone or retry.
 struct Path {
@@ -146,7 +168,7 @@ struct Path {
     UINT32 target;
 };
 
-inline Path physical_path(const Selection& selection) {
+inline std::optional<Path> physical_path(const Selection& selection) {
     DISPLAYCONFIG_PATH_INFO paths[16]{};
     DISPLAYCONFIG_MODE_INFO modes[48]{};
     UINT32 path_count = ARRAYSIZE(paths);
@@ -176,18 +198,17 @@ inline Path physical_path(const Selection& selection) {
             (dst.outputTechnology != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI &&
              dst.outputTechnology != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL &&
              dst.outputTechnology != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI)) {
-            throw Failure{"ambiguous-or-unsupported-path", Exit::unsupported};
+            return std::nullopt;
         }
         result = Path{src.id, dst.id};
     }
-    if (!result) throw Failure{"missing-display-path", Exit::unsupported};
-    return *result;
+    return result;
 }
 
 class Route {
 public:
-    Route(IDXGIFactory1& factory, const Selection& selection)
-        : factory_(factory), selection_(selection) {
+    Route(IDXGIFactory1& factory, const Selection& selection, Purpose purpose = Purpose::local)
+        : factory_(factory), selection_(selection), purpose_(purpose) {
         check(factory.EnumAdapters1(selection.adapter, selected_.adapter.GetAddressOf()),
               "select-display-adapter");
         selected_.luid = verify_adapter();
@@ -197,45 +218,37 @@ public:
         DXGI_OUTPUT_DESC1 desc{};
         check(output_->GetDesc1(&desc), "display-desc");
         original_ = identity(desc);
-        path_ = physical_path(selection_);
+        const auto path = physical_path(selection_);
+        if (!path) throw Failure{"unsupported-display-path", Exit::unsupported};
+        path_ = *path;
     }
 
     const SelectedAdapter& selected() const { return selected_; }
     IDXGIOutput6& output() const { return *output_.Get(); }
+    HMONITOR monitor() const { return reinterpret_cast<HMONITOR>(original_.monitor); }
+    FrameSize size() const { return source_size(original_, purpose_).value(); }
 
     void verify() const {
         verify_adapter();
         DXGI_OUTPUT_DESC1 desc{};
         check(output_->GetDesc1(&desc), "display-current-desc");
         const auto path = physical_path(selection_);
-        const bool current = factory_.IsCurrent() && path.source == path_.source &&
-                             path.target == path_.target;
-        const bool upright_sdr = desc.Rotation == DXGI_MODE_ROTATION_IDENTITY &&
-            desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 && desc.BitsPerColor == 8;
+        const bool current = factory_.IsCurrent() && path && path->source == path_.source &&
+                             path->target == path_.target;
         if (const auto* reason = reject_output(selection_, desc.AttachedToDesktop != FALSE, current,
-                                             upright_sdr, local_name(desc.DeviceName),
-                                             identity(desc), original_)) {
+                                             upright_sdr(desc), local_name(desc.DeviceName),
+                                             identity(desc), original_, purpose_)) {
             throw Failure{reason, Exit::unsupported};
         }
-        MONITORINFOEXW monitor{};
-        monitor.cbSize = sizeof(monitor);
-        if (!GetMonitorInfoW(desc.Monitor, &monitor) ||
-            !EqualRect(&monitor.rcMonitor, &desc.DesktopCoordinates) ||
-            local_name(monitor.szDevice) != local_name(desc.DeviceName)) {
-            throw Failure{"display-monitor-changed", Exit::unsupported};
-        }
+        verify_monitor(desc);
     }
 
 private:
     LUID verify_adapter() const {
         DXGI_ADAPTER_DESC1 desc{};
         check(selected_.adapter->GetDesc1(&desc), "display-adapter-desc");
-        const host_routing::Adapter actual{
-            desc.VendorId, desc.DeviceId,
-            {static_cast<std::uint32_t>(desc.AdapterLuid.HighPart),
-             static_cast<std::uint32_t>(desc.AdapterLuid.LowPart)},
-            (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) != 0};
-        if (const auto* reason = host_routing::adapter_rejection(actual, selection_.expected)) {
+        if (const auto* reason = host_routing::adapter_rejection(adapter_identity(desc),
+                                                               selection_.expected)) {
             throw Failure{reason, Exit::unsupported};
         }
         return desc.AdapterLuid;
@@ -243,6 +256,7 @@ private:
 
     IDXGIFactory1& factory_;
     const Selection& selection_;
+    const Purpose purpose_;
     SelectedAdapter selected_{};
     Microsoft::WRL::ComPtr<IDXGIOutput6> output_;
     host_routing::OutputIdentity original_{};

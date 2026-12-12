@@ -100,10 +100,14 @@ impl Request {
     }
 
     pub(super) fn approve(self) -> Result<Approved> {
-        self.approve_mode(Mode::Synthetic, &|| false)
+        self.approve_mode(Mode::Synthetic, None)
     }
 
-    pub(super) fn approve_mode(self, mode: Mode, _stopped: &dyn Fn() -> bool) -> Result<Approved> {
+    pub(super) fn approve_mode(
+        self,
+        mode: Mode,
+        _window_stop: Option<&dyn Fn() -> bool>,
+    ) -> Result<Approved> {
         if self.presenter == Presenter::D3d11
             && (self.role != Role::Laptop || !matches!(mode, Mode::Synthetic))
         {
@@ -135,7 +139,7 @@ impl Request {
                 &self.expected_sha256,
                 *length,
                 channels.as_ref(),
-                _stopped,
+                _window_stop,
             )?;
         } else {
             let (action, prompt) = self.trial_prompt(preset);
@@ -198,36 +202,11 @@ impl Approved {
         } else {
             "video-decode.exe"
         };
-        let path = local::checked(self.request.executable.clone(), Some(name))
-            .ok_or("unsupported path")?;
-        let mut options = File::options();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-            options.share_mode(FILE_SHARE_READ);
-        }
-        let mut file = options.open(&path)?;
-        let mut hash = Context::new(&SHA256);
-        let mut buffer = [0; 16 * 1024];
-        let mut remaining = 128 * 1024 * 1024usize;
-        loop {
-            let count = file.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            remaining = remaining.checked_sub(count).ok_or("executable too large")?;
-            hash.update(&buffer[..count]);
-        }
-        if hash.finish().as_ref() != self.request.expected_sha256 {
-            return Err("executable changed".into());
-        }
-        let mut command = Command::new(&path);
-        command
-            .current_dir(path.parent().ok_or("invalid path")?)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        let (mut command, file) = pinned_command(
+            self.request.executable.clone(),
+            name,
+            self.request.expected_sha256,
+        )?;
         match &self.mode {
             Mode::Synthetic => {
                 command
@@ -250,11 +229,58 @@ impl Approved {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
-            command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+            use windows_sys::Win32::System::Threading::{
+                CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+            };
+            // Both display codecs use pipes and their own native windows.
+            // Ctrl+C stays with the console supervisor when launched by CLI.
+            let mut flags = CREATE_NEW_PROCESS_GROUP;
+            if self.display() {
+                flags |= CREATE_NO_WINDOW;
+            }
+            command.creation_flags(flags);
         }
         Ok((command, file))
     }
+}
+
+/// Keep the returned file alive through child teardown. Both inventory
+/// and streaming must launch the same reviewed binary by absolute path.
+pub(super) fn pinned_command(
+    executable: PathBuf,
+    name: &str,
+    expected_sha256: [u8; 32],
+) -> Result<(Command, File)> {
+    let path = local::checked(executable, Some(name)).ok_or("unsupported path")?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let mut file = options.open(&path)?;
+    let mut hash = Context::new(&SHA256);
+    let mut buffer = [0; 16 * 1024];
+    let mut remaining = 128 * 1024 * 1024usize;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        remaining = remaining.checked_sub(count).ok_or("executable too large")?;
+        hash.update(&buffer[..count]);
+    }
+    if hash.finish().as_ref() != expected_sha256 {
+        return Err("executable changed".into());
+    }
+    let mut command = Command::new(&path);
+    command
+        .current_dir(path.parent().ok_or("invalid path")?)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    Ok((command, file))
 }
 
 #[test]

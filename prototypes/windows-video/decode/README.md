@@ -359,6 +359,9 @@ transfer and close budget at the first byte and keeps the five-second idle
 timeout. Its title identifies the longer session. Wire data cannot change
 the local mode, display deadline or tick limit.
 
+In either live display mode use the [local controls](#local-controls-and-windows-checks-still-required)
+to switch between **Fit** and **1:1**. Sizing affects only the laptop viewer.
+
 For the synthetic-only first-run kit, set `STREAM_IO_SYNTHETIC_KIT=1`
 in the environment of `build_target.cmd`. This adds a fixed compile-time
 definition that excludes both display commands. Other nonempty values
@@ -563,6 +566,9 @@ At 1440 × 900 it also checks the 1440 × 810 fitted picture on ticks 779,
 780, 781 and 899. A strip with small alternating color differences must
 retain source colors when shrunk, even with a bitwise stretch mode
 initially selected on the test bitmap.
+At 2880 × 1800 it switches from Fit to 1:1 and back, checking adjacent
+decoded pixels and all four borders on the private bitmap. The layout
+cases also exercise pointer, keyboard and F8 sizing across restore.
 The test reads internal paint state without capturing any screen content.
 It leaves the desktop configuration unchanged. The authenticated supervisor,
 GPU decode, physical monitor transitions, observed picture and game
@@ -573,6 +579,8 @@ continuity still require the approved hardware procedure below.
 The live window uses a local overlay in both modes. Move the pointer or press
 Tab to reveal it. Tab and Shift+Tab select controls. Enter and Space activate
 a painted selection. F11 toggles fullscreen even with hidden controls.
+Choose **Fit / 1:1 (F8)** or press **F8** while the player has focus to
+change the picture size. The first line shows the current view.
 Escape, Disconnect or closing the window ends this trial. The bar shows
 the checked H.264 Main picture format and dimensions separately from the
 requested preset and bitrate. This synthetic trial has no audio or remote
@@ -584,7 +592,18 @@ in-progress paint is credited. Choose Back to return to the profile.
 Idle controls hide after two seconds unless hovered, pressed, focused or
 showing Diagnostics. A first click on hidden controls only reveals them.
 
-The picture uses the entire native client area with centered black borders.
+Both live GDI and DXGI use the physical client area. Neither changes
+Windows resolution or scaling, the source or the stream. At 200% Windows
+scaling a 2880 × 1800 fullscreen client still uses 2880 × 1800 pixels.
+
+- **Fit** starts each session with the largest centered 16:9 picture.
+  At 2880 × 1800 this gives 2880 × 1620 with 90 black pixels above and below.
+- **1:1** centers the decoded 1920 × 1080 picture. At that same size
+  the side borders are 480 pixels each and the top and bottom are 360.
+  When either client dimension is too small, the bar says **Fit until
+  there is room for 1:1**. Enlarge the window or enter fullscreen to
+  return to 1:1 automatically when the picture fits.
+
 In the GDI reference, ordinary updates clear only those borders. A single
 `StretchDIBits` replaces the picture. Each paint selects `COLORONCOLOR`
 so shrinking discards source pixels without bitwise color mixing. If
@@ -625,7 +644,7 @@ late output crossing minimize and restore.
 For Windows checks follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
 and use the approved synthetic supervisor only. Check both aspect ratios,
 small windows, forced colors, enlarged text, per-monitor v2 DPI changes,
-display removal, fullscreen transitions, minimize and restore. Check F11
+display removal, fullscreen transitions, minimize and restore. Check F8 and F11
 with the bar hidden and Tab, Shift+Tab, Enter and Space with the bar shown.
 During a short pause verify that the picture and counts disappear, the
 bar can still be opened and a new picture resumes playback. Verify no

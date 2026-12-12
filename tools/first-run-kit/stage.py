@@ -52,7 +52,8 @@ def verify_motion_pins(folder, role, hashes):
 def build_environment(*, synthetic_kit):
     env = os.environ.copy()
     for key in ("CL", "_CL_", "LINK", "_LINK_", "TAURI_CONFIG", "RUSTFLAGS",
-                "STREAM_IO_SYNTHETIC_KIT", *MOTION_PINS):
+                "STREAM_IO_SYNTHETIC_KIT", *MOTION_PINS,
+                "STREAM_IO_SHARE_SHA256", "STREAM_IO_SHARE_DECODE_SHA256"):
         env.pop(key, None)
     env.update(RUSTUP_TOOLCHAIN="1.100.1-" + TARGET, RUSTUP_AUTO_INSTALL="0",
                CARGO_ENCODED_RUSTFLAGS="", NPM_CONFIG_OFFLINE="true")
@@ -65,7 +66,7 @@ def build(work):
     build_programs(work, build_environment(synthetic_kit=True))
 
 
-def build_programs(work, env):
+def build_programs(work, env, *, share=None):
     """Work contains only tracked sources extracted from the selected commit."""
 
     def run(cwd, *args, build_env=env):
@@ -92,7 +93,6 @@ def build_programs(work, env):
 
     cargo("host", "--bin", "stream-io-pair", "--bin", "stream-io-host")
     cargo("client", "--features", "native-session", "--bin", "stream-io-laptop-shell")
-    cargo("client", "--features", "setup-window", "--bin", "stream-io-setup-window")
 
     # STREAM_IO_SYNTHETIC_KIT keeps display modes out of the private kit.
     run(work, "cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd", "decode")
@@ -102,6 +102,17 @@ def build_programs(work, env):
         src / "encode/main.cpp", src / "conversion/synthetic_nv12.cpp", src / "pattern/pattern.cpp",
         "/link", "/MACHINE:X64", "d3d11.lib", "dxgi.lib", "dxguid.lib", "mfplat.lib",
         "mfuuid.lib", "ole32.lib")
+
+    # Only the hardware installer supplies a display encoder. Bind its home
+    # window to the two hardware codecs before First Run pins the window.
+    window_env = env
+    if share is not None:
+        require("STREAM_IO_SYNTHETIC_KIT" not in env, "Desktop requires the hardware decoder")
+        window_env = env | {
+            "STREAM_IO_SHARE_SHA256": digest(read_program(share)).upper(),
+            "STREAM_IO_SHARE_DECODE_SHA256": digest(read_program(program_path(work, "video-decode.exe"))).upper(),
+        }
+    cargo("client", "--features", "setup-window", "--bin", "stream-io-setup-window", build_env=window_env)
 
     # Pin only this build's helpers. The private and hardware decoder builds differ.
     pins = {key: digest(read_program(program_path(work, name))) for key, name in MOTION_PINS.items()}

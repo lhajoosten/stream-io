@@ -192,6 +192,7 @@ public:
         }
         // Ignore incidental/partial repaints, even if they drew the same
         // bridge pixels during the pump. Require our own full synchronous paint.
+        const auto revision = layout_revision_;
         frame_.blitted = false;
         const bool drawn = InvalidateRect(window_.handle, nullptr, FALSE) &&
                            UpdateWindow(window_.handle) && frame_.blitted && GdiFlush();
@@ -201,6 +202,12 @@ public:
         }
         if (stream_ && !picture_.visible) {
             return PresentOutcome::superseded;
+        }
+        if (stream_ && revision != layout_revision_) {
+            // A reentrant resize invalidated the destination. A later
+            // repaint must not earn credit for this submission.
+            InvalidateRect(window_.handle, nullptr, FALSE);
+            return PresentOutcome::other;
         }
         if (!drawn || !IsWindowVisible(window_.handle)) {
             throw Failure{"player-incomplete-paint", Exit::error};
@@ -387,7 +394,7 @@ private:
             !GetWindowRect(hwnd, &current) || !InvalidateRect(hwnd, nullptr, FALSE)) {
             throw Failure{"player-placement", Exit::error};
         }
-        if (toggle) {
+        if (toggle && !stream_) {
             overlay_ = {};
         }
         // SetWindowPos can synchronously change DPI or topology. Reconcile
@@ -424,7 +431,7 @@ private:
         if (!SelectObject(dc, font) || !SetBkMode(dc, TRANSPARENT)) {
             return false;
         }
-        for (auto button : {Button::windowed, Button::diagnostics, Button::exit}) {
+        for (auto button : player::buttons) {
             const auto box = player::button_bounds(button, width, stream_ != nullptr, font_.scale);
             if (!box.valid()) {
                 continue;
@@ -437,10 +444,13 @@ private:
             const bool pressed = overlay_.pressed == button && overlay_.hover == button;
             const auto background = GetSysColorBrush(hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE);
             const auto text = GetSysColor(hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT);
+            const bool compact = stream_ && box.width() < player::scaled(120, font_.scale);
             const auto label = button == Button::windowed
-                ? (state_.fullscreen ? L"Windowed (F11)" : L"Fullscreen (F11)")
+                ? (compact ? (state_.fullscreen ? L"Windowed" : L"Fullscreen") :
+                   (state_.fullscreen ? L"Windowed (F11)" : L"Fullscreen (F11)"))
                 : button == Button::diagnostics ? (overlay_.diagnostics ? L"Back" : L"Diagnostics")
-                : stream_ ? L"Disconnect (Esc)" : L"Exit (Esc)";
+                : button == Button::sizing ? L"Fit / 1:1 (F8)"
+                : compact ? L"Disconnect" : stream_ ? L"Disconnect (Esc)" : L"Exit (Esc)";
             if (!FillRect(dc, &rect, background) || SetTextColor(dc, text) == CLR_INVALID ||
                 !DrawTextW(dc, label, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS) ||
                 ((pressed || overlay_.focus == button) && !DrawFocusRect(dc, &rect))) {
@@ -452,7 +462,8 @@ private:
         }
 
         live::Panel status;
-        if (!status.format(*stream_, *progress_, overlay_.diagnostics, picture_.visible)) {
+        const auto sizing = state_.layout(width, client.bottom).sizing;
+        if (!status.format(*stream_, *progress_, overlay_.diagnostics, picture_.visible, sizing)) {
             return false;
         }
         const int left = std::max(0, width / 2 - player::scaled(240, font_.scale));
@@ -499,7 +510,7 @@ private:
     }
 
     void draw_video(HDC dc, RECT client) noexcept {
-        const auto fit = player::fit_picture(client.right, client.bottom);
+        const auto fit = state_.layout(client.right, client.bottom).picture;
         BITMAPINFO dib{};
         dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         dib.bmiHeader.biWidth = present_reference::width;
@@ -549,18 +560,20 @@ private:
         const bool video = picture_.visible && !closing_ && !state_.interruption;
         const bool controls = overlay_.visible;
         const auto focus = overlay_.focus;
+        const auto revision = layout_revision_;
         const auto overlay = [&](HDC target) noexcept {
             return video ? draw_controls(target, client) : draw_waiting(target, client);
         };
         const auto current = [&]() noexcept {
             RECT latest{};
-            return !frame_.closed && !minimized() && GetClientRect(hwnd, &latest) &&
+            return revision == layout_revision_ && !frame_.closed && !minimized() &&
+                GetClientRect(hwnd, &latest) &&
                 EqualRect(&latest, &client) &&
                 (!video || (picture_.visible && !state_.interruption && !closing_ &&
                             Clock::now() < picture_.expires && Clock::now() < deadline_ &&
                             !live::obsolete(picture_.tick, stream_->tick)));
         };
-        const auto fit = player::fit_picture(client.right, client.bottom);
+        const auto fit = state_.layout(client.right, client.bottom).picture;
         const auto outcome = gpu_->draw(hwnd, client, fit, video, overlay,
                                         !video || controls, current, video_id);
         const bool accepted = outcome == PresentOutcome::accepted;
@@ -577,6 +590,7 @@ private:
         expire_picture(hwnd, true);
         PAINTSTRUCT ps{};
         const auto dc = BeginPaint(hwnd, &ps);
+        const auto revision = layout_revision_;
         RECT client{};
         if (!dc || !GetClientRect(hwnd, &client)) {
             frame_.failed = true;
@@ -599,12 +613,12 @@ private:
                 frame_.failed = frame_.failed || !cleared || !drawn;
                 // The local controls remain operable during a stall. A blank
                 // repaint can arm them but can never count as a video blit.
-                overlay_.on_paint(!frame_.failed &&
+                overlay_.on_paint(revision == layout_revision_ && !frame_.failed &&
                                   player::complete_paint(bounds(client), bounds(clip), simple));
             }
         } else if (!IsRectEmpty(&ps.rcPaint)) {
             draw_video(dc, client);
-            overlay_.on_paint(frame_.blitted);
+            overlay_.on_paint(revision == layout_revision_ && frame_.blitted);
         }
         EndPaint(hwnd, &ps);
     }
@@ -619,6 +633,11 @@ private:
             }
         } else if (button == Button::diagnostics && stream_) {
             overlay_.diagnostics = !overlay_.diagnostics;
+        } else if (button == Button::sizing && stream_ && !state_.interruption) {
+            state_.one_to_one = !state_.one_to_one;
+            ++layout_revision_;
+            overlay_.pressed = Button::none;
+            overlay_.reveal(Clock::now());
         } else if (button == Button::windowed) {
             state_.request_toggle();
         }
@@ -706,7 +725,9 @@ private:
                 } else if (wp == VK_F11) {
                     self->state_.request_toggle(repeat);
                 } else if ((self->state_.fullscreen || self->stream_) && !repeat) {
-                    if (wp == VK_TAB) {
+                    if (wp == VK_F8 && self->stream_) {
+                        self->invoke(Button::sizing);
+                    } else if (wp == VK_TAB) {
                         self->overlay_.tab(GetKeyState(VK_SHIFT) < 0, Clock::now(),
                                            self->stream_ != nullptr);
                     } else if (wp == VK_SPACE || wp == VK_RETURN) {
@@ -744,6 +765,7 @@ private:
                 }
                 break;
             case WM_SIZE: {
+                ++self->layout_revision_;
                 if (self->gpu_) self->gpu_->statistics.discontinuity();
                 const bool hidden = wp == SIZE_MINIMIZED ||
                     (self->stream_ && (!LOWORD(lp) || !HIWORD(lp)));
@@ -756,6 +778,7 @@ private:
                     self->overlay_ = {};
                 } else {
                     self->overlay_.layout_changed();
+                    if (self->state_.one_to_one) self->overlay_.reveal(Clock::now());
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 return 0;
@@ -780,6 +803,7 @@ private:
                 [[fallthrough]];
             case WM_DISPLAYCHANGE:
             case WM_SETTINGCHANGE:
+                ++self->layout_revision_;
                 if (self->gpu_) self->gpu_->statistics.discontinuity();
                 self->overlay_.layout_changed();
                 self->state_.display_changed = true;
@@ -807,6 +831,7 @@ private:
     ControlFont font_{};
     bool closing_ = false;
     player::WindowState state_{};
+    std::uint64_t layout_revision_ = 0;
     player::Overlay overlay_{};
     const Clock::time_point deadline_;
     present_reference::OwnedWindow window_;

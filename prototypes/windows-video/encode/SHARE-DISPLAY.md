@@ -7,6 +7,13 @@ on both machines. It owns fresh authorization, mutual TLS, the session,
 executable pins, process deadlines, Stop and revocation. Neither codec opens
 a network connection. Do not start a child by hand or redirect media.
 
+In the installed hardware app, request the display list on the host. A
+display number is the local GDI name suffix. It can differ from the DXGI
+output index. The final confirmation appears **on the requested screen**.
+Check the physical screen even if two monitors have identical resolutions.
+Cancel if any detail or the location is unexpected. Listing and selecting
+a screen never authorize capture.
+
 The [local display experiment](LOCAL-DISPLAY.md) still discards every access
 unit. Its executable cannot send video. The [synthetic trial](README.md)
 still generates test pictures. A successful run of either grants no sharing
@@ -36,14 +43,16 @@ Pin the host and laptop binaries independently. A rebuild requires fresh
 review and pins. Keep command lines, peer hints and private paths out of
 the results.
 
-- `bash tools/check-portable.sh` exercises mock approvals, expiration,
+- `bash tools/check-portable.sh` exercises dual-display selection, bounded
+  metadata, source and encoded dimensions, mock approvals, expiration,
   route rejection, stale updates, cancellation during a partial write,
   wire bytes, invalid units and viewer policy. A fake clock and generated
   records cover the full 234,000-tick schedule, skips, high-frequency QPC
   arithmetic, bounded queues, overrun and drain.
 - [Hosted MSVC](../../../.github/workflows/hosted-msvc-synthetic-video.yml)
   builds and inspects the sharing executable without running it. A separate
-  Windows test uses generated control messages on private anonymous pipes.
+  Windows test uses generated DXGI and D3D11 descriptors and control
+  messages on private anonymous pipes.
   CI checks that the kit rejects both display commands. The viewer smoke
   tests use generated BGRA frames for all three window titles, fullscreen,
   resizing, clearing and recovery. These checks exercise no
@@ -63,12 +72,15 @@ for whole-display sharing, the receiving laptop and any retained metrics.
    and credentials. Confirm the paired laptop independently. Inventory
    the intended output in this boot using the
    [routing check](../../windows-dxgi-capture/README.md#metadata-only-nvidia-host-routing-check).
-   Require a single active physical path on the selected NVIDIA adapter,
-   HDMI, external DisplayPort or DVI, upright 8-bit SDR 1920 × 1080.
+   Require a single active physical path per selected source on the NVIDIA
+   adapter, HDMI, external DisplayPort or DVI, upright 8-bit SDR at
+   1920 × 1080 or 2560 × 1440. Extended desktops are supported. Cloned
+   paths are rejected. Leave display settings unchanged.
 2. Select that exact adapter, output, PCI device ID, boot-local LUID and
    display in the supervisor. After both sides authorize and authenticate,
-   compare the duration, laptop certificate prefix and all five display
-   fields in the host prompt. Cancel is initially focused. For the trial,
+   compare the duration, laptop certificate prefix, all five display
+   fields, source resolution and 1920 × 1080 video size in the host
+   prompt. Cancel is initially focused. For the trial,
    choose **Share display once** within 30 seconds to allow the encoder
    to activate and start duplication. Never approve an unexpected prompt.
 3. Keep the top-left sharing control visible. **Stop sharing**, Esc with
@@ -81,6 +93,11 @@ for whole-display sharing, the receiving laptop and any retained metrics.
    Require both children and the session to finish cleanup before another
    attempt. Verify the game is still running. A broken pipe does not
    identify the reason for an interruption.
+5. On dual displays use distinct, approved moving scenes with corner
+   markers. Under separate approval for each screen, verify that the
+   laptop receives all four corners of only the selected scene, including
+   when that screen has negative desktop coordinates. Check that the host
+   Stop control stays on the selected display throughout.
 
 ## Explicit longer session
 
@@ -111,6 +128,23 @@ evidence on the approved pair.
 
 ## Child contract and bounds
 
+The host supervisor may first invoke `video-share.exe --list-share-displays <adapter>`
+on the local interactive desktop. This metadata-only command uses DXGI
+and display configuration queries without duplication, media devices or
+prompts. It accepts a decimal adapter index from 0 to 15 and writes only to
+the supervisor's stdout pipe. For each eligible output in ascending order
+(indices 0 through 15), it writes one ASCII line with single spaces and LF
+termination, at most 80 bytes per record and 1,280 bytes in total.
+
+`DISPLAYn <output> 0x<device4> <HIGH8>:<LOW8> <width> <height>`
+
+Display numbers have one to five decimal digits starting at 1. Indices
+and dimensions use canonical decimal. Hex digits are uppercase. An empty
+successful response means there are no eligible outputs. Discard all
+bytes on failure. Never log this inventory or treat it as a stable route.
+The host resolves the selection again and asks for fresh approval before
+creating any media device.
+
 The default host command is `video-share.exe --share-display-once <adapter> <output> <0xDEVICE> <HIGH8:LOW8> <DISPLAYn>`.
 The private stdin byte pipe must deliver `VIEW1 `, the first eight bytes of
 the peer certificate SHA-256 as 16 uppercase hex characters, and one LF
@@ -130,7 +164,10 @@ or an in-progress write. A blocked driver can delay teardown. The supervisor
 must enforce the outer deadline.
 
 The shared capture path retains one duplication lease, copies only a fresh
-image to a private GPU texture and converts it to BT.709 NV12. Pointer-only,
+image to a private GPU texture at the verified source resolution and converts
+it to 1920 × 1080 BT.709 NV12. For a 2560 × 1440 source the same D3D11 video
+processor operation scales the entire image. No display mode change, CPU
+readback, crop or fallback to another output is used. Pointer-only,
 pre-epoch, duplicate and obsolete updates consume no encoder credit. A
 protected-content marker aborts the run. The hardware MFT requests H.264
 Main, Balanced at 8,000,000 bps and 60/1, with four slots and at most

@@ -443,7 +443,7 @@ void exercise_live_controls() {
     expect(state.interruption && !state.toggle, "restore undid stop");
     Overlay overlay;
     const Overlay::Time start{};
-    for (auto target : {Button::windowed, Button::diagnostics, Button::exit}) {
+    for (auto target : {Button::windowed, Button::diagnostics, Button::sizing, Button::exit}) {
         const auto bounds = button_bounds(target, minimum_width, true);
         expect(hit_test(minimum_width, bounds.left, bounds.top, true) == target,
                "unreachable live control");
@@ -452,6 +452,8 @@ void exercise_live_controls() {
         overlay.on_paint(true);
         expect(overlay.activate(start) == target, "lost local keyboard action");
     }
+    overlay.tab(true, start, true);
+    expect(overlay.focus == Button::sizing, "reverse navigation skipped sizing");
     overlay.tab(true, start, true);
     expect(overlay.focus == Button::diagnostics, "reverse navigation skipped diagnostics");
     overlay.set_focus(Button::none);
@@ -509,7 +511,7 @@ void exercise_live_displays() {
     for (unsigned dpi : {96u, 120u, 144u, 168u, 192u, 240u, 384u}) {
         for (int width : {scaled(384, dpi), scaled(640, dpi), scaled(1920, dpi)}) {
             int previous = 0;
-            for (auto action : {Button::windowed, Button::diagnostics, Button::exit}) {
+            for (auto action : buttons) {
                 const auto box = button_bounds(action, width, true, dpi);
                 expect(box.valid() && box.left > previous && box.right <= width &&
                            box.height() == scaled(36, dpi) &&
@@ -570,11 +572,20 @@ void exercise_live_stalls() {
     }
     live::Stream shared(live::Source::display);
     shared.bitrate = 8'000'000;
-    expect(panel.format(shared, progress, false, true) && has(L"Shared display") &&
+    expect(panel.format(shared, progress, false, true) && has(L"Shared display") && has(L"View: Fit") &&
                !has(L"synthetic") && has(L"Balanced") &&
                panel.format(shared, progress, true, true) && has(L"Decoded") &&
                !has(L"Verified") && has(L"Display FPS unknown"),
            "shared display diagnostics claimed pattern verification or scanout");
+    for (const bool diagnostics : {false, true}) {
+        for (const bool picture : {false, true}) {
+            expect(panel.format(shared, progress, diagnostics, picture, player::Sizing::one_to_one) &&
+                       has(L"View: 1:1") &&
+                       panel.format(shared, progress, diagnostics, picture, player::Sizing::fit_down) &&
+                       has(L"Fit until there is room for 1:1"),
+                   "missing actual or temporary sizing in live controls");
+        }
+    }
     stream.count = 5;
     stream.payload_bytes = 12 * 1024;
     stream.gaps = 3;
@@ -624,8 +635,37 @@ void exercise_player_geometry() {
     expect(wide.left == 320 && wide.right == 2240 && wide.height() == 1080 &&
                tall.top == 60 && tall.bottom == 1140 && tall.width() == 1920,
            "wrong centered black borders");
-    for (int w : {1, 13, 401, 767, 1080, 1366, 1920, 3440, limit}) {
-        for (int h : {1, 17, 240, 607, 768, 1080, 1920, 2160, limit}) {
+    WindowState state;
+    constexpr Bounds monitor{0, 0, 2880, 1800};
+    constexpr Bounds window{100, 100, 1540, 1000};
+    state.request_toggle();
+    const auto full = state.update(window, monitor, monitor, 192, 192);
+    const auto fit = state.layout(full.width(), full.height());
+    expect(state.fullscreen && fit.sizing == Sizing::fit && fit.picture.left == 0 &&
+               fit.picture.top == 90 && fit.picture.width() == 2880 && fit.picture.height() == 1620,
+           "wrong default fit at 200% DPI");
+    state.one_to_one = true;
+    const auto exact = state.layout(full.width(), full.height());
+    expect(exact.sizing == Sizing::one_to_one && exact.picture.left == 480 &&
+               exact.picture.top == 360 && exact.picture.width() == 1920 && exact.picture.height() == 1080,
+           "scaled stream pixels at 200% DPI");
+    state.request_toggle();
+    const auto restored = state.update(full, monitor, monitor, 192, 192);
+    const auto small = state.layout(restored.width(), restored.height());
+    expect(small.sizing == Sizing::fit_down && small.picture.width() == 1440 &&
+               small.picture.height() == 810 && small.picture.top == 45 && small.picture.left == 0,
+           "small restore cropped stream");
+    state.resize(true, true);
+    state.resize(false, true);
+    state.request_toggle();
+    const auto next = state.update(restored, monitor, monitor, 96, 96);
+    expect(state.layout(next.width(), next.height()).sizing == Sizing::one_to_one,
+           "minimize or DPI change forgot 1:1");
+    state.one_to_one = false;
+    expect(state.layout(next.width(), next.height()).picture.width() == 2880, "could not return to Fit");
+    state.one_to_one = true;
+    for (int w : {1, 13, 401, 767, 1080, 1366, 1919, 1920, 1921, 2881, 3440, limit}) {
+        for (int h : {1, 17, 240, 607, 768, 1079, 1080, 1081, 1801, 1920, 2160, limit}) {
             const auto picture = fit_picture(w, h);
             expect(picture.valid() && picture.left >= 0 && picture.top >= 0 &&
                        picture.right <= w && picture.bottom <= h &&
@@ -635,16 +675,31 @@ void exercise_player_geometry() {
                        std::abs(9LL * picture.width() - 16LL * picture.height()) <= 8,
                    "player fit cropped, stretched or misplaced frame");
             const auto area = [](Bounds b) { return static_cast<std::int64_t>(b.width()) * b.height(); };
-            const auto strips = picture_borders(w, h, picture);
-            for (const auto& strip : strips) {
-                expect(strip.left >= 0 && strip.top >= 0 && strip.right <= w && strip.bottom <= h &&
-                           (strip.right <= picture.left || strip.left >= picture.right ||
-                            strip.bottom <= picture.top || strip.top >= picture.bottom),
-                       "border clear would overwrite video");
+            const auto layout = state.layout(w, h);
+            const auto pixel = layout.picture;
+            const bool enough = w >= 1920 && h >= 1080;
+            expect(layout.sizing == (enough ? Sizing::one_to_one : Sizing::fit_down) &&
+                       pixel.width() == (enough ? 1920 : picture.width()) &&
+                       pixel.height() == (enough ? 1080 : picture.height()) &&
+                       pixel.left == (w - pixel.width()) / 2 && pixel.top == (h - pixel.height()) / 2,
+                   "1:1 clipped or misplaced the picture");
+            const auto separate = [](Bounds a, Bounds b) {
+                return a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom;
+            };
+            for (const auto video : {picture, pixel}) {
+                const auto strips = picture_borders(w, h, video);
+                auto remaining = area({0, 0, w, h}) - area(video);
+                for (std::size_t i = 0; i < strips.size(); ++i) {
+                    const auto strip = strips[i];
+                    expect(strip.left >= 0 && strip.top >= 0 && strip.right <= w && strip.bottom <= h &&
+                               separate(strip, video), "border clear would overwrite video");
+                    for (std::size_t j = 0; j < i; ++j) {
+                        expect(separate(strip, strips[j]), "overlapping border clear");
+                    }
+                    remaining -= area(strip);
+                }
+                expect(remaining == 0, "missing border clear");
             }
-            expect((strips[0].right <= strips[1].left || strips[0].bottom <= strips[1].top) &&
-                       area(strips[0]) + area(strips[1]) + area(picture) == area({0, 0, w, h}),
-                   "overlapping or missing border clear");
         }
     }
     const Bounds client{0, 0, 800, 600};
@@ -729,7 +784,7 @@ void exercise_fullscreen_overlay() {
                !controls.move(none, start + 4s) && !controls.expire(start + 5s) &&
                controls.expire(start + 6s), "hidden paint or movement deadline");
 
-    for (auto target : {Button::windowed, Button::exit}) {
+    for (auto target : {Button::windowed, Button::sizing, Button::exit}) {
         Overlay pointer;
         pointer.down(target, start);
         pointer.on_paint(full); // reveal between press and release

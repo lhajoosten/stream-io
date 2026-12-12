@@ -35,19 +35,69 @@ private:
     std::string payload_; // one bounded, validated access unit
 };
 
-void trial(const share::Request& request) {
-    const auto& selection = request.selection;
-    const share::Supervisor supervisor(request.duration);
-    live::Pipe pipe(balanced, request.duration);
+ComPtr<IDXGIFactory1> local_factory() {
     share::require_interactive_desktop();
     if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
         throw Failure{"share-dpi-awareness", Exit::unsupported};
     }
     ComPtr<IDXGIFactory1> factory;
     check(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())), "share-factory");
-    const Route route(*factory.Get(), selection);
+    return factory;
+}
+
+// Metadata only. Collect the bounded response before writing to the local
+// supervisor. A snapshot grants no permission and no object survives listing.
+void list_displays(std::uint32_t index) {
+    const auto pipe = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!pipe || pipe == INVALID_HANDLE_VALUE || GetFileType(pipe) != FILE_TYPE_PIPE) {
+        throw Failure{"inventory-pipe", Exit::usage};
+    }
+    const auto factory = local_factory();
+    ComPtr<IDXGIAdapter1> adapter;
+    check(factory->EnumAdapters1(index, adapter.GetAddressOf()), "inventory-adapter");
+    DXGI_ADAPTER_DESC1 desc{};
+    check(adapter->GetDesc1(&desc), "inventory-adapter-desc");
+    const auto actual = adapter_identity(desc);
+    const host_routing::Expected expected{actual.device, actual.luid};
+    if (host_routing::adapter_rejection(actual, expected)) return;
+
+    std::string records;
+    for (std::uint32_t i = 0; i < share::inventory_limit; ++i) {
+        ComPtr<IDXGIOutput> output;
+        const auto result = adapter->EnumOutputs(i, output.GetAddressOf());
+        if (result == DXGI_ERROR_NOT_FOUND) break;
+        check(result, "inventory-output");
+        ComPtr<IDXGIOutput6> current;
+        check(output.As(&current), "inventory-output6");
+        DXGI_OUTPUT_DESC1 screen{};
+        check(current->GetDesc1(&screen), "inventory-output-desc");
+        const auto label = share::display_label(local_name(screen.DeviceName));
+        const auto bounds = identity(screen);
+        const Selection selection{index, i, expected, label};
+        if (reject_output(selection, screen.AttachedToDesktop != FALSE, factory->IsCurrent() != FALSE,
+                          upright_sdr(screen), local_name(screen.DeviceName), bounds, bounds,
+                          Purpose::share) || !physical_path(selection)) continue;
+        verify_monitor(screen);
+        records += share::inventory_line(selection, source_size(bounds, Purpose::share).value());
+    }
+    share::require_interactive_desktop();
+    if (!factory->IsCurrent()) throw Failure{"inventory-topology", Exit::unsupported};
+    DWORD written = 0;
+    if (!records.empty() &&
+        (!WriteFile(pipe, records.data(), static_cast<DWORD>(records.size()), &written, nullptr) ||
+         written != records.size())) {
+        throw Failure{"inventory-write", Exit::error};
+    }
+}
+
+void trial(const share::Request& request) {
+    const auto& selection = request.selection;
+    const share::Supervisor supervisor(request.duration);
+    live::Pipe pipe(balanced, request.duration);
+    const auto factory = local_factory();
+    const Route route(*factory.Get(), selection, Purpose::share);
     route.verify();
-    const share::Owner owner(selection, supervisor);
+    const share::Owner owner(selection, route.monitor(), route.size(), supervisor);
     owner.wait();
     route.verify();
     owner.verify();
@@ -65,9 +115,20 @@ void trial(const share::Request& request) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const auto adapter = share::parse_inventory(argc, argv)) {
+        try {
+            list_displays(*adapter);
+            return 0;
+        } catch (const Failure& error) {
+            return static_cast<int>(error.code);
+        } catch (...) {
+            return static_cast<int>(Exit::error);
+        }
+    }
     const auto request = share::parse(argc, argv);
     if (!request) {
-        std::fputs("usage: video-share --share-display-once|--share-display-session "
+        std::fputs("usage: video-share --list-share-displays <adapter> (supervisor pipe)\n"
+                   "       video-share --share-display-once|--share-display-session "
                    "<adapter> <output> "
                    "<0xDEVICE> <HIGH8:LOW8> <DISPLAYn> (approved supervisor only)\n", stderr);
         return static_cast<int>(Exit::usage);

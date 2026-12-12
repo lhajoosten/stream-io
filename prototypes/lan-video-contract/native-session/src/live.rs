@@ -4,6 +4,7 @@ mod decoder;
 mod diagnostics;
 mod engine;
 pub mod gameplay;
+mod inventory;
 mod network;
 mod pending;
 mod recovery;
@@ -21,6 +22,7 @@ use super::{
 pub use approval::{Preset, Request};
 pub use diagnostics::{Interruption, Limit, Step};
 pub use engine::EngineActivity;
+pub use inventory::{DisplayChoice, list_displays};
 pub use network::NetworkMetrics;
 pub use recovery::{Recovery, Retry};
 pub use share::{Display, Endpoint, Share, ShareLength};

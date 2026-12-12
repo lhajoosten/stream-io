@@ -1,6 +1,6 @@
 import { SetupWindow, Screen, Heading, Note, Actions, Button } from "./Controls";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bridge, homeMode, useSetup } from "./bridge";
+import { bridge, desktopMode, homeMode, useSetup } from "./bridge";
 import {
   presenters,
   readLive,
@@ -23,6 +23,7 @@ type Selection = { choice: Choice; reviewing: boolean; retry?: "same" | "saved";
 
 function Trial({ role }: { role: Role }) {
   const [selection, setSelection] = useState<Selection>();
+  const [motion, setMotion] = useState(false);
   const [adapter, setAdapter] = useState(0);
   const choice = selection?.choice;
   const retry = selection?.retry;
@@ -76,7 +77,15 @@ function Trial({ role }: { role: Role }) {
   // clearing a result or leaving review, preserving the local adapter.
   if (homeMode === true && session.kind === "idle" && !reviewing) {
     return (
-      <DeviceHome role={role} adapter={adapter} setAdapter={setAdapter} initial={choice} choose={choose} />
+      <DeviceHome
+        motion={motion}
+        setMotion={setMotion}
+        role={role}
+        adapter={adapter}
+        setAdapter={setAdapter}
+        initial={choice}
+        choose={choose}
+      />
     );
   }
 
@@ -188,7 +197,11 @@ export function LiveSetup({ role }: { role: unknown }) {
   return (
     <SetupWindow
       title={valid && homeMode === true ? device : `${valid ? device + " · " : ""}Live setup test`}
-      footer="Each test needs fresh approval on both devices. A saved preset grants no permissions."
+      footer={
+        desktopMode
+          ? "Each session needs fresh approval on both devices. Pairing alone never starts a stream."
+          : "Each test needs fresh approval on both devices. A saved preset grants no permissions."
+      }
     >
       {valid && bridge ? (
         <Trial role={role} />

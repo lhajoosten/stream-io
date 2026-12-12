@@ -142,13 +142,14 @@ class FirstRunKit(unittest.TestCase):
         ui.mkdir(parents=True)
         (ui / "package.json").write_text('{"engines":{"node":"24","npm":"11"}}')
         fake_build(self.root)
-        with patch.dict(os.environ, {key: "stale" for key in MOTION}), \
+        desktop = {"STREAM_IO_SHARE_SHA256", "STREAM_IO_SHARE_DECODE_SHA256"}
+        with patch.dict(os.environ, {key: "stale" for key in MOTION.keys() | desktop}), \
                 patch("stage.subprocess.check_output", side_effect=[b"rustc 1.100.1 (test)", b"v24", b"11"]), \
                 patch("stage.subprocess.run") as run:
             stage.build(self.root)
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([cmd[:4] for cmd in commands[:3]], [("cmd.exe", "/d", "/c", "npm.cmd")] * 3)
-        self.assertEqual([cmd[0] for cmd in commands[3:]], ["cargo"] * 3 + ["cmd.exe", "cl.exe", "cargo"])
+        self.assertEqual([cmd[0] for cmd in commands[3:]], ["cargo"] * 2 + ["cmd.exe", "cl.exe", "cargo", "cargo"])
         self.assertIn("--offline", commands[0])
         self.assertIn("--ignore-scripts", commands[0])
         self.assertEqual([cmd[-1] for cmd in commands[1:3]], ["build:native", "build:setup"])
@@ -163,9 +164,11 @@ class FirstRunKit(unittest.TestCase):
         self.assertEqual(bins, {"stream-io-host": None, "stream-io-pair": None,
                                 "stream-io-first-run": "live-test", "stream-io-laptop-shell": "native-session",
                                 "stream-io-setup-window": "setup-window"})
-        self.assertIn(r"prototypes\windows-video\decode\build_target.cmd", commands[-3])
-        self.assertEqual(run.call_args_list[-3].kwargs["env"]["STREAM_IO_SYNTHETIC_KIT"], "1")
-        self.assertIn(self.root / stage.VIDEO / "encode/main.cpp", commands[-2])
+        self.assertIn(r"prototypes\windows-video\decode\build_target.cmd", commands[-4])
+        self.assertEqual(run.call_args_list[-4].kwargs["env"]["STREAM_IO_SYNTHETIC_KIT"], "1")
+        self.assertIn(self.root / stage.VIDEO / "encode/main.cpp", commands[-3])
+        self.assertEqual(commands[-2][-1], "stream-io-setup-window")
+        self.assertTrue(all(desktop.isdisjoint(call.kwargs["env"]) for call in run.call_args_list))
         self.assertEqual(commands[-1][-1], "stream-io-first-run")
         for call in run.call_args_list[:-1]:
             self.assertTrue(MOTION.keys().isdisjoint(call.kwargs["env"]))
