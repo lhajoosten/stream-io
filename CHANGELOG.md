@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.4.0
+
+### ✨ Features
+
+- pipe paced synthetic H.264 frames to a local supervisor ([#252](https://github.com/lhajoosten/stream-io/pull/252)) by [@lhajoosten](https://github.com/lhajoosten)
+- present supervised synthetic frames in the native player ([#253](https://github.com/lhajoosten/stream-io/pull/253)) by [@lhajoosten](https://github.com/lhajoosten)
+- bind the owned control window to a fresh paired session ([#254](https://github.com/lhajoosten/stream-io/pull/254)) by [@lhajoosten](https://github.com/lhajoosten)
+- guide paired setup and confirm a host display locally ([#255](https://github.com/lhajoosten/stream-io/pull/255)) by [@lhajoosten](https://github.com/lhajoosten)
+- add separately approved paired WASAPI playback trials ([#256](https://github.com/lhajoosten/stream-io/pull/256)) by [@lhajoosten](https://github.com/lhajoosten)
+- supervise a paired live synthetic video trial ([#258](https://github.com/lhajoosten/stream-io/pull/258)) by [@lhajoosten](https://github.com/lhajoosten)
+- distinguish an authenticated host stop from connection loss ([#259](https://github.com/lhajoosten/stream-io/pull/259)) by [@lhajoosten](https://github.com/lhajoosten)
+- enforce Tailwind and connect the live setup window ([#262](https://github.com/lhajoosten/stream-io/pull/262)) by [@lhajoosten](https://github.com/lhajoosten)
+- show the last saved playback request for the paired PC ([#263](https://github.com/lhajoosten/stream-io/pull/263)) by [@lhajoosten](https://github.com/lhajoosten)
+- handle approved controls inside a focused trial window ([#264](https://github.com/lhajoosten/stream-io/pull/264)) by [@lhajoosten](https://github.com/lhajoosten)
+- report frame coverage and software timing for live trials ([#265](https://github.com/lhajoosten/stream-io/pull/265)) by [@lhajoosten](https://github.com/lhajoosten)
+- capture an approved display for a local hardware encode trial ([#267](https://github.com/lhajoosten/stream-io/pull/267)) by [@lhajoosten](https://github.com/lhajoosten)
+- recover paired playback on an explicitly selected output ([#268](https://github.com/lhajoosten/stream-io/pull/268)) by [@lhajoosten](https://github.com/lhajoosten)
+- review the paired laptop and wait again after cleanup ([#269](https://github.com/lhajoosten/stream-io/pull/269)) by [@lhajoosten](https://github.com/lhajoosten)
+- review one retry for the same paired device ([#270](https://github.com/lhajoosten/stream-io/pull/270)) by [@lhajoosten](https://github.com/lhajoosten)
+- guide Windows pairing through the first motion test ([#274](https://github.com/lhajoosten/stream-io/pull/274)) by [@lhajoosten](https://github.com/lhajoosten)
+- connect one approved Windows display to paired LAN playback ([#275](https://github.com/lhajoosten/stream-io/pull/275)) by [@lhajoosten](https://github.com/lhajoosten)
+- run optional audio and focused controls in one approved session ([#277](https://github.com/lhajoosten/stream-io/pull/277)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- interrupt a stalled TLS handshake during a live trial ([#260](https://github.com/lhajoosten/stream-io/pull/260)) by [@lhajoosten](https://github.com/lhajoosten)
+- clear stalled frames and keep live controls usable across displays ([#266](https://github.com/lhajoosten/stream-io/pull/266)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.3.0...v0.4.0](https://github.com/lhajoosten/stream-io/compare/v0.3.0...v0.4.0)
+
 ## v0.3.0
 
 ### ✨ Features
