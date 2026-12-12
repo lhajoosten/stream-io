@@ -2,14 +2,9 @@ use super::{
     CANCEL, Console, Error, LocalConsole, Result, Stream, apartment, cancellable, loopback,
     read_line, trial,
 };
-use crate::paired::{Mode, approve_share, choose};
-use std::hash::{BuildHasher, RandomState};
+use crate::paired::{Mode, approve_share, receive};
 use std::time::{Duration, Instant};
 use stream_io_native_session::audio_trial::{Host, Laptop, Source};
-
-fn challenge() -> String {
-    format!("{:08x}", RandomState::new().hash_one(()) as u32)
-}
 
 pub fn paired(mode: Mode) -> Result {
     apartment(|| match mode {
@@ -24,7 +19,7 @@ pub fn paired(mode: Mode) -> Result {
                 Source::SystemPlayback => {
                     let (names, mut devices): (Vec<_>, Vec<_>) =
                         LocalConsole.enumerate()?.into_iter().unzip();
-                    let code = challenge();
+                    let code = trial::challenge();
                     println!(
                         "Host audio is off. Sharing sends ALL playback on one selected output to the enrolled laptop, even if muted there."
                     );
@@ -64,58 +59,57 @@ pub fn paired(mode: Mode) -> Result {
                 }
             }
         }
-        Mode::Receive(source, dir) => {
-            println!("Host audio is disabled unless the host starts a matching trial.");
+        Mode::Receive(source, dir, mode) => {
+            println!(
+                "Host audio is off by default. Start a matching host trial for each connection."
+            );
+            println!(
+                "Use only the dedicated audio listener. Do not connect to a waiting video trial."
+            );
             let laptop = Laptop::enrolled(&dir).map_err(|_| Error::Session)?;
             let settings = laptop.preferences().unwrap_or_else(|_| {
                 println!("Could not load local settings. Starting muted at level 1.");
                 Default::default()
             });
-            let (names, mut devices): (Vec<_>, Vec<_>) =
-                LocalConsole.enumerate()?.into_iter().unzip();
-            let code = challenge();
-            let state = if settings.muted { "muted" } else { "audible" };
-            let description = match source {
-                Source::Tone => "the generated tone",
-                Source::SystemPlayback => "all playback from the approved host output",
-            };
-            println!(
-                "Receive {description}. Saved selection is {state} at level {}.",
-                settings.level
-            );
-            println!(
-                "Use safe listening conditions. Playback starts with 100 ms of silence. Press Ctrl+C to stop."
-            );
-            println!(
-                "Enter {code} N mute, {code} N saved ({state}), {code} N unmute, or {code} N level G (audible 1–5). Enter q to cancel."
-            );
-            let (choice, settings) = choose(&read_line()?, &code, &names, settings)?;
-            let device = devices.swap_remove(choice.index);
-            drop(devices);
-            if laptop.save_preferences(settings).is_err() {
-                println!("Settings unavailable. This selection applies only to this trial.");
-            }
-            if settings.muted {
-                println!("Muted locally. The host still sends the approved source.");
-            } else {
-                println!("Local playback at level {}.", settings.level);
-            }
-            cancellable(|| {
-                let mut receiver = laptop
-                    .connect(source, &CANCEL)
-                    .map_err(|_| Error::Session)?;
-                let start = Instant::now();
-                let stream = Stream::open(&device)?;
-                trial::play_from(
-                    stream,
-                    choice,
-                    || LocalConsole.check_cancelled().map(|()| start.elapsed()),
-                    || std::thread::sleep(Duration::from_millis(3)),
-                    |_| receiver.pull().map_err(|_| Error::Session),
-                )
-                .result()?;
-                receiver.finish().map_err(|_| Error::Session)
-            })
+            receive(
+                &mut LocalConsole,
+                source,
+                mode,
+                settings,
+                |console, device, choice, settings| {
+                    if laptop.save_preferences(settings).is_err() {
+                        println!("Cannot save settings. Keeping this selection for this run.");
+                    }
+                    cancellable(|| {
+                        let receiver = laptop
+                            .connect(source, &CANCEL)
+                            .map_err(|_| Error::Session)?;
+                        match source {
+                            Source::Tone => println!(
+                                "System playback sharing is off. Receiving a generated tone."
+                            ),
+                            Source::SystemPlayback => {
+                                println!("Host system playback sharing is on for this trial.")
+                            }
+                        }
+                        if settings.muted {
+                            println!("Muted locally. The host still sends the approved source.");
+                        } else {
+                            println!("Local playback at level {}.", settings.level);
+                        }
+                        console.check_cancelled()?;
+                        let start = Instant::now();
+                        let stream = Stream::open(&device)?;
+                        trial::play_received(
+                            receiver,
+                            stream,
+                            choice,
+                            || console.check_cancelled().map(|()| start.elapsed()),
+                            || std::thread::sleep(Duration::from_millis(3)),
+                        )
+                    })
+                },
+            )
         }
     })
 }

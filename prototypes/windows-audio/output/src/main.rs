@@ -44,7 +44,13 @@ fn main() -> ExitCode {
                 "{}",
                 match error {
                     Error::Session =>
-                        "Audio unavailable. Check enrollment and start a fresh matching host trial.",
+                        "Audio connection unavailable. Check enrollment and start a fresh matching host trial. Host audio is off by default.",
+                    Error::Timing | Error::Starved =>
+                        "Playback lost timing. Check network and output delays before a fresh trial.",
+                    Error::LostUnconfirmed =>
+                        "Output lost and cleanup could not be confirmed. Check headphones before a fresh trial.",
+                    Error::CleanupUnconfirmed =>
+                        "Could not confirm playback stopped. Check the output before another trial.",
                     Error::OutputLost | Error::NoOutput =>
                         "Output missing or lost. Reconnect it and select an output in a fresh trial.",
                     Error::Capture =>

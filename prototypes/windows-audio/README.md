@@ -167,7 +167,8 @@ before and after a 600 ms tone with 10 ms fades. Shared WASAPI may convert
 to the endpoint mix format. The app requests a nonpersistent stream, rejects
 a buffer below 50 ms and fails on unexpected starvation. It polls padding
 and checks for cancellation and a two-second deadline between calls from
-stream opening through draining. Blocking OS calls and device latency can
+stream opening through draining. The [playback clock guard](#bounds-state-and-recovery)
+applies to local and paired output. Blocking OS calls and device latency can
 extend wall time. The app attempts Stop and Reset and releases the stream on
 exit. See Microsoft's [render loop](https://learn.microsoft.com/windows/win32/coreaudio/rendering-a-stream)
 and [shared initialization contract](https://learn.microsoft.com/windows/win32/api/audioclient/nf-audioclient-iaudioclient-initialize).
@@ -186,7 +187,9 @@ unless both owners start matching modes. The regular host, laptop, video
 and setup protocols do not start an audio listener, capture or render.
 Use the enrolled test port exclusively for this trial. Do not start it
 against a waiting video or normal host. A mismatched attempt can consume
-the one-shot listener. There is no simultaneous video path here.
+the one-shot listener. This command handles audio only. It cannot stop,
+pause or restart a video process. Integrating audio into a live video session
+still requires independent approval, routing and timing work.
 
 ### Device-free checks
 
@@ -211,6 +214,25 @@ capture callback, stop mid-transfer, simulate capture loss and a stalled
 client, and check storage failure. Output unit tests use mocks for WASAPI,
 including fragmented capture packets, mute, disconnect and loss. They do
 not establish Windows device behavior.
+
+For an additional Linux integration check, generate the [pinned synthetic
+video fixture](../windows-video/fixture-gen/README.md#build-generate-and-verify)
+first. From the output package, with `$build/first` pointing to that bundle, run
+
+```sh
+python3 -B tests/paired_output.py "$build/first"
+```
+
+This uses two temporary pairs on different loopback ports. One transfers
+all 60 authenticated video pictures to a test sink. The other transfers
+tone blocks through the paired receiver, playout clock and a mock output.
+The check removes the first output, requires video progress after audio
+teardown, starts a new audio grant and checks silence on the replacement
+despite an earlier failed settings write. A second case revokes enrollment
+before the replacement connection. Only Unix test builds of the output
+package add the native session's loopback fixture feature. This check covers
+independent transfers with simulated device time. It cannot establish
+video presentation, shared live-session behavior or physical A/V sync.
 
 ### Owner-operated pair only
 
@@ -253,6 +275,34 @@ The app selects only active render devices and requests shared WASAPI
 loopback on that exact endpoint. It never opens a microphone, records to
 a file or changes Windows volume. Laptop mute affects rendering only.
 
+### Changing headphones during the paired trial
+
+On the laptop only, append `--allow-reselection` to an approved receive
+command. For a tone, use
+
+```sh
+cargo run --locked --offline -- --owner-approved --receive-tone LAPTOP_PROFILE --allow-reselection
+```
+
+1. Start with `CODE N mute`. After the first stream drains or the selected
+   output is lost, the app closes the audio connection and releases the
+   endpoint. The prompt requires confirmed cleanup. Cancellation, transfer
+   errors, playback failure and uncertain cleanup end the run. Some unplugged
+   devices reject Stop or Reset. Check the output before starting over.
+2. Enter `q` to finish or `reselect` for one more trial. Connect the new
+   headphones first. Review the refreshed list and the current local level.
+   Output numbers can change. No audio connection or capture remains open
+   on the laptop while it waits for a decision.
+3. The host owner must start a **fresh matching trial** on the same pair.
+   System playback requires a new host endpoint confirmation and the same
+   privacy checks each time. The previous grant cannot resume or replay.
+4. Type the new prompt code and number as `CODE N keep` to keep the current
+   mute and gain, or `CODE N mute` for silence. Keeping an audible setting
+   permits sound on the newly selected device. The setting comes from this
+   run even when saving failed. No command can increase gain or unmute on
+   reselection. To do so, start a new run. An invalid choice, changed
+   enrollment, disconnect or second loss ends the trial without fallback.
+
 ### Bounds, state and recovery
 
 - Each launch authorizes a fresh full TLS 1.3 exchange with enrolled pins,
@@ -275,18 +325,29 @@ a file or changes Windows volume. Laptop mute affects rendering only.
   may extend elapsed time. Each peer rechecks authorization per block,
   including after capture or network read, and fails closed on contention.
   One block in flight and up to 50 ms queued locally cannot be recalled.
+- Each fresh grant starts at media tick zero. Playback requires the exact
+  authenticated 48 kHz sample position of every consecutive 10 ms block.
+  The laptop checks elapsed time again after each pull and rejects a block
+  that has already reached its presentation deadline. While playback is
+  queued it compares submitted samples minus device padding to the local
+  monotonic clock from stream start. A discrepancy over 960 ticks (20 ms)
+  ends playback, including while muted. This guard allows for device
+  scheduling in bursts. It does not measure video or acoustic latency.
 - The laptop writes just a version, mute and gain to `audio.level` in its
   owner-only profile, via a new `audio.next` and atomic rename. It saves
   the explicit choice before connecting, even if the host is unavailable.
   The initial selection is muted at level 1. Unreadable settings default
-  to muted. Failed saves are reported and affect this launch only. Review
+  to muted. The app reports failed saves and keeps the selected values
+  in memory. An older saved setting may still apply on relaunch. Check
   the displayed setting every time. Routes and authorizations never persist.
-- An unavailable session can mean host audio is off, a mismatch, a network
-  problem or lost authorization. Check the pairing and restart matching
-  trials. Missing or lost output requires reconnecting and explicitly
-  selecting a device on a new trial. For playback failure check format
-  and driver support. Loss, cancellation and errors tear down the audio
-  stream without rerouting or commanding any video process.
+- The laptop reports the authenticated source separately from local mute.
+  Host system playback sharing stays off for a tone. An unavailable session
+  can mean host audio is off, a mismatch, a network problem or lost
+  authorization. Check the pairing and restart matching trials. For missing
+  output, reconnect it and select it explicitly. For a timing fault, check
+  network and output delays. For other playback failures check format and
+  driver support. Loss, cancellation and errors never select speakers
+  automatically or send a command to video.
 
 On approved devices verify mute before first sound, saved gain on relaunch,
 reordered or removed headphones, disconnect, resource release and unchanged
