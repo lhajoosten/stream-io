@@ -63,6 +63,19 @@ void check_pattern_samples() {
     }
     check(!matches(motion_samples[0].codes, motion_samples[1].codes),
           "moving rectangle must detect a stale frame");
+
+    // Entire 15-second source run, including counter changes and rectangle
+    // wraps. Sample below the counter, above and below the motion track,
+    // well inside each bar and away from any player UI at the top.
+    for (std::uint32_t tick = 0; tick < 900; ++tick) {
+        frame.draw(tick);
+        for (auto bar : bar_samples) {
+            for (const int row : {720, 1008}) {
+                bar.y = row;
+                check_sample(frame, bar);
+            }
+        }
+    }
 }
 
 void check_nv12_readback() {

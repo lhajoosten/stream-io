@@ -451,7 +451,7 @@ repository root in an x64 MSVC 14.44 command prompt with SDK 10.0.26100.0.
 set "src=prototypes\windows-video\decode"
 set "out=%TEMP%\stream-io-player-%RANDOM%"
 mkdir "%out%" || exit /b 1
-cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"%out%\test-player-window.obj" /Fe"%out%\test-player-window.exe" "%src%\test_player_window.cpp" /link /MACHINE:X64 user32.lib gdi32.lib || exit /b 1
+cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"%out%\\" /Fe"%out%\test-player-window.exe" "%src%\test_player_window.cpp" "%src%\..\pattern\pattern.cpp" /link /MACHINE:X64 user32.lib gdi32.lib || exit /b 1
 python -B "%src%\test_player_window.py" "%out%\test-player-window.exe"
 ```
 
@@ -464,6 +464,11 @@ checks the blank repaint, diagnostics reset, keyboard controls and recovery.
 Separate children exercise Escape, Disconnect, WM_CLOSE and unexpected
 pipe EOF. Each case checks HWND destruction and class removal.
 
+The `bars` case sends generated frames through the player and runs the same
+GDI drawing routines on a private bitmap. It samples eight stationary bar
+interiors below the moving rectangle, including after the border refresh
+and before replacement. It checks black letterboxing, verifies changes in
+the counter and rectangle, and repeats the bar check with controls visible.
 The test reads internal paint state without capturing any screen content.
 It leaves the desktop configuration unchanged. The authenticated supervisor,
 GPU decode, physical monitor transitions, observed picture and game
@@ -486,6 +491,9 @@ Idle controls hide after two seconds unless hovered, pressed, focused or
 showing Diagnostics. A first click on hidden controls only reveals them.
 
 The picture uses the entire native client area with centered black borders.
+During ordinary updates only those borders are cleared. A single
+`StretchDIBits` replaces the picture. The waiting and interruption paths
+still clear the entire client.
 Controls overlay it without changing the fit. The live window follows the
 suggested windowed rectangle during a DPI change. Fullscreen follows the
 current monitor and preserves the previous window size and DPI. Leaving
@@ -530,3 +538,12 @@ local Escape and Disconnect in separate runs, and a new trial only after
 confirmed child exit. Confirm paths and timings separately on target
 hardware. Neither cross-compilation nor the
 portable tests verify Windows behavior or meet physical acceptance gates.
+
+For the flicker retest, start with Low Latency and the generated pattern
+only. Let the controls hide. Watch the lower interior of each stripe
+below the moving rectangle. Only the rectangle and counter should move.
+Stop if the stripes flicker. Record the build, window mode and whether
+the waiting screen appeared. A gap of more than six source ticks relative
+to the visible picture or 500 ms since decode can deliberately clear it.
+Decoded sample checks allow small codec errors. Neither those checks nor
+paint totals establish stability on the physical display.
