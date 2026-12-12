@@ -15,8 +15,8 @@ from zipfile import ZipFile
 
 import build
 from packages import (
-    CHECKSUMS, CRATES, LAPTOP, LEGACY_LAPTOP, PROGRAMS, REPOSITORY, TARGET, Preview, archive,
-    checksums, digest, git, laptop_inputs, verify,
+    CHECKSUMS, HOST, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP, PROGRAMS, REPOSITORY, TARGET, Preview,
+    archive, checksums, digest, git, laptop_inputs, source_crates, verify,
 )
 import release
 
@@ -60,7 +60,8 @@ class Packages(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.preview = Preview("v1.2.3", "a" * 40, "b" * 40, "42", b"License",
-                               {role: digest(role.encode()) for role in PROGRAMS})
+                               {role: digest(role.encode()) for role in PROGRAMS},
+                               {"host": HOST, "client": f"{LAPTOP}/src-tauri"})
         self.api = FakeGitHub(self.preview)
         self.assets = {}
         for role, names in PROGRAMS.items():
@@ -90,7 +91,7 @@ class Packages(unittest.TestCase):
                 self.assertIn("require an existing pair approved on both devices", guide)
                 self.assertIn("do not include First Run", guide)
                 self.assertIn("use First Run from the same reviewed revision on both devices", guide)
-                self.assertIn(f"/blob/{self.preview.revision}/{CRATES['host']}/WINDOWS-LAB.md", guide)
+                self.assertIn(f"/blob/{self.preview.revision}/{HOST}/WINDOWS-LAB.md", guide)
                 self.assertIn("Choose No to keep the pairing", guide)
                 self.assertIn("Native session (no media) > Refresh local pairing", guide)
                 self.assertIn("Pairing instructions and recovery", guide)
@@ -230,11 +231,28 @@ class Rehearsal(unittest.TestCase):
                 build.notices(dict(packages=[packages[0] | changes]))
 
     def test_mock_windows_build_and_earlier_release(self):
-        for app in (LAPTOP, LEGACY_LAPTOP):
-            with self.subTest(app=app), TemporaryDirectory() as temp, chdir(temp):
-                self.rehearse_windows_build(Path(temp), app)
+        for host, app, generate_native in ((LEGACY_HOST, LEGACY_LAPTOP, False),
+                                            (LEGACY_HOST, LEGACY_LAPTOP, True),
+                                            (LEGACY_HOST, LAPTOP, True), (HOST, LAPTOP, True)):
+            with self.subTest(host=host, app=app, generate_native=generate_native), \
+                    TemporaryDirectory() as temp, chdir(temp):
+                self.rehearse_windows_build(Path(temp), host, app, generate_native)
 
-    def rehearse_windows_build(self, root, app):
+    def test_source_must_track_exactly_one_host_manifest(self):
+        source = Path(self.enterContext(TemporaryDirectory()))
+        git(source, "init", "-q")
+        for paths in ((f"{LAPTOP}/src-tauri",), (HOST, LEGACY_HOST)):
+            for path in paths:
+                manifest = source / path / "Cargo.toml"
+                manifest.parent.mkdir(parents=True)
+                manifest.write_bytes(b"fixture")
+            git(source, "add", ".")
+            git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-q", "-m", "synthetic")
+            with self.assertRaisesRegex(ValueError, "one tracked host crate"):
+                source_crates(source, "HEAD")
+
+    def rehearse_windows_build(self, root, host, app, generate_native):
         source = root / "source"
         source.mkdir()
         git(source, "init", "-q", "-b", "main")
@@ -246,13 +264,13 @@ class Rehearsal(unittest.TestCase):
             return git(repo, "rev-parse", "HEAD").decode().strip()
 
         (source / "LICENSE.md").write_bytes(b"License")
-        crates = CRATES | {"client": f"{app}/src-tauri"}
+        crates = {"host": host, "client": f"{app}/src-tauri"}
         for role, path in crates.items():
             (source / path).mkdir(parents=True)
             (source / path / "Cargo.toml").write_bytes(b"manifest")
-            (source / path / "Cargo.lock").write_bytes(f"locked {role} at {app}".encode())
+            (source / path / "Cargo.lock").write_bytes(f"locked {role} at {path}".encode())
         native_config = source / app / "vite.native.config.ts"
-        if app == LAPTOP:
+        if generate_native:
             native_config.write_bytes(b"tracked builder")
         parent = commit(source)
         (source / ".rolling-release").mkdir()
@@ -262,16 +280,24 @@ class Rehearsal(unittest.TestCase):
         git(root, "clone", "-q", "source", "tools-revision")
         tools = root / "tools-revision"
         (tools / "LICENSE.md").write_bytes(b"Different workflow license")
+        if host == LEGACY_HOST:
+            (tools / HOST).parent.mkdir()
+            git(tools, "mv", host, HOST)
+            untracked = source / HOST / "Cargo.toml"
+            untracked.parent.mkdir(parents=True)
+            untracked.write_bytes(b"wrong manifest")
+        (tools / HOST / "Cargo.lock").write_bytes(b"Different tools host lock")
         # A newer tools checkout may already contain the app at the new location.
         if app == LEGACY_LAPTOP:
             (tools / LAPTOP).parent.mkdir()
             git(tools, "mv", app, LAPTOP)
-            (tools / LAPTOP / "src-tauri/Cargo.lock").write_bytes(b"Different source lock")
-            native_config.write_bytes(b"untracked and ignored by source selection")
+            if not generate_native:
+                native_config.write_bytes(b"untracked and ignored by source selection")
             # An untracked app at the preferred location must not shadow the historical source.
             untracked = source / LAPTOP / "src-tauri/Cargo.toml"
             untracked.parent.mkdir(parents=True)
             untracked.write_bytes(b"wrong manifest")
+        (tools / LAPTOP / "src-tauri/Cargo.lock").write_bytes(b"Different tools client lock")
         main = commit(tools)
         with chdir(tools):
             release.check_landing("v1.2.3", sha, main)
@@ -311,11 +337,13 @@ class Rehearsal(unittest.TestCase):
                 patch.object(build, "subprocess") as commands:
             commands.run.side_effect = simulate
             commands.check_output.return_value = json.dumps(metadata)
-            self.assertEqual(laptop_inputs(source, sha), (app, app == LAPTOP))
+            self.assertEqual(laptop_inputs(source, sha), (app, generate_native))
             self.assertEqual(laptop_inputs(tools, main)[0], LAPTOP)
+            self.assertEqual(source_crates(tools, sha), crates)
+            self.assertEqual(source_crates(tools, main)["host"], HOST)
             with patch.object(sys, "argv", ["build.py", "source-inputs"]):
                 build.main()
-            generate = "yes" if app == LAPTOP else "no"
+            generate = "yes" if generate_native else "no"
             self.assertEqual(Path("outputs").read_text(), f"laptop={app}\ngenerate_native={generate}\n")
             Path("outputs").unlink()
             with patch.dict(os.environ, SOURCE_SHA=main), self.assertRaisesRegex(ValueError, "Wrong checkout"):
@@ -333,9 +361,10 @@ class Rehearsal(unittest.TestCase):
                     self.assertIn(b"LICENSE.md", instructions)
                     self.assertIn(b"brand assets", instructions)
                     self.assertIn(b"THIRD-PARTY-NOTICES.txt", instructions)
+                    self.assertIn(f"/blob/{sha}/{host}/WINDOWS-LAB.md".encode(), instructions)
                     self.assertNotIn(b"excluded", assets[preview.filename(role)])
                     self.assertEqual(json.loads(package.read("BUILD.json"))["cargo_lock_sha256"],
-                                     digest(f"locked {role} at {app}".encode()))
+                                     digest(f"locked {role} at {crates[role]}".encode()))
 
         # Simulate the publisher's fresh tools checkout with the downloaded files.
         (root / "downloads").rename(tools / "downloads")

@@ -6,7 +6,7 @@ on:
       - "!apps/laptop/tests/windows-shell/**"
       - "!apps/laptop/README.md"
       - "!apps/laptop/STYLE_GUIDE.md"
-      - "prototypes/lan-video-contract/native-session/src/launcher/window.rs"
+      - "crates/session/src/launcher/window.rs"
       - ".github/workflows/laptop-client-ui.yml"
   push:
     branches: [main]
@@ -15,7 +15,7 @@ on:
       - "!apps/laptop/tests/windows-shell/**"
       - "!apps/laptop/README.md"
       - "!apps/laptop/STYLE_GUIDE.md"
-      - "prototypes/lan-video-contract/native-session/src/launcher/window.rs"
+      - "crates/session/src/launcher/window.rs"
       - ".github/workflows/laptop-client-ui.yml"
 
 concurrency:

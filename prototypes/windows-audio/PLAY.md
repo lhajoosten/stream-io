@@ -1,7 +1,7 @@
 # Play with a paired PC
 
 `stream-io-audio-output.exe --owner-approved --play` starts one attended
-Windows [gameplay session](../lan-video-contract/native-session/GAMEPLAY.md)
+Windows [gameplay session](../../crates/session/GAMEPLAY.md)
 for [#273](https://github.com/lhajoosten/stream-io/issues/273). It starts
 **view-only**. The two owners can separately approve
 sharing audio and operating a small built-in test target. Both must
@@ -21,7 +21,7 @@ device is unclear.
 1. Obtain [separate physical approval](../../docs/operations/physical-test-handoff.md)
    for the pair, builds, LAN, display, optional features, workload,
    duration and retained observations. Stay present. Complete the
-   [view-only prerequisites and trial](../lan-video-contract/native-session/SHARE.md)
+   [view-only prerequisites and trial](../../crates/session/SHARE.md)
    and the approved individual audio and input fixtures first. Resolve
    pairing, hardware, loss or cleanup failures before combining features.
 2. Use the reviewed x64 MSVC toolchain and Rust 1.100.1 in an ordinary
@@ -129,7 +129,7 @@ exits are incomplete. A reported remote host stop requires an authenticated
 stop record. Revocation requires local policy evidence. Timeouts, local
 cancellation and unknown loss are separate. A broken connection can leave
 the cause unknown. Never reconnect automatically. Resolve any
-[share fence or uncertain cleanup](../lan-video-contract/native-session/SHARE.md)
+[share fence or uncertain cleanup](../../crates/session/SHARE.md)
 on both PCs before a new launch, review and authentication.
 
 ## Timing and limits
@@ -183,7 +183,7 @@ paths and raw logs out of the handoff. Hardware results remain unverified.
 ## Device-free reproduction
 
 On Linux with Python 3, cache the locked Rust dependencies for [output](output/)
-and [native session](../lan-video-contract/native-session/). From `output`, run
+and [native session](../../crates/session/). From `output`, run
 
 ```sh
 cargo fmt --check

@@ -15,7 +15,7 @@ SUPPLEMENTS = HERE / "notices"
 # Both entry points are called build.py. Load the portable collector by path.
 sys.path.insert(0, str(PORTABLE))
 try:
-    from packages import CRATES, TARGET, digest, require
+    from packages import TARGET, digest, require
     crate_notices = runpy.run_path(str(PORTABLE / "build.py"))["notices"]
 finally:
     sys.path.pop(0)
@@ -24,8 +24,6 @@ finally:
 AUDIO = "prototypes/windows-audio"
 INPUT = "prototypes/windows-input"
 LOCAL = {
-    "stream-io-native-session": CRATES["host"],
-    "stream-io-laptop-shell": CRATES["client"],
     "stream-io-audio-clock": AUDIO,
     "stream-io-audio-output": AUDIO + "/output",
     "stream-io-input-fixture": INPUT,
@@ -70,11 +68,15 @@ def read(path):
     return text
 
 
-def cargo(work, env):
+def cargo(work, crates, env):
     registry = {}
     local = set()
-    for path, features in ((CRATES["host"], ["--features", "live-test"]),
-                           (CRATES["client"], ["--features", "native-session,setup-window"]),
+    local_paths = LOCAL | {
+        "stream-io-native-session": crates["host"],
+        "stream-io-laptop-shell": crates["client"],
+    }
+    for path, features in ((crates["host"], ["--features", "live-test"]),
+                           (crates["client"], ["--features", "native-session,setup-window"]),
                            (AUDIO + "/output", []), (INPUT, [])):
         raw = subprocess.check_output(
             ["cargo", "metadata", "--frozen", "--format-version", "1",
@@ -83,8 +85,8 @@ def cargo(work, env):
         for package in json.loads(raw)["packages"]:
             name = package["name"]
             if package["source"] is None:
-                require(name in LOCAL and Path(package["manifest_path"]).samefile(
-                    work / LOCAL[name] / "Cargo.toml"), "Unknown path dependency")
+                require(name in local_paths and Path(package["manifest_path"]).samefile(
+                    work / local_paths[name] / "Cargo.toml"), "Unknown path dependency")
                 local.add(name)
                 continue
             key = name, package["version"]
@@ -92,7 +94,7 @@ def cargo(work, env):
             for field in ("source", "manifest_path", "license"):
                 require(previous[field] == package[field], f"Conflicting Cargo metadata for {name}")
 
-    require(local == LOCAL.keys(), "Incomplete local Cargo resolution")
+    require(local == local_paths.keys(), "Incomplete local Cargo resolution")
     packages = [registry[key] for key in sorted(registry)]
     root_text = crate_notices({"packages": packages}).decode()
     extra = ["Unmodified MPL-2.0 sources are available under the MPL at these URLs:"]
@@ -171,10 +173,10 @@ def runtime(work, env):
     return "".join(lines) + "\nInno Setup 6 | https://jrsoftware.org/\n" + license_text
 
 
-def notices(work: Path) -> bytes:
+def notices(work: Path, crates) -> bytes:
     env = dict(os.environ, RUSTUP_TOOLCHAIN="1.100.1-" + TARGET, RUSTUP_AUTO_INSTALL="0")
-    native = cargo(work, env)
-    frontend = web((work / CRATES["client"]).parent)
+    native = cargo(work, crates, env)
+    frontend = web((work / crates["client"]).parent)
     require(digest(native.encode()) == CARGO_SHA, "Review changed Cargo or native notices")
     require(digest(frontend.encode()) == WEB_SHA, "Review changed frontend notices")
     return ("\n".join([SCOPE, frontend, native, runtime(work, env)]) + "\n").encode()

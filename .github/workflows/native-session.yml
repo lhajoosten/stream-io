@@ -10,7 +10,7 @@ on:
       - 'tests/Cargo.toml'
       - 'tests/Cargo.lock'
       - 'tests/integration/preview-policy/**'
-      - 'prototypes/lan-video-contract/native-session/**'
+      - 'crates/session/**'
       - 'prototypes/lan-video-contract/setup-test/**'
       - 'apps/laptop/src-tauri/**'
       - 'apps/laptop/src/setup/**'
@@ -30,7 +30,7 @@ on:
       - 'tests/Cargo.toml'
       - 'tests/Cargo.lock'
       - 'tests/integration/preview-policy/**'
-      - 'prototypes/lan-video-contract/native-session/**'
+      - 'crates/session/**'
       - 'prototypes/lan-video-contract/setup-test/**'
       - 'apps/laptop/src-tauri/**'
       - 'apps/laptop/src/setup/**'
@@ -68,13 +68,14 @@ jobs:
               '.github/workflows/native-session.yml',
               '.github/workflows/first-run-kit.yml',
               'tools/first-run-kit/stage.py',
-              'prototypes/lan-video-contract/native-session/Cargo.lock',
-              'prototypes/lan-video-contract/native-session/Cargo.toml',
+              'tools/windows-packages/packages.py',
+              'crates/session/Cargo.lock',
+              'crates/session/Cargo.toml',
               'apps/laptop/src-tauri/Cargo.lock',
               'apps/laptop/src-tauri/Cargo.toml'
             ) }}
           locks: |
-            prototypes/lan-video-contract/native-session/Cargo.lock
+            crates/session/Cargo.lock
             apps/laptop/src-tauri/Cargo.lock
       - name: Test dependency cache isolation
         run: python.exe -I -B -m unittest discover -s .github/actions/native-cache -v
@@ -96,7 +97,7 @@ jobs:
         shell: pwsh
         run: |
           $manifests = @(
-            'prototypes/lan-video-contract/native-session/Cargo.toml'
+            'crates/session/Cargo.toml'
             'apps/laptop/src-tauri/Cargo.toml'
             'prototypes/windows-audio/Cargo.toml'
             'prototypes/windows-audio/output/Cargo.toml'
@@ -110,7 +111,7 @@ jobs:
             Write-Output "Standalone workspace verified for $manifest."
           }
       - name: Build native apps and test code pairing on loopback
-        working-directory: prototypes/lan-video-contract/native-session
+        working-directory: crates/session
         shell: cmd
         run: |
           @echo off

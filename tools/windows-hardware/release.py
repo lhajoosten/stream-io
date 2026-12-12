@@ -9,7 +9,7 @@ import sys
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(TOOLS), str(TOOLS / "windows-packages")]
-from packages import CHECKSUMS, MAX_BYTES, REPOSITORY, TARGET, checksums, digest, git, laptop_inputs, require
+from packages import CHECKSUMS, MAX_BYTES, REPOSITORY, TARGET, checksums, digest, git, require, source_crates
 
 # Both workflows use the same release validation and append-only transport.
 transport = import_module("windows-packages.release")
@@ -59,6 +59,7 @@ def select(env, event, publishing):
             ("o001/windows-hardware", "o001/game-audio"): preview,
             ("o001/idle-desktop", "main"): DESKTOP_RC,
             ("refactor/move-laptop-app", "main"): preview,
+            ("refactor/session-layout", "main"): preview,
         }
         branches = pr["head"]["ref"], pr["base"]["ref"]
         require(branches in tags, "Unexpected rehearsal")
@@ -153,12 +154,13 @@ def main():
         transport.append_assets(transport.github, tag, sha, int(os.environ["RELEASE_ID"]), assets,
                                 authors=AUTHORS)
     else:
-        laptop, _ = laptop_inputs(".", sha)
+        crates = source_crates(".", sha)
+        laptop = Path(crates["client"]).parent.as_posix()
         release = ""
         if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
             release = transport.release_id(transport.github, tag, sha, True, authors=AUTHORS)
             print(f"Validated GitHub release {release}")
-        outputs(tag=tag, source=sha, laptop=laptop, release_id=release)
+        outputs(tag=tag, source=sha, host=crates["host"], laptop=laptop, release_id=release)
 
 
 if __name__ == "__main__":

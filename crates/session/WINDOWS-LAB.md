@@ -2,11 +2,11 @@
 
 For a new pair use [First Run](FIRST-RUN.md). Choose LAN discovery or explicitly opt into Bluetooth discovery on both devices. Enter the gaming PC’s six-digit code on the laptop, compare both screens and approve on each. Either method requires a private LAN.
 
-This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks a single gaming PC and laptop after pairing. The separate no-media test does not discover peers, enroll devices over the network, change the firewall, capture the desktop or send media or input. It implements the [local enrollment policy](../../../docs/spec/005-lan-device-enrollment.md) in an opt-in shell mode. The default shell still runs the offline demo. The private fixed preview is a separate build and takes precedence if enabled.
+This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks a single gaming PC and laptop after pairing. The separate no-media test does not discover peers, enroll devices over the network, change the firewall, capture the desktop or send media or input. It implements the [local enrollment policy](../../docs/spec/005-lan-device-enrollment.md) in an opt-in shell mode. The default shell still runs the offline demo. The private fixed preview is a separate build and takes precedence if enabled.
 
 ## Disposable verification
 
-Run from this directory with Rust 1.100.1, a native compiler and Python 3.10+. The [dedicated Windows workflow](../../../.github/workflows/native-session.yml) uses the pinned x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Choose the local Rust host target for the fetch. The example uses native Windows.
+Run from this directory with Rust 1.100.1, a native compiler and Python 3.10+. The [dedicated Windows workflow](../../.github/workflows/native-session.yml) uses the pinned x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Choose the local Rust host target for the fetch. The example uses native Windows.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = '1.100.1'
@@ -22,10 +22,10 @@ The Python entry point runs a test-only Rust helper that creates fresh short-liv
 
 ### Optional synthetic video on loopback
 
-The [#144](https://github.com/lhajoosten/stream-io/issues/144) experiment is separate from the Windows device test. From the repository root, follow the [1080p60 fixture recipe](../../windows-video/fixture-gen/README.md#build-generate-and-verify) through generation and verification of `$build/first`. Use the same Bash session, with local FFmpeg and FFprobe 7.1.5 and the frozen Cargo dependencies available for your local target. The runner refuses a different compressed stream or v1 index, even if a different encoder build produced a valid clip.
+The [#144](https://github.com/lhajoosten/stream-io/issues/144) experiment is separate from the Windows device test. From the repository root, follow the [1080p60 fixture recipe](../../prototypes/windows-video/fixture-gen/README.md#build-generate-and-verify) through generation and verification of `$build/first`. Use the same Bash session, with local FFmpeg and FFprobe 7.1.5 and the frozen Cargo dependencies available for your local target. The runner refuses a different compressed stream or v1 index, even if a different encoder build produced a valid clip.
 
 ```sh
-cd prototypes/lan-video-contract/native-session
+cd crates/session
 cargo test --frozen --lib --features loopback-fixture
 python3 -E -B tests/run_owned_pair.py --synthetic-video "$build/first"
 ```
@@ -41,7 +41,7 @@ The test compares IDs, offsets, lengths and timestamps with the canonical CSV. I
 ### Separate paired synthetic setup test
 
 After enrollment and separate approval, follow the
-[Windows setup procedure](../setup-test/README.md) for a one-shot transfer
+[Windows setup procedure](../../prototypes/lan-video-contract/setup-test/README.md) for a one-shot transfer
 of 600 synthetic pictures. Use its dedicated `setup-test` build and both
 local prompts. The optional laptop launcher flag `--windowed` enables
 local resize, fullscreen and exit on the received sequence. The fixed
@@ -51,13 +51,13 @@ separately from software counters. Physical acceptance remains open.
 
 ## Windows builds
 
-Device work requires [separate authorization and preflight](../../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above, plus the Node and npm versions in the [laptop manifest](../../../apps/laptop/package.json). Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
+Device work requires [separate authorization and preflight](../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above, plus the Node and npm versions in the [laptop manifest](../../apps/laptop/package.json). Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
 
 ```powershell
 git rev-parse HEAD
 $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-msvc'
 Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
-Push-Location prototypes/lan-video-contract/native-session
+Push-Location crates/session
 cargo build --release --locked --target-dir target --target x86_64-pc-windows-msvc --bins
 if ($LASTEXITCODE -ne 0) { throw 'Host build failed' }
 $hostExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-host.exe).Path
@@ -83,7 +83,7 @@ foreach ($image in $pairExe, $hostExe, $clientExe) {
 }
 ```
 
-The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `npm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. The [Windows shell workflow](../../../.github/workflows/laptop-client-windows-shell.yml) covers the demo and private preview separately.
+The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `npm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. The [Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml) covers the demo and private preview separately.
 
 The session library pins rustls and webpki with the ring provider. They supply TLS, certificate checks, randomness and SHA-256 without system roots. The existing locked windows-sys release supplies Windows owner dialogs, access checks and certificate Key Usage inspection. The application adds no new protocol downgrade or system trust path. A build does not sign the binaries. Follow existing execution policy, including any required signing and verification. Record the final revision, binary hashes, signing status, Windows version and authorized environment separately from connection outcomes.
 

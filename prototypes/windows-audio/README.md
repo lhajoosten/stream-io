@@ -90,7 +90,7 @@ cargo clippy --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline --bin stream-io-audio-output
 ```
 
-Use an x64 Visual Studio developer shell as in the [native session build](../lan-video-contract/native-session/WINDOWS-LAB.md#windows-builds).
+Use an x64 Visual Studio developer shell as in the [native session build](../../crates/session/WINDOWS-LAB.md#windows-builds).
 The Windows build fetches the locked Microsoft `windows` bindings (0.62.2,
 MIT or Apache-2.0) for COM, console cancellation and WASAPI. The dependency
 is Windows-only. The output package also links the local native-session crate
@@ -200,7 +200,7 @@ both the output package and native session. Run these checks from the output pac
 cargo fmt --check
 cargo clippy --frozen --all-targets -- -D warnings
 cargo test --frozen
-cd ../../lan-video-contract/native-session
+cd ../../../crates/session
 cargo fmt --check
 cargo clippy --frozen --all-targets --features loopback-fixture -- -D warnings
 cargo test --frozen --lib --features loopback-fixture audio_trial
@@ -237,7 +237,7 @@ video presentation, shared live-session behavior or physical A/V sync.
 ### Owner-operated pair only
 
 Require [physical approval and preflight](../../docs/operations/physical-test-handoff.md)
-and [approved enrollment on both machines](../lan-video-contract/native-session/WINDOWS-LAB.md).
+and [approved enrollment on both machines](../../crates/session/WINDOWS-LAB.md).
 Use the output package in private interactive Windows consoles, with no
 redirection or CI. Use only a designated private profile directory for each
 role. No address argument, automatic firewall rule, device permission

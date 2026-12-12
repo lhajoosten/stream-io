@@ -25,7 +25,7 @@ physical scanout, playable latency or sustained frame rate.
    display and result sharing with the owner. Stop on any uncertainty.
    Keep the profile, binaries and test inputs on trusted local drives.
    Avoid shared, mapped or synchronized folders, junctions and aliases.
-2. Follow the [Windows enrollment guide](../native-session/WINDOWS-LAB.md)
+2. Follow the [Windows enrollment guide](../../../crates/session/WINDOWS-LAB.md)
    for the pinned tools, owner-only credentials and **local pairing approval
    on both devices**. Confirm that the pair and fingerprints still match.
    A pairing approval alone does not grant permission for this test.
@@ -52,7 +52,7 @@ physical scanout, playable latency or sustained frame rate.
 ```powershell
 git rev-parse HEAD
 $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-msvc'
-Push-Location prototypes/lan-video-contract/native-session
+Push-Location crates/session
 cargo fetch --locked --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
 cargo build --frozen --release --target-dir target --target x86_64-pc-windows-msvc --features setup-test --bin stream-io-setup-test --bin stream-io-setup-launcher
@@ -260,7 +260,7 @@ certificates, identifiers, logs and images private.
 ## Developer checks
 
 To exercise the Rust launcher with disposable processes, run the following
-in `prototypes/lan-video-contract/native-session` with the pinned Rust
+in `crates/session` with the pinned Rust
 toolchain and dependencies already fetched for the development platform.
 
 ```text

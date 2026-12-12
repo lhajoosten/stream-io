@@ -1,6 +1,6 @@
 # Synthetic setup transport
 
-Use the [setup launcher and owner checklist](../setup-test/README.md) for a Windows trial. First follow [Windows lab enrollment](WINDOWS-LAB.md) on the two authorized devices. Keep the approved private route and firewall scope. Use trusted local files and process handles throughout, with no shares or path redirection. The enrolled profiles and private keys stay on their respective devices. This command never enrolls, changes policy or accepts an address.
+Use the [setup launcher and owner checklist](../../prototypes/lan-video-contract/setup-test/README.md) for a Windows trial. First follow [Windows lab enrollment](WINDOWS-LAB.md) on the two authorized devices. Keep the approved private route and firewall scope. Use trusted local files and process handles throughout, with no shares or path redirection. The enrolled profiles and private keys stay on their respective devices. This command never enrolls, changes policy or accepts an address.
 
 Build from this directory with the Windows lab toolchain and the locked dependencies already fetched.
 
@@ -8,7 +8,7 @@ Build from this directory with the Windows lab toolchain and the locked dependen
 cargo build --frozen --release --features setup-test --bin stream-io-setup-test --target x86_64-pc-windows-msvc
 ```
 
-The host command is `stream-io-setup-test.exe host <bundle-dir>`. The launcher starts `stream-io-setup-test.exe laptop <bundle-dir>` with stdout connected directly to the decoder's binary stdin. Use the same [generated fixture](../../windows-video/fixture-gen/README.md) on both devices. Never pipe through a text shell. The setup executable checks for a pipe, but the owner must trust the launcher and receiver. Keep stderr separate. Both endpoints require local confirmation on each run. Declining exits with an error before opening a listener or connection. The host listens for up to 60 seconds after confirmation and accepts one connection. A new run requires a fresh confirmation and full handshake.
+The host command is `stream-io-setup-test.exe host <bundle-dir>`. The launcher starts `stream-io-setup-test.exe laptop <bundle-dir>` with stdout connected directly to the decoder's binary stdin. Use the same [generated fixture](../../prototypes/windows-video/fixture-gen/README.md) on both devices. Never pipe through a text shell. The setup executable checks for a pipe, but the owner must trust the launcher and receiver. Keep stderr separate. Both endpoints require local confirmation on each run. Declining exits with an error before opening a listener or connection. The host listens for up to 60 seconds after confirmation and accepts one connection. A new run requires a fresh confirmation and full handshake.
 
 ## Transfer limits
 

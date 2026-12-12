@@ -16,9 +16,9 @@ on:
       - 'apps/laptop/vite.native.config.ts'
       - 'apps/laptop/.nvmrc'
       - 'apps/laptop/package*.json'
-      - 'prototypes/lan-video-contract/native-session/src/bin/stream-io-first-run.rs'
-      - 'prototypes/lan-video-contract/native-session/src/first_run.rs'
-      - 'prototypes/lan-video-contract/native-session/src/first_run/**'
+      - 'crates/session/src/bin/stream-io-first-run.rs'
+      - 'crates/session/src/first_run.rs'
+      - 'crates/session/src/first_run/**'
 
 concurrency:
   group: first-run-kit-${{ github.event.pull_request.number }}
@@ -46,13 +46,14 @@ jobs:
               '.github/workflows/native-session.yml',
               '.github/workflows/first-run-kit.yml',
               'tools/first-run-kit/stage.py',
-              'prototypes/lan-video-contract/native-session/Cargo.lock',
-              'prototypes/lan-video-contract/native-session/Cargo.toml',
+              'tools/windows-packages/packages.py',
+              'crates/session/Cargo.lock',
+              'crates/session/Cargo.toml',
               'apps/laptop/src-tauri/Cargo.lock',
               'apps/laptop/src-tauri/Cargo.toml'
             ) }}
           locks: |
-            prototypes/lan-video-contract/native-session/Cargo.lock
+            crates/session/Cargo.lock
             apps/laptop/src-tauri/Cargo.lock
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -68,7 +69,7 @@ jobs:
         shell: cmd
         run: |
           rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
-          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\lan-video-contract\native-session\Cargo.toml || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path crates\session\Cargo.toml || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path apps\laptop\src-tauri\Cargo.toml || exit /b 1
       - name: Stage both kits offline without running or publishing them
         shell: cmd

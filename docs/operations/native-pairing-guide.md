@@ -2,15 +2,15 @@
 
 Use the [physical test handoff](physical-test-handoff.md) before touching either Windows device. Use a private LAN and the same reviewed build on both machines. For practice without profiles, open the separate offline demo.
 
-- **New pair with First Run** — [show a six-digit code on the gaming PC](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md), enter it on the laptop, compare both screens and approve on each. LAN discovery is the default. To use Bluetooth discovery, select **Bluetooth** on both. Both choices require a private LAN. Once both show **Paired here**, go to [Check the gaming PC](#check-the-gaming-pc) for a separately approved connection test. There’s no need to make another profile.
-- **Existing local profiles** — the steps below recheck saved approvals as described in the [Windows lab](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md). Keep the keys on their respective devices. The standalone Pair utility and native laptop pairing controls let you review or revoke local approvals. For a missing or revoked pair they direct you to First Run.
+- **New pair with First Run** — [show a six-digit code on the gaming PC](../../crates/session/FIRST-RUN.md), enter it on the laptop, compare both screens and approve on each. LAN discovery is the default. To use Bluetooth discovery, select **Bluetooth** on both. Both choices require a private LAN. Once both show **Paired here**, go to [Check the gaming PC](#check-the-gaming-pc) for a separately approved connection test. There’s no need to make another profile.
+- **Existing local profiles** — the steps below recheck saved approvals as described in the [Windows lab](../../crates/session/WINDOWS-LAB.md). Keep the keys on their respective devices. The standalone Pair utility and native laptop pairing controls let you review or revoke local approvals. For a missing or revoked pair they direct you to First Run.
 
 ## Confirm on both devices
 
 1. On the gaming PC, open **Stream I/O Pair**. On the laptop, use **Alt+N** in the native client and open the pairing controls.
 2. Review the saved status on each device. For a new pair, close the local controls and use First Run on both machines. Never approve leftover credentials from an incomplete attempt.
-3. Reopen the same controls to resume. On an already approved laptop, use **Refresh local pairing** to read the saved decision and **Resume · Test setup** to check local credentials. On an approved PC, **Stream I/O Pair** rechecks local approval and credentials. At **Review revocation?**, **Cancel** returns home by default, **No** keeps approval and resumes setup and **Yes** opens a separate revocation confirmation. You can also use **Recheck** in **Stream I/O Host**. A saved decision says nothing about reachability or the other device’s decision. If approval is incomplete, a credential expired or an address changed, stop and follow [recovery and replacement](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md#revoke-recover-and-replace). Keep the policy and lock files.
-4. When offered, choose **Yes** to see **Test setup** or **No** to return home. The PC pairing utility closes after the choice. Neither choice opens a connection. Setup checks local credentials and approval before and after the prompts. The separate [synthetic video trial](../../prototypes/lan-video-contract/native-session/SETUP-TEST.md) requires its own trusted files and owner approval.
+3. Reopen the same controls to resume. On an already approved laptop, use **Refresh local pairing** to read the saved decision and **Resume · Test setup** to check local credentials. On an approved PC, **Stream I/O Pair** rechecks local approval and credentials. At **Review revocation?**, **Cancel** returns home by default, **No** keeps approval and resumes setup and **Yes** opens a separate revocation confirmation. You can also use **Recheck** in **Stream I/O Host**. A saved decision says nothing about reachability or the other device’s decision. If approval is incomplete, a credential expired or an address changed, stop and follow [recovery and replacement](../../crates/session/WINDOWS-LAB.md#revoke-recover-and-replace). Keep the policy and lock files.
+4. When offered, choose **Yes** to see **Test setup** or **No** to return home. The PC pairing utility closes after the choice. Neither choice opens a connection. Setup checks local credentials and approval before and after the prompts. The separate [synthetic video trial](../../crates/session/SETUP-TEST.md) requires its own trusted files and owner approval.
 
 ## Check the gaming PC
 
@@ -30,7 +30,7 @@ On the PC, **Stop**, **Alt+S**, **Esc** or closing the active window interrupts 
 
 ## Recognize the saved PC
 
-On the laptop, open **Native session** with **Alt+N**. **Rename this PC** changes only the laptop’s local name. **Last saved playback request** shows the preset and requested resolution, frame rate and bitrate from the last successful [synthetic trial](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md) that you explicitly chose to save for this pairing. These are historical settings. They say nothing about current availability, measured performance or permissions. This connection test sends no media.
+On the laptop, open **Native session** with **Alt+N**. **Rename this PC** changes only the laptop’s local name. **Last saved playback request** shows the preset and requested resolution, frame rate and bitrate from the last successful [synthetic trial](../../crates/session/LIVE-TEST.md) that you explicitly chose to save for this pairing. These are historical settings. They say nothing about current availability, measured performance or permissions. This connection test sends no media.
 
 Use **Refresh local pairing** after saving in a separate process. A missing, damaged or stale preference shows no available request. The laptop reads only the committed record for the saved approval. **Test setup** checks current credentials separately. Opening the menu, refreshing or resuming never starts playback or contacts the PC.
 
@@ -38,7 +38,7 @@ To remove the pairing, disconnect first and confirm **Forget this PC**. This rev
 
 ## Reproduce the local checks
 
-From `prototypes/lan-video-contract/native-session` use the [disposable runner prerequisites](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md#disposable-verification). The following Linux commands exercise simulated monitor lists and disposable profiles. The final runner binds only loopback.
+From `crates/session` use the [disposable runner prerequisites](../../crates/session/WINDOWS-LAB.md#disposable-verification). The following Linux commands exercise simulated monitor lists and disposable profiles. The final runner binds only loopback.
 
 ```sh
 cargo test --frozen

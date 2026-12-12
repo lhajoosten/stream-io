@@ -357,7 +357,7 @@ pixels when checking fullscreen sizing on that panel.
 ### Console settings for the optional tests
 
 Skip this section if you’re using only the app.
-For the separate [console test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md)
+For the separate [console test](../../crates/session/LIVE-TEST.md)
 or the console procedures below, use the PowerShell window from step 1.
 Use the approved adapter from step 3 and all 64 hexadecimal digits
 from the independent build records for each hash. Never approve a
@@ -401,7 +401,7 @@ installed app only.
 First require the approved pairing, [hardware encode](../../prototypes/windows-video/encode/README.md#approved-operator-procedure)
 and [decode](../research/004-native-decoder-target-check.md) checks
 and a Balanced trial with both hardware paths verified per the
-[sharing procedure](../../prototypes/lan-video-contract/native-session/SHARE.md).
+[sharing procedure](../../crates/session/SHARE.md).
 The installer and visible motion alone cannot establish GPU use.
 Use the verified installed `video-encode.exe` and `video-decode.exe`
 for these checks. The separate decoder check still needs its two
@@ -568,7 +568,7 @@ A clean video close alone cannot prove sound or input worked.
   result or interruption is incomplete. Check the viewer cleared,
   capture and sound stopped, held actions released, child programs
   and listener exited and the game stayed running. If unsure, keep
-  both offline. Follow the [share recovery instructions](../../prototypes/lan-video-contract/native-session/SHARE.md)
+  both offline. Follow the [share recovery instructions](../../crates/session/SHARE.md)
   before a fresh attempt. Never delete policy or lock files.
 - For lost devices, changed addresses, expired seven-day certificates
   or retirement, revoke locally on each available machine. In the app,

@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 release = import_module("windows-hardware.release")
-from packages import CHECKSUMS, LAPTOP as LAPTOP_APP, LEGACY_LAPTOP, REPOSITORY, TARGET, checksums, digest, git
+from packages import CHECKSUMS, HOST, LAPTOP as LAPTOP_APP, LEGACY_HOST, LEGACY_LAPTOP, REPOSITORY, TARGET
+from packages import checksums, digest, git
 
 TAG = "v1.2.3"
 DESKTOP = "Stream-IO-Desktop.exe"
@@ -65,9 +66,9 @@ class Rehearsal(unittest.TestCase):
         builder = Path("tools/windows-hardware/build.py")
         builder.parent.mkdir(parents=True)
         builder.write_bytes(b"fixture")
-        manifest = Path(LEGACY_LAPTOP) / "src-tauri/Cargo.toml"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_bytes(b"fixture")
+        for manifest in (Path(LEGACY_LAPTOP) / "src-tauri/Cargo.toml", Path(LEGACY_HOST) / "Cargo.toml"):
+            manifest.parent.mkdir(parents=True)
+            manifest.write_bytes(b"fixture")
         self.base = self.commit()
         self.review = Path(release.REVIEW)
         self.review.parent.mkdir()
@@ -77,6 +78,9 @@ class Rehearsal(unittest.TestCase):
         Path("ordinary").write_bytes(b"later merge")
         Path(LAPTOP_APP).parent.mkdir()
         git(".", "mv", LEGACY_LAPTOP, LAPTOP_APP)
+        self.laptop_move = self.commit()
+        Path(HOST).parent.mkdir()
+        git(".", "mv", LEGACY_HOST, HOST)
         self.main = self.commit()
         self.api = FakeGitHub(self.sha)
         self.downloads = root / "downloads"
@@ -117,7 +121,7 @@ class Rehearsal(unittest.TestCase):
     def test_select_inspect_and_attach_four_exact_assets(self):
         self.cli("check")
         self.assertEqual(self.outputs.read_text(),
-                         f"tag={TAG}\nsource={self.sha}\nlaptop={LEGACY_LAPTOP}\nrelease_id=19\n")
+                         f"tag={TAG}\nsource={self.sha}\nhost={LEGACY_HOST}\nlaptop={LEGACY_LAPTOP}\nrelease_id=19\n")
         self.cli("inspect", TAG=TAG, SOURCE_SHA=self.sha)
         self.assertIn(f"manifest={digest(checksums(self.assets))}\n", self.outputs.read_text())
         self.assertEqual(self.api.posts, [])
@@ -183,7 +187,7 @@ class Rehearsal(unittest.TestCase):
             with patch.dict(pr["base"], ref=base):
                 self.cli("check")
             self.assertEqual(self.outputs.read_text(),
-                             f"tag={tag}\nsource={self.main}\nlaptop={LAPTOP_APP}\nrelease_id=\n")
+                             f"tag={tag}\nsource={self.main}\nhost={HOST}\nlaptop={LAPTOP_APP}\nrelease_id=\n")
             self.outputs.unlink()
         preview = self.downloads.parent / "preview"
         preview.mkdir()
@@ -200,7 +204,7 @@ class Rehearsal(unittest.TestCase):
         self.cli("check")
         tag = "v0.4.0-rc.8"
         self.assertEqual(self.outputs.read_text(),
-                         f"tag={tag}\nsource={self.main}\nlaptop={LAPTOP_APP}\nrelease_id=\n")
+                         f"tag={tag}\nsource={self.main}\nhost={HOST}\nlaptop={LAPTOP_APP}\nrelease_id=\n")
         self.downloads = preview.parent / "candidate"
         self.downloads.mkdir()
         self.assets = self.stage(tag, self.main)
@@ -220,24 +224,29 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(self.api.reads, [])
         self.assertEqual(self.api.posts, [])
 
-    def test_move_laptop_rehearsal_requires_same_repo_exact_head_and_main_base(self):
+    def test_refactor_rehearsal_requires_same_repo_exact_head_and_main_base(self):
         self.env.update(GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/42/merge",
                         GITHUB_REF_PROTECTED="false")
-        head = dict(repo=self.repo, ref="refactor/move-laptop-app", sha=self.main)
-        pr = dict(head=head, base={"ref": "main"})
-        self.event = dict(repository=self.repo, pull_request=pr)
-        self.cli("check")
-        tag = f"hardware-preview-{self.main[:12]}"
-        self.assertEqual(self.outputs.read_text(),
-                         f"tag={tag}\nsource={self.main}\nlaptop={LAPTOP_APP}\nrelease_id=\n")
-        for change in (dict(repo={"full_name": "fork/repo"}), dict(ref="refactor/move-laptop-app2"),
-                       dict(ref="refactor/Move-laptop-app"), dict(sha=self.sha)):
-            with patch.dict(head, change), self.assertRaises(ValueError):
+        for branch, sha, host in (("refactor/move-laptop-app", self.laptop_move, LEGACY_HOST),
+                                  ("refactor/session-layout", self.main, HOST)):
+            with self.subTest(branch=branch):
+                git(".", "checkout", "--quiet", "--detach", sha)
+                head = dict(repo=self.repo, ref=branch, sha=sha)
+                pr = dict(head=head, base={"ref": "main"})
+                self.event = dict(repository=self.repo, pull_request=pr)
                 self.cli("check")
-        with patch.dict(pr["base"], ref="o001/game-audio"), self.assertRaises(ValueError):
-            self.cli("check")
-        with self.assertRaises(ValueError):
-            self.publish()
+                tag = f"hardware-preview-{sha[:12]}"
+                self.assertEqual(self.outputs.read_text(),
+                                 f"tag={tag}\nsource={sha}\nhost={host}\nlaptop={LAPTOP_APP}\nrelease_id=\n")
+                self.outputs.unlink()
+                for change in (dict(repo={"full_name": "fork/repo"}), dict(ref=f"{branch}2"),
+                               dict(ref=branch.upper()), dict(sha=self.sha)):
+                    with patch.dict(head, change), self.assertRaises(ValueError):
+                        self.cli("check")
+                with patch.dict(pr["base"], ref="o001/game-audio"), self.assertRaises(ValueError):
+                    self.cli("check")
+                with self.assertRaises(ValueError):
+                    self.publish()
         self.assertEqual(self.api.reads, [])
         self.assertEqual(self.api.posts, [])
 

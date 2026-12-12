@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 CRATE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(CRATE.parent))
+sys.path.insert(0, str(CRATE.parents[1] / "prototypes" / "lan-video-contract"))
 
 
 def restrict_access(folder):

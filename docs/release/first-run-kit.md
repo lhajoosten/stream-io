@@ -1,7 +1,7 @@
 # Private Windows first-run kits
 
 This local maintainer build prepares two unsigned folders for an owner-operated
-[first run](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md).
+[first run](../../crates/session/FIRST-RUN.md).
 The guided test sends generated motion only. The command never starts a built
 program, installs a runtime, uploads files or changes the
 [connection preview](windows-packaging.md). Building grants no device access
@@ -23,7 +23,7 @@ Use a clean developer environment with trusted tools, Cargo configuration
 and dependency caches. Staging works offline. If the caches need population,
 use approved registries in a **disposable** checkout of the same commit first.
 Run `cargo fetch --locked --target x86_64-pc-windows-msvc` in both
-`prototypes/lan-video-contract/native-session` and
+`crates/session` and
 `apps/laptop/src-tauri`. Run
 `npm ci --ignore-scripts --no-audit --no-fund` in `apps/laptop`.
 
@@ -87,7 +87,7 @@ as its own approval. Discard incomplete outputs from consideration.
 Follow the [physical handoff](../operations/physical-test-handoff.md) for
 each device and operation. Require a private LAN, approved adapter indices,
 owner-only NTFS storage, supported graphics and Media Foundation components,
-and Evergreen WebView2 on both devices. Follow [First Run](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md)
+and Evergreen WebView2 on both devices. Follow [First Run](../../crates/session/FIRST-RUN.md)
 for the temporary network scope and how to cancel.
 
 Open `stream-io-first-run.exe` in the verified folder on each machine.
@@ -108,7 +108,7 @@ gaming PC’s private IP address. Both methods need the same private LAN.
 
 Paired devices open directly to the test presets. Check **Adapter** on
 each PC and select the approved local index. Both owners must explicitly approve the same
-[generated test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md#optional-setup-window).
+[generated test](../../crates/session/LIVE-TEST.md#optional-setup-window).
 Check visible motion, both results and cleanup. Removing a kit does not
 revoke pairing.
 

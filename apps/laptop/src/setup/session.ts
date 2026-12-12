@@ -1,4 +1,4 @@
-// Wire format matches native-session/src/launcher/window.rs. Never render raw
+// Wire format matches crates/session/src/launcher/window.rs. Never render raw
 // responses, exception text or an unrecognized stage from the bridge.
 export const progress = {
   checking: "Checking local setup",

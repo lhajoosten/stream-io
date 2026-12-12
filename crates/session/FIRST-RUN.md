@@ -4,7 +4,7 @@ Start on the **gaming PC**. Keep the laptop beside you. Stream I/O creates the k
 
 ## Pair with a six-digit code
 
-Use the same reviewed build on both PCs. Follow the [owner-operated handoff](../../../docs/operations/physical-test-handoff.md) and check the [network scope](#network-and-storage) before starting. Open the installed **Stream I/O** app on each PC. For a private kit, run `stream-io-first-run.exe` in the reviewed folder. The launcher checks the app and local codec against the embedded hashes and opens the home screen for this role. Stop if the role is wrong or verification fails. To change roles, close the app and open the correct installation. Changing roles does not replace an active pairing. Opening the app makes no connection.
+Use the same reviewed build on both PCs. Follow the [owner-operated handoff](../../docs/operations/physical-test-handoff.md) and check the [network scope](#network-and-storage) before starting. Open the installed **Stream I/O** app on each PC. For a private kit, run `stream-io-first-run.exe` in the reviewed folder. The launcher checks the app and local codec against the embedded hashes and opens the home screen for this role. Stop if the role is wrong or verification fails. To change roles, close the app and open the correct installation. Changing roles does not replace an active pairing. Opening the app makes no connection.
 
 If you see **Paired here** on both devices, you can [review the pairing](#stop-check-or-replace-a-pairing) or go straight to the [motion test](#run-one-motion-test). For a new pair, choose **Pair devices** on both.
 
@@ -63,7 +63,7 @@ This optional test sends generated motion only. Use a reviewed kit and keep the 
 
 ## Engineering checks
 
-Build First Run with the [native Windows toolchain](WINDOWS-LAB.md#windows-builds) from this directory. This standalone build prompts for a role and supports pairing and review only. It uses `stream-io-first-run.exe` for the pairing rules. Without embedded hashes, it cannot launch the home screen or motion test. Use the [private kit recipe](../../../docs/release/first-run-kit.md) or [hardware installer build](../../../docs/release/windows-hardware.md) to include the verified setup window and codec hashes.
+Build First Run with the [native Windows toolchain](WINDOWS-LAB.md#windows-builds) from this directory. This standalone build prompts for a role and supports pairing and review only. It uses `stream-io-first-run.exe` for the pairing rules. Without embedded hashes, it cannot launch the home screen or motion test. Use the [private kit recipe](../../docs/release/first-run-kit.md) or [hardware installer build](../../docs/release/windows-hardware.md) to include the verified setup window and codec hashes.
 
 ```powershell
 cargo build --frozen --release --features live-test --bin stream-io-first-run --target x86_64-pc-windows-msvc

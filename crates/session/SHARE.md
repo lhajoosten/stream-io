@@ -9,14 +9,14 @@ attended session. Neither choice can extend an existing connection.
 The default is progressive 1920 × 1080 H.264 at 8,000,000 bps.
 The installed app also offers experimental 2560 × 1440 at the same rate.
 No audio, input, saving, replay, automatic retries or fallback displays.
-The [generated trial](LIVE-TEST.md) and [local display check](../../windows-video/encode/LOCAL-DISPLAY.md)
+The [generated trial](LIVE-TEST.md) and [local display check](../../prototypes/windows-video/encode/LOCAL-DISPLAY.md)
 remain independent. Their approvals never authorize sharing.
 The separate [gameplay API](GAMEPLAY.md) requires its own opening and
 fresh local decisions for optional playback audio and the owned test pad.
 
 ## Share from the installed hardware app
 
-Follow the [paired app walkthrough](../../../docs/release/hardware-test-guide.md#share-your-desktop-from-the-app)
+Follow the [paired app walkthrough](../../docs/release/hardware-test-guide.md#share-your-desktop-from-the-app)
 on two attended, privately owned PCs. Find displays on the gaming PC
 checks metadata only. Choose the exact Windows display number, even
 when two displays have the same size. Leave Windows display settings
@@ -55,7 +55,7 @@ for a longer connection. For hardware qualification use the procedure below.
 
 ## Owner-operated Windows console procedure
 
-1. Follow the [physical handoff](../../../docs/operations/physical-test-handoff.md).
+1. Follow the [physical handoff](../../docs/operations/physical-test-handoff.md).
    Obtain separate approval for these devices, exact builds, LAN route and
    temporary firewall scope, whole-display capture, encoding, transport,
    viewing and the metrics to retain. Use an ordinary interactive console
@@ -66,13 +66,13 @@ for a longer connection. For hardware qualification use the procedure below.
    the [synthetic trial](LIVE-TEST.md) at Balanced with the hardware paths
    verified. Resolve unsupported paths, failed cleanup or revoked approval
    before continuing. No test here creates an enrollment.
-3. Review the [display route](../../windows-dxgi-capture/README.md#metadata-only-nvidia-host-routing-check)
+3. Review the [display route](../../prototypes/windows-dxgi-capture/README.md#metadata-only-nvidia-host-routing-check)
    independently on this boot. Use the approved NVIDIA adapter index,
    output index, PCI device ID, boot-local LUID and exact Windows display
    suffix for one active, upright 8-bit SDR 1920 × 1080 or 2560 × 1440
    output. Use the approved laptop decoder adapter. Stop on any mismatch.
-4. Build the [sharing encoder](../../windows-video/encode/SHARE-DISPLAY.md),
-   [viewer](../../windows-video/decode/README.md) and supervisor from the
+4. Build the [sharing encoder](../../prototypes/windows-video/encode/SHARE-DISPLAY.md),
+   [viewer](../../prototypes/windows-video/decode/README.md) and supervisor from the
    same reviewed revision. From this directory use the [lab toolchain](WINDOWS-LAB.md)
    with the locked dependencies already fetched.
 
@@ -208,7 +208,7 @@ hardware use. Keep the approved numeric evidence private.
 
 ## Physical evidence still required
 
-Before the run freeze the [measurement manifest](../../../docs/measurement/001-capture-to-presentation.md)
+Before the run freeze the [measurement manifest](../../docs/measurement/001-capture-to-presentation.md)
 and have the coordinator approve thresholds and workload. A proposed
 **diagnostic** for this short mode uses the first 150 ticks as warm-up,
 ticks 150–749 as the 10-second scored window and 150 ticks for tail

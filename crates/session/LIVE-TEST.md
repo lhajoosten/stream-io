@@ -1,6 +1,6 @@
 # Live synthetic motion over the paired connection
 
-`stream-io-live-test` runs one explicitly approved trial. The PC generates moving test pictures on demand. The laptop shows them in the [native viewer](../../windows-video/decode/README.md). Desktop capture, audio and remote input stay off. There is no media file argument, automatic retry, profile fallback or display change. The [600-picture replay](SETUP-TEST.md) remains separate.
+`stream-io-live-test` runs one explicitly approved trial. The PC generates moving test pictures on demand. The laptop shows them in the [native viewer](../../prototypes/windows-video/decode/README.md). Desktop capture, audio and remote input stay off. There is no media file argument, automatic retry, profile fallback or display change. The [600-picture replay](SETUP-TEST.md) remains separate.
 
 ## Verify locally without a GPU
 
@@ -28,9 +28,9 @@ The unit test `delayed_acks_overlap_with_at_most_two_pictures_in_flight` uses a 
 
 ## Separate owner-approved Windows trial
 
-First follow the [physical handoff](../../../docs/operations/physical-test-handoff.md) and [Windows lab enrollment](WINDOWS-LAB.md). Require scope for both devices, this synthetic encoder and viewer, approved private routing and temporary firewall scope. No command here enrolls a device or grants permission. Use a reviewed revision for all three binaries. Keep the executable directories and dependency search paths local, trusted and protected from replacement. A hash pin covers the executable only. Use the approved SHA-256 from the build record and compare the artifact independently. Never derive approval from the file presented at launch.
+First follow the [physical handoff](../../docs/operations/physical-test-handoff.md) and [Windows lab enrollment](WINDOWS-LAB.md). Require scope for both devices, this synthetic encoder and viewer, approved private routing and temporary firewall scope. No command here enrolls a device or grants permission. Use a reviewed revision for all three binaries. Keep the executable directories and dependency search paths local, trusted and protected from replacement. A hash pin covers the executable only. Use the approved SHA-256 from the build record and compare the artifact independently. Never derive approval from the file presented at launch.
 
-Build the [encoder](../../windows-video/encode/README.md) and [decoder](../../windows-video/decode/README.md) with their documented Windows tools. Build this supervisor from this directory on the same revision.
+Build the [encoder](../../prototypes/windows-video/encode/README.md) and [decoder](../../prototypes/windows-video/decode/README.md) with their documented Windows tools. Build this supervisor from this directory on the same revision.
 
 ```powershell
 cargo build --frozen --release --features live-test --bin stream-io-live-test --target x86_64-pc-windows-msvc
@@ -102,7 +102,7 @@ Use the same physical handoff, Windows enrollment, approved builds, adapter
 indices and independent codec pins as for the console trial. Close other
 sessions. On either or both approved devices, build and review the extra
 `stream-io-setup-window.exe` using the
-[setup window build block](../setup-test/README.md#optional-laptop-setup-window).
+[setup window build block](../../prototypes/lan-video-contract/setup-test/README.md#optional-laptop-setup-window).
 The live test uses no replay files. Use the reviewed window **in place of**
 the local console supervisor. In developer PowerShell, with the variables
 defined above and `$window` pointing to the approved setup executable, open
@@ -185,7 +185,7 @@ The isolated WebView can send fixed, empty-body actions. It receives
 no raw probes, pictures or credentials. Only home mode adds local pairing
 status, pairing management and adapter choices (0–15). Native code rechecks
 current approval before the test. The original replay
-command remains separate. See the [headless checks](../../../apps/laptop/README.md#test-an-approved-windows-pair).
+command remains separate. See the [headless checks](../../apps/laptop/README.md#test-an-approved-windows-pair).
 
 ## Protocol and limits
 
@@ -194,7 +194,7 @@ command remains separate. See the [headless checks](../../../apps/laptop/README.
 - The host can have two synthetic pictures awaiting acknowledgment. The Rust endpoints retain one bounded payload each plus numeric rows. The laptop acknowledges each decoder pipe write in order. The host checks for replies while waiting for the next encoded picture. With two outstanding it must read and validate the oldest acknowledgment before sending again. It consumes the last picture reply before encoder EOF and sends END only after the drain. Display sharing and gameplay retain their one-picture limit.
 - The laptop allows up to 16 synthetic pictures submitted to the decoder without matching decoder receipts, including pictures buffered in the OS pipe. Each ordered receipt with valid fields and the expected tick releases one slot, even for a zero presentation marker. The laptop forwards END without waiting for a slot so the decoder can drain its final pictures. The encoder can skip obsolete source ticks under backpressure. Discarding an arbitrary dependent access unit could break later pictures, so broken framing or stalled delivery ends the trial. A permit check covers each send and local delivery. Stop and revocation cannot recall in-flight work.
 - The supervisor owns one reviewed leaf child. A separate I/O worker and concurrent bounded decoder receipt reader let the supervisor monitor cancellation and stalls. After consent the startup budget is 20 seconds plus the host listen allowance. Transfer and close share 30 seconds. Each blocking transfer stage has up to five seconds. Cleanup polls for confirmed process exit and worker completion for up to two seconds. Local dialogs, OS process creation, storage operations and final console output depend on the trusted machine. A lost peer during a blocking pipe operation can take until the stage deadline to detect.
-- Decoder stdout must have one ordered receipt per delivered tick and an exact `DONE count` with EOF. The reference decoder emits `FRAME tick decoded_us present_us`. Only the synthetic D3D11 decoder emits `GPU tick decoded_us present_us reason`. A positive `present_us` requires `accepted`. Zero requires one of the six miss reasons below. The D3D11 decoder alone must send one [STATS line](../../windows-video/decode/README.md#pipe-contract) after the last picture and before `DONE`. Use the matching decoder build on the laptop. A wrong receipt type, missing reason or inconsistent marker ends the test. The receipts stay local and leave the LAN protocol unchanged. The supervisor requires at least one nonzero marker and exit 0 before acknowledging the end. `POST`, `LAST`, the native `CLOS`/`DONE` exchange, TLS close alerts and TCP EOF complete the trial. A successful pipe write alone never completes it.
+- Decoder stdout must have one ordered receipt per delivered tick and an exact `DONE count` with EOF. The reference decoder emits `FRAME tick decoded_us present_us`. Only the synthetic D3D11 decoder emits `GPU tick decoded_us present_us reason`. A positive `present_us` requires `accepted`. Zero requires one of the six miss reasons below. The D3D11 decoder alone must send one [STATS line](../../prototypes/windows-video/decode/README.md#pipe-contract) after the last picture and before `DONE`. Use the matching decoder build on the laptop. A wrong receipt type, missing reason or inconsistent marker ends the test. The receipts stay local and leave the LAN protocol unchanged. The supervisor requires at least one nonzero marker and exit 0 before acknowledging the end. `POST`, `LAST`, the native `CLOS`/`DONE` exchange, TLS close alerts and TCP EOF complete the trial. A successful pipe write alone never completes it.
 
 ## Read the timing report
 
@@ -213,7 +213,7 @@ For **display sharing**, `captures` counts distinct acquisition timestamps among
 - `presenter=gdi marker=software_paint` credits a successful reference paint. The count is `local_software_paints`.
 - `presenter=d3d11 marker=dxgi_accept` credits a new picture only after DXGI accepts the submission. `local_dxgi_accepts` excludes redraws and uncredited pictures. `withheld_dxgi_accepts` counts decoded pictures without a marker. `dxgi_accepts_per_s`, `dxgi_accept_gap_p95_us`, `stage=decoded_to_dxgi_accept` and `source_to_dxgi_accept` all end at acceptance. Neither marker confirms scanout. The supervisor suppresses child stderr. Actual GPU queue depth and per-picture hardware attribution remain unknown.
 
-For a completed synthetic run, compare these [diagnostics](../../../docs/measurement/d3d11-player.md#check-the-connection).
+For a completed synthetic run, compare these [diagnostics](../../docs/measurement/d3d11-player.md#check-the-connection).
 A dash means unavailable.
 
 - Both PCs report `picture_samples`, `exchange_p95_us`, `handoff_p95_us`,
@@ -243,4 +243,4 @@ Only a successful D3D11 test on the laptop includes `Report::gpu_misses`. The co
 | `superseded` | `gpu_miss_superseded` | The picture was stale or a newer picture took priority. |
 | `other` | `gpu_miss_other` | The decoder withheld credit for another reason. |
 
-The optional software interval uses the last c3 whose h4 precedes source and the first c2 whose h1 follows source, requiring more than two microseconds of host separation. It brackets the start on the laptop's monotonic timeline. The calculation pads both sides by two microseconds for conversion and floors the lower elapsed endpoint at zero. It assumes continuous counters and sufficiently small read errors. It has no calibrated error budget or holdout qualification. Mocked codec runs suppress the interval. These observations cannot establish scanout, capture latency, an achieved frame rate or the p95 target. Follow the [measurement protocol](../../../docs/measurement/001-capture-to-presentation.md) separately.
+The optional software interval uses the last c3 whose h4 precedes source and the first c2 whose h1 follows source, requiring more than two microseconds of host separation. It brackets the start on the laptop's monotonic timeline. The calculation pads both sides by two microseconds for conversion and floors the lower elapsed endpoint at zero. It assumes continuous counters and sufficiently small read errors. It has no calibrated error budget or holdout qualification. Mocked codec runs suppress the interval. These observations cannot establish scanout, capture latency, an achieved frame rate or the p95 target. Follow the [measurement protocol](../../docs/measurement/001-capture-to-presentation.md) separately.

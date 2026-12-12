@@ -8,7 +8,7 @@ endpoints are hard-coded to IPv4 `127.0.0.1`; the host's listening port and
 client's source port are assigned by the OS. There is no production server executable, runtime setting, public bind,
 firewall change, input channel, device call, or external network use.
 
-The [native test generator](native-session/tests/certificates.rs) uses
+The [native test generator](../../crates/session/tests/certificates.rs) uses
 rcgen to create a fresh CA, host, enrolled laptop and unenrolled laptop
 for each suite. Python converts the disposable certificates and private
 keys to PEM in a private temporary directory and removes them after the
@@ -26,7 +26,7 @@ for your host once. Fixture generation then runs Cargo in frozen mode.
 ```sh
 export RUSTUP_TOOLCHAIN=1.100.1
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-cargo fetch --locked --manifest-path prototypes/lan-video-contract/native-session/Cargo.toml \
+cargo fetch --locked --manifest-path crates/session/Cargo.toml \
   --target "$(rustc -vV | sed -n 's/^host: //p')"
 python3 -B prototypes/lan-video-contract/test_replay_contract.py
 python3 -B prototypes/lan-video-contract/test_enrollment_policy.py

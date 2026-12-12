@@ -62,7 +62,7 @@ Verify cleanup and get fresh approval before any new run.
 Record the [connection results](https://github.com/lhajoosten/stream-io/issues/303)
 on both PCs. Each p95 is the nearest-rank 95th percentile, displayed in
 milliseconds in the app. Both PCs use the
-same [picture probes](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md#read-the-timing-report)
+same [picture probes](../../crates/session/LIVE-TEST.md#read-the-timing-report)
 for these timings, excluding PRE, END and POST. Invalid timings are
 unavailable. The local TCP counters below come from each PC separately.
 
@@ -177,7 +177,7 @@ samples and these [laptop diagnostics](live-diagnostics.md).
   `dxgi_accept_gap_p95_us`, and sample count and p95 for `decoded_to_paint`
   or `decoded_to_dxgi_accept`. Include `longest_gap_with_edges_us` and
   `software_stalls` (gaps over 100 ms including startup and drain).
-- Record the [connection and engine samples](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md#read-the-timing-report)
+- Record the [connection and engine samples](../../crates/session/LIVE-TEST.md#read-the-timing-report)
   on each PC. For D3D11 include readiness details and refresh gap coverage.
   Leave actual queue depth and per-picture hardware attribution **unknown**.
 

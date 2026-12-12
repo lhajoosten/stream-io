@@ -1,6 +1,6 @@
 # Owner-approved LAN device enrollment and revocation
 
-[First Run](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md) pairs one Windows gaming PC with one laptop. This is a prototype for the [playable LAN objective](001-playable-lan.md). Pairing authorizes a peer for subsequent authentication. Each test still needs its own approval. Enrollment sends no media and grants no capture, sound or input access.
+[First Run](../../crates/session/FIRST-RUN.md) pairs one Windows gaming PC with one laptop. This is a prototype for the [playable LAN objective](001-playable-lan.md). Pairing authorizes a peer for subsequent authentication. Each test still needs its own approval. Enrollment sends no media and grants no capture, sound or input access.
 
 ## Trust boundary
 
@@ -26,7 +26,7 @@ Choosing **Show code** opens a single-attempt TCP listener on the selected priva
 
 ## Persistence, interruption and revocation
 
-- The [local policy](../../prototypes/lan-video-contract/native-session/src/policy.rs) binds the role, root, local and peer certificates, host IP and port and laptop IP. Keep the profile under the owner-only local NTFS directory `%LOCALAPPDATA%\StreamIO\Pair`. The private key is a separate file. Access control relies on the OS and owner account. Do not share, sync or import the directory. Test roots and fixture credentials never enter a real profile.
+- The [local policy](../../crates/session/src/policy.rs) binds the role, root, local and peer certificates, host IP and port and laptop IP. Keep the profile under the owner-only local NTFS directory `%LOCALAPPDATA%\StreamIO\Pair`. The private key is a separate file. Access control relies on the OS and owner account. Do not share, sync or import the directory. Test roots and fixture credentials never enter a real profile.
 - Reject stale approvals under the policy lock. Never overwrite an active pairing. First Run never resumes or imports old drafts or exchange files. Keep those files private. Existing approvals can be reviewed and revoked locally. Require an active policy record, matching profile, latest peer key and matching permit in `pair.lock` on restart and at authorization. Missing, unreadable, malformed or inconsistent state cannot authorize a session.
 - The two installs are **not atomic across devices**. An interrupted write or lost receipt can leave incomplete files, one local approval or two approvals despite a reported error. There is no resumable code or remote rollback. Close both attempts, verify each local state and revoke any partial or uncertain pairing before trying again with a fresh code. Stop for local recovery if a profile cannot be verified. Never clear a lock or policy to force access.
 - Revoke on each available device. In particular, revoke a missing laptop from the gaming PC. Revocation clears and syncs the local permit before recording the inactive policy. Failed persistence must be reported as a failure. Keep the device offline and verify or retry locally. The lock serializes authorization with revocation so stale workers cannot start new authorized writes once the permit is withdrawn. Bytes already delivered or queued cannot be recalled.
@@ -36,11 +36,11 @@ Choosing **Show code** opens a single-attempt TCP listener on the selected priva
 
 The laptop initiates a fresh mutually authenticated TLS 1.3 connection. Require app-scoped path, validity, role and key-usage checks, the approved host IP identity and both exact peer pins. Disable resumption, early data and plaintext fallback. Verify current local authorization before application traffic and bind operations to the active session. Check policy again on reconnect. A pin cannot replace certificate validation or proof of private-key possession.
 
-A paired connection alone cannot activate a display, audio or input. Each operation requires its own current scope and owner approval. Reject a request for a different display or capability. Keep capture and media evidence separate from the [no-media session checks](../../prototypes/lan-video-contract/native-session/README.md).
+A paired connection alone cannot activate a display, audio or input. Each operation requires its own current scope and owner approval. Reject a request for a different display or capability. Keep capture and media evidence separate from the [no-media session checks](../../crates/session/README.md).
 
 ## Verification sequence
 
-Use generated, short-lived test material in a disposable private directory. Do not copy fixture credentials into an installer or the owner's Windows profile. Follow the [First Run checks](../../prototypes/lan-video-contract/native-session/FIRST-RUN.md#engineering-checks) and [no-media checks](../../prototypes/lan-video-contract/native-session/WINDOWS-LAB.md#disposable-verification). The following gates still require evidence.
+Use generated, short-lived test material in a disposable private directory. Do not copy fixture credentials into an installer or the owner's Windows profile. Follow the [First Run checks](../../crates/session/FIRST-RUN.md#engineering-checks) and [no-media checks](../../crates/session/WINDOWS-LAB.md#disposable-verification). The following gates still require evidence.
 
 | Gate | Required evidence |
 | --- | --- |
