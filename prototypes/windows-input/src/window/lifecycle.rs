@@ -25,6 +25,26 @@ fn check_off(dialog: HWND) {
 }
 
 fn exercise(dialog: HWND) {
+    if let Some(buttons) = PANEL.with_borrow(|p| p.as_ref().map(trial::Panel::buttons)) {
+        let before = status(dialog);
+        assert!(before.starts_with("Control OFF"));
+        // Test a hidden dialog's real Start sender without opening a socket.
+        // SAFETY: This child lives for the duration of the callback.
+        let id = buttons[0].0;
+        let child = unsafe { GetDlgItem(Some(dialog), i32::from(id)) }.unwrap();
+        handle(dialog, WM_ACTIVATE, WPARAM(WA_ACTIVE as usize), LPARAM(0)).unwrap();
+        handle(
+            dialog,
+            WM_COMMAND,
+            WPARAM(usize::from(id)),
+            LPARAM(child.0 as isize),
+        )
+        .unwrap();
+        handle(dialog, WM_TIMER, WPARAM(REFRESH), LPARAM(0)).unwrap();
+        assert_eq!(status(dialog), before);
+        handle(dialog, WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+        return;
+    }
     check_off(dialog);
     for &(id, _, _) in BUTTONS {
         // SAFETY: All controls are children of this live dialog.
@@ -34,7 +54,7 @@ fn exercise(dialog: HWND) {
     // simulate input. The foreground check stays intact for button commands.
     let notify = |msg, value| handle(dialog, msg, WPARAM(value as usize), LPARAM(0)).unwrap();
     let apply = |command| update(dialog, Some(command)).unwrap();
-    apply(PairNew);
+    apply(StartSession);
     check_off(dialog);
     let hold = || {
         notify(WM_ACTIVATE, WA_ACTIVE);
@@ -111,7 +131,25 @@ unsafe extern "system" fn probe(dialog: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 
 #[test]
 fn hidden_dialog_renders_releases_closes_and_is_destroyed() {
-    let layout = template();
+    run_probe(None);
+    let text = MODEL.with_borrow(Fixture::status);
+    assert!(text.starts_with("Control OFF"));
+    assert!(text.contains("Held buttons: none"));
+}
+
+#[test]
+fn hidden_trial_dialogs_require_visible_owner_action() {
+    for role in [Role::Host, Role::Laptop] {
+        PANEL.replace(Some(trial::Panel::new(role, Default::default())));
+        run_probe(Some(role));
+        PANEL.take();
+        LAST.take();
+    }
+}
+
+fn run_probe(role: Option<Role>) {
+    DESTROYED.set(false);
+    let layout = template(role);
     assert_eq!(layout[0] & WS_VISIBLE.0, 0);
     // SAFETY: As in run(), the DWORD-aligned template and code outlive the
     // call. No owner or initialization data. The test callback closes the
@@ -128,7 +166,4 @@ fn hidden_dialog_renders_releases_closes_and_is_destroyed() {
     };
     assert_eq!(result, 1);
     assert!(DESTROYED.get());
-    let text = MODEL.with_borrow(Fixture::status);
-    assert!(text.starts_with("Control OFF"));
-    assert!(text.contains("Held buttons: none"));
 }

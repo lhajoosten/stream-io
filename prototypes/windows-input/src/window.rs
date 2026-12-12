@@ -1,8 +1,11 @@
 //! One modal dialog on the main thread. Native buttons provide tab order,
 //! access keys, focus indicators and labels. There is no raw input handler.
+mod trial;
+use super::Mode;
 use super::fixture::{Action::*, Command, Command::*, Fixture};
 use std::cell::RefCell;
 use std::panic::catch_unwind;
+use stream_io_native_session::Role;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
@@ -13,8 +16,10 @@ use windows::{
 };
 
 const STATUS: u16 = 10;
-const BUTTONS: &[(u16, &str, Command)] = &[
-    (11, "&Pair new session", PairNew),
+type Button = (u16, &'static str, Command);
+const REFRESH: usize = 1;
+const BUTTONS: &[Button] = &[
+    (11, "&Pair new session", StartSession),
     (12, "&Disconnect", Disconnect),
     (13, "Re&voke", Revoke),
     (14, "Approve &locally", Approve),
@@ -30,7 +35,24 @@ const BUTTONS: &[(u16, &str, Command)] = &[
 // Standard DLGTEMPLATE followed by DLGITEMTEMPLATE records, using dialog
 // units so controls scale with the font. Only compile-time strings and
 // dimensions enter the template. Win32 reads little-endian pairs of WORDs.
-fn template() -> Vec<u32> {
+fn template(role: Option<Role>) -> Vec<u32> {
+    let (heading, buttons, height) = match role {
+        Some(Role::Host) => (
+            "Host trial. Only this test window can change.",
+            trial::HOST,
+            132,
+        ),
+        Some(Role::Laptop) => (
+            "Laptop trial. Only the host test window can change.",
+            trial::LAPTOP,
+            212,
+        ),
+        None => (
+            "Local simulation only. Buttons affect this window.",
+            BUTTONS,
+            236,
+        ),
+    };
     fn append_text(words: &mut Vec<u16>, value: &str) {
         words.extend(value.encode_utf16().chain([0]));
     }
@@ -59,30 +81,26 @@ fn template() -> Vec<u32> {
         (style >> 16) as u16,
         0,
         0,
-        (BUTTONS.len() + 2) as u16,
+        (buttons.len() + 2) as u16,
         0,
         0,
         320,
-        236,
+        height,
         0,
         0, // No menu, default dialog class
     ];
     append_text(&mut words, "Stream I/O - Synthetic control");
     words.push(10);
     append_text(&mut words, "Segoe UI");
-    item(
-        &mut words,
-        8,
-        "Local simulation only. Buttons affect this window.",
-        [10, 9, 300, 14],
-        false,
-    );
+    item(&mut words, 8, heading, [10, 9, 300, 14], false);
     item(&mut words, STATUS, "", [10, 26, 300, 68], false);
 
     // Session row, approval row, then movement and the two button pairs.
-    for (index, &(id, label, _)) in BUTTONS.iter().enumerate() {
+    for (index, &(id, label, _)) in buttons.iter().enumerate() {
         let index = index as u16;
-        let rect = if index < 3 {
+        let rect = if role == Some(Role::Laptop) {
+            [10 + 153 * (index % 2), 98 + 27 * (index / 2), 147, 20]
+        } else if index < 3 {
             [10 + 102 * index, 98, 96, 20]
         } else {
             let pair = index - 3;
@@ -101,16 +119,27 @@ fn template() -> Vec<u32> {
 
 thread_local! {
     static MODEL: RefCell<Fixture> = RefCell::default();
+    static PANEL: RefCell<Option<trial::Panel>> = const { RefCell::new(None) };
+    static LAST: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn update(dialog: HWND, command: Option<Command>) -> windows::core::Result<()> {
     // Drop the borrow before the synchronous call into Win32 can reenter.
-    let status = MODEL.with_borrow_mut(|model| {
-        if let Some(command) = command {
-            model.apply(command);
-        }
-        model.status()
-    });
+    let status =
+        if let Some(text) = PANEL.with_borrow_mut(|p| p.as_mut().map(|p| p.update(command))) {
+            if LAST.with_borrow(|last| last == &text) {
+                return Ok(());
+            }
+            LAST.replace(text.clone());
+            text
+        } else {
+            MODEL.with_borrow_mut(|model| {
+                if let Some(command) = command {
+                    model.apply(command);
+                }
+                model.status()
+            })
+        };
     let text: Vec<u16> = status.encode_utf16().chain([0]).collect();
     // SAFETY: Live dialog and child on this thread. SetDlgItemTextW copies
     // the terminated UTF-16 string before returning.
@@ -120,7 +149,24 @@ fn update(dialog: HWND, command: Option<Command>) -> windows::core::Result<()> {
 fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Result<isize> {
     match message {
         WM_INITDIALOG => {
+            if PANEL.with_borrow(Option::is_some) {
+                // SAFETY: Use a window-owned timer on this thread, without
+                // a callback. Destruction also releases it on error.
+                if unsafe { SetTimer(Some(dialog), REFRESH, 50, None) } == 0 {
+                    return Err(windows::core::Error::from_thread());
+                }
+            }
             update(dialog, None)?;
+            return Ok(1);
+        }
+        WM_TIMER if w.0 == REFRESH && PANEL.with_borrow(Option::is_some) => {
+            // SAFETY: Inspect our live dialog on its owner thread.
+            let active = unsafe {
+                GetForegroundWindow() == dialog
+                    && !IsIconic(dialog).as_bool()
+                    && IsWindowVisible(dialog).as_bool()
+            };
+            update(dialog, Some(Focus(active)))?;
             return Ok(1);
         }
         WM_ACTIVATE => {
@@ -134,15 +180,21 @@ fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Re
                 update(dialog, Some(Stop))?;
                 return Ok(1);
             }
-            if let Some(&(_, _, command)) = BUTTONS.iter().find(|b| b.0 == id) {
+            let buttons =
+                PANEL.with_borrow(|panel| panel.as_ref().map_or(BUTTONS, trial::Panel::buttons));
+            if let Some(&(_, _, command)) = buttons.iter().find(|b| b.0 == id) {
                 // SAFETY: Inspect only our live dialog. Compare the sender
                 // as an opaque value, never dereference message parameters.
                 let button = unsafe { GetDlgItem(Some(dialog), i32::from(id))? };
                 if button.0 as isize != l.0 {
                     return Ok(0);
                 }
-                // SAFETY: No pointers or handles supplied to this query.
-                if unsafe { GetForegroundWindow() } != dialog {
+                // SAFETY: Query only our live dialog on its owner thread.
+                if unsafe {
+                    GetForegroundWindow() != dialog
+                        || IsIconic(dialog).as_bool()
+                        || !IsWindowVisible(dialog).as_bool()
+                } {
                     update(dialog, Some(Focus(false)))?;
                 } else {
                     update(dialog, Some(command))?;
@@ -151,12 +203,21 @@ fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Re
             }
         }
         WM_CLOSE => {
-            MODEL.with_borrow_mut(|model| model.apply(Stop));
+            update(dialog, Some(Stop))?;
             // SAFETY: End only the modal dialog currently invoking us.
             unsafe { EndDialog(dialog, 1)? };
             return Ok(1);
         }
-        WM_DESTROY => MODEL.with_borrow_mut(|model| model.apply(Stop)),
+        WM_DESTROY => {
+            MODEL.with_borrow_mut(|model| model.apply(Stop));
+            if PANEL
+                .with_borrow_mut(|p| p.as_mut().map(|p| p.update(Some(Stop))))
+                .is_some()
+            {
+                // SAFETY: Stop this dialog's own timer before destruction.
+                let _ = unsafe { KillTimer(Some(dialog), REFRESH) };
+            }
+        }
         _ => {}
     }
     Ok(0)
@@ -178,8 +239,15 @@ unsafe extern "system" fn dialog_proc(dialog: HWND, msg: u32, w: WPARAM, l: LPAR
     }
 }
 
-pub(super) fn run() -> Result<(), &'static str> {
-    let layout = template();
+pub(super) fn run(mode: Mode) -> Result<(), &'static str> {
+    let role = match mode {
+        Mode::Synthetic => None,
+        Mode::Trial(role, profile) => {
+            PANEL.replace(Some(trial::Panel::new(role, profile)));
+            Some(role)
+        }
+    };
+    let layout = template(role);
     // SAFETY: Borrow the process module. The DWORD-aligned, fully initialized
     // template and callback outlive the modal call. The dialog manager owns
     // and destroys all its child controls before returning.
@@ -193,6 +261,9 @@ pub(super) fn run() -> Result<(), &'static str> {
             LPARAM(0),
         )
     };
+    // Join only after the modal loop has ended, outside the FFI callback.
+    drop(PANEL.take());
+    LAST.take();
     if result == 1 {
         Ok(())
     } else {
@@ -202,9 +273,23 @@ pub(super) fn run() -> Result<(), &'static str> {
 
 #[test]
 fn template_has_complete_aligned_controls_and_unique_access_keys() {
+    for (role, buttons) in [
+        (None, BUTTONS),
+        (Some(Role::Host), trial::HOST),
+        (Some(Role::Laptop), trial::LAPTOP),
+    ] {
+        check_layout(role, buttons);
+    }
+}
+
+#[cfg(test)]
+fn check_layout(role: Option<Role>, buttons: &[Button]) {
     // Decode the exact memory layout consumed by the dialog manager. This
     // test never calls a Win32 function or creates a window.
-    let bytes: Vec<_> = template().into_iter().flat_map(u32::to_le_bytes).collect();
+    let bytes: Vec<_> = template(role)
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
     let words: Vec<_> = bytes
         .as_chunks::<2>()
         .0
@@ -215,7 +300,7 @@ fn template_has_complete_aligned_controls_and_unique_access_keys() {
     let mut keys = std::collections::BTreeSet::new();
     let mut ids = std::collections::BTreeSet::new();
     let text_end = |start: usize| start + words[start..].iter().position(|&w| w == 0).unwrap();
-    assert_eq!(usize::from(words[4]), BUTTONS.len() + 2);
+    assert_eq!(usize::from(words[4]), buttons.len() + 2);
     assert_eq!(&words[9..11], &[0, 0]);
     let mut start = text_end(text_end(11) + 2) + 1; // title, point size, face
     for index in 0..usize::from(words[4]) {
@@ -229,7 +314,7 @@ fn template_has_complete_aligned_controls_and_unique_access_keys() {
         if index < 2 {
             assert_eq!(item[10], 0x82);
         } else {
-            let (id, label, _) = BUTTONS[index - 2];
+            let (id, label, _) = buttons[index - 2];
             assert_eq!(item[8], id);
             assert_eq!(item[10], 0x80);
             assert_ne!(item[1] & (WS_TABSTOP.0 >> 16) as u16, 0);
@@ -252,7 +337,7 @@ fn template_has_complete_aligned_controls_and_unique_access_keys() {
     }
     assert!(ids.contains(&STATUS));
     assert!(
-        BUTTONS
+        buttons
             .iter()
             .any(|&(id, _, command)| i32::from(id) == IDCANCEL.0 && command == Stop)
     );

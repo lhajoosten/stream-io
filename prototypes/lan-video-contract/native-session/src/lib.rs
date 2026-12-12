@@ -298,8 +298,26 @@ fn open_client(
     cancel: &AtomicBool,
     opening: &[u8; 4],
 ) -> Result<(Profile, ClientStream, SessionId)> {
-    let profile = Profile::load(dir, Role::Laptop)?;
-    profile.authorized(|| Ok(()))?;
+    open_client_inner(Profile::load(dir, Role::Laptop)?, cancel, opening, false)
+}
+
+fn open_client_inner(
+    profile: Profile,
+    cancel: &AtomicBool,
+    opening: &[u8; 4],
+    fail_on_contention: bool,
+) -> Result<(Profile, ClientStream, SessionId)> {
+    if profile.role != Role::Laptop {
+        return Err("laptop profile required".into());
+    }
+    let authorize = |action: &mut dyn FnMut() -> Result<()>| {
+        if fail_on_contention {
+            profile.try_authorized(action)
+        } else {
+            profile.authorized(action)
+        }
+    };
+    authorize(&mut || Ok(()))?;
     if cancel.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
@@ -332,7 +350,7 @@ fn open_client(
     SystemRandom::new()
         .fill(&mut id)
         .map_err(|_| "random source failed")?;
-    profile.authorized(|| {
+    authorize(&mut || {
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled".into());
         }
@@ -508,6 +526,9 @@ fn close_host_inner(
     s.sock.tcp.shutdown(Shutdown::Write)?;
     Ok(())
 }
+
+#[cfg(any(feature = "setup-test", feature = "loopback-fixture"))]
+pub mod control_trial;
 
 #[cfg(test)]
 mod tests {
