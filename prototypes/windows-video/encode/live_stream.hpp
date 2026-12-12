@@ -15,8 +15,7 @@ static_assert(tick_limit == 900);
 // A late first credit still starts at tick zero. Resume latest-due
 // scheduling immediately afterwards and never postpone the EOS deadline.
 inline std::uint64_t due(const sustained::Progress& progress, std::uint64_t now) {
-    const auto end = (sustained::warmup_seconds + sustained::measured_seconds) * progress.frequency();
-    return !progress.submitted() && now < end ? 0 : now;
+    return !progress.submitted() && now < progress.duration() ? 0 : now;
 }
 
 // A completed live trial does not qualify the sustained cadence thresholds.
@@ -47,15 +46,17 @@ void big_endian(char* to, UInt value) {
 }
 
 // Framing invariants shared with local-only sources. Contains no payload
-// or transport capability. Only the synthetic Stream below writes SIO1.
+// or transport capability. Only the Stream below writes SIO1.
 struct Frame {
     std::uint32_t tick;
     std::uint64_t source;
     std::uint64_t encoded;
     std::size_t size;
 
-    bool valid_after(const std::optional<Frame>& previous) const {
-        if (tick >= tick_limit || encoded < source || !size || size > max_payload) return false;
+    bool valid_after(const std::optional<Frame>& previous,
+                     ShareDuration length = ShareDuration::trial) const {
+        const auto limit = length == ShareDuration::session ? session_ticks : tick_limit;
+        if (tick >= limit || encoded < source || !size || size > max_payload) return false;
         if (!previous) return tick == 0;
         return tick > previous->tick && source >= previous->source && encoded >= previous->encoded;
     }
@@ -65,13 +66,20 @@ struct Frame {
 // through the call only. Any write failure aborts the trial.
 class Stream {
 public:
-    explicit Stream(EncodePreset preset) : bitrate_(preset.bitrate_bps) {}
+    explicit Stream(EncodePreset preset, ShareDuration length = ShareDuration::trial)
+        : bitrate_(preset.bitrate_bps), length_(length) {
+        if (length_ == ShareDuration::session && bitrate_ != balanced.bitrate_bps) {
+            throw std::invalid_argument("display session bitrate");
+        }
+    }
 
     template <typename Write>
     void frame(std::uint32_t tick, std::uint64_t source, std::uint64_t encoded,
                std::string_view payload, Write write) {
         const Frame next{tick, source, encoded, payload.size()};
-        if (!next.valid_after(previous_)) {
+        if (!next.valid_after(previous_, length_) ||
+            (length_ == ShareDuration::session && previous_ &&
+             !within_session_span(first_source_, source))) {
             throw std::invalid_argument("live frame");
         }
         char header[32] = {'S', 'I', 'O', '1'};
@@ -82,6 +90,7 @@ public:
         big_endian(header + 28, static_cast<std::uint32_t>(payload.size()));
         write(std::string_view(header, sizeof header));
         write(payload);
+        if (!count_) first_source_ = source;
         ++count_;
         previous_ = next;
     }
@@ -96,15 +105,23 @@ public:
 
 private:
     const std::uint32_t bitrate_;
+    const ShareDuration length_;
     std::uint32_t count_ = 0;
+    std::uint64_t first_source_ = 0;
     std::optional<Frame> previous_;
+};
+
+struct Noop {
+    void operator()() const noexcept {}
 };
 
 // A single deadline covers the entire record, even on trickle progress.
 // write must be nonblocking and throw on disconnect.
-template <typename Deadline, typename Now, typename Write, typename Wait>
-void write_all(std::string_view data, Deadline deadline, Now now, Write write, Wait wait) {
+template <typename Deadline, typename Now, typename Write, typename Wait, typename Check = Noop>
+void write_all(std::string_view data, Deadline deadline, Now now, Write write, Wait wait,
+               Check before_write = {}) {
     while (!data.empty()) {
+        before_write(); // Stop also applies to short and backpressured writes.
         if (now() >= deadline) throw std::runtime_error("live pipe timeout");
         const auto written = write(data);
         if (written > data.size()) throw std::runtime_error("live pipe count");

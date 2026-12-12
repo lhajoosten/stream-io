@@ -12,7 +12,8 @@ namespace windows_video::decode_fixture {
 // the HWND thread inside ReadFile. No speculative next-unit reads.
 class ReceivedPipe {
 public:
-    ReceivedPipe() {
+    explicit ReceivedPipe(ShareDuration duration = ShareDuration::trial)
+        : deadlines_(ReceivedDeadlines::Clock::now(), duration) {
         DWORD flags = 0;
         if (!input_ || input_ == INVALID_HANDLE_VALUE || GetFileType(input_) != FILE_TYPE_PIPE ||
             !GetNamedPipeInfo(input_, &flags, nullptr, nullptr, nullptr) ||
@@ -76,7 +77,7 @@ private:
     }
 
     HANDLE input_ = GetStdHandle(STD_INPUT_HANDLE); // borrowed until process exit
-    ReceivedDeadlines deadlines_{ReceivedDeadlines::Clock::now()};
+    ReceivedDeadlines deadlines_;
 };
 
 } // namespace windows_video::decode_fixture

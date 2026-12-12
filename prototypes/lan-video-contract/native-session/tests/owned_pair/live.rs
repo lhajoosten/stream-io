@@ -1,4 +1,8 @@
 use super::*;
+
+#[path = "share.rs"]
+mod share;
+
 use std::io::{Read, Write};
 use std::net::TcpStream;
 

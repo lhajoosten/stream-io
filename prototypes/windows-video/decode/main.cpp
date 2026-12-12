@@ -302,7 +302,7 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
         {1454, 376}, {1520, 426}, {1520, 525}, {1454, 574},
         {1388, 525}, {1388, 426}, {1454, 475}
     }};
-    // Pinned pictures repeat their counter every second. Live pictures
+    // Pinned pictures repeat their counter every second. Live synthetic pictures
     // must match all three variable digits of the absolute source tick.
     pattern.draw(static_cast<std::uint32_t>(live ? index : index % fixture::pre_eos_frame_count));
     unsigned mask = 0;
@@ -325,7 +325,7 @@ void verify_pixels(const D3D11_MAPPED_SUBRESOURCE& map, UINT height, PatternFram
 }
 
 template<class Playback>
-void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame& pattern,
+void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame* pattern,
                     std::size_t index, LONGLONG pts, Clock::time_point deadline,
                     fixture::PresentationBridge* bridge, Playback* playback,
                     std::vector<std::uint8_t>* live_pixels = nullptr, bool stale = false) {
@@ -397,7 +397,11 @@ void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame
     if ((bridge || live_pixels) && (!span || !mapping.data.pData)) {
         throw Failure{"reference-map-layout", Exit::unsupported};
     }
-    verify_pixels(mapping.data, desc.Height, pattern, index, live_pixels != nullptr);
+    if (pattern) {
+        verify_pixels(mapping.data, desc.Height, *pattern, index, live_pixels != nullptr);
+    } else if (!live_pixels) {
+        throw Failure{"missing-reference-pattern", Exit::error};
+    }
     // D3D11's mapped NV12 layout supplies RowPitch * (Height + Height/2)
     // bytes; DepthPitch isn't used for row addressing on a 2D resource.
     // Never overwrite the HWND backing pixels with a superseded picture.
@@ -567,7 +571,7 @@ struct Decoder {
     void pull() {
         while (auto sample = outputs.next(deadline)) {
             const auto index = frame_index(*sample.Get());
-            verify_surface(*sample.Get(), graphics, pattern, index, input.pts(index),
+            verify_surface(*sample.Get(), graphics, &pattern, index, input.pts(index),
                            deadline, bridge ? &*bridge : nullptr,
                            (input.received || input.player) ? &*playback : nullptr);
             progress.verified_one(index);
@@ -678,7 +682,10 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
     auto& stream = playback.stream;
     Streaming streaming(transform, *graphics.device.Get());
     Outputs outputs{transform, streams, graphics};
-    PatternFrame pattern{pattern_width, pattern_height};
+    std::optional<PatternFrame> pattern;
+    if (!fixture::live::is_display(stream.source_kind)) {
+        pattern.emplace(pattern_width, pattern_height);
+    }
     const auto pull = [&] {
         while (auto output = outputs.next(playback.deadline)) {
             const auto decoded = fixture::live::qpc_us();
@@ -686,8 +693,8 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
             LONGLONG pts = 0;
             check(output->GetSampleTime(&pts), "live-output-pts");
             const auto tick = progress.expected(pts);
-            verify_surface(*output.Get(), graphics, pattern, tick, pts, playback.deadline,
-                           nullptr, &playback, &playback.pixels,
+            verify_surface(*output.Get(), graphics, pattern ? &*pattern : nullptr, tick, pts,
+                           playback.deadline, nullptr, &playback, &playback.pixels,
                            fixture::live::obsolete(tick, stream.tick));
             output.Reset();
             playback.present(tick, decoded, decoded_at);
@@ -794,8 +801,8 @@ int main(int argc, char** argv) {
                          present_reference::parse_duration(std::string_view(argv[3]), duration);
     const bool reference_bridge = argc == 3 && std::string_view(argv[1]) == "--reference-bgra60" &&
                                   parse_adapter_index(argv[2], index);
-    const bool live_mode = argc == 3 && std::string_view(argv[1]) == "--live-synthetic" &&
-                           parse_adapter_index(argv[2], index);
+    const auto source = argc == 3 ? fixture::live::parse_source(argv[1]) : std::nullopt;
+    const bool live_mode = source && parse_adapter_index(argv[2], index);
     // The window choice changes presentation only. Both received modes
     // require the authenticated receiver's pipe through the final EOF.
     const bool received_window = argc == 3 && std::string_view(argv[1]) == "--show-received-window60" &&
@@ -820,6 +827,10 @@ int main(int argc, char** argv) {
                    "--show-continuous60 <index> < pinned-synthetic60-regular-file | "
                    "--show-window60 <index> < pinned-synthetic60-regular-file | "
                    "--live-synthetic <index> (authenticated live-test byte pipe) | "
+#ifndef STREAM_IO_SYNTHETIC_KIT
+                   "--live-display <index> (approved shared display byte pipe) | "
+                   "--live-display-session <index> (approved session up to 65 minutes) | "
+#endif
                    "--show-received60 <index> (setup-test byte pipe) | "
                    "--show-received-window60 <index> (setup-test byte pipe) | "
                    "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
@@ -829,7 +840,7 @@ int main(int argc, char** argv) {
     try {
         std::optional<fixture::live::Playback> live;
         if (live_mode) {
-            live.emplace();
+            live.emplace(*source);
             if (!live->next()) {
                 throw fixture::ReceivedMismatch{"live-empty"};
             }

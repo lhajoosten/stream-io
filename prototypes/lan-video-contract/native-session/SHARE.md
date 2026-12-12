@@ -1,0 +1,216 @@
+# Share one display with a paired laptop
+
+`stream-io-share` runs one **view-only** Windows session for [#272](https://github.com/lhajoosten/stream-io/issues/272).
+The host can send the **whole selected desktop**, including visible overlays
+and notifications. The default is **15 seconds** (900 source ticks at
+60 Hz). Both owners may separately opt into **up to 65 minutes** for one
+attended session. Neither choice can extend an existing connection.
+The fixed request is progressive 1920 × 1080 H.264 at 8,000,000 bps.
+No audio, input, saving, replay, automatic retries or fallback displays.
+The [generated trial](LIVE-TEST.md) and [local display check](../../windows-video/encode/LOCAL-DISPLAY.md)
+remain independent. Their approvals never authorize sharing.
+
+## Owner-operated Windows procedure
+
+1. Follow the [physical handoff](../../../docs/operations/physical-test-handoff.md).
+   Obtain separate approval for these devices, exact builds, LAN route and
+   temporary firewall scope, whole-display capture, encoding, transport,
+   viewing and the metrics to retain. Use an ordinary interactive console
+   on each computer. Keep both desktops clear of private material and
+   notifications. Use a clean moving test scene. Leave the game running.
+2. Require [paired authentication](WINDOWS-LAB.md) (#141) and the approved
+   hardware decoder (#142) and encoder (#143) evidence on this pair. Repeat
+   the [synthetic trial](LIVE-TEST.md) at Balanced with the hardware paths
+   verified. Resolve unsupported paths, failed cleanup or revoked approval
+   before continuing. No test here creates an enrollment.
+3. Review the [display route](../../windows-dxgi-capture/README.md#metadata-only-nvidia-host-routing-check)
+   independently on this boot. Use the approved NVIDIA adapter index,
+   output index, PCI device ID, boot-local LUID and exact Windows display
+   suffix for one active, upright 8-bit SDR 1920 × 1080 output. Use the
+   approved laptop decoder adapter. Stop on any mismatch.
+4. Build the [sharing encoder](../../windows-video/encode/SHARE-DISPLAY.md),
+   [viewer](../../windows-video/decode/README.md) and supervisor from the
+   same reviewed revision. From this directory use the [lab toolchain](WINDOWS-LAB.md)
+   with the locked dependencies already fetched.
+
+   ```powershell
+   cargo build --frozen --release --features live-test --bin stream-io-share --target x86_64-pc-windows-msvc
+   ```
+
+5. Use trusted executable directories and dependency search paths on fixed
+   local drives, protected against replacement. No links, junctions or
+   alternate streams. Independently check all build hashes. Use the approved
+   64-hex-digit pins from the build record. They cover the executables only.
+   In the commands below `$share` is the reviewed supervisor, `$encoder`
+   and `$decoder` are the absolute paths to `video-share.exe` and
+   `video-decode.exe`. Use canonical unsigned decimal indices. Supply PCI
+   as `0x` followed by four hex digits, LUID as eight hex digits per half
+   separated by a colon, and display as `DISPLAY` followed by its number.
+
+   ```powershell
+   # PC first
+   & $share host $hostAdapter $outputIndex $pci $luid $display $encoder $encoderSha256
+   # Laptop, after the listener opens
+   & $share laptop $laptopAdapter $decoder $decoderSha256
+   ```
+
+   For a separately approved long session use the following commands
+   **instead**. Stay present, keep the same owners and display in view,
+   and stop if sensitive content might appear. A missing or mismatched
+   duration on either machine prevents the longer session.
+
+   ```powershell
+   # PC first
+   & $share host $hostAdapter $outputIndex $pci $luid $display $encoder $encoderSha256 --up-to-65-minutes
+   # Laptop, after the listener opens
+   & $share laptop $laptopAdapter $decoder $decoderSha256 --up-to-65-minutes
+   ```
+
+6. On each machine, verify the peer address and full certificate fingerprint,
+   codec hash, action and maximum duration in the native prompt. The
+   laptop chooses its single enrolled PC by confirming it here.
+   Decline any other PC. Each prompt
+   defaults to No and rejects a reply after 60 seconds. The host listens
+   for one connection for up to 60 seconds. **After authentication** the
+   host must also verify the laptop fingerprint prefix and exact display
+   in the separate capture window and explicitly approve within 30 seconds.
+   Keep the Stop control visible throughout.
+7. Press **Stop sharing** or Esc in that window, **Disconnect** in the
+   viewer, or Ctrl+C / Ctrl+Break in either console to stop. During the
+   initial local prompt, dismiss it with No. An outstanding TCP connect
+   can take five seconds. Stop and revocation cannot recall in-flight work.
+   End the attempt if identity, display, visibility or permissions change.
+8. Require exit 0 on **both** machines. For the trial require
+   `live_display=complete` and matching probe rows. For the longer session
+   require `live_display_session=complete` and matching `observations_sha256`.
+   Confirm the same picture and skipped-tick counts on both sides. A clean
+   finish alone says nothing about achieved duration or cadence.
+   Code 2 means invalid arguments. Laptop code 5
+   requires confirmed local viewer disconnect. Other nonzero exits mean
+   incomplete. A broken pipe or lost peer never identifies the cause.
+   Confirm that the viewer cleared, both children and supervisors exited,
+   capture ended and the listener closed before a new launch. A new run
+   needs new approvals on both machines.
+
+An empty `share.active` in the local Pair directory blocks concurrent
+sharing on that profile. A crash or unconfirmed cleanup can leave it in
+place. Keep both sides stopped. Only after independent inspection confirms
+all the above cleanup, the local owner may remove **only** that stale empty
+marker. Preserve all policy, credential and lock files. A new launch checks
+authorization again. This fence does not control unrelated apps.
+
+## Boundaries and diagnostics
+
+The supervisor pins the local codec by path, expected filename and SHA-256,
+retaining a deny-write, deny-delete handle. Both ends require a current
+enrollment and full pinned TLS 1.3. A distinct opening binds each mode to
+a fresh session ID. A synthetic opening cannot start a display codec.
+The laptop starts its viewer after the authenticated `PRE1` probe. Only
+after its acknowledgment may the host launch the sharing child.
+
+| Owner choice | Opening | Host child | Local greeting | Viewer child | Allowed ticks |
+| --- | --- | --- | --- | --- | --- |
+| 15-second trial | `DSP1` | `--share-display-once` | `VIEW1` | `--live-display` | 0–899 |
+| Up to 65 minutes | `DSP2` | `--share-display-session` | `PLAY1` | `--live-display-session` | 0–233999 |
+
+The local greeting is followed by a space, the leading 8 bytes of the
+authenticated laptop certificate's SHA-256 as 16 uppercase hex digits,
+and LF. This prefix is a display hint. The parent keeps the dedicated
+control pipe open until exit. In Rust, `live::Share::run` always chooses
+the trial. For the longer path use the same fresh approvals as the CLI
+and call `run_for(ShareLength::UpTo65Minutes, cancel)`.
+
+During the owner's decision the host waits on one bounded frame read.
+On a 200 ms wait it exchanges `HOLD` / `HERE` over TLS. The first valid
+frame requires `SEND` / `HERE` before transmission. Each record carries
+the session ID and each write rechecks local approval. The initial wait
+has a 45-second absolute limit after authentication. Streaming and close
+then share 30 seconds for the trial or 3,915 seconds for the long session.
+Each allowance includes 15 seconds for drain and close. The encoder's
+acquisition budget stays at 15 or 3,900 seconds. Progress checks still
+expire after five seconds, even in the longer mode. A stall, source
+change, bad frame, failed child or revoked permit aborts the attempt.
+The supervisor allows two seconds to confirm local cleanup.
+
+The [framing and numeric report](LIVE-TEST.md#protocol-and-limits) retain
+one outstanding access unit at most (1 MiB body), increasing tick IDs
+starting at zero with possible skips, verified decoder receipts and authenticated
+close. The source can skip obsolete ticks under pressure. No arbitrary
+dependent H.264 pictures are dropped in transit. OS, codec and network
+queues are separate. Only numeric observations survive the transfer.
+The display source timestamp is the host QPC just before the successful
+DXGI image acquisition, in microseconds. The laptop's paint timestamp
+means successful software paint. The reported interval from PRE through
+drain includes owner decision time and startup. The monotonic clock
+brackets are uncalibrated.
+
+The trial prints raw numeric probes and frame rows. The long session
+instead prints up to 65 nonempty source-minute rows and aggregate
+diagnostics. Minute zero covers scheduled ticks 0–3599. A missing minute
+has no emitted frames. The frame, receipt and timing vectors contain at
+most 234,000 frames, 234,000 receipts and 234,003 probes. The per-frame
+clock brackets use binary searches of ordered probes. The typed Rust
+report still exposes the full numeric frame and probe rows in memory.
+
+For long runs `observations_sha256` checks agreement on the common numeric
+observations alone. The hash input is ASCII `DSP2`, host frequency, laptop
+frequency and probe count (three big-endian u64 fields), then all probe
+rows (h1, c2, c3, h4 as u64) and then all frame headers (tick and byte
+count as u32, source and encoded microseconds as u64), all in network
+order. It excludes contents, credentials, IDs of sessions and devices,
+and laptop-only observations. It cannot verify paint, elapsed play or
+hardware use. Keep the approved numeric evidence private.
+
+## Physical evidence still required
+
+Before the run freeze the [measurement manifest](../../../docs/measurement/001-capture-to-presentation.md)
+and have the coordinator approve thresholds and workload. A proposed
+**diagnostic** for this short mode uses the first 150 ticks as warm-up,
+ticks 150–749 as the 10-second scored window and 150 ticks for tail
+observations. Inspect every scheduled tick. Report missing ticks, withheld
+paints, cadence outside 1/60 s ±8 ms and gaps over 100 ms including edges.
+Provisional limits are at most 1% missing or withheld, at most 5% of
+intervals outside tolerance and no stalls. Keep these diagnostics
+separate from any acceptance decision. For long sessions predeclare
+warm-up, scoring and drain windows under the measurement protocol.
+Provide separate qualified instrumentation for a scored run. A compact
+summary cannot reconstruct individual samples.
+
+Exercise refusal, expiry, Stop on both sides, fullscreen, resizing and
+DPI changes, clearing, hot-unplug, link loss, local and peer revocation,
+and repeated fresh starts under separate approvals. Verify game continuity
+and teardown each time. Record devices, builds, drivers, display modes,
+LAN conditions, hardware engine attribution and sanitized counts. Use an
+independent reproduction. Exclude pixels, recordings, command lines,
+credentials, identifiers, private paths and raw logs from the handoff.
+
+The bounded report cannot account for every acquired, coalesced or dropped
+image, all queue depths or distinct display events. Require a qualified
+capture ledger, correlated display feedback, and calibrated clock mapping
+with uncertainty or an independently calibrated equivalent. Use nearest
+rank over **all** eligible captures under the protocol's omission rules.
+Require capture-to-presentation p95 ≤ 50 ms. Record a proven miss as a
+failure and uncertain measurements as unverified. Neither view-only
+mode establishes that gate, sustained 60 FPS or #146 endurance.
+
+## Disposable checks
+
+With the [lab prerequisites](WINDOWS-LAB.md) run from this directory.
+
+```sh
+cargo fmt --check
+rustfmt --check --edition 2024 tests/owned_pair/live_codec.rs
+cargo clippy --frozen --features live-test --all-targets -- -D warnings
+cargo clippy --frozen --all-features --all-targets -- -D warnings
+cargo test --frozen --features live-test
+python3 -B tests/run_owned_pair.py --live-test
+python3 -B tests/run_owned_pair.py
+```
+
+Only `loopback-fixture` replaces prompts with `--approve-once DIR` and
+a stdin byte for Stop. It rejects LAN addresses. The tests run the CLI,
+policy and TLS on 127.0.0.1 with disposable identities and stand-in codecs.
+They exercise matching duration, mismatch, interruption and near-end
+tick IDs. Unit tests simulate all 234,000 IDs and numeric receipts and
+check a compact report without waiting 65 minutes. They cannot verify
+elapsed gameplay, device behavior, Windows consent or hardware timing.

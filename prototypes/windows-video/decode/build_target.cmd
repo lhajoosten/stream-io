@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 if "%~1"=="" goto usage
 if not "%~2"=="" goto usage
 
@@ -12,6 +12,17 @@ set "compiler=%VCToolsInstallDir%\bin\Hostx64\x64"
 if not exist "%compiler%\cl.exe" goto toolchain
 if not exist "%compiler%\dumpbin.exe" goto toolchain
 
+rem Honor one fixed build choice only. Never pass environment text through to cl.
+set "kit="
+if defined STREAM_IO_SYNTHETIC_KIT (
+  setlocal EnableDelayedExpansion
+  if not "!STREAM_IO_SYNTHETIC_KIT!"=="1" (
+    >&2 echo Use STREAM_IO_SYNTHETIC_KIT=1 or leave it unset.
+    exit /b 2
+  )
+  endlocal
+  set "kit=/DSTREAM_IO_SYNTHETIC_KIT"
+)
 set "out=%~f1"
 if exist "%out%" (
   >&2 echo Use a new decoder build directory.
@@ -25,7 +36,7 @@ set "_CL_="
 set "LINK="
 set "_LINK_="
 echo target=decode MSVC %VCToolsVersion% / Windows SDK %WindowsSDKVersion%
-"%compiler%\cl.exe" /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-decode.exe "%src%\decode\main.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" "%src%\fixture_index.cpp" /link /MACHINE:X64 d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib ole32.lib bcrypt.lib user32.lib gdi32.lib
+"%compiler%\cl.exe" /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 %kit% /Fevideo-decode.exe "%src%\decode\main.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" "%src%\fixture_index.cpp" /link /MACHINE:X64 d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib ole32.lib bcrypt.lib user32.lib gdi32.lib
 set "build_exit=%ERRORLEVEL%"
 echo target=decode compile_exit=%build_exit%
 if "%build_exit%"=="0" (

@@ -72,18 +72,22 @@ struct Panel {
             return false;
         }
         int used;
-        constexpr auto capabilities = L"Video only. Mute and remote input unavailable.";
+        const bool display = is_display(stream.source_kind);
+        const auto capabilities = display
+            ? L"Shared display. Check session controls for other permissions."
+            : L"Video only. Mute and remote input unavailable.";
         if (!picture) {
             used = std::swprintf(text, size, L"Waiting for video\n%ls",
                 diagnostics ? L"Diagnostics need a current picture." : capabilities);
         } else if (diagnostics) {
             used = std::swprintf(text, size,
-                L"Received %zu   Verified %zu\n"
+                L"Received %zu   %ls %zu\n"
                 L"GDI paints %zu   Hidden %zu\n"
                 L"Source skips %zu   Superseded %zu\n"
                 L"Pending %zu   Peak %zu\n"
                 L"%zu KiB received   Display FPS unknown",
-                stream.count, progress.decoded, progress.paints, progress.hidden,
+                stream.count, display ? L"Decoded" : L"Verified", progress.decoded,
+                progress.paints, progress.hidden,
                 stream.gaps, progress.superseded, progress.submitted - progress.decoded,
                 progress.peak, stream.payload_bytes / 1024);
         } else {

@@ -1,4 +1,4 @@
-use super::{Profile, Result, Role};
+use super::{Endpoint, Profile, Result, Role, ShareLength};
 pub use crate::Preset;
 use crate::{local, playback, policy};
 use ring::digest::{Context, SHA256};
@@ -32,7 +32,13 @@ pub(super) fn save(profile: &Profile, preset: Preset) -> Result<()> {
     })
 }
 
+pub(super) enum Mode {
+    Synthetic,
+    Display(Endpoint, ShareLength),
+}
+
 pub(super) struct Approved {
+    pub mode: Mode,
     pub request: Request,
     pub preset: Preset,
     pub dir: PathBuf,
@@ -50,6 +56,10 @@ fn directory(_request: &Request) -> Result<PathBuf> {
 
 impl Request {
     pub(super) fn approve(self) -> Result<Approved> {
+        self.approve_mode(Mode::Synthetic)
+    }
+
+    pub(super) fn approve_mode(self, mode: Mode) -> Result<Approved> {
         if self.role == Role::Host && (self.preset.is_none() || self.save_working) {
             return Err("only a laptop can save or restore a preset".into());
         }
@@ -61,7 +71,9 @@ impl Request {
         })?;
         let binding = profile.binding();
         #[cfg(all(windows, not(feature = "loopback-fixture")))]
-        {
+        if let Mode::Display(endpoint, length) = &mode {
+            endpoint.confirm(&profile, &self.expected_sha256, *length)?;
+        } else {
             let action = if self.role == Role::Host {
                 "Listen for up to 60 seconds, then generate, encode and send moving test pictures to the paired laptop"
             } else {
@@ -95,6 +107,7 @@ impl Request {
             }
         }
         Ok(Approved {
+            mode,
             request: self,
             preset,
             dir,
@@ -104,11 +117,32 @@ impl Request {
 }
 
 impl Approved {
+    pub fn display(&self) -> bool {
+        matches!(self.mode, Mode::Display(..))
+    }
+
+    pub fn length(&self) -> ShareLength {
+        match self.mode {
+            Mode::Synthetic => ShareLength::Trial,
+            Mode::Display(_, length) => length,
+        }
+    }
+
+    pub fn opening(&self) -> &'static [u8; 4] {
+        match self.mode {
+            Mode::Synthetic => self.preset.opening(),
+            Mode::Display(_, ShareLength::Trial) => b"DSP1",
+            Mode::Display(_, ShareLength::UpTo65Minutes) => b"DSP2",
+        }
+    }
+
     /// Keep a read-only, deny-write/deny-delete Windows handle through
     /// CreateProcess. The operator must also control the parent directories.
     pub fn command(&self) -> Result<(Command, File)> {
         let host = self.request.role == Role::Host;
-        let name = if host {
+        let name = if host && self.display() {
+            "video-share.exe"
+        } else if host {
             "video-encode.exe"
         } else {
             "video-decode.exe"
@@ -141,17 +175,23 @@ impl Approved {
         let mut command = Command::new(&path);
         command
             .current_dir(path.parent().ok_or("invalid path")?)
-            .arg("--live-synthetic")
-            .arg(self.request.adapter.to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if host {
-            command
-                .stdin(Stdio::null())
-                .arg("--preset")
-                .arg(self.preset.name());
-        } else {
-            command.stdin(Stdio::piped());
+        match &self.mode {
+            Mode::Synthetic => {
+                command
+                    .arg("--live-synthetic")
+                    .arg(self.request.adapter.to_string());
+                if host {
+                    command
+                        .stdin(Stdio::null())
+                        .arg("--preset")
+                        .arg(self.preset.name());
+                } else {
+                    command.stdin(Stdio::piped());
+                }
+            }
+            Mode::Display(endpoint, length) => endpoint.configure(&mut command, *length),
         }
         #[cfg(windows)]
         {
