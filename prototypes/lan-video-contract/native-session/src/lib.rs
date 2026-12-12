@@ -1,4 +1,6 @@
 //! One explicitly enrolled pair, with no system roots or network enrollment.
+#[cfg(any(feature = "loopback-fixture", feature = "setup-test"))]
+pub mod audio_trial;
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
 pub mod desktop;
 mod enrollment;

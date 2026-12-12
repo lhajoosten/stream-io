@@ -65,8 +65,8 @@ actual playback, presentation timing, synchronization uncertainty, dropouts,
 video continuity and teardown independently on approved Windows devices.
 Synthetic timestamps cannot establish audibility or physical A/V sync.
 
-For [#158](https://github.com/lhajoosten/stream-io/issues/158), add local
-preference storage and UI separately. Test unavailable storage, reconnect,
+For [#158](https://github.com/lhajoosten/stream-io/issues/158), the separate
+[paired trial](#paired-audio-trial) now saves local settings. Check reconnect,
 output replacement and disconnect during switching. Confirm mute before the
 first sample, no automatic speaker fallback and unchanged host settings.
 This fixture has no persistence, capture, microphone or hardware routing.
@@ -75,8 +75,8 @@ This fixture has no persistence, capture, microphone or hardware routing.
 
 [#193](https://github.com/lhajoosten/stream-io/issues/193) adds a separate
 [output](output/) package. The offline commands above stay device-free.
-This trial sends generated PCM to a real Windows render endpoint only after
-local approval and selection. There is no capture, microphone access, host,
+The local mode sends generated PCM to a real Windows render endpoint only after
+local approval and selection. In that mode there is no capture, microphone access, host,
 network, input hook, stored preference or system volume change.
 
 ### Build and test without using a device
@@ -90,9 +90,13 @@ cargo clippy --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline --bin stream-io-audio-output
 ```
 
+Use an x64 Visual Studio developer shell as in the [native session build](../lan-video-contract/native-session/WINDOWS-LAB.md#windows-builds).
 The Windows build fetches the locked Microsoft `windows` bindings (0.62.2,
 MIT or Apache-2.0) for COM, console cancellation and WASAPI. The dependency
-is Windows-only. Its generated interfaces own COM references and property
+is Windows-only. The output package also links the local native-session crate
+with its setup-test feature for the paired modes below. This reuses the
+existing rustls, webpki and ring versions and requires the C build tools for
+ring. The generated Windows interfaces own COM references and property
 values. The lockfile pins transitive dependencies. CI links the executable
 and runs only unit tests with synthetic endpoint labels, a mock sink and
 simulated time. These check selection, PCM levels, loss, cancellation,
@@ -170,5 +174,122 @@ and [shared initialization contract](https://learn.microsoft.com/windows/win32/a
 
 A successful exit means the shared stream drained and closed. Audibility,
 physical routing, device loss, latency and A/V synchronization remain
-unverified without approved hardware runs. This trial provides no evidence
-of authenticated session audio or permission to enable it.
+unverified without approved hardware runs. Local rendering alone cannot establish
+authenticated delivery or grant permission to enable it.
+
+## Paired audio trial
+
+The output executable also supports a single **audio-only** session for
+[#81](https://github.com/lhajoosten/stream-io/issues/81) and
+[#158](https://github.com/lhajoosten/stream-io/issues/158). Audio is off
+unless both owners start matching modes. The regular host, laptop, video
+and setup protocols do not start an audio listener, capture or render.
+Use the enrolled test port exclusively for this trial. Do not start it
+against a waiting video or normal host. A mismatched attempt can consume
+the one-shot listener. There is no simultaneous video path here.
+
+### Device-free checks
+
+On Linux with OpenSSL, Python 3 and Rust 1.100.1, from the output package
+run the following with the locked dependencies already fetched.
+
+```sh
+cargo fmt --check
+cargo clippy --frozen --all-targets -- -D warnings
+cargo test --frozen
+cd ../../lan-video-contract/native-session
+cargo fmt --check
+cargo clippy --frozen --all-targets --features loopback-fixture -- -D warnings
+cargo test --frozen --lib --features loopback-fixture audio_trial
+python3 -B tests/audio_trial.py
+```
+
+The Python runner creates temporary certificates and profiles. Its build
+allows only 127.0.0.1. Tests send deterministic PCM with pinned mutual TLS,
+exercise mismatched openings and pins, revoke either peer during a synthetic
+capture callback, stop mid-transfer, simulate capture loss and a stalled
+client, and check storage failure. Output unit tests use mocks for WASAPI,
+including fragmented capture packets, mute, disconnect and loss. They do
+not establish Windows device behavior.
+
+### Owner-operated pair only
+
+Require [physical approval and preflight](../../docs/operations/physical-test-handoff.md)
+and [approved enrollment on both machines](../lan-video-contract/native-session/WINDOWS-LAB.md).
+Use the output package in private interactive Windows consoles, with no
+redirection or CI. Use only a designated private profile directory for each
+role. No address argument, automatic firewall rule, device permission
+change or retry is provided. Keep all profile paths, endpoint information,
+keys and session data private. Use safe listening conditions.
+
+1. For the generated tone, from the output package on the gaming PC run
+   `cargo run --locked --offline -- --owner-approved --send-tone HOST_PROFILE`.
+   Substitute the enrolled host directory. The listener accepts one attempt
+   in 30 seconds. This mode never opens a capture endpoint.
+2. On the laptop run
+   `cargo run --locked --offline -- --owner-approved --receive-tone LAPTOP_PROFILE`.
+   Substitute its own enrolled directory. Review the current render list
+   and enter `CODE N mute`, using the new prompt code and unique output
+   number. Confirm silence and successful closure first. Enter `q` instead
+   to cancel. Press Ctrl+C to stop during the trial.
+3. For each repeat, restart both roles and review the new list. When safe,
+   `CODE N level 1` through `CODE N level 5` select an audible local gain.
+   `CODE N mute` preserves the level, `CODE N unmute` enables that level, and
+   `CODE N saved` explicitly applies the displayed mute and gain. This can
+   be audible. No setting alone authorizes connection, capture or sound.
+4. Only after independent synthetic checks on the approved pair and
+   **additional explicit system playback approval**, use the matching
+   `--share-system-playback HOST_PROFILE` and
+   `--receive-system-playback LAPTOP_PROFILE` flags in place of the two tone
+   flags. Keep `--owner-approved`. On the host, inspect the render endpoint
+   list and type `CODE share N` to approve one output before the listener
+   opens. The laptop must independently choose its own endpoint again.
+
+**Sharing includes every application playing through the chosen host
+output**, including notifications and any monitored inputs mixed there.
+Use only known nonprivate test material. Close private applications and
+disable any monitoring outside the trial beforehand, or skip sharing.
+The app selects only active render devices and requests shared WASAPI
+loopback on that exact endpoint. It never opens a microphone, records to
+a file or changes Windows volume. Laptop mute affects rendering only.
+
+### Bounds, state and recovery
+
+- Each launch authorizes a fresh full TLS 1.3 exchange with enrolled pins,
+  IP checks, a random session identifier and a distinct opening for tone
+  (`AT01`) or system playback (`AS01`). One pull requests one fixed 480-sample
+  mono block, identified by session and sequential 48 kHz sample position.
+  Every tone sample must match the deterministic generator. System audio
+  uses 48 kHz stereo i16 capture, averaged to mono, scaled to a peak of
+  10,000, faded and limited by the same local 1–5% gain as the tone.
+- The host opens the loopback service only after an authenticated pull and
+  starts it for the first content block. At most 60 content blocks (600 ms)
+  cross the connection, surrounded by 100 ms of silence on either side.
+  Native capture may run longer during stalls. The host retains at most one
+  native packet (2,400 frames) plus the current block. It aborts on a
+  missing block after 40 ms, packet overflow, midstream discontinuity or
+  unsupported conversion. No alternative device or format is tried.
+- The media exchange has a three-second deadline. Allow one second for
+  first-block initialization and 250 ms per subsequent exchange. Session
+  opening and closing have separate native-session deadlines. OS calls
+  may extend elapsed time. Each peer rechecks authorization per block,
+  including after capture or network read, and fails closed on contention.
+  One block in flight and up to 50 ms queued locally cannot be recalled.
+- The laptop writes just a version, mute and gain to `audio.level` in its
+  owner-only profile, via a new `audio.next` and atomic rename. It saves
+  the explicit choice before connecting, even if the host is unavailable.
+  The initial selection is muted at level 1. Unreadable settings default
+  to muted. Failed saves are reported and affect this launch only. Review
+  the displayed setting every time. Routes and authorizations never persist.
+- An unavailable session can mean host audio is off, a mismatch, a network
+  problem or lost authorization. Check the pairing and restart matching
+  trials. Missing or lost output requires reconnecting and explicitly
+  selecting a device on a new trial. For playback failure check format
+  and driver support. Loss, cancellation and errors tear down the audio
+  stream without rerouting or commanding any video process.
+
+On approved devices verify mute before first sound, saved gain on relaunch,
+reordered or removed headphones, disconnect, resource release and unchanged
+system levels. Report generic settings and results only. Physical isolation,
+audio continuity alongside video, actual A/V offset, drift and audibility
+remain open. The simulation thresholds above do not qualify this trial.

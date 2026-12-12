@@ -329,7 +329,12 @@ fn explicit_replay_after_loss_starts_silent_at_the_same_gain() {
     assert_eq!(script.traces[0].packets.len(), 20);
     let replay = &script.traces[1].packets;
     assert_eq!(replay.len(), BLOCKS);
-    assert!(replay[..TONE.start].iter().flatten().all(|f| *f == [0, 0]));
+    assert!(
+        replay[..CONTENT.start]
+            .iter()
+            .flatten()
+            .all(|f| *f == [0, 0])
+    );
     assert_eq!(replay.iter().flatten().flatten().copied().max(), Some(200));
 }
 
@@ -424,4 +429,34 @@ fn single_mode_never_offers_reselection_and_second_loss_is_terminal() {
     script.faults[1] = Fault::Lost;
     assert_eq!(script.recover(), Err(Error::OutputLost));
     assert_eq!((script.lists, script.reads, script.opens.len()), (2, 3, 2));
+}
+
+#[test]
+fn received_samples_use_local_mute_and_abort_on_disconnect_before_reselection() {
+    for gain in [0, 3] {
+        let mut trace = Trace::default();
+        let result = play_from(
+            Mock {
+                trace: &mut trace,
+                fault: Fault::None,
+            },
+            Choice { index: 0, gain },
+            || Ok(Duration::ZERO),
+            || {},
+            |index| {
+                if index == 24 {
+                    Err(Error::Session)
+                } else {
+                    Ok([10_000; SAMPLES])
+                }
+            },
+        );
+        assert_eq!(result.result(), Err(Error::Session));
+        assert_eq!(trace.shutdown, ["stop", "reset", "drop"]);
+        assert_eq!(trace.packets.len(), 24);
+        for (i, packet) in trace.packets.iter().enumerate() {
+            let s = if i < 10 { 0 } else { i16::from(gain) * 100 };
+            assert_eq!(packet, &[[s, s]; SAMPLES]);
+        }
+    }
 }
