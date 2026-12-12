@@ -15,3 +15,10 @@ windows-sys = { version = "=0.52.0", features = ["Win32_Foundation", "Win32_UI_W
 [features]
 # CI only. Replaces the private-LAN address policy with exact loopback.
 loopback-fixture = []
+# Separate owner-approved synthetic setup trial. No capture or arbitrary media.
+setup-test = ["windows-sys/Win32_Storage_FileSystem"]
+
+[[bin]]
+name = "stream-io-setup-test"
+path = "src/bin/stream-io-setup-test.rs"
+required-features = ["setup-test"]

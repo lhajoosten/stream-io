@@ -81,7 +81,7 @@ def prepare(folder):
     issue(folder, test_ca(other), "foreign", 9)
 
 
-def prepare_video(bundle, folder):
+def prepare_video(bundle, folder, *, check_decode):
     import media_replay_test_harness as media
     import pre_eof_test_harness as decoder
 
@@ -98,28 +98,38 @@ def prepare_video(bundle, folder):
         if len(payload) != size or hashlib.sha256(payload).hexdigest() != digest:
             raise SystemExit("Synthetic fixture pin mismatch.")
         (folder / name).write_bytes(payload)
+    if not check_decode:
+        return
     reference = decoder.offline_hashes((folder / media.FIXTURE_NAME).read_bytes())
     (folder / "offline.sha256").write_bytes(b"\n".join(reference))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--synthetic-video", type=Path, metavar="BUNDLE",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--setup-test", type=Path, metavar="BUNDLE",
+                       help="verify the separate 600-picture setup process and pipe")
+    modes.add_argument("--synthetic-video", type=Path, metavar="BUNDLE",
                         help="also verify only the pinned synthetic 1080p60 fixture")
     args = parser.parse_args()
     if sys.platform != "win32":
         os.umask(0o077)
+    features = "loopback-fixture"
     with tempfile.TemporaryDirectory(prefix="stream-io-native-") as temp:
         folder = Path(temp)
         filters = ["--skip", "video::"]
         if args.synthetic_video is not None:
-            prepare_video(args.synthetic_video, folder)
+            prepare_video(args.synthetic_video, folder, check_decode=True)
             filters = ["--show-output"]
+        elif args.setup_test is not None:
+            prepare_video(args.setup_test, folder, check_decode=False)
+            features += ",setup-test"
+            filters = ["setup::", "--show-output"]
         prepare(folder)
         env = os.environ.copy()
         env["STREAM_IO_FIXTURE_ROOT"] = temp
         subprocess.run(
-            ["cargo", "test", "--frozen", "--features", "loopback-fixture",
+            ["cargo", "test", "--frozen", "--features", features,
              "--test", "owned_pair", "--", "--ignored", "--test-threads=1", *filters],
             cwd=CRATE, env=env, check=True,
         )

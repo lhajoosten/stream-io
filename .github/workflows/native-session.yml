@@ -63,6 +63,10 @@ jobs:
           cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
           cargo clippy --frozen --all-targets -- -D warnings || exit /b 1
           cargo clippy --frozen --features loopback-fixture --all-targets -- -D warnings || exit /b 1
+          cargo clippy --frozen --features setup-test --all-targets -- -D warnings || exit /b 1
+          cargo clippy --frozen --all-features --all-targets -- -D warnings || exit /b 1
+          cargo build --frozen --release --features setup-test --bin stream-io-setup-test --target x86_64-pc-windows-msvc || exit /b 1
+          cargo test --frozen --features setup-test --lib || exit /b 1
           cargo build --frozen --release --bins --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen || exit /b 1
           cargo test --frozen --lib --features loopback-fixture || exit /b 1
@@ -87,7 +91,7 @@ jobs:
           git diff --exit-code -- '**/Cargo.lock'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dir = Join-Path $env:RUNNER_TEMP 'stream-io-native\x86_64-pc-windows-msvc\release'
-          foreach ($name in 'stream-io-pair.exe', 'stream-io-host.exe', 'stream-io-laptop-shell.exe') {
+          foreach ($name in 'stream-io-setup-test.exe', 'stream-io-pair.exe', 'stream-io-host.exe', 'stream-io-laptop-shell.exe') {
             $file = Join-Path $dir $name
             $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
             $signature = (Get-AuthenticodeSignature -LiteralPath $file).Status
