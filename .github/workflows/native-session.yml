@@ -2,7 +2,7 @@ name: Native no-media session
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'o001/**']
     paths:
       - '.github/workflows/native-session.yml'
       - '.github/scripts/stream-io-msvc.cmd'
