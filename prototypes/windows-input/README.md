@@ -22,10 +22,13 @@ cargo test --locked --offline --bin stream-io-input-fixture
 
 On Windows the build fetches the locked Microsoft `windows` 0.62.2 bindings
 (MIT or Apache-2.0) for Win32 dialogs, the process module and the test
-pad's child control, focus and mouse-leave handling. The local
-native-session dependency reuses the repository's pinned rustls, webpki
-and ring stack for mutual TLS. CI links the
-executable and runs only headless tests on `windows-2022`. The test step
+pad's child control, focus and mouse-leave handling. On Windows MSVC,
+`build.rs` embeds the Common Controls v6 dependency in the executable
+and test harness. The loader needs that dependency to resolve the named
+subclass functions before either program starts. The local native-session
+dependency reuses the repository's pinned rustls, webpki and ring stack
+for mutual TLS. CI links the executable and runs only headless tests on
+`windows-2022`. The test step
 logs the Windows version, Rust target, compiler and Cargo versions alongside
 the command and individual test results. With the dependency cache and the
 Rust MSVC target installed, a Linux host can lint the Rust portion
