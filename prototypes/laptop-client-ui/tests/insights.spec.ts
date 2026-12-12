@@ -113,13 +113,125 @@ async function pair(page: Page) {
   );
 }
 
+async function approve(page: Page) {
+  await page.clock.install({ time: new Date("2026-01-02T00:00:00Z") });
+  await pair(page);
+  await choose(page, "Return home", "Connect", "Review on gaming PC");
+  await page.clock.pauseAt(new Date("2026-01-02T00:01:00Z"));
+  await choose(page, "Approve sharing");
+}
+
+test("host stop before opening the player replaces the previous timeout", async ({ page }) => {
+  await approve(page);
+  await choose(page, "View on laptop", "Simulate", "Timeout");
+  await page.clock.runFor(650);
+  await choose(page, "Last session");
+  await expect(page.getByRole("heading", { name: "Connection timed out" })).toBeVisible();
+  await choose(page, "Back to home", "Connect");
+  await page.clock.runFor(750);
+  await choose(page, "Review on gaming PC", "Approve sharing", "Stop sharing");
+  await page.clock.runFor(750);
+  await choose(page, "Laptop", "Last session");
+  await expect(page.getByRole("heading", { name: "Host stopped sharing" })).toBeVisible();
+  await expect(page.getByText("Interruptions").locator("..")).toContainText("1");
+  await expect(page.getByText(/No local animation samples/)).toBeVisible();
+  await expect(page.getByText("Unavailable", { exact: true })).toHaveCount(3);
+  await choose(page, "Clear");
+  await expect(page.getByRole("button", { name: "Last session" })).toHaveCount(0);
+});
+
+test("display loss before viewing waits for confirmed cleanup and counts one interruption", async ({
+  page,
+}) => {
+  await approve(page);
+  await page.getByText("Simulation controls").click();
+  await page.getByLabel("Delay cleanup confirmation").check();
+  await choose(page, "Remove selected display");
+  await page.clock.runFor(3750);
+  const last = page.getByRole("button", { name: "Last session" });
+  await expect(last).toHaveCount(0);
+  await choose(page, "Retry cleanup");
+  await expect(last).toHaveCount(0);
+  await page.clock.runFor(750);
+  await choose(page, "Laptop", "Last session");
+  await expect(page.getByRole("heading", { name: "Display unavailable" })).toBeVisible();
+  await expect(page.getByText("Elapsed time").locator("..")).toContainText("00:04");
+  await expect(page.getByText("Interruptions").locator("..")).toContainText("1");
+  await expect(page.getByText(/No local animation samples/)).toBeVisible();
+});
+
+test("revoking a share before viewing keeps only an anonymous terminal result", async ({ page }) => {
+  await approve(page);
+  await choose(page, "Revoke laptop access", "Confirm revocation");
+  await page.clock.runFor(750);
+  await choose(page, "Laptop", "Last session");
+  await expect(page.getByRole("heading", { name: "Access revoked" })).toBeVisible();
+  await expect(page.getByText("Interruptions").locator("..")).toContainText("1");
+  await expect(page.locator(".ins-card")).not.toContainText(/Gaming PC|Laptop/);
+  await choose(page, "Back to home");
+  await expect(page.getByRole("button", { name: "Pair a PC" })).toBeVisible();
+});
+
+test("a declined request keeps the last disconnect, but invalidated cleanup after approval does not", async ({
+  page,
+  context,
+}) => {
+  await approve(page);
+  await choose(page, "Laptop", "Disconnect");
+  await page.clock.runFor(750);
+  await choose(page, "Connect");
+  await page.clock.runFor(750);
+  await choose(page, "Review on gaming PC", "Decline", "Last session");
+  await expect(page.getByRole("heading", { name: "Disconnected" })).toBeVisible();
+  await expect(page.getByText("Interruptions").locator("..")).toContainText("0");
+  await expect(page.getByText(/No local animation samples/)).toBeVisible();
+
+  await choose(page, "Back to home", "Connect");
+  await page.clock.runFor(750);
+  await choose(page, "Review on gaming PC", "Approve sharing", "Stop sharing");
+  const other = await context.newPage();
+  await other.goto("/");
+  await choose(other, "Host center", "Revoke laptop access", "Confirm revocation");
+  await expect(page.getByRole("status")).toContainText("practice pairing changed");
+  await page.clock.runFor(750);
+  await expect(page.getByRole("button", { name: "Last session" })).toHaveCount(0);
+});
+
+test("forgetting an active share from the laptop is a voluntary end", async ({ page }) => {
+  await approve(page);
+  await choose(page, "Laptop", "Forget this PC", "Confirm forget");
+  await page.clock.runFor(750);
+  await choose(page, "Last session");
+  await expect(page.getByRole("heading", { name: "PC forgotten" })).toBeVisible();
+  await expect(page.getByText("Interruptions").locator("..")).toContainText("0");
+});
+
+test("approval starts the timeline while only the viewed scene contributes animation samples", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await approve(page);
+  await page.clock.runFor(8000);
+  await choose(page, "Laptop", "View on laptop");
+  await page.clock.runFor(1500);
+  await choose(page, "Diagnostics");
+  const dialog = page.getByRole("dialog", { name: "Diagnostics" });
+  await dialog.getByRole("button", { name: "Mark a stutter" }).click();
+  await expect(dialog.getByRole("status")).toContainText("Marked at 00:09");
+  await expect(dialog).toContainText("Sample under 1 s before mark");
+  await expect(dialog.locator(".ins-rates strong")).toHaveText("0 updates/s");
+  await page.keyboard.press("Escape");
+  await choose(page, "Disconnect");
+  await page.clock.runFor(650);
+  await choose(page, "Last session");
+  await expect(page.getByText("Elapsed time").locator("..")).toContainText("00:10");
+  await expect(page.getByText(/averaged 0 updates\/s over 1.0 s of samples/)).toBeVisible();
+});
+
 test("marks once without interrupting play, replaces the snapshot and returns to current readings", async ({
   page,
 }) => {
-  await page.clock.install({ time: new Date("2026-01-02T00:00:00Z") });
-  await pair(page);
-  await choose(page, "Return home", "Connect", "Review on gaming PC", "Approve sharing");
-  await page.clock.pauseAt(new Date("2026-01-02T00:01:00Z"));
+  await approve(page);
   await choose(page, "View on laptop");
   const mark = page.getByRole("button", { name: "Mark a stutter" });
   const status = page.locator(".sp-mark-status");

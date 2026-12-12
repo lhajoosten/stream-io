@@ -33,7 +33,6 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
   const ending = session.phase === "stopping" || session.phase === "uncertain";
   const removing = pair?.step === "removing";
   const controls = !removing && screen === "home" && !ending && session.phase !== "connecting";
-  const player = screen === "play" || screen === "test";
 
   function go(next: View, device: Role, message = "") {
     setScreen(next);
@@ -50,7 +49,8 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
 
   function recheck() {
     if (current()) return true;
-    if (player) insights.end("Practice pairing changed");
+    // The bookmark fence invalidated the attempt without confirming cleanup.
+    insights.end("Cleanup unconfirmed");
     leave("laptop", "The practice pairing changed. Check the saved device before continuing.");
     return false;
   }
@@ -103,13 +103,17 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
 
   function finish(reason: End) {
     if (reason === "forget") {
+      insights.end("PC forgotten");
       remove();
       leave("laptop", "PC removed from this rehearsal. Pair again to reconnect.");
     } else if (reason === "revoke") {
+      insights.end("Access revoked");
       leave("host", "Laptop blocked in this rehearsal. Pair again to reconnect.");
     } else if (reason === "lost") {
+      insights.end("Display unavailable");
       leave("host", "Display removed. Sharing stopped. Select a new display before connecting again.");
     } else {
+      insights.end(role === "host" ? "Host stopped sharing" : "Disconnected");
       leave(role, "Disconnected. Picture cleared, audio off and input released. Game still running.");
     }
   }
@@ -163,7 +167,10 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
   }
 
   function test() {
-    if (paired && idle && recheck()) go("test", "laptop");
+    if (paired && idle && recheck()) {
+      insights.start("test");
+      go("test", "laptop");
+    }
   }
 
   function play() {
@@ -179,6 +186,8 @@ export function useRehearsal(role: Role, setRole: (next: Role) => void) {
 
   function approve(audio: boolean, input: boolean) {
     if (session.phase === "requested" && display && recheck()) {
+      // Sharing can end before the laptop ever opens the player.
+      insights.start("play");
       setNotice("");
       setSession({ phase: "sharing", audio, input });
     }
