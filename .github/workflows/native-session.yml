@@ -72,7 +72,7 @@ jobs:
           cargo clippy --frozen --features setup-test --all-targets -- -D warnings || exit /b 1
           cargo clippy --frozen --features live-test --all-targets -- -D warnings || exit /b 1
           cargo build --frozen --release --features live-test --bin stream-io-live-test --target x86_64-pc-windows-msvc || exit /b 1
-          cargo test --frozen --features live-test --lib || exit /b 1
+          cargo test --frozen --features live-test --lib --bin stream-io-live-test || exit /b 1
           cargo clippy --frozen --all-features --all-targets -- -D warnings || exit /b 1
           cargo build --frozen --release --features setup-test --bin stream-io-setup-test --bin stream-io-setup-launcher --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --features setup-test --lib || exit /b 1
