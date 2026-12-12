@@ -1,32 +1,49 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="scheme-dark bg-[#08111e] font-[Segoe_UI,sans-serif] text-base text-[#b7c8d8]">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Stream I/O · Native session</title>
   <link rel="stylesheet" href="session.css">
 </head>
-<body>
-  <header><span class="brand">Stream <em>I/O</em></span><span>Connection test</span></header>
-  <main>
+<body class="mx-auto box-content max-w-[1180px] px-[6vw] wrap-anywhere">
+  <header class="flex items-center justify-between gap-3 border-b border-[#25394c] py-6">
+    <span class="text-[1.4rem] font-bold text-[#f3f8fc]">Stream <em class="text-[#56d9c6] not-italic">I/O</em></span>
+    <span>Connection test</span>
+  </header>
+  <main class="items-center gap-[5vw] py-[clamp(1.5rem,5vh,6rem)] min-[851px]:grid min-[851px]:grid-cols-[4fr_5fr]">
     <section>
-      <svg viewBox="0 0 228 78" width="228" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <svg class="inline align-baseline text-[#56d9c6] max-[851px]:w-36" viewBox="0 0 228 78" width="228" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3" y="6" width="77" height="51" rx="6"/><path d="M42 57v12m-17 0h34M3 46h77"/>
         <path d="M95 36h36" stroke-dasharray="2 8"/>
         <path d="M154 57V22a5 5 0 0 1 5-5h53a5 5 0 0 1 5 5v35m-72 0h81l-5 9h-71z"/>
       </svg>
-      <h1>Connect to your gaming PC</h1>
-      <p><strong id="connection" role="status" aria-atomic="true">Check both devices before connecting.</strong></p>
-      <p>This laptop is the client. Have both Windows devices ready on one private LAN with matching owner-only profiles.</p>
-      <p>Open <strong>Native session</strong> with Alt+N. <strong>Refresh local pairing</strong> checks only this laptop.</p>
-      <p>Use <strong>Rename this PC</strong> for a local name. To revoke approval, disconnect first and choose <strong>Forget this PC</strong>.</p>
+      <h1 class="my-6 text-[clamp(2.5rem,4.5vw,4rem)] leading-[1.08] font-semibold tracking-[-0.035em] text-[#f3f8fc]">Connect to your gaming PC</h1>
+      <div class="text-lg/normal *:my-4.5 *:*:font-semibold *:*:text-[#f3f8fc] min-[851px]:max-w-[36ch]">
+        <p><strong id="connection" role="status" aria-atomic="true">Check both devices before connecting.</strong></p>
+        <p>This laptop is the client. Have both Windows devices ready on one private LAN with matching owner-only profiles.</p>
+        <p>Open <strong>Native session</strong> with Alt+N. <strong>Refresh local pairing</strong> checks only this laptop.</p>
+        <p>Use <strong>Rename this PC</strong> for a local name. To revoke approval, disconnect first and choose <strong>Forget this PC</strong>.</p>
+      </div>
     </section>
-    <ol>
-      <li><h2>Confirm both devices</h2>Open <strong>Stream I/O Pair</strong> on the PC and <strong>Pair a PC</strong> here. Compare both addresses and every fingerprint. Choose No if they differ. Reopen to resume from saved approvals.</li>
-      <li><h2>Test setup or return home</h2>Choose <strong>Test setup</strong> to recheck local approval and see instructions. Nothing connects until you ask. Open <strong>Stream I/O Host</strong> on the PC. It starts idle. Choose <strong>Wait for laptop</strong>, then <strong>Connect to paired gaming PC</strong> within 60 seconds. Choose <strong>Cancel connection</strong> to stop an attempt.</li>
-      <li><h2>Stop or try again</h2>Choose <strong>Disconnect</strong> here or <strong>Stop</strong> on the PC. After a failure, check both approvals. Reopen the host, choose <strong>Wait for laptop</strong> again, then <strong>Retry this PC once</strong> if offered. Nothing retries automatically.</li>
+    <ol class="divide-y divide-[#273c50] rounded-[1.25rem] border border-[#273c50] bg-[#101e2d] px-5 min-[851px]:px-8
+               *:relative *:py-5 *:pl-11 *:*:font-semibold *:*:text-[#f3f8fc]
+               *:before:absolute *:before:left-0 *:before:w-7 *:before:rounded-full *:before:bg-[#193b40] *:before:text-center
+               *:before:leading-7 *:before:font-bold *:before:text-[#56d9c6] *:before:content-[counter(list-item)]">
+      <li>
+        <h2 class="mb-1.5 text-[1.2rem]">Confirm both devices</h2>
+        Open <strong>Stream I/O Pair</strong> on the PC and <strong>Pair a PC</strong> here. Compare both addresses and every fingerprint. Choose No if they differ. Reopen to resume from saved approvals.
+      </li>
+      <li>
+        <h2 class="mb-1.5 text-[1.2rem]">Test setup or return home</h2>
+        Choose <strong>Test setup</strong> to recheck local approval and see instructions. Nothing connects until you ask. Open <strong>Stream I/O Host</strong> on the PC. It starts idle. Choose <strong>Wait for laptop</strong>, then <strong>Connect to paired gaming PC</strong> within 60 seconds. Choose <strong>Cancel connection</strong> to stop an attempt.
+      </li>
+      <li>
+        <h2 class="mb-1.5 text-[1.2rem]">Stop or try again</h2>
+        Choose <strong>Disconnect</strong> here or <strong>Stop</strong> on the PC. After a failure, check both approvals. Reopen the host, choose <strong>Wait for laptop</strong> again, then <strong>Retry this PC once</strong> if offered. Nothing retries automatically.
+      </li>
     </ol>
   </main>
-  <footer>Tests the encrypted connection for up to two minutes. Screen, audio and input stay off. For practice without profiles, open the separate <strong>Stream I/O offline demo</strong>.</footer>
+  <footer class="border-t border-[#25394c] py-6 text-[0.95rem] *:font-semibold *:text-[#f3f8fc]">Tests the encrypted connection for up to two minutes. Screen, audio and input stay off. For practice without profiles, open the separate <strong>Stream I/O offline demo</strong>.</footer>
 </body>
 </html>

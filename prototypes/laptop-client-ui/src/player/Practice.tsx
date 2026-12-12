@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { pictureBounds } from "./Shared";
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
@@ -8,6 +9,8 @@ export function Practice({ stop, exit }: { stop: () => void; exit: () => void })
   const picture = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLSpanElement>(null);
   const [point, setPoint] = useState({ x: 0.5, y: 0.5 });
+
+  const center = { cx: point.x * 100 + "%", cy: point.y * 100 + "%" };
 
   useLayoutEffect(() => {
     const target = picture.current!;
@@ -28,7 +31,7 @@ export function Practice({ stop, exit }: { stop: () => void; exit: () => void })
 
   return (
     <div
-      className="sp-practice"
+      className={`sp-practice ${pictureBounds} cursor-pointer select-none outline-3 -outline-offset-3 outline-focus`}
       ref={picture}
       role="application"
       tabIndex={-1}
@@ -78,8 +81,17 @@ export function Practice({ stop, exit }: { stop: () => void; exit: () => void })
           });
       }}
     >
-      <span ref={track} className="sp-track">
-        <span className="sp-marker" style={{ left: point.x * 100 + "%", top: point.y * 100 + "%" }} />
+      <span ref={track} className="pointer-events-none absolute inset-4.5">
+        <svg aria-hidden="true" className="size-full overflow-visible">
+          <circle {...center} r="16" className="fill-accent forced-colors:fill-[CanvasText]" />
+          <circle
+            {...center}
+            r="12.5"
+            strokeWidth="3"
+            className="sp-marker fill-accent stroke-on-accent forced-colors:fill-[Highlight] forced-colors:stroke-[Canvas]"
+          />
+          <circle {...center} r="4.5" className="fill-on-accent forced-colors:fill-[Canvas]" />
+        </svg>
       </span>
       <span className="sr-only" role="status">
         Marker {Math.round(point.x * 100)}% across, {Math.round(point.y * 100)}% down.

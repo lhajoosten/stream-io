@@ -1,5 +1,19 @@
-import { Panel, PanelPair } from "../ui/Panel";
-import { DevicePanel } from "./DevicePanel";
+import {
+  RehearsalPair,
+  Aside,
+  SimulationControls,
+  heading,
+  heroTitle,
+  hero,
+  kicker,
+  actions,
+  link,
+  panel,
+  sidePanel,
+  description,
+} from "./Layout";
+import { Panel } from "../ui/Panel";
+import { DevicePanel, Stat } from "./DevicePanel";
 import { Actions } from "../ui/Actions";
 import { Button } from "../ui/Button";
 import { useLayoutEffect, useRef } from "react";
@@ -30,21 +44,23 @@ export function ConfirmRemoval({
 
   return (
     <dialog
-      className="ep-panel ep-confirm"
+      className={`${panel} m-auto max-w-[min(440px,100%-32px)] rounded-[18px] border border-line bg-panel text-foreground shadow-panel not-open:hidden backdrop:bg-canvas/82 forced-colors:border-[CanvasText]`}
       ref={ref}
       aria-labelledby="remove-title"
       aria-describedby="remove-body"
       onCancel={cancel}
     >
-      <h2 id="remove-title">{action === "forget" ? "Forget this PC?" : "Revoke laptop access?"}</h2>
-      <p id="remove-body">
+      <h2 className={heading} id="remove-title">
+        {action === "forget" ? "Forget this PC?" : "Revoke laptop access?"}
+      </h2>
+      <p className={description} id="remove-body">
         {action === "forget"
           ? "This removes the laptop’s local association and this PC’s quality choice."
           : "This immediately blocks this laptop on the gaming PC and removes the practice pairing."}
         {active && " The session will end and the game will keep running."} Local volume, mute and themes
         stay. Pair again to reconnect.
       </p>
-      <Actions className="ep-actions">
+      <Actions className={`${actions} mt-1.5`}>
         <Button variant="secondary" onClick={cancel}>
           Cancel
         </Button>
@@ -67,31 +83,33 @@ export function Empty({
 }) {
   const draft = pair && pair.step !== "changed";
   return (
-    <Panel className="ep-panel ep-hero grid-cols-(--panel-pair) items-center">
+    <Panel className={hero}>
       <div>
-        <span className="ep-kicker">{host ? "Idle" : "No saved PC"}</span>
-        <h2>
+        <span className={kicker}>{host ? "Idle" : "No saved PC"}</span>
+        <h2 className={heroTitle}>
           {draft
             ? "Pick up where you left off"
             : host
               ? "Prepare your gaming PC"
               : "Bring your game to the laptop"}
         </h2>
-        <p>
+        <p className={description}>
           {host
             ? "The gaming PC runs your game. You choose the display and approve each session here. Sharing, audio and input are off."
             : "Pair one gaming PC, try a generated scene and choose when to connect. Start on your laptop with both devices nearby."}
         </p>
         {draft && (
-          <p>
+          <p className={`${description} mt-2.5`}>
             Resume keeps the names you confirmed and your place in setup. It won’t extend the two-minute
             comparison window.
           </p>
         )}
         {pair?.step === "changed" && (
-          <p>PC address changed. Confirm the new endpoint on both devices by pairing again.</p>
+          <p className={`${description} mt-2.5`}>
+            PC address changed. Confirm the new endpoint on both devices by pairing again.
+          </p>
         )}
-        <Actions className="ep-actions">
+        <Actions className={`${actions} mt-5.5`}>
           <Button onClick={() => start(!!draft)} leading={<Icon name={draft ? "retry" : "monitor"} />}>
             {draft ? "Resume setup" : host ? "Start on laptop" : "Pair a PC"}
           </Button>
@@ -107,23 +125,25 @@ export function Empty({
           )}
         </Actions>
       </div>
-      <Devices />
+      <Devices hero />
     </Panel>
   );
 }
 
 export function TestChoice({ test, done, home }: { test: () => void; done?: boolean; home?: () => void }) {
   return (
-    <Panel className={done ? "ep-panel ep-hero grid-cols-(--panel-pair) items-center" : "ep-aside"}>
+    <Panel className={done ? hero : sidePanel}>
       {!done && <Devices paired />}
       <div>
-        <h2>{done ? "Both devices confirmed" : "Check playback first"}</h2>
-        {done && <p>This laptop is paired in the rehearsal. Nothing is connected.</p>}
-        <p>
+        <h2 className={done ? heroTitle : heading}>
+          {done ? "Both devices confirmed" : "Check playback first"}
+        </h2>
+        {done && <p className={description}>This laptop is paired in the rehearsal. Nothing is connected.</p>}
+        <p className={`${description} mt-2`}>
           This simulation shows a generated scene locally. It doesn’t test your LAN or share your desktop,
           audio or input.
         </p>
-        <Actions className="ep-actions">
+        <Actions className={`${actions} mt-5.5`}>
           <Button variant={done ? "primary" : "secondary"} onClick={test} leading={<Icon name="play" />}>
             Test your setup
           </Button>
@@ -134,7 +154,7 @@ export function TestChoice({ test, done, home }: { test: () => void; done?: bool
           )}
         </Actions>
       </div>
-      {done && <Devices paired />}
+      {done && <Devices paired hero />}
     </Panel>
   );
 }
@@ -166,14 +186,14 @@ export function Laptop({
   const requested = session.phase === "requested";
   const pending = session.phase === "connecting" || requested;
   return (
-    <PanelPair className="ep-layout gap-[22px]">
+    <RehearsalPair>
       <DevicePanel
         device="monitor"
         name={pair.pc}
         status="Saved PC"
         fullWidth={!requested && !idle}
         description={
-          <p role={pending ? "status" : undefined}>
+          <p className={description} role={pending ? "status" : undefined}>
             {idle
               ? "Availability · Not checked"
               : requested
@@ -185,20 +205,14 @@ export function Laptop({
         }
         stats={
           <>
-            <div>
-              <dt>Quality request</dt>
-              <dd>{prefs.quality}</dd>
-            </div>
-            <div>
-              <dt>Local volume</dt>
-              <dd>
-                {prefs.volume}%{prefs.muted && " · Muted"}
-              </dd>
-            </div>
+            <Stat label="Quality request">{prefs.quality}</Stat>
+            <Stat label="Local volume">
+              {prefs.volume}%{prefs.muted && " · Muted"}
+            </Stat>
           </>
         }
         actions={
-          <Actions className="ep-actions">
+          <Actions className={actions}>
             {idle && <Button onClick={connect}>Connect</Button>}
             {session.phase === "sharing" && <Button onClick={view}>View on laptop</Button>}
             {!idle && (
@@ -213,7 +227,7 @@ export function Laptop({
             )}
             {requested && <Button onClick={review}>Review on gaming PC</Button>}
             {session.phase !== "connecting" && (
-              <Button variant="link" className="ep-link" onClick={forget}>
+              <Button variant="link" className={`${link} -mx-2 justify-self-start`} onClick={forget}>
                 Forget this PC
               </Button>
             )}
@@ -221,14 +235,14 @@ export function Laptop({
         }
       >
         {prefs.working && (
-          <p>
+          <p className={description}>
             You marked {prefs.working} as working in the rehearsal.
             {prefs.limited &&
               prefs.working === "High Quality" &&
               " The simulated limit now prevents that choice."}
           </p>
         )}
-        <p>
+        <p className={description}>
           {requested
             ? "Switch to the gaming PC to review the request, or cancel here. Picture, audio and input are off."
             : idle || pending
@@ -237,23 +251,24 @@ export function Laptop({
         </p>
       </DevicePanel>
       {requested && (
-        <aside className="ep-aside">
+        <Aside>
           <Devices paired />
-          <h2>Next on {pair.pc}</h2>
-          <p id="ep-wait">Waiting for the gaming PC to approve or decline the request from {pair.laptop}.</p>
-        </aside>
+          <h2 className={heading}>Next on {pair.pc}</h2>
+          <p className={description} id="ep-wait">
+            Waiting for the gaming PC to approve or decline the request from {pair.laptop}.
+          </p>
+        </Aside>
       )}
       {idle && (
         <>
           <TestChoice test={test} />
-          <details className="ep-fixtures">
-            <summary>Simulation controls</summary>
+          <SimulationControls>
             <Button variant="secondary" onClick={change}>
               Change PC address
             </Button>
-          </details>
+          </SimulationControls>
         </>
       )}
-    </PanelPair>
+    </RehearsalPair>
   );
 }

@@ -1,5 +1,4 @@
 import { Actions } from "../ui/Actions";
-import { Button } from "../ui/Button";
 import { Panel } from "../ui/Panel";
 import { RecoveryActions, outcomeCopy, type Reason } from "./Recovery";
 export type { Reason } from "./Recovery";
@@ -9,8 +8,14 @@ import { LastSession, type Insights } from "../insights";
 import type { Preferences } from "../preferences";
 import { Playback } from "./Playback";
 import { TestPreview } from "./TestPreview";
-import { guardDoubleClick, guardRepeat, TestStages } from "./Shared";
-import "./player.css";
+import {
+  guardDoubleClick,
+  guardRepeat,
+  PlayerAction,
+  playerColumns,
+  playerFrame,
+  TestStages,
+} from "./Shared";
 
 export type PlayerProps = {
   kind: "test" | "play";
@@ -33,6 +38,8 @@ export type PlayerProps = {
 export type State =
   | { phase: "running" }
   | { phase: "closing" | "ended" | "summary" | "retrying" | "cancelled" | "ready"; reason: Reason };
+
+const descriptionText = "my-1.5 max-w-[56ch] text-base text-muted";
 
 export function Player(props: PlayerProps) {
   const { kind, insights, onExit, onRetry } = props;
@@ -108,14 +115,14 @@ export function Player(props: PlayerProps) {
     );
   }
   const summary = kind === "play" && phase === "ended" && insights.hasSummary && (
-    <Button
+    <PlayerAction
       variant="secondary"
       aria-describedby="sp-outcome-title sp-description"
       autoFocus={eligible}
       onClick={() => setState({ phase: "summary", reason })}
     >
       Last session
-    </Button>
+    </PlayerAction>
   );
   const { title, description } = outcomeCopy(state);
   const showStages = kind === "test" && !closing;
@@ -123,25 +130,32 @@ export function Player(props: PlayerProps) {
     <>
       {props.header}
       <Panel
-        className="sp sp-outcome grid grid-cols-(--panel-pair) gap-6 overflow-hidden"
+        className={`sp-outcome ${playerFrame} ${playerColumns} gap-6 overflow-hidden rounded-2xl! p-[clamp(18px,4vw,52px)] forced-colors:border-[CanvasText]!`}
         aria-labelledby="sp-outcome-title"
         onKeyDown={guardRepeat}
         onClickCapture={guardDoubleClick}
       >
         <div className={showStages ? "grid content-center" : "col-span-full grid content-center"}>
-          <p className="sp-kicker flex flex-wrap items-center gap-2.5">
+          <p className="my-1.5 flex max-w-[56ch] flex-wrap items-center gap-2.5 font-[650] text-accent">
             <Icon name={closing || phase === "retrying" ? "clock" : "info"} /> Simulation · {pcName}
           </p>
-          <h1 id="sp-outcome-title" ref={heading} tabIndex={-1}>
+          <h1
+            className="my-3 text-[clamp(30px,3.2vw,42px)] leading-[1.16] font-[680] tracking-[-.045em] focus:outline-none"
+            id="sp-outcome-title"
+            ref={heading}
+            tabIndex={-1}
+          >
             {title}
           </h1>
-          <p id="sp-description">{description}</p>
+          <p id="sp-description" className={descriptionText}>
+            {description}
+          </p>
           {eligible && phase === "ended" && (
-            <p>
+            <p className={descriptionText}>
               Check your saved PC once, then connect again for fresh approval. Checking won’t start sharing.
             </p>
           )}
-          <Actions className="sp-outcome-actions mt-6">
+          <Actions className="mt-6">
             {eligible && summary}
             <RecoveryActions {...props} state={state} advance={setState} primary={primary} />
             {!eligible && summary}

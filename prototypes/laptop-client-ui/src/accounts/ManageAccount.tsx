@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { AccountField, CodeForm, Form, SymbolIcon } from "./Controls";
+import { AccountLink, AccountField, CodeForm, Form, SymbolIcon } from "./Controls";
 import { enable, replaceCodes, submit, verifyCode, type Session, type Setup } from "./api";
 import { Button } from "../ui/Button";
 import { Frame } from "./Frame";
@@ -18,20 +18,24 @@ type ManageProps = FlowActions & {
   close: () => void;
 };
 
+const codePanel = "rounded-xl bg-panel p-4 text-center text-base/[1.7]";
+
 function Codes({ codes, finish }: { codes: string[]; finish: () => void }) {
   const [saved, setSaved] = useState(false);
   const [status, setStatus] = useState("");
   return (
     <>
-      <ul className="account-codes" aria-label="Recovery codes">
+      <ul
+        className={`${codePanel} grid grid-cols-[repeat(auto-fit,minmax(min(150px,100%),1fr))] gap-x-3 gap-y-1`}
+        aria-label="Recovery codes"
+      >
         {codes.map((code) => (
           <li key={code}>
-            <code>{code}</code>
+            <code className="select-all">{code}</code>
           </li>
         ))}
       </ul>
-      <Button
-        variant="link"
+      <AccountLink
         onClick={async () => {
           try {
             await navigator.clipboard.writeText(codes.join("\n"));
@@ -42,13 +46,22 @@ function Codes({ codes, finish }: { codes: string[]; finish: () => void }) {
         }}
       >
         Copy codes
-      </Button>
-      {status && <p role="status">{status}</p>}
-      <label className="account-check flex cursor-pointer items-center gap-2.5">
-        <input type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} />
+      </AccountLink>
+      {status && (
+        <p className="leading-[1.56] text-muted" role="status">
+          {status}
+        </p>
+      )}
+      <label className="flex cursor-pointer items-center gap-2.5 has-focus-visible:outline-3 has-focus-visible:outline-offset-3 has-focus-visible:outline-focus">
+        <input
+          className="size-4.75 accent-accent"
+          type="checkbox"
+          checked={saved}
+          onChange={(event) => setSaved(event.target.checked)}
+        />
         I’ve saved my recovery codes
       </label>
-      <Button disabled={!saved} onClick={finish}>
+      <Button size="account" disabled={!saved} onClick={finish}>
         Finish
       </Button>
     </>
@@ -161,10 +174,12 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
           }
         >
           {manual ? (
-            <code className="account-key">{new URL(setup.totpURI).searchParams.get("secret")}</code>
+            <code className={`${codePanel} select-all`}>
+              {new URL(setup.totpURI).searchParams.get("secret")}
+            </code>
           ) : (
             <QRCodeSVG
-              className="account-qr"
+              className="h-auto w-full max-w-55 justify-self-center rounded-[10px] forced-color-adjust-none"
               role="img"
               aria-label="Authenticator setup QR code"
               value={setup.totpURI}
@@ -173,15 +188,17 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
               marginSize={4}
             />
           )}
-          <Button variant="link" onClick={() => go({ kind: manual ? "scan" : "manual", setup })}>
+          <AccountLink onClick={() => go({ kind: manual ? "scan" : "manual", setup })}>
             {manual ? "Show QR code" : "Enter a setup key"}
-          </Button>
-          <Button onClick={() => go({ kind: "confirm", setup })} trailing={<SymbolIcon name="arrow" />}>
+          </AccountLink>
+          <Button
+            size="account"
+            onClick={() => go({ kind: "confirm", setup })}
+            trailing={<SymbolIcon name="arrow" />}
+          >
             Continue
           </Button>
-          <Button variant="link" onClick={close}>
-            Cancel setup
-          </Button>
+          <AccountLink onClick={close}>Cancel setup</AccountLink>
         </Frame>
       );
     }
@@ -207,12 +224,8 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
               go({ kind: "codes", codes: setup.backupCodes, replaced: false });
             }}
           />
-          <Button variant="link" onClick={() => go({ kind: "scan", setup })}>
-            Back to setup
-          </Button>
-          <Button variant="link" onClick={close}>
-            Cancel setup
-          </Button>
+          <AccountLink onClick={() => go({ kind: "scan", setup })}>Back to setup</AccountLink>
+          <AccountLink onClick={close}>Cancel setup</AccountLink>
         </Frame>
       );
     }
@@ -238,7 +251,9 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
           title="Two-factor is on"
           text="Next time you sign in, you’ll also need a fresh code from your authenticator app or one of your recovery codes."
         >
-          <Button onClick={close}>Return to Security</Button>
+          <Button size="account" onClick={close}>
+            Return to Security
+          </Button>
         </Frame>
       );
   }

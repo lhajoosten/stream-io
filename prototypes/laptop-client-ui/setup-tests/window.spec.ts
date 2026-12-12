@@ -164,3 +164,27 @@ test("Stop during Start fences late launch and ignores a stale start reply", asy
   await expect(page.getByRole("heading")).toHaveText("Start cancelled");
   expect(calls).toEqual([["setup_start"], ["setup_stop"]]);
 });
+
+test("replay remains keyboard accessible in both system themes", async ({ page }, info) => {
+  await page.setViewportSize({ width: 860, height: 720 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const calls = await load(page, [complete]);
+  await expect(page.getByRole("listitem")).toHaveCount(3);
+  await expect(page.locator("body")).toHaveCSS("color-scheme", "dark");
+  await expect(page.locator("style, [style]")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("checkbox")).toBeFocused();
+  await expect(page.getByRole("checkbox")).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Start setup test")).toBeFocused();
+  await expect(button(page, "Start setup test")).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: info.outputPath("mock-replay.png"), fullPage: true });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 320, height: 480 });
+  await expect(page.locator("body")).toHaveCSS("color-scheme", "light");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading")).toHaveText("Playback complete");
+  expect(calls).toEqual([["setup_start"]]);
+});

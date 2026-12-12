@@ -35,7 +35,7 @@ export function Navigation({ section, change }: { section: Section; change: (nam
         role="tablist"
         aria-label="Preferences"
         aria-orientation="vertical"
-        className="pref-tabs grid content-start gap-1 p-2.5"
+        className="grid content-start gap-1 rounded-2xl border border-line bg-panel p-2.5 max-[781px]:hidden forced-colors:border-[CanvasText]"
         onKeyDown={(event) => {
           const index = names.indexOf(section);
           const next = {
@@ -52,7 +52,7 @@ export function Navigation({ section, change }: { section: Section; change: (nam
       >
         {names.map((name) => (
           <button
-            className="flex items-center gap-3"
+            className={`flex min-h-11.5 items-center gap-3 rounded-lg border border-transparent px-3.5 py-2.5 font-semibold text-muted after:ml-auto after:size-2 after:rotate-45 after:border-t-2 after:border-r-2 hover:bg-surface hover:text-foreground aria-selected:border-rim aria-selected:bg-selected aria-selected:text-accent forced-colors:aria-selected:border-2 forced-colors:aria-selected:border-[Highlight] ${names === all && name === "General" ? "relative mt-4 before:absolute before:inset-x-2 before:-top-[11px] before:border-t before:border-line" : ""}`}
             type="button"
             key={name}
             id={`pref-${name}`}
@@ -63,6 +63,7 @@ export function Navigation({ section, change }: { section: Section; change: (nam
             onClick={() => change(name)}
           >
             <svg
+              className="size-4.5 flex-none"
               aria-hidden="true"
               viewBox="0 0 24 24"
               fill="none"
@@ -79,7 +80,7 @@ export function Navigation({ section, change }: { section: Section; change: (nam
       </div>
       <select
         aria-label="Preferences section"
-        className="pref-select"
+        className="pref-select hidden min-h-11.5 rounded-lg border border-line bg-panel p-2.5 font-semibold text-foreground focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-focus max-[781px]:block"
         value={section}
         onChange={(event) => change(event.target.value as Section)}
       >

@@ -3,17 +3,66 @@ import { Icon } from "../Icon";
 import { ThemePicker } from "../ThemePicker";
 import { Diagnostics, useDiagnostics } from "../insights";
 import { LocalVolume, usePlaybackOptions, VolumeSlider } from "../preferences/Playback";
-import { Actions } from "../ui/Actions";
 import { Button } from "../ui/Button";
-import { Control, MarkControl, MotionControl, PracticeControl, SimulationCases } from "./Controls";
+import {
+  Control,
+  MarkControl,
+  MotionControl,
+  PracticeControl,
+  SimulationCases,
+  overlayButton,
+  overlaySurface,
+  tip,
+} from "./Controls";
 import { Practice } from "./Practice";
 import { Scene } from "./Scene";
-import { guardDoubleClick, guardRepeat } from "./Shared";
+import { guardDoubleClick, guardRepeat, sessionPanel } from "./Shared";
 import { useControlBar, useFullscreen, useMotion } from "./usePlayback";
 import type { PlayerProps, Reason } from ".";
-import "./overlay.css";
 
 type Menu = "settings" | "simulate";
+
+// The two strips share the same insets. At narrow widths the source line
+// sits below the upper strip, leaving less space for menus and warnings.
+const viewport = [
+  "sp-live sp-play @container-size fixed inset-0 overflow-hidden bg-[#020509] text-sm leading-[1.45] text-foreground outline-none",
+  "[--edge:clamp(8px,2.2vw,36px)] [--inset:clamp(6px,2vh,20px)] [--strip:calc(2*var(--inset)+44px)]",
+].join(" ");
+const controls = [
+  "sp-controls pointer-events-none absolute inset-0 isolate [--details:0px] @max-[781px]:[--details:42px] [--control:44px] @max-[391px]:[--control:min(44px,13cqw)]",
+  // Delaying visibility on reveal would prevent immediate keyboard focus.
+  "motion-safe:transition-opacity inert:invisible inert:opacity-0 motion-safe:inert:transition-[opacity,visibility] motion-safe:inert:duration-180",
+  "before:absolute before:inset-0 before:bg-linear-to-b before:from-[#01050c]/86 before:via-[#01050c]/65 before:via-[calc(var(--strip)+var(--details))] before:to-transparent before:to-[min(50%,165px)]",
+  "after:absolute after:inset-0 after:-z-1 after:bg-linear-to-t after:from-[#01050c]/92 after:via-[#01050c]/60 after:via-(length:--strip) after:to-transparent after:to-[min(47%,155px)]",
+].join(" ");
+const contrast = "forced-colors:rounded-md forced-colors:bg-[Canvas] forced-colors:text-[CanvasText]";
+const toolbar = `absolute inset-x-(--edge) flex h-(--control) items-center gap-1.5 text-white text-shadow-[0_1px_5px_#0009] @max-[631px]:gap-0 ${contrast}`;
+const source = `mr-auto text-[13px] text-[#e4edf5] @max-[781px]:absolute @max-[781px]:top-full @max-[781px]:left-0 @max-[781px]:text-xs @max-[781px]:leading-[1.6] ${contrast}`;
+const grant = "border-l border-white/40 pl-2";
+const badge = [
+  "pointer-events-none absolute top-[calc(var(--inset)+22px)] left-(--edge) z-1 inline-flex -translate-y-1/2 items-center gap-2 rounded-full border border-white/27 bg-[#050d18]/78 px-2.5 py-1.5",
+  "text-[11px] leading-[1.3] font-[680] tracking-[.08em] text-white uppercase @max-[391px]:gap-1.25 @max-[391px]:px-1.75 @max-[391px]:text-[10px] @max-[391px]:tracking-[.04em]",
+  "before:size-1.75 before:rounded-full before:bg-[#68e6d3] forced-colors:before:bg-[Highlight]",
+  overlaySurface,
+].join(" ");
+const popup = "pointer-events-auto max-h-[calc(100%-2*var(--strip)-var(--details))]";
+const belowHeader = `${popup} top-[calc(var(--strip)+var(--details))]`;
+const overlayTheme = {
+  variant: "overlay",
+  triggerClassName: overlayButton,
+  menuClassName: `${belowHeader} right-(--edge) bottom-auto left-auto m-0 text-shadow-none`,
+} as const;
+const menuPanel = [
+  popup,
+  sessionPanel,
+  overlaySurface,
+  "absolute right-(--edge) bottom-(--strip) z-2 w-[min(400px,100%-2*var(--edge))] overflow-auto scroll-pt-13 scroll-pb-3 rounded-2xl border border-line bg-panel px-4.5 pb-4.5 shadow-[0_16px_70px_#0008] focus:outline-none",
+].join(" ");
+const warningsPanel = [
+  belowHeader,
+  "absolute left-(--edge) grid max-w-[min(390px,100%-2*var(--edge))] gap-2 overflow-auto text-[13px] leading-[1.4]",
+  "*:rounded-[10px] *:bg-[#050d18]/90 *:p-2.5 *:text-white forced-colors:*:border forced-colors:*:border-[CanvasText] forced-colors:*:bg-[Canvas] forced-colors:*:text-[CanvasText]",
+].join(" ");
 
 export function Playback({
   prefs,
@@ -65,7 +114,7 @@ export function Playback({
 
   return (
     <section
-      className="sp sp-live sp-play"
+      className={viewport}
       ref={player}
       aria-labelledby="sp-title"
       data-idle={!visible || undefined}
@@ -130,33 +179,32 @@ export function Playback({
         tabIndex={-1}
         role="group"
         aria-label="Simulated play"
-        className="sp-screen absolute inset-0 grid place-items-center outline-none"
+        className={`sp-screen @container-size absolute inset-0 grid place-items-center outline-none ${!visible && !practice ? "cursor-none" : ""}`}
       >
         <Scene paused={motion.paused} onSample={motion.sample} />
         {practice && <Practice stop={stopPractice} exit={exitPractice} />}
       </div>
-      <span className="sp-tag pointer-events-none inline-flex items-center gap-2">Simulated play</span>
+      <span className={badge}>Simulated play</span>
       {!visible && (
         <Button
-          className="sp-show sr-only focus:not-sr-only"
+          className="sr-only focus:not-sr-only focus:absolute! focus:bottom-4 focus:left-1/2 focus:-translate-x-1/2"
           onClick={() => focusOnReveal(practiceButton.current ?? simulateButton.current)}
         >
           Show controls
         </Button>
       )}
-      <div
-        ref={bar}
-        inert={!visible}
-        className="sp-controls pointer-events-none absolute inset-0"
-        onFocus={reveal}
-        onBlur={reveal}
-      >
-        <Actions className="sp-top">
-          <div className="sp-source mr-auto">
+      <div ref={bar} inert={!visible} className={controls} onFocus={reveal} onBlur={reveal}>
+        <div className={`${toolbar} top-(--inset) justify-end @[781px]:pl-[154px]`}>
+          <div className={source}>
             <div className="flex items-center gap-2">
-              <h1 id="sp-title">{pcName}</h1>
-              <span>{inputAllowed ? "Input approved" : "Input off at host"}</span>
-              <span>{audioAllowed ? "Audio approved" : audioStatus}</span>
+              <h1
+                id="sp-title"
+                className="text-lg leading-tight font-[680] tracking-tight text-white @max-[781px]:text-sm"
+              >
+                {pcName}
+              </h1>
+              <span className={grant}>{inputAllowed ? "Input approved" : "Input off at host"}</span>
+              <span className={grant}>{audioAllowed ? "Audio approved" : audioStatus}</span>
             </div>
             <p>{quality} requested · Actual profile unavailable</p>
           </div>
@@ -173,28 +221,32 @@ export function Playback({
           )}
           <Control
             icon="experiment"
+            variant="below"
             label="Simulate"
             ref={simulateButton}
             aria-expanded={menu === "simulate"}
             aria-controls={menu === "simulate" ? "sp-simulations" : undefined}
             onClick={() => toggleMenu("simulate")}
           />
-          <ThemePicker disabled={false} />
+          <ThemePicker disabled={false} {...overlayTheme} />
           <Control
             icon="stopSharing"
-            className="sp-host-stop"
+            variant="end"
             label="Simulate host stop"
             caption
             onClick={() => stop("Host stopped sharing")}
           />
-        </Actions>
+        </div>
 
-        <Actions className="sp-bar">
+        <div className={`${toolbar} bottom-(--inset)`}>
           <MotionControl {...motion} />
           {audioAllowed && (
             <>
               <LocalVolume prefs={prefs} compact />
-              <p role="status" className="sp-audio-status">
+              <p
+                role="status"
+                className="pl-2 text-[13px] text-[#e4edf5] @max-[1200px]:text-xs @max-[1001px]:sr-only"
+              >
                 {audioStatus}
               </p>
             </>
@@ -232,14 +284,17 @@ export function Playback({
             ref={disconnectButton}
             label="Disconnect"
             caption
-            className="sp-disconnect"
+            variant="disconnect"
             aria-describedby="sp-stop-note"
             onClick={() => stop("Disconnected")}
           />
-          <span id="sp-stop-note" className="sp-stop-note">
+          <span
+            id="sp-stop-note"
+            className={`${tip} right-0 bottom-[calc(100%+6px)] hidden w-full max-w-[230px] text-balance peer-hover:block peer-focus-visible:block`}
+          >
             Disconnect ends sharing. Your game stays open.
           </span>
-        </Actions>
+        </div>
 
         {menu && (
           <div
@@ -248,7 +303,7 @@ export function Playback({
             role="region"
             aria-labelledby="sp-menu-title"
             tabIndex={-1}
-            className="sp-menu pref-session pointer-events-auto absolute overflow-auto rounded-2xl bg-panel"
+            className={menuPanel}
           >
             <div className="sticky top-0 mb-2 flex items-center justify-between bg-panel">
               <h2 id="sp-menu-title" className="m-0 text-lg font-semibold">
@@ -256,7 +311,7 @@ export function Playback({
               </h2>
               <Button
                 variant="quiet"
-                className="grid size-11 shrink-0 place-items-center rounded-full"
+                className="grid size-11 shrink-0 place-items-center rounded-full focus-visible:outline-offset-0!"
                 aria-label="Close menu"
                 onClick={closeMenu}
               >
@@ -265,10 +320,10 @@ export function Playback({
             </div>
             {menu === "settings" ? (
               <div id="sp-settings" className="grid gap-3">
-                <p>Offline preview · No capture or remote control</p>
+                <p className="text-muted">Offline preview · No capture or remote control</p>
                 {audioAllowed && (
-                  <div className="sp-output">
-                    <strong>Playback volume</strong>
+                  <div className="@[631px]:hidden">
+                    <strong className="text-[15px] font-[630]">Playback volume</strong>
                     <VolumeSlider prefs={prefs} />
                   </div>
                 )}
@@ -279,7 +334,7 @@ export function Playback({
             )}
           </div>
         )}
-        <div className="sp-warnings absolute grid gap-2">
+        <div className={warningsPanel}>
           {denied && (
             <p role="status">
               Fullscreen unavailable. Check your window permissions or press Escape to exit.

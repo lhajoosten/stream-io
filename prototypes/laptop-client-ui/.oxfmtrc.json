@@ -1,5 +1,5 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "printWidth": 110,
-  "ignorePatterns": ["**/*.css", "**/*.md", "tests/windows-shell/**"]
+  "ignorePatterns": ["**/*.md", "tests/windows-shell/**"]
 }

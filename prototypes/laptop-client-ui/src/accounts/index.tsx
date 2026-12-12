@@ -3,7 +3,6 @@ import { AccountSections, type AccountTab } from "../preferences";
 import { Flow, type Entry } from "./Flow";
 import { Settings } from "./Settings";
 import type { Session } from "./api";
-import "./accounts.css";
 
 type Route = { start: Entry; from: AccountTab | null };
 

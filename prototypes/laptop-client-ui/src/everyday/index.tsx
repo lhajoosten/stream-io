@@ -1,3 +1,4 @@
+import { pageTitle, heading, actions, link, panel, description } from "./Layout";
 import { useContext, useLayoutEffect, useRef } from "react";
 import type { useAppearance } from "../ThemePicker";
 import { LastSession } from "../insights";
@@ -12,7 +13,8 @@ import { Host } from "./Host";
 import { RehearsalHeader, RoleNavigation } from "./Navigation";
 import { useRehearsal, type Role } from "./useRehearsal";
 import { Setup } from "./Setup";
-import "./everyday.css";
+
+const banner = "my-3.5 text-[13px] leading-normal text-muted max-[521px]:mt-2.5 max-[521px]:text-xs/normal";
 
 export type { Role } from "./useRehearsal";
 
@@ -100,12 +102,12 @@ export function Everyday({
   const notices = (
     <>
       {appearance.temporary && (
-        <p className="ep-banner" role="status">
+        <p className={banner} role="status">
           Theme couldn’t be saved and may reset on reload.
         </p>
       )}
       {issue && (
-        <p className="ep-banner" role="alert">
+        <p className={banner} role="alert">
           {warnings[issue]}
         </p>
       )}
@@ -114,7 +116,7 @@ export function Everyday({
   const header = (
     <>
       <RehearsalHeader role={role} />
-      <p className="ep-banner">
+      <p className={banner}>
         {accounts
           ? "Play is simulated · Accounts are optional · No capture or remote control"
           : "Local rehearsal only · Fictional devices · No network, capture or remote control"}
@@ -145,7 +147,7 @@ export function Everyday({
         />
       ) : (
         <div
-          className="ep"
+          className="mx-auto mt-[clamp(20px,4dvh,48px)] max-w-[1030px] max-[781px]:mt-4"
           ref={home}
           onClickCapture={(event) => {
             if (event.detail > 1 && event.target instanceof Element && event.target.closest("button"))
@@ -157,15 +159,15 @@ export function Everyday({
               {idle && (
                 <div data-slot="navigation-actions" className="flex flex-wrap items-center gap-1">
                   {role === "laptop" && insights.hasSummary && (
-                    <Button variant="link" className="ep-link" onClick={() => go("last", role)}>
+                    <Button variant="link" className={link} onClick={() => go("last", role)}>
                       Last session
                     </Button>
                   )}
-                  <Button variant="link" className="ep-link" onClick={() => go("preferences", role)}>
+                  <Button variant="link" className={link} onClick={() => go("preferences", role)}>
                     Preferences
                   </Button>
                   {(paired || role === "host") && (
-                    <Button variant="link" className="ep-link" onClick={onDemo}>
+                    <Button variant="link" className={link} onClick={onDemo}>
                       Offline demo
                     </Button>
                   )}
@@ -188,19 +190,23 @@ export function Everyday({
             />
           ) : (
             <>
-              <div className="ep-title">
-                <h1>{incomplete && !ending ? "Couldn’t remove the practice pairing" : title}</h1>
-                <p role="status">{notice}</p>
+              <div className="my-6 max-[781px]:my-4">
+                <h1 className={pageTitle}>
+                  {incomplete && !ending ? "Couldn’t remove the practice pairing" : title}
+                </h1>
+                <p className={`${description} mt-2 empty:mt-0`} role="status">
+                  {notice}
+                </p>
               </div>
               {ending ? (
-                <Panel className="ep-panel">
-                  <h2>{session.reason === "lost" ? "Display removed" : "Sharing off"}</h2>
-                  <p>
+                <Panel className={panel}>
+                  <h2 className={heading}>{session.reason === "lost" ? "Display removed" : "Sharing off"}</h2>
+                  <p className={description}>
                     Picture cleared, audio stopped and input released. Waiting for the session to close before
                     another connection.
                   </p>
                   {session.phase === "uncertain" && (
-                    <Actions className="ep-actions">
+                    <Actions className={actions}>
                       <Button data-ep-focus onClick={retryCleanup}>
                         Retry cleanup
                       </Button>
@@ -211,16 +217,26 @@ export function Everyday({
                   )}
                 </Panel>
               ) : incomplete ? (
-                <Panel className="ep-panel">
-                  <p>Sharing, audio and input are off. You can’t connect here until removal is resolved.</p>
-                  <Button data-ep-focus onClick={retryRemoval}>
+                <Panel className={panel}>
+                  <p className={description}>
+                    Sharing, audio and input are off. You can’t connect here until removal is resolved.
+                  </p>
+                  <Button
+                    className="justify-self-start max-[521px]:w-full"
+                    data-ep-focus
+                    onClick={retryRemoval}
+                  >
                     Retry removal
                   </Button>
                 </Panel>
               ) : removing ? (
-                <Panel className="ep-panel">
-                  <p>Removal was interrupted. The local rehearsal has ended. This PC cannot connect.</p>
-                  <Button onClick={() => stop("forget")}>Finish removal</Button>
+                <Panel className={panel}>
+                  <p className={description}>
+                    Removal was interrupted. The local rehearsal has ended. This PC cannot connect.
+                  </p>
+                  <Button className="justify-self-start max-[521px]:w-full" onClick={() => stop("forget")}>
+                    Finish removal
+                  </Button>
                 </Panel>
               ) : screen === "done" ? (
                 <TestChoice done test={test} home={() => go("home", "laptop")} />

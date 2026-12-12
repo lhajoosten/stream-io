@@ -358,17 +358,27 @@ test("keyboard theme choices apply immediately, persist and follow the system on
   const option = (name: string) => page.getByRole("radio", { name });
   await expect(picker).toHaveAccessibleName("Theme: Ocean Depths");
   await expect(canvas).toHaveCSS("color-scheme", "dark");
+  await expect(canvas).toHaveCSS("background-color", "rgb(8, 17, 30)");
   await picker.press("Enter");
   await expect(option("Ocean Depths")).toBeFocused();
-  for (const [name, id, scheme] of [
-    ["Arctic Bloom", "arctic", "light"],
-    ["Sunset Drift", "sunset", "dark"],
-    ["Mint Breeze", "mint", "light"],
+  const menu = page.locator("#themes");
+  await expect(menu).toHaveCSS("background-color", "rgb(16, 30, 45)");
+  const swatches = await menu
+    .locator("[data-theme]")
+    .evaluateAll((choices) => choices.map((choice) => getComputedStyle(choice).backgroundImage));
+  expect(new Set(swatches).size).toBe(4);
+  expect(swatches.every((image) => image.startsWith("linear-gradient("))).toBe(true);
+  for (const [name, id, scheme, background, panel] of [
+    ["Arctic Bloom", "arctic", "light", "rgb(241, 245, 254)", "rgb(255, 255, 255)"],
+    ["Sunset Drift", "sunset", "dark", "rgb(27, 16, 28)", "rgb(41, 26, 43)"],
+    ["Mint Breeze", "mint", "light", "rgb(241, 250, 246)", "rgb(255, 255, 255)"],
   ]) {
     await page.keyboard.press("ArrowDown");
     await expect(option(name)).toBeChecked();
     await expect(canvas).toHaveAttribute("data-theme", id);
     await expect(canvas).toHaveCSS("color-scheme", scheme);
+    await expect(canvas).toHaveCSS("background-color", background);
+    await expect(menu).toHaveCSS("background-color", panel);
   }
   await page.keyboard.press("Escape");
   await expect(picker).toBeFocused();

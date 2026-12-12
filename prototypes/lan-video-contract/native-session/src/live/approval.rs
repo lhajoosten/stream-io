@@ -143,7 +143,7 @@ impl Request {
                 .map(|b| format!("{b:02x}"))
                 .collect();
             let prompt = format!(
-                "{action} once?\n\nRequest 1080p60 · {} · {} bps · adapter {}. {tradeoff}{save}\n\nUp to 900 synthetic ticks. No desktop, audio or remote input. Press Ctrl+C to stop.\n\nOnly approve the reviewed local executable with SHA-256\n{digest}",
+                "{action} once?\n\nRequest 1080p60 · {} · {} bps · adapter {}. {tradeoff}{save}\n\nUp to 900 synthetic ticks. No desktop, audio or remote input. Use Stop in the setup window or Ctrl+C in the console.\n\nOnly approve the reviewed local executable with SHA-256\n{digest}",
                 preset.name(),
                 preset.bps(),
                 self.adapter

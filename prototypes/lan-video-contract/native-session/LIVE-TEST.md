@@ -53,6 +53,62 @@ Only the laptop accepts `--save-working`. After a verified decoder receipt, clea
 
 Press Ctrl+C or Ctrl+Break to stop. After TCP connects, either side can stop during TLS authentication or while waiting for the opening record or its acknowledgment. A connection attempt still in progress can take up to five seconds. Disconnect in the viewer exits the laptop supervisor with code 5 when the local child confirms it. Peer loss alone does not establish a cause. Exit 2 means invalid arguments. Other nonzero exits indicate an incomplete attempt, cancellation, report failure or a separately reported save error. A failure names the observed stage where possible. Do not infer completion of unreported stages. Require exit 0 and matching final summaries on **both** machines. After interruption verify both children, listener and window have stopped before trying again. Unconfirmed cleanup requires manual inspection. Never force a retry by deleting policy or lock files.
 
+## Optional setup window
+
+Use the same physical handoff, Windows enrollment, approved builds, adapter
+indices and independent codec pins as for the console trial. Close other
+sessions. On either or both approved devices, build and review the extra
+`stream-io-setup-window.exe` using the
+[setup window build block](../setup-test/README.md#optional-laptop-setup-window).
+The live test uses no replay files. Use the reviewed window **in place of**
+the local console supervisor. In developer PowerShell, with the variables
+defined above and `$window` pointing to the approved setup executable, open
+one window on each participating device.
+
+```powershell
+# Gaming PC
+& $window --live host $hostAdapter $encoder $encoderSha256
+# Laptop
+& $window --live laptop $laptopAdapter $decoder $decoderSha256
+```
+
+1. Opening the window makes no connection. Pick the same preset on both
+   devices. On the laptop, **Saved** looks up this pair’s previous choice
+   when you start. Check the resolved preset in the native prompt. Decline
+   a mismatch. A missing, unsupported or stale choice never falls back.
+2. Select **Review test**. For a new laptop preset, optionally check the
+   box to save only on success. Confirm permission. Select **Start live
+   test** and approve the separate local prompt on the gaming PC first.
+   Start on the laptop during the 60-second listening window and approve
+   there too. No permission carries over. Watch for colored bars and a moving
+   counter in the separate laptop player.
+3. **Stop test** or closing the controls requests cancellation. Decline
+   any pending local prompt so the worker can finish. Escape in the
+   player disconnects. Wait for the result, stop the other side and
+   confirm both programs and the listener have closed. A Stop arriving
+   before Start blocks this window. Unconfirmed cleanup blocks retries
+   and requires manual inspection. Never use a fresh window to bypass it.
+4. Compare both final results. The window receives aggregate results only
+   after the local worker finishes. An interrupted stage identifies where
+   the attempt stopped. Its root cause and unreported stages may be
+   unknown. **Back to presets** clears the report. **Review saved choice**
+   also clears it and still requires explicit confirmation and a new trial.
+
+The laptop reports the visible size checked by the decoder and counts
+at most one successful software paint per verified picture. Both payload
+and paint rates divide by the laptop interval between receiving the
+opening and post-drain probes, including startup, waits and decoder exit.
+The payload numerator includes compressed picture bytes only. Unknown
+intervals produce no rate. The gaming PC can show the laptop’s acknowledgment
+but receives no local paint counts. These rates cannot establish display
+refresh, encoder configuration, hardware acceleration or physical latency.
+Use the console trial for a separate, explicitly approved numeric timing run.
+
+Only native code handles paths, pins, adapter selection, pairing and consent.
+The isolated WebView can send fixed, empty-body actions for this launch mode.
+It receives no raw probes, pictures or credentials. The original replay
+command remains separate. See the [headless checks](../../laptop-client-ui/README.md#test-an-approved-windows-pair).
+
 ## Protocol and limits
 
 - The opening records `L005`, `L008` and `L012` bind the requested preset to the new random session ID. The ordinary session, pinned replay and other presets cannot acknowledge a different opening. Only the reviewed `video-encode.exe --live-synthetic <index> --preset <name>` and `video-decode.exe --live-synthetic <index>` commands can run. No shell is involved. The supervisor hashes a regular executable of at most 128 MiB and retains its deny-write, deny-delete handle on Windows.
@@ -63,7 +119,7 @@ Press Ctrl+C or Ctrl+Break to stop. After TCP connects, either side can stop dur
 
 ## Read the timing report
 
-One process invocation is one stream epoch. Retain the numeric report with its run manifest privately. Discard credentials, identifiers, terminal transcripts and media. Native Rust callers can use `live::Request::run` on a dedicated worker with a fast cancellation predicate and consume the typed `Report` or `Failure`. There is no WebView command surface.
+One process invocation is one stream epoch. Retain the numeric report with its run manifest privately. Discard credentials, identifiers, terminal transcripts and media. Native Rust callers can use `live::Request::run` on a dedicated worker with a fast cancellation predicate and consume the typed `Report` or `Failure`. The [setup window](#optional-setup-window) reduces this to fixed status labels and aggregate measurements.
 
 The report gives each machine's QPC frequency, then `probe n h1 c2 c3 h4` in raw ticks. Probe zero precedes encoding. Each picture has one numbered probe, followed by the end and post-drain probes. The host samples h1 before writing and h4 after reading the acknowledgment. The laptop samples c2 after receipt and framing checks, then c3 before acknowledgment. All messages carry the session ID. Probe headers include the sequence, clock frequency, h1 and prior h4. Replies echo the sequence with the laptop frequency, c2 and c3. `LAST` supplies the final h4. Thus both reports can be compared without retaining session IDs. Probe spans include queueing, processing and payload delivery.
 
