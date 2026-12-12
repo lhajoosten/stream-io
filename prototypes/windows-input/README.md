@@ -4,9 +4,10 @@ The target is one number and two simulated buttons inside a Windows dialog.
 The [#204](https://github.com/lhajoosten/stream-io/issues/204) local simulation
 uses no network. A separate [paired trial](#paired-trial) for
 [#82](https://github.com/lhajoosten/stream-io/issues/82) uses the existing
-native session library. Both modes start with control off. Neither captures
-or injects input, uses global shortcuts or can target a game or the OS.
-Ordinary connections, video and setup stay view-only.
+native session library. Both modes start with control off. The paired
+laptop accepts a few ordinary key and mouse messages only in its focused
+test pad. There is no global hook, input injection, clipboard, key log or
+game target. Ordinary connections, video and setup stay view-only.
 
 ## Headless checks
 
@@ -20,7 +21,8 @@ cargo test --locked --offline --bin stream-io-input-fixture
 ```
 
 On Windows the build fetches the locked Microsoft `windows` 0.62.2 bindings
-(MIT or Apache-2.0) for Win32 dialogs and the process module. The local
+(MIT or Apache-2.0) for Win32 dialogs, the process module and the test
+pad's child control, focus and mouse-leave handling. The local
 native-session dependency reuses the repository's pinned rustls, webpki
 and ring stack for mutual TLS. CI links the
 executable and runs only headless tests on `windows-2022`. The test step
@@ -46,9 +48,12 @@ grant clears all held buttons. Position persists until the window closes.
 One test checks the dialog template and unique access keys. Another creates
 the actual User32 dialog and controls with the same template and callback.
 The test reads back the status control, checks rejection of a hidden
-window's button command, and verifies release on simulated cancellation,
-focus loss, minimization and close. Model actions and notifications are
-direct Rust calls. The test ends the modal dialog during
+window's button command and verifies release on simulated cancellation,
+focus loss, menus, minimization and close. A hidden laptop probe checks the
+pad's disabled state, callback ownership and rejection of an inactive click.
+Key mapping checks cover repeat suppression, modifiers and local navigation.
+Model actions and notifications are direct Rust calls. The test ends the
+modal dialog during
 [`WM_INITDIALOG`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-enddialog)
 before it can appear or receive focus, then checks destruction. There is no
 interactive loop or launch of the owner executable.
@@ -106,9 +111,10 @@ python3 -B tests/run_owned_pair.py
 The Python runners generate temporary identities for 127.0.0.1 only and
 remove them on exit. The control runner exercises real TLS, host and laptop
 workers and synthetic targets without a window. Cases include delayed
-approval, replay, incomplete responses, revocation during a round, disconnect,
-reconnect, wrong pins and rejection in both directions between the ordinary
-and trial protocols. The other runner checks existing session behavior.
+approval, loss of pad focus or a pointer hold, replay, incomplete responses,
+revocation during a round, disconnect, reconnect, wrong pins and rejection
+in both directions between the ordinary and trial protocols. The other
+runner checks existing session behavior.
 
 ### Manual check on a separately approved Windows pair
 
@@ -127,20 +133,24 @@ cargo run --frozen -- --trial-laptop PATH_TO_LAPTOP_TEST_PROFILE
 1. Both windows should show **Control OFF**. On the host choose **Listen**.
    Within 30 seconds choose **Connect** on the laptop. Both windows must
    remain in the foreground on their respective desktops. Check that the host
-   reports a verified laptop, with control still off. Pressing A on the
-   laptop now must have no effect, even after approval.
+   reports a verified laptop, with control still off. The laptop test pad
+   should be disabled. Click it and verify zero events after approval.
 2. On the host, only if expecting that connection, select **Approve locally**.
-   Verify **Control ON** on both machines and zero events. Click **Move
-   right**, **Press A** and **Press B** on the laptop. Expect position 1,
-   event 3 and both buttons held on the host. **Release A** should leave B.
+   Verify **Control ON** on both machines and zero events. On the laptop
+   click the test pad once or Tab to it. Verify **Test pad active** and
+   still zero events. Press Right once, hold Space and hold the left mouse
+   button over the pad. Expect position 1, event 3 and both buttons held
+   on the host. Release Space. Only B should remain held.
 3. Select **Stop** or press Escape inside the host dialog. Check immediately
    for **Control OFF** and no held buttons. Further commands and approval
    must have no effect. Close and reopen both dialogs for a fresh attempt.
-4. Repeat with both buttons held. In separate trials switch away from
-   either window, minimize it, close the laptop dialog or interrupt the
-   test connection. Confirm release on the host and no automatic restart.
-   Stop withdraws this grant only. Enrollment changes use the separate
-   native pair tools. The disposable tests cover permanent revocation.
+4. Repeat with both buttons held. In separate trials Tab away from the pad,
+   drag outside it, click Stop, switch away from either window, minimize
+   it, close the laptop dialog or interrupt the test connection. Confirm
+   release on the host and no automatic restart. Verify that local
+   navigation never increments the host event count. Stop withdraws this
+   grant only. Enrollment changes use the separate native pair tools. The
+   disposable tests cover permanent revocation.
 
 Record revision, Windows versions, scaling and pass/fail per step without
 recording identities or input. Visible Windows verification, real device
@@ -157,12 +167,24 @@ a pre-approval challenge. Both peers recheck enrollment on every round.
 The host holds its policy lock across the target update and serializes
 local stop and application under a short state lock, with no I/O under it.
 
-The laptop queues at most 16 actions and terminates on overflow. The host
-waits 40 ms between rounds. An invalid reply, a missing or incomplete
-response (750 ms round budget), policy failure or loss ends the grant and
-clears both holds. The UI refreshes every 50 ms. A stale UI (two-second
+Host approval enables the pad. The laptop also requires fresh focus in
+that child of its visible foreground dialog. Left and Right move one step
+per press. Space and the left mouse button hold A and B respectively.
+Modified presses and keyboard repeats are ignored. Releases match only
+holds from this grant. Only the six fixed actions cross the wire. Text,
+key codes, pointer coordinates and local UI commands stay out of the
+protocol. Moving focus to local controls, losing the foreground or leaving
+the pad during a mouse hold ends the grant and clears the queue.
+
+The laptop queues at most 16 actions and terminates on overflow or if
+the next action has waited 750 ms. The host waits 40 ms between rounds.
+An invalid reply, a missing or incomplete response (750 ms round budget),
+policy failure or loss ends the grant and clears both holds.
+The UI refreshes every 50 ms. A stale UI (two-second
 budget) also ends the trial. These are software limits, without real-time
-guarantees. Local host stop clears the target's holds synchronously. A
-laptop stop may leave an action already in flight until the host detects
-disconnect. Shutdown joins the worker after the dialog closes. Laptop
-startup may still be completing a bounded network operation at that point.
+guarantees. Local host stop clears the target's holds synchronously. Both
+ends use cancellable nonblocking I/O during control rounds, requesting
+up to 10 ms of sleep between retries. A laptop stop may leave an action
+already in flight until the host detects disconnect. Shutdown joins the
+worker after the dialog closes. Laptop startup may still be completing a
+bounded network operation at that point.
