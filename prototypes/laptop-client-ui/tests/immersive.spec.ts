@@ -176,6 +176,72 @@ test("compact settings keep volume keyboard-accessible while muted at 200% zoom"
 
 test.describe("touch", () => {
   test.use({ hasTouch: true, viewport: { width: 400, height: 300 } });
+
+  for (const [action, width, height, fullscreen] of [
+    ["Disconnect", 320, 320, false],
+    ["Stop sharing", 1280, 720, true],
+    ["Pause motion", 400, 300, false],
+  ] as const) {
+    test(`an idle tap over ${action} reveals the action and a second tap activates it`, async ({ page }) => {
+      await play(page);
+      await page.setViewportSize({ width, height });
+      if (fullscreen) {
+        await button(page, "Fullscreen").tap();
+        await expect(button(page, "Exit fullscreen")).toBeVisible();
+      }
+      const control = button(page, action);
+      const box = (await control.boundingBox())!;
+      const tapHere = () => page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await page.clock.fastForward(5500);
+      await expect(control).toBeHidden();
+      await tapHere();
+      await expect(control).toBeVisible();
+      await expect(button(page, "Pause motion")).toBeVisible();
+      await tapHere();
+      if (action === "Pause motion") await expect(button(page, "Resume motion")).toBeVisible();
+      else await expect(scene(page)).toHaveCount(0);
+    });
+  }
+
+  test("a key pressed during an idle touch cannot turn the release into a button click", async ({ page }) => {
+    await play(page);
+    const pause = button(page, "Pause motion");
+    const box = (await pause.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.clock.fastForward(5500);
+    await expect(pause).toBeHidden();
+    // Split a real Chromium touch sequence so we can interleave keyboard navigation.
+    const input = await page.context().newCDPSession(page);
+    await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await input.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + 2, y }] });
+    await expect(pause).toBeHidden();
+    await page.keyboard.press("Tab");
+    await expect(button(page, "Start practice")).toBeFocused();
+    await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await input.detach();
+    await expect(button(page, "Start practice")).toBeFocused();
+    await expect(pause).toBeVisible();
+  });
+
+  test("idle taps on the picture and letterbox preserve practice focus and position", async ({ page }) => {
+    await play(page);
+    await button(page, "Start practice").tap();
+    const picture = page.getByRole("application", { name: "Local practice picture" });
+    const ring = page.locator(".sp-marker");
+    const before = await ring.boundingBox();
+    for (const y of [20, 150]) {
+      await page.clock.fastForward(5500);
+      await expect(button(page, "Stop practice")).toBeHidden();
+      await page.touchscreen.tap(120, y);
+      await expect(button(page, "Stop practice")).toBeVisible();
+      await expect(picture).toBeFocused();
+      expect(await ring.boundingBox()).toEqual(before);
+    }
+    await page.touchscreen.tap(120, 150);
+    expect(await ring.boundingBox()).not.toEqual(before);
+  });
+
   test("a tap restores local controls without pausing or resizing play", async ({ page }) => {
     await play(page);
     const box = await expectFittedScene(page);
