@@ -68,10 +68,11 @@ fn clean(host: &Path, laptop: &Path) {
 #[ignore = "uses disposable approved loopback pair and codec stand-ins"]
 fn bounded_display_wait_and_fresh_runs_keep_only_numeric_results() {
     let (host, laptop) = pair("share-good");
-    for adapter in [14, 0] {
+    for adapter in [14, 0, 39] {
         clear();
         let mut server = listen(&host, adapter);
-        let output = share("laptop", &laptop, 0).output().unwrap();
+        let viewer = if adapter == 39 { 39 } else { 0 };
+        let output = share("laptop", &laptop, viewer).output().unwrap();
         assert!(
             output.status.success(),
             "{:?}",
@@ -98,7 +99,14 @@ fn bounded_display_wait_and_fresh_runs_keep_only_numeric_results() {
         }
         assert!(sent.lines().take(6).eq(received.lines().take(6)));
         assert!(received.contains("frame 1 0 16 1000 1050 2000 2100 "));
-        assert!(received.contains("frame 2 4 16 1004 1054 3000 - "));
+        if adapter == 39 {
+            assert!(received.contains("frame 2 4 16 1000 1054 3000 - "));
+            assert!(sent.contains("captures=1 refreshes=1"));
+            assert!(received.contains("captures=1 refreshes=1"));
+        } else {
+            assert!(received.contains("frame 2 4 16 1004 1054 3000 - "));
+            assert!(received.contains("captures=2 refreshes=0"));
+        }
         assert!(received.contains("pictures=2 local_software_paints=1"));
         clean(&host, &laptop);
     }

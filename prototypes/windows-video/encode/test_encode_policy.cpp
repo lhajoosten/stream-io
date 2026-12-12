@@ -651,6 +651,82 @@ void check_display_updates() {
     }, [] { return epoch + 900; }), "submitted with full queue");
 }
 
+void check_idle_share(ShareDuration duration) {
+    using namespace windows_video::display;
+    constexpr std::uint64_t epoch = 20'000;
+    Progress run(frequency, duration);
+    CaptureUpdates<Purpose::share> share;
+    live::Stream wire(balanced, duration);
+    unsigned copies = 0;
+    const auto observe = [&](std::optional<std::int64_t> present, std::uint64_t start,
+                             bool masked = false) {
+        return share.observe(present, masked, start, start + 1, epoch, frequency,
+                             [&] { ++copies; });
+    };
+    check(!observe(std::nullopt, epoch) && !observe(0, epoch + 10) &&
+          !observe(epoch - 1, epoch + 20) && !observe(epoch, epoch + 700) && !copies,
+          "shared an uninitialized or pre-approval surface");
+
+    // Late first image, six seconds still, pointer activity, motion and idle again.
+    std::uint64_t acquisition = 0;
+    constexpr unsigned ticks = 600;
+    for (unsigned i = 0; i < ticks; ++i) {
+        const auto elapsed = 900 + i * 100ULL;
+        const auto started = epoch + elapsed;
+        const bool changed = !i || (i >= 420 && i < 480);
+        std::optional<std::int64_t> present;
+        if (changed) {
+            acquisition = started;
+            present = started - 10;
+        } else if (i >= 360 && i < 420) {
+            present = 0;
+        }
+        check(run.request(), "lost idle credit");
+        const auto due = poll_due(run, elapsed, epoch, [&](auto) {
+            return observe(present, started);
+        }, [&] { return started + 1; });
+        check(due && !run.advance(*due, [&](unsigned tick, unsigned) {
+            check(tick == (i ? i + 9 : 0) && share.source_qpc() == acquisition,
+                  "idle acquisition timestamp or encode tick changed");
+            check(share.take(started + 2, epoch + run.duration(), frequency) &&
+                  !share.take(started + 2, epoch + run.duration(), frequency),
+                  "expected exactly one submission per valid poll");
+            return elapsed + 2;
+        }), "missed idle submission");
+        const auto tick = run.expected_id();
+        check(run.output(pts(tick), tick % 60 == 0, elapsed + 3, 1), "idle output mismatch");
+        wire.frame(tick, live::microseconds(share.source_qpc(), frequency),
+                   live::microseconds(started + 3, frequency), "x", [](std::string_view) {});
+    }
+    check(run.received() == ticks && copies == 61, "idle refresh copied the desktop again");
+
+    const auto now = epoch + 62'000;
+    check(!observe(now - 700, now) && !observe(std::nullopt, now + 50) &&
+          !observe(0, now + 100), "repeated a superseded surface");
+    check(observe(now + 200, now + 200) && !observe(now + 200, now + 300) &&
+          !observe(std::nullopt, now + 400), "submitted after an invalid duplicate");
+    check(observe(now + 500, now + 500) && observe(std::nullopt, now + 600) &&
+          !share.take(now + 1201, epoch + end, frequency), "submitted after stalled poll");
+    check(observe(0, now + 1300) && !share.take(now + 1300, epoch + end, frequency),
+          "submitted after clock regression");
+    check(observe(std::nullopt, now + 1400) && !share.take(now + 1401, now + 1401, frequency),
+          "idle submission crossed deadline");
+    rejects([&] { observe(std::nullopt, now); });
+    rejects([&] { observe(0, now + 1500, true); });
+    check(!share.take(now + 1502, epoch + end, frequency), "protected pointer enabled refresh");
+    check(observe(now + 1600, now + 1600) && observe(std::nullopt, now + 1700), "idle recovery");
+    share.stop();
+    check(!share.take(now + 1701, epoch + end, frequency) &&
+          !observe(std::nullopt, now + 1800), "stop retained a reusable surface");
+
+    CaptureUpdates<Purpose::local> local;
+    check(local.observe(now - 5, false, now, now + 1, epoch, frequency, [] {}) &&
+          local.source_qpc() == now - 5 &&
+          !local.observe(0, false, now + 10, now + 11, epoch, frequency, [] {}) &&
+          !local.observe(std::nullopt, false, now + 20, now + 21, epoch, frequency, [] {}),
+          "local diagnostic repeated a surface or changed its measurement clock");
+}
+
 void check_session_schedule() {
     using namespace std::string_view_literals;
     constexpr auto session = ShareDuration::session;
@@ -854,6 +930,8 @@ int main() {
     std::cout << "PASS synthetic encoder policy\n";
     check_display_scope();
     check_display_updates();
+    check_idle_share(ShareDuration::trial);
+    check_idle_share(ShareDuration::session);
     std::cout << "PASS local display policy (simulated)\n";
     check_share_displays();
     std::cout << "PASS dual display selection, inventory and " << pattern_width << "x"

@@ -135,7 +135,7 @@ private:
 
 // Shared input only. Each executable supplies its own permission checks and
 // output policy. This class has no way to retain or emit encoded bytes.
-template <class Owner>
+template <class Owner, Purpose purpose = Purpose::local>
 class DisplayCapture {
 public:
     DisplayCapture(const VideoDevice& graphics, const Owner& owner, const Route& route)
@@ -143,7 +143,7 @@ public:
           converter_(graphics, route.size()) {}
 
     bool live_timing() const { return true; }
-    std::uint64_t source_qpc() const { return updates_.last; }
+    std::uint64_t source_qpc() const { return images_.source_qpc(); }
 
     std::optional<std::uint64_t> poll(const sustained::Progress& progress, std::uint64_t now,
                                       std::uint64_t epoch) {
@@ -172,56 +172,64 @@ private:
                 throw Failure{"display-duplication-mode", Exit::unsupported};
             }
             verify();
+            if constexpr (purpose == Purpose::share) owner_.duplication_ready();
         }
         DXGI_OUTDUPL_FRAME_INFO info{};
         ComPtr<IDXGIResource> acquired;
         const auto started = encoder::qpc();
         if (started >= deadline_) return false;
         const auto result = duplication_->AcquireNextFrame(0, &info, acquired.GetAddressOf());
-        if (result == DXGI_ERROR_WAIT_TIMEOUT) return false;
+        if (result == DXGI_ERROR_WAIT_TIMEOUT) {
+            if constexpr (purpose == Purpose::share) {
+                verify();
+                check(device_.GetDeviceRemovedReason(), "display-poll", &device_);
+                return images_.observe(std::nullopt, false, started, encoder::qpc(), epoch,
+                                       frequency_, [] {});
+            } else {
+                return false;
+            }
+        }
         check(result, "acquire-display-frame", &device_);
         Lease lease(*duplication_.Get());
-        bool fresh = false;
+        bool ready = false;
         {
             // Destroy resource references before releasing, even on failure.
             const auto resource = std::move(acquired);
             if (result != S_OK || !resource) throw Failure{"display-frame", Exit::error};
             verify();
             const auto now = encoder::qpc();
-            fresh = updates_.accept(info.LastPresentTime.QuadPart, info.ProtectedContentMaskedOut != FALSE,
-                                    now, epoch, frequency_) && now < deadline_;
-            if (fresh) {
-                converter_.copy(resource);
-                acquisition_qpc_ = started;
-            }
+            // Check protected content even if the lease crossed the deadline.
+            ready = images_.observe(info.LastPresentTime.QuadPart,
+                                    info.ProtectedContentMaskedOut != FALSE, started, now,
+                                    epoch, frequency_, [&] {
+                                        if (now < deadline_) converter_.copy(resource);
+                                    }) && now < deadline_;
         }
         check(lease.release(), "release-display-frame", &device_);
-        return fresh;
+        return ready;
     }
 
 public:
     ComPtr<ID3D11Texture2D> texture(UINT tick) { return converter_.convert(tick); }
 
-    void before_submit() const {
+    void before_submit() {
         verify();
-        const auto now = encoder::qpc();
-        if (now >= deadline_ || now < updates_.last || now - updates_.last > frequency_ / 10) {
+        if (!images_.take(encoder::qpc(), deadline_, frequency_)) {
             throw Failure{"display-stale-before-submit", Exit::error};
         }
     }
 
-    void stop() noexcept { duplication_.Reset(); }
+    void stop() noexcept {
+        images_.stop();
+        duplication_.Reset();
+    }
 
     void report() const {
         std::printf("source=selected-display pointer_only=%u obsolete_updates=%u\n",
-                    updates_.pointer_only, updates_.skipped);
+                    images_.updates.pointer_only, images_.updates.skipped);
     }
 
 protected:
-    // The local diagnostic reports the original desktop update. The sharing
-    // trial measures from initiation of the successful acquisition (C1).
-    std::uint64_t acquisition_qpc() const { return acquisition_qpc_; }
-
     void verify() const {
         route_.verify();
         owner_.verify();
@@ -233,8 +241,7 @@ private:
     const Route& route_;
     DesktopConverter converter_;
     ComPtr<IDXGIOutputDuplication> duplication_;
-    Updates updates_;
-    std::uint64_t acquisition_qpc_ = 0;
+    CaptureUpdates<purpose> images_;
     std::uint64_t deadline_ = 0;
     std::uint64_t frequency_ = 0;
 };

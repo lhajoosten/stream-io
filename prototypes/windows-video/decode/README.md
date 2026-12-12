@@ -610,7 +610,10 @@ input channel. There is no local grant action or game pointer mapping.
 Diagnostics shows received units, verified pictures, GDI paints or DXGI
 accepts, hidden, skipped and superseded outputs, source skips, current and peak pending pictures and
 compressed payload size. These are snapshots of counters before the
-in-progress paint is credited. Choose Back to return to the profile.
+in-progress paint is credited. For shared displays, **Captures** counts
+distinct acquisition timestamps received. **Refreshes** counts additional
+encoded pictures from those captures. Both contribute to received, decoded
+and painted picture counts as each stage completes. Choose Back to return to the profile.
 Idle controls hide after two seconds unless hovered, pressed, focused or
 showing Diagnostics. A first click on hidden controls only reveals them.
 

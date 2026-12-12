@@ -59,8 +59,8 @@ off for the local diagnostic, synthetic tools and default binaries.
 
 - `bash tools/check-portable.sh` exercises dual-display selection, bounded
   metadata, both source and encoded profiles, cross-profile rejection,
-  mock approvals, expiration,
-  route rejection, stale updates, cancellation during a partial write,
+  mock approvals, expiration, route rejection, idle refreshes, transitions
+  back to motion, stale updates, cancellation during a partial write,
   wire bytes, invalid units and viewer policy. A fake clock and generated
   records cover the full 234,000-tick schedule, skips, high-frequency QPC
   arithmetic, bounded queues, overrun and drain.
@@ -139,7 +139,7 @@ this mode. Both codecs reject a span of acquisition timestamps over 3,900
 seconds. The event loop allows five additional seconds for drain. The
 host approval budget includes setup and shutdown and ends after 3,915
 seconds. The viewer has 3,915 seconds from first data, with an unchanged
-five-second idle limit. A static desktop may therefore end a session early.
+five-second limit on gaps in video delivery, even during a still scene.
 Hardware endurance and the 60-minute reproduction gate require independent
 evidence on the approved pair.
 
@@ -194,14 +194,23 @@ helper keeps native 2560 × 1440 through conversion and encoding. It requests
 H.264 Main Level 5.1 and applies the viewer's bounded checks to the actual
 encoded pictures before writing them. A mismatched SPS size or level,
 interlaced format or crop ends the attempt. No display mode change, CPU
-readback, crop or fallback to another output is used. Pointer-only,
-pre-epoch, duplicate and obsolete updates consume no encoder credit. A
-protected-content marker aborts the run. The hardware MFT requests H.264
-Main, Balanced at 8,000,000 bps and 60/1, with four slots and at most
-64 outstanding input credits. The default trial covers 900 ticks including
-warm-up, starting at zero and skipping obsolete work. No stale picture
-is synthesized for a static desktop. The trial has a 20-second encoder
-deadline and a 25-second budget from approval including setup and drain.
+readback, crop or fallback to another output is used.
+
+After duplication starts, the host updates the visible Stop window's status
+once to prompt a new presentation even on a still desktop. Only an unmasked,
+post-start desktop update within 100 ms can initialize the private texture.
+At each due tick with capacity, the host polls DXGI. A timeout or pointer-only
+update allows one more conversion of that texture to a new NV12 input.
+The host checks the route and permission again before submission and
+rejects polls older than 100 ms. A pre-start, duplicate or obsolete image
+invalidates the previous texture until a fresh update arrives. Protected
+content, capture failure or lost approval aborts sharing.
+
+The hardware MFT requests H.264 Main, Balanced at 8,000,000 bps and 60/1,
+with four slots and at most 64 outstanding input credits. The default trial
+covers 900 ticks including warm-up, starting at zero and skipping obsolete
+work. The trial has a 20-second encoder deadline and a 25-second budget
+from approval including setup and drain.
 
 The binary stdout pipe carries the [live SIO1 records](README.md) and
 `END1` count after matched drain and encoder shutdown. One validated unit
@@ -220,9 +229,11 @@ No media files or replay buffers are created.
 ## Measurement limits
 
 The sharing header's source time is host QPC immediately before the
-successful image `AcquireNextFrame` call, normalized to microseconds. The
-local-only diagnostic still reports DXGI `LastPresentTime`. That desktop
-update timestamp remains the freshness check in both modes. Encode time
+successful image `AcquireNextFrame` call, normalized to microseconds.
+Refreshes retain this source time while their encode ticks advance.
+Count these as delivered pictures only, excluding them from unique
+acquisition and capture latency samples. The local-only diagnostic
+still reports DXGI `LastPresentTime` and skips unchanged images. Encode time
 marks validated output. Viewer reports use laptop QPC for decoder output
 and completed GDI painting. These clocks require calibration.
 

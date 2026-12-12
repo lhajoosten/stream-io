@@ -92,7 +92,7 @@ fn window(role: Role, report: &Report, paints: &[u64]) -> Result<Window, &'stati
 
 // Keep each subtraction in one clock domain. The frame exchange includes
 // the payload, decoder pipe write and acknowledgment, never just LAN RTT.
-fn stages(out: &mut impl Write, report: &Report) -> io::Result<()> {
+fn stages(out: &mut impl Write, report: &Report, display: bool) -> io::Result<()> {
     let t = &report.timing;
     let pictures = || report.frames.iter().zip(&t.probes[1..]);
     let mut stage = |label: &str, samples: Vec<u64>| {
@@ -105,8 +105,11 @@ fn stages(out: &mut impl Write, report: &Report) -> io::Result<()> {
     };
     stage(
         "source_to_encoded",
-        pictures()
-            .filter_map(|(f, _)| f.encoded_us.checked_sub(f.source_us))
+        report
+            .frames
+            .chunk_by(|a, b| display && a.source_us == b.source_us)
+            .map(|group| &group[0])
+            .filter_map(|f| f.encoded_us.checked_sub(f.source_us))
             .collect(),
     )?;
     stage(
@@ -394,14 +397,27 @@ pub(super) fn write_for(
     }
     let paints: Vec<_> = report.frames.iter().filter_map(|f| f.paint_us).collect();
     let window = window(role, report, &paints);
+    let display = label != "live_synthetic";
     let mut bounds = Vec::with_capacity(report.frames.len());
+    let mut capture_paints = 0;
     let mut payload = 0u64;
     for (i, f) in report.frames.iter().enumerate() {
-        let interval = window
-            .as_ref()
-            .ok()
-            .and_then(|_| report.source_to_paint_us(f));
-        bounds.push(interval);
+        // A refresh is a real picture, but cannot supply a new latency
+        // sample or replace the missing paint of the original acquisition.
+        let interval = if display && i > 0 && report.frames[i - 1].source_us == f.source_us {
+            None
+        } else {
+            let interval = window.as_ref().ok().and_then(|_| {
+                if display {
+                    report.source_to_paint_us(f)
+                } else {
+                    report.picture_to_paint_us(f)
+                }
+            });
+            bounds.push(interval);
+            capture_paints += usize::from(f.paint_us.is_some());
+            interval
+        };
         payload += u64::from(f.bytes);
         if !detailed {
             continue;
@@ -432,6 +448,16 @@ pub(super) fn write_for(
         .count();
     let endpoint = if laptop { "laptop" } else { "host" };
     let missing = source_ticks - report.frames.len();
+    if display {
+        writeln!(
+            out,
+            "captures={} refreshes={} local_capture_{short}s={} local_refresh_{short}s={}",
+            bounds.len(),
+            report.frames.len() - bounds.len(),
+            metric(laptop.then_some(capture_paints)),
+            metric(laptop.then_some(paints.len() - capture_paints))
+        )?;
+    }
     writeln!(
         out,
         "endpoint={endpoint} source_ticks={source_ticks} skipped_source_ticks={missing} decoded_pictures={} withheld_{short}s={}",
@@ -449,9 +475,9 @@ pub(super) fn write_for(
     match window {
         Ok(window) => {
             writeln!(out, "software_timing=diagnostic clock=uncalibrated")?;
-            stages(out, report)?;
+            stages(out, report, display)?;
             cadence(out, marker, window, &paints, &gaps, detailed)?;
-            latency(out, marker, &bounds, paints.len())?;
+            latency(out, marker, &bounds, capture_paints)?;
         }
         Err(reason) => writeln!(out, "software_timing=unavailable reason={reason}")?,
     }

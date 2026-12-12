@@ -3,6 +3,8 @@
 #include "../../windows-dxgi-capture/host_routing.hpp"
 #include "live_stream.hpp"
 
+#include <algorithm>
+
 namespace windows_video::display {
 
 // Both display executables require the same exact selection for this boot.
@@ -107,7 +109,7 @@ private:
     bool held_ = true;
 };
 
-// A timeout or unusable update leaves the credit intact. Recompute the
+// An unusable poll leaves the credit intact. Recompute the
 // latest due tick after the API calls and never submit past the deadline.
 template <typename Acquire, typename Clock>
 std::optional<std::uint64_t> poll_due(const sustained::Progress& progress,
@@ -117,16 +119,15 @@ std::optional<std::uint64_t> poll_due(const sustained::Progress& progress,
     const auto duration = progress.duration();
     if (now >= duration) return now;
     if (!progress.can_submit(live::due(progress, now))) return std::nullopt;
-    const bool fresh = acquire(epoch + duration);
+    const bool ready = acquire(epoch + duration);
     const auto next = clock();
     if (next < epoch || next - epoch < now) throw std::runtime_error("display clock regressed");
     if (next - epoch >= duration) return next - epoch;
-    if (!fresh) return std::nullopt;
+    if (!ready) return std::nullopt;
     return live::due(progress, next - epoch);
 }
 
-// Never repeat a previous desktop image. Skip pointer-only, pre-epoch and
-// obsolete updates without spending an encoder credit. A protected frame or
+// Identify new desktop images eligible for GPU copy. A protected frame or
 // invalid clock terminates the trial, including during pointer updates.
 struct Updates {
     std::uint64_t last = 0;
@@ -153,6 +154,59 @@ struct Updates {
         }
         return true;
     }
+};
+
+// One private BGRA texture per capture. Only an approved share can convert
+// it again, and only once per new DXGI poll. A missing presentation time
+// here means WAIT_TIMEOUT, zero means a successful pointer-only lease.
+template <Purpose purpose>
+class CaptureUpdates {
+public:
+    template <class Copy>
+    bool observe(std::optional<std::int64_t> presented, bool masked, std::uint64_t started,
+                 std::uint64_t now, std::uint64_t epoch, std::uint64_t frequency, Copy copy) {
+        ready_ = false;
+        if (started < epoch || started < observed_ || now < started) {
+            throw std::runtime_error("invalid display poll clock");
+        }
+        observed_ = now;
+        freshness_ = started;
+        if (presented) {
+            // Even a rejected desktop update supersedes the previous texture.
+            if (*presented) acquisition_.reset();
+            if (updates.accept(*presented, masked, now, epoch, frequency)) {
+                copy();
+                acquisition_ = started;
+                freshness_ = purpose == Purpose::share ? std::min(started, updates.last)
+                                                        : updates.last;
+            }
+        }
+        ready_ = acquisition_ && (purpose == Purpose::share || (presented && *presented));
+        return ready_;
+    }
+
+    std::uint64_t source_qpc() const {
+        return purpose == Purpose::share ? acquisition_.value() : updates.last;
+    }
+
+    bool take(std::uint64_t now, std::uint64_t deadline, std::uint64_t frequency) {
+        if (!ready_) return false;
+        ready_ = false;
+        return now >= observed_ && now < deadline && now - freshness_ <= frequency / 10;
+    }
+
+    void stop() {
+        ready_ = false;
+        acquisition_.reset();
+    }
+
+    Updates updates;
+
+private:
+    std::optional<std::uint64_t> acquisition_;
+    std::uint64_t observed_ = 0;
+    std::uint64_t freshness_ = 0;
+    bool ready_ = false;
 };
 
 } // namespace windows_video::display

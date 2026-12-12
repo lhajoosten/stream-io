@@ -254,6 +254,14 @@ fn main() {
     if matches!(case, "20" | "21") {
         return gameplay(encoder, session, case == "21");
     }
+    let second = |rate| {
+        let mut bytes = packet(last, rate);
+        if case == "39" {
+            // A new picture tick from the original desktop acquisition.
+            bytes[12..20].copy_from_slice(&1000u64.to_be_bytes());
+        }
+        bytes
+    };
     let end = b"END1\0\0\0\x02";
     if encoder {
         let rate = if sharing {
@@ -287,7 +295,7 @@ fn main() {
         if case == "9" {
             return;
         }
-        out.write_all(&packet(last, if case == "1" { rate + 1 } else { rate }))
+        out.write_all(&second(if case == "1" { rate + 1 } else { rate }))
             .unwrap();
         out.write_all(end).unwrap();
         if case == "2" {
@@ -321,7 +329,7 @@ fn main() {
         assert!(
             [5_000_000, 8_000_000, 12_000_000]
                 .into_iter()
-                .any(|rate| bytes == [packet(0, rate), packet(last, rate), end.to_vec()].concat())
+                .any(|rate| bytes == [packet(0, rate), second(rate), end.to_vec()].concat())
         );
         if case == "6" {
             thread::sleep(Duration::from_secs(30));

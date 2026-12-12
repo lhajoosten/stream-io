@@ -86,7 +86,7 @@ public:
     }
 
     void run(const Selection& selection, FrameSize size, std::string_view hint,
-             const std::atomic<bool>& closing) {
+             const std::atomic<bool>& closing, const std::atomic<bool>& duplicating) {
         require_interactive_desktop();
         MONITORINFOEXW info{};
         info.cbSize = sizeof(info);
@@ -115,6 +115,7 @@ public:
             throw Failure{"share-prompt", Exit::error};
         }
         create(prompt);
+        bool announced = false;
         while (!closing.load()) {
             MSG message{};
             for (unsigned i = 0; i < 64 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++i) {
@@ -142,7 +143,7 @@ public:
             }
             if (requested_ && state == State::waiting) {
                 const auto active = L"Sharing " + name + L" for " + duration_label(consent_.duration()) +
-                                    L"\r\nVideo to laptop " + peer;
+                                    L"\r\nStarting video to laptop " + peer;
                 if (!DestroyWindow(share_) || !SetWindowTextW(label_, active.c_str()) ||
                     !SetWindowTextW(stop_, L"Stop sharing (Esc)")) {
                     throw Failure{"share-stop", Exit::error};
@@ -151,6 +152,18 @@ public:
                 layout(active.c_str());
                 SetFocus(stop_);
                 consent_.approve(GetTickCount64()); // only after Stop is visible
+            }
+            // Change the visible status once after DuplicateOutput so even a
+            // still desktop gets a post-approval presentation. Keep focus
+            // and layout unchanged. Only the UI thread touches the label.
+            if (state == State::sharing && !announced && duplicating.load()) {
+                const auto active = L"Sharing " + name + L" for " + duration_label(consent_.duration()) +
+                                    L"\r\nVideo to laptop " + peer;
+                if (!SetWindowTextW(label_, active.c_str()) ||
+                    !RedrawWindow(label_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW)) {
+                    throw Failure{"share-status", Exit::error};
+                }
+                announced = true;
             }
             if (MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
                 == WAIT_FAILED) {
@@ -282,7 +295,7 @@ public:
         : supervisor_(supervisor), consent_(GetTickCount64(), supervisor.duration()),
           ui_([this, &selection, monitor, size, hint = supervisor.hint()] {
               try {
-                  Window(consent_, monitor).run(selection, size, hint, closing_);
+                  Window(consent_, monitor).run(selection, size, hint, closing_, duplicating_);
               } catch (...) {
                   consent_.fail();
               }
@@ -293,6 +306,8 @@ public:
         closing_ = true;
         ui_.join();
     }
+
+    void duplication_ready() const { duplicating_ = true; }
 
     void wait() const {
         while (status() == State::waiting) Sleep(5);
@@ -315,6 +330,7 @@ private:
     const Supervisor& supervisor_;
     Consent consent_;
     std::atomic<bool> closing_{false};
+    mutable std::atomic<bool> duplicating_{false};
     std::thread ui_;
 };
 
