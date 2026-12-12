@@ -4,12 +4,14 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - ".github/actions/native-cache/**"
       - .github/workflows/synthetic-input.yml
       - prototypes/windows-input/**
       - '!prototypes/windows-input/README.md'
   push:
     branches: [main]
     paths:
+      - ".github/actions/native-cache/**"
       - .github/workflows/synthetic-input.yml
       - prototypes/windows-input/**
       - '!prototypes/windows-input/README.md'
@@ -37,6 +39,17 @@ jobs:
           persist-credentials: false
       - name: Prepare pinned Rust toolchain
         run: rustup toolchain install "%RUSTUP_TOOLCHAIN%" --profile minimal --component rustfmt --component clippy
+      - uses: ./.github/actions/native-cache
+        with:
+          scope: input-debug-${{ env.RUSTUP_TOOLCHAIN }}
+          key: >-
+            ${{ hashFiles(
+              '.github/workflows/synthetic-input.yml',
+              'prototypes/lan-video-contract/native-session/Cargo.toml',
+              'prototypes/windows-input/Cargo.lock',
+              'prototypes/windows-input/Cargo.toml'
+            ) }}
+          locks: prototypes/windows-input/Cargo.lock
       - name: Compile and link the synthetic dialog without running it
         run: |
           cargo fmt --check || exit /b 1
@@ -49,3 +62,6 @@ jobs:
           rustc -Vv || exit /b 1
           cargo -V || exit /b 1
           cargo test --locked --offline --bin stream-io-input-fixture
+      - uses: ./.github/actions/native-cache
+        with:
+          save: 'true'

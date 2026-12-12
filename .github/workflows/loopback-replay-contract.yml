@@ -4,11 +4,13 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - ".github/actions/native-cache/**"
       - '.github/workflows/loopback-replay-contract.yml'
       - 'prototypes/lan-video-contract/**'
   push:
     branches: [main]
     paths:
+      - ".github/actions/native-cache/**"
       - '.github/workflows/loopback-replay-contract.yml'
       - 'prototypes/lan-video-contract/**'
 
@@ -30,6 +32,16 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: ./.github/actions/native-cache
+        with:
+          scope: loopback-debug-${{ env.RUSTUP_TOOLCHAIN }}
+          key: >-
+            ${{ hashFiles(
+              '.github/workflows/loopback-replay-contract.yml',
+              'prototypes/lan-video-contract/native-session/Cargo.lock',
+              'prototypes/lan-video-contract/native-session/Cargo.toml'
+            ) }}
+          locks: prototypes/lan-video-contract/native-session/Cargo.lock
       - name: Prepare the disposable certificate generator
         working-directory: prototypes/lan-video-contract/native-session
         run: |
@@ -43,3 +55,6 @@ jobs:
         run: python3 -B prototypes/lan-video-contract/test_replay_contract.py
       - name: Verify synthetic enrollment revocation without media
         run: python3 -B prototypes/lan-video-contract/test_enrollment_policy.py
+      - uses: ./.github/actions/native-cache
+        with:
+          save: 'true'

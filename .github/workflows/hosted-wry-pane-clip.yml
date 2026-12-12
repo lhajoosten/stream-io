@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - ".github/actions/native-cache/**"
       - ".github/workflows/hosted-wry-pane-clip.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-surface-clip-fixture/**"
@@ -16,6 +17,7 @@ on:
   push:
     branches: [main]
     paths:
+      - ".github/actions/native-cache/**"
       - ".github/workflows/hosted-wry-pane-clip.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-surface-clip-fixture/**"
@@ -71,6 +73,18 @@ jobs:
           Copy-Item -LiteralPath 'prototypes/windows-surface-fixture/same_window.rs' -Destination $example
           Copy-Item -LiteralPath 'prototypes/windows-video/native-pane-four/pane_support.rs' -Destination $example
           Copy-Item -LiteralPath 'prototypes/laptop-client-ui/src-tauri/src/preview_lifecycle.rs' -Destination (Join-Path $example 'preview.rs')
+      - uses: ./.github/actions/native-cache
+        with:
+          scope: wry-debug-1.100.1-x86_64-pc-windows-msvc
+          key: >-
+            ${{ hashFiles(
+              '.github/workflows/hosted-wry-pane-clip.yml',
+              '.github/workflows/hosted-wry-surface-fixture.yml',
+              '.github/scripts/stream-io-msvc.cmd',
+              '.wry-pane-source/Cargo.lock',
+              '.wry-pane-source/Cargo.toml'
+            ) }}
+          locks: .wry-pane-source/Cargo.lock
       - name: Build the private static media adapter and one combined example
         working-directory: .wry-pane-source
         shell: cmd
@@ -115,3 +129,6 @@ jobs:
           FIXTURE_SHA: ${{ steps.fixture.outputs.sha }}
         run: |
           & 'prototypes/windows-surface-clip-fixture/run-hosted.ps1' -ExpectedSha $env:FIXTURE_SHA
+      - uses: ./.github/actions/native-cache
+        with:
+          save: 'true'

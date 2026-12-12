@@ -3,6 +3,7 @@ name: Synthetic audio clock
 on:
   pull_request:
     paths:
+      - ".github/actions/native-cache/**"
       - .github/workflows/synthetic-audio.yml
       - prototypes/lan-video-contract/native-session/src/audio_trial*
       - prototypes/lan-video-contract/native-session/src/audio_trial/**
@@ -15,6 +16,7 @@ on:
   push:
     branches: [main]
     paths:
+      - ".github/actions/native-cache/**"
       - .github/workflows/synthetic-audio.yml
       - prototypes/lan-video-contract/native-session/src/audio_trial*
       - prototypes/lan-video-contract/native-session/src/audio_trial/**
@@ -52,6 +54,21 @@ jobs:
           cargo test --locked --offline
           cargo run --locked --offline --quiet
 
+      - uses: ./.github/actions/native-cache
+        with:
+          scope: audio-debug-${{ env.RUSTUP_TOOLCHAIN }}
+          key: >-
+            ${{ hashFiles(
+              '.github/workflows/synthetic-audio.yml',
+              'prototypes/windows-audio/Cargo.toml',
+              'prototypes/lan-video-contract/native-session/Cargo.lock',
+              'prototypes/lan-video-contract/native-session/Cargo.toml',
+              'prototypes/windows-audio/output/Cargo.lock',
+              'prototypes/windows-audio/output/Cargo.toml'
+            ) }}
+          locks: |
+            prototypes/lan-video-contract/native-session/Cargo.lock
+            prototypes/windows-audio/output/Cargo.lock
       - name: Exercise authenticated audio with disposable loopback and mock playback
         working-directory: prototypes/lan-video-contract/native-session
         run: |
@@ -67,6 +84,9 @@ jobs:
           cargo clippy --frozen --all-targets -- -D warnings
           cargo test --frozen --bin stream-io-audio-output
           python3 -B tests/gameplay.py
+      - uses: ./.github/actions/native-cache
+        with:
+          save: 'true'
 
   windows-output:
     runs-on: windows-2022
@@ -83,6 +103,19 @@ jobs:
           persist-credentials: false
       - name: Prepare pinned Rust toolchain
         run: rustup toolchain install "%RUSTUP_TOOLCHAIN%" --profile minimal --component rustfmt --component clippy
+      - uses: ./.github/actions/native-cache
+        with:
+          scope: audio-output-debug-${{ env.RUSTUP_TOOLCHAIN }}
+          key: >-
+            ${{ hashFiles(
+              '.github/workflows/synthetic-audio.yml',
+              '.github/scripts/stream-io-msvc.cmd',
+              'prototypes/windows-audio/Cargo.toml',
+              'prototypes/lan-video-contract/native-session/Cargo.toml',
+              'prototypes/windows-audio/output/Cargo.lock',
+              'prototypes/windows-audio/output/Cargo.toml'
+            ) }}
+          locks: prototypes/windows-audio/output/Cargo.lock
       - name: Compile and link the WASAPI trial without running it
         run: |
           call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
@@ -91,3 +124,6 @@ jobs:
           cargo clippy --locked --offline --all-targets -- -D warnings || exit /b 1
       - name: Exercise the hidden control dialog and synthetic endpoints without media devices
         run: cargo test --locked --offline --bin stream-io-audio-output
+      - uses: ./.github/actions/native-cache
+        with:
+          save: 'true'
