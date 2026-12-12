@@ -2,9 +2,9 @@
 
 ## Outcome
 
-The repository has a constitution, a Chief of Staff operating protocol, a task and evidence record contract, engineering gates and a playable LAN specification. The Chief of Staff delegates product work and controls milestone acceptance. Specialists and independent verifiers activate on demand. A local Git baseline preserves the governance. The first planning assignments begin in a fresh Chief of Staff session.
+The bootstrap established a constitution, a Chief of Staff operating protocol, a task and evidence record contract, engineering gates and a playable LAN specification. The Chief of Staff delegates product work and controls milestone acceptance. Specialists and independent verifiers activate on demand. A local Git baseline recorded the initial governance. Detailed governance files live in the optional local `.agents/` directory. The first planning assignments begin in a fresh Chief of Staff session.
 
-The install occurred in the Stream I/O project root on `main`. The branch was unborn during the delegation exercises, so synthetic candidates used content hashes. The bootstrap created governance and disposable operational evidence only. [Constitution](../../AGENTS.md) · [Operations](../../.agents/operations.md) · [Records](../../.agents/records.md) · [Engineering gates](../../.agents/engineering.md)
+The install occurred in the Stream I/O project root on `main`. The branch was unborn during the delegation exercises, so synthetic candidates used content hashes. The bootstrap created governance and disposable operational evidence only. [Constitution](../../AGENTS.md)
 
 ## Validation
 
@@ -22,4 +22,4 @@ Local exercise receipts are under ignored `.swarm/bootstrap-smoke/.swarm/attempt
 
 Native collaboration was exercised in the bootstrap session with a shared workspace and isolated conversation contexts. Use explicit write ownership on that surface. The installed Codex CLI reported version 0.172.0 and exposed session and structured-output options in help. A local prompt discovery probe, `codex debug prompt-input`, stopped at a read-only filesystem error. The standalone CLI fallback remains unverified here. The handover starts by checking the fresh session's capabilities and supports recovery from disk without prior conversation.
 
-The bootstrap used scoped approval for the protected governance path and local Git metadata. A future session must confirm its own write permissions. Confirm target Windows access, OS and drivers, client hardware decoding and LAN topology during feasibility. Runtime continuation depends on an active authorized session or an authorized external launcher. [Runtime notes](../../.agents/operations.md#runtime-selection) · [Fresh Chief of Staff prompt](handover.md)
+The bootstrap used scoped approval for the protected governance path and local Git metadata. A future session must confirm its own write permissions. Confirm target Windows access, OS and drivers, client hardware decoding and LAN topology during feasibility. Runtime continuation depends on an active authorized session or an authorized external launcher. [Fresh Chief of Staff prompt](handover.md)

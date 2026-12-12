@@ -24,6 +24,5 @@ through the Project Owner. For suspected vulnerabilities, follow the
 [security policy](SECURITY.md). Keep sensitive material out of public issues
 and pull requests.
 
-See [AGENTS.md](AGENTS.md), [.agents/operations.md](.agents/operations.md) and
-[CONTRIBUTING.md](CONTRIBUTING.md) for the actual operating and integration
-procedures.
+See the [repository constitution](AGENTS.md) and
+[contribution guide](CONTRIBUTING.md) for shared operating and integration rules.
