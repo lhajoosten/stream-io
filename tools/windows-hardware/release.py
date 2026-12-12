@@ -15,6 +15,7 @@ from packages import CHECKSUMS, MAX_BYTES, REPOSITORY, TARGET, checksums, digest
 transport = import_module("windows-packages.release")
 
 AUTHORS = ("rolling-release-log[bot]", "github-actions[bot]")
+PAIRING_RC = "v0.4.0-rc"
 REVIEW = ".rolling-release/review.json"
 INVENTORY = "INVENTORY.txt"
 COMMON = {
@@ -48,14 +49,19 @@ def select(env, event, publishing):
     require(env["GITHUB_REPOSITORY"] == repo["full_name"] == REPOSITORY, "Unexpected repository")
     if kind == "pull_request":
         pr = event["pull_request"]
-        require(not publishing and pr["head"]["repo"]["full_name"] == REPOSITORY
-                and (pr["head"]["ref"], pr["base"]["ref"]) in {
-                    ("o001/windows-hardware", "main"), ("o001/windows-hardware", "o001/game-audio"),
-                    ("o001/pairing-connection", "main"),
-                }, "Unexpected rehearsal")
+        require(not publishing and pr["head"]["repo"]["full_name"] == REPOSITORY,
+                "Unexpected rehearsal")
         sha = revision(pr["head"]["sha"])
+        preview = f"hardware-preview-{sha[:12]}"
+        tags = {
+            ("o001/windows-hardware", "main"): preview,
+            ("o001/windows-hardware", "o001/game-audio"): preview,
+            ("o001/pairing-connection", "main"): PAIRING_RC,
+        }
+        branches = pr["head"]["ref"], pr["base"]["ref"]
+        require(branches in tags, "Unexpected rehearsal")
         require(git(".", "rev-parse", "HEAD").decode().strip() == sha, "Expected exact PR head")
-        return f"hardware-preview-{sha[:12]}", sha
+        return tags[branches], sha
 
     require(repo["default_branch"] == "main" and env["GITHUB_REF"] == "refs/heads/main"
             and env["GITHUB_REF_PROTECTED"] == "true", "Expected protected default main")
@@ -90,7 +96,7 @@ def select(env, event, publishing):
 def verify(folder, tag, sha):
     """Check independent allowlists and actual bytes. Never execute an artifact here."""
     revision(sha)
-    if tag != f"hardware-preview-{sha[:12]}":
+    if tag not in (PAIRING_RC, f"hardware-preview-{sha[:12]}"):
         release_tag(tag)
     names = [f"Stream-IO-Installer-{role.title()}-{tag}-windows-x64.exe" for role in PAYLOAD]
     require({path.name for path in folder.iterdir()} == {*names, INVENTORY, CHECKSUMS},
