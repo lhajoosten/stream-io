@@ -269,7 +269,6 @@ export function Playback({
                     <VolumeSlider prefs={prefs} />
                   </div>
                 )}
-                <p>{prefs.quality} requested · No live profile</p>
                 {settings}
               </div>
             ) : (

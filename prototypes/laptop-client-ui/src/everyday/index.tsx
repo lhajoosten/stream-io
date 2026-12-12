@@ -123,7 +123,6 @@ export function Everyday({
           role={role}
           prefs={role === "host" ? host : laptop}
           paired={paired}
-          onResetAppearance={appearance.reset}
           onBack={() => go("home", role)}
         />
       ) : screen === "last" ? (

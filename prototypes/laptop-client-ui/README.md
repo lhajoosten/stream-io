@@ -72,6 +72,14 @@ host audio approved, use the speaker icon for local mute. On narrow screens
 the volume slider moves to Session settings. **Simulate** opens the
 interruption choices. No video, sound or input travels between devices.
 
+Choose **Session settings** → **Preview reset** to review the same laptop
+defaults as in **Preferences** → **General**. Press Esc or choose **Cancel**
+to return without changes. **Restore defaults** switches to Ocean Depths,
+mutes local playback at 70% volume and clears the saved preset immediately.
+Play continues with the same output, quality request, pairing and host
+permissions. If the current request differs from Balanced, the panel shows
+both choices. Try Balanced in the next session before using **Save as working**.
+
 ### Mark a rough moment during play
 
 Tab to **Mark a stutter** and press Enter or Space, or click it while

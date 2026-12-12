@@ -23,6 +23,11 @@ export function supported(quality: Quality, limited: boolean) {
   return !limited || profiles[quality].mbps <= 8;
 }
 
+// Reset can change the next request while the mounted player keeps its original one.
+export function canSaveWorking(current: Quality, next: Quality, limited: boolean) {
+  return current === next && supported(current, limited);
+}
+
 const audioKey = "stream-io.laptop.audio.v1";
 const pairKey = "stream-io.laptop.quality.v1";
 const defaultAudio = { volume: 70, muted: true };
@@ -131,9 +136,9 @@ export function usePreferences(role: Role, pairId?: number) {
       if (paired) setLimitedPair(value ? pairId : undefined);
     },
     choose,
-    saveWorking() {
-      if (paired && supported(active.quality, limited)) {
-        save({ quality: active.quality, working: active.quality });
+    saveWorking(current: Quality) {
+      if (paired && canSaveWorking(current, active.quality, limited)) {
+        save({ quality: current, working: current });
       }
     },
     reset() {

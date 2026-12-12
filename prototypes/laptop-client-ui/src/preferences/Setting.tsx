@@ -54,9 +54,19 @@ export function Setting({ label, children }: { label: ReactNode; children: React
   );
 }
 
-export function QualityRequest({ quality, children }: { quality: Quality; children?: ReactNode }) {
+export function QualityRequest({
+  quality,
+  variant = "preferences",
+  children,
+}: {
+  quality: Quality;
+  variant?: "preferences" | "session";
+  children?: ReactNode;
+}) {
   return (
-    <Setting label={`Requested · ${quality} · ${target(quality)}`}>
+    <Setting
+      label={`${variant === "session" ? "This session · " : ""}Requested · ${quality} · ${target(quality)}`}
+    >
       <p>Actual resolution, frame rate and bitrate unavailable in this simulation.</p>
       {children}
     </Setting>
@@ -77,22 +87,34 @@ export function Confirm({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    if (cancel.current) cancel.current.autofocus = true;
     ref.current?.showModal();
   }, []);
   return (
     <dialog
       ref={ref}
+      className="pref-confirm flex-col gap-4 open:flex"
       aria-labelledby="pref-confirm-title"
       aria-describedby="pref-confirm-copy"
+      onKeyDown={(event) => {
+        // Let the native dialog cancel without also closing the player menu.
+        if (event.key === "Escape") event.stopPropagation();
+      }}
       onClose={onClose}
     >
-      <h2 id="pref-confirm-title">{title}</h2>
-      <div id="pref-confirm-copy" className="mt-4 mb-6">
-        {children}
+      <div
+        className="overflow-auto overscroll-contain focus-visible:outline-3 focus-visible:outline-focus"
+        tabIndex={0}
+      >
+        <h2 id="pref-confirm-title">{title}</h2>
+        <div id="pref-confirm-copy" className="mt-4 pb-1">
+          {children}
+        </div>
       </div>
-      <Actions className="pref-actions justify-end">
-        <Button variant="secondary" onClick={() => ref.current?.close()}>
+      <Actions className="shrink-0 justify-end">
+        <Button ref={cancel} variant="secondary" onClick={() => ref.current?.close()}>
           Cancel
         </Button>
         <Button
