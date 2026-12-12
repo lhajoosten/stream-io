@@ -146,10 +146,10 @@ impl Timing {
         Ok((c2, c3))
     }
 
-    /// Synthetic v2 keeps only the previous picture's h1. On a full
+    /// FRM2 keeps only the previous picture's h1. On a full
     /// window the caller must consume the returned probe before sending
     /// again. Drain that last pending picture before sending END.
-    pub(super) fn send_synthetic(
+    pub(super) fn send_pipelined(
         &mut self,
         tls: &mut impl Write,
         id: &SessionId,
@@ -182,7 +182,7 @@ impl Timing {
         Ok(if end { Some(h1) } else { pending.replace(h1) })
     }
 
-    pub(super) fn confirm_synthetic(
+    pub(super) fn confirm_pipelined(
         &mut self,
         tls: &mut impl Read,
         id: &SessionId,
@@ -312,15 +312,15 @@ impl Timing {
         Ok(())
     }
 
-    /// Only adjacent synthetic picture probes can overlap. PRE, END
+    /// Only adjacent pipelined picture probes can overlap. PRE, END
     /// and POST are barriers. Both host stamp sequences stay sorted,
     /// which also preserves the two binary searches for paint bounds.
-    pub fn ordered(&self, synthetic: bool) -> bool {
+    pub fn ordered(&self, pipelined: bool) -> bool {
         let probes = &self.probes;
         probes.iter().all(|p| p.h4 >= p.h1 && p.c3 >= p.c2)
             && probes.windows(2).enumerate().all(|(i, pair)| {
                 let (a, b) = (&pair[0], &pair[1]);
-                let pictures = synthetic && i > 0 && i + 3 < probes.len();
+                let pictures = pipelined && i > 0 && i + 3 < probes.len();
                 a.c3 <= b.c2 && a.h1 <= b.h1 && a.h4 <= b.h4 && (pictures || a.h4 <= b.h1)
             })
             && probes.windows(3).all(|p| p[0].h4 <= p[2].h1)
@@ -447,7 +447,7 @@ mod tests {
             };
             let mut t = Timing::default();
             let mut pending = None;
-            let result = t.send_synthetic(&mut out, &ID, b"picture", &mut pending, false);
+            let result = t.send_pipelined(&mut out, &ID, b"picture", &mut pending, false);
             if limit == 0 {
                 assert!(result.is_err());
                 assert_eq!(pending, None);
@@ -471,14 +471,14 @@ mod tests {
         let confirm = |host: &mut Timing, h1, (ready, n), now: &mut u64| {
             *now = ready;
             let ack = message(b"RCV1", &ID, [n, 1_000_000, n * 2, n * 2 + 1]);
-            host.confirm_synthetic(&mut ack.as_slice(), &ID, h1)
+            host.confirm_pipelined(&mut ack.as_slice(), &ID, h1)
                 .unwrap();
         };
         confirm(&mut host, 0, (0, 0), &mut now_ms); // PRE
         for n in 1..=900 {
             let mut wire = Vec::new();
             let wait = host
-                .send_synthetic(&mut wire, &ID, b"picture", &mut pending, false)
+                .send_pipelined(&mut wire, &ID, b"picture", &mut pending, false)
                 .unwrap();
             assert_eq!(word(&mut &wire[20..]).unwrap(), n);
             queue.push_back((now_ms + 40, n));
@@ -514,10 +514,10 @@ mod tests {
         for kind in [ErrorKind::ConnectionAborted, ErrorKind::TimedOut] {
             let mut host = Timing::default();
             let pre = message(b"RCV1", &ID, [0, 1000, 10, 11]);
-            host.confirm_synthetic(&mut pre.as_slice(), &ID, 0).unwrap();
+            host.confirm_pipelined(&mut pre.as_slice(), &ID, 0).unwrap();
             let mut pending = None;
             let mut send = || {
-                host.send_synthetic(&mut io::sink(), &ID, b"picture", &mut pending, false)
+                host.send_pipelined(&mut io::sink(), &ID, b"picture", &mut pending, false)
                     .unwrap()
             };
             assert!(send().is_none());
@@ -528,7 +528,7 @@ mod tests {
             let ack = message(b"RCV1", &ID, [1, 1000, 15, 16]);
             let mut partial = ack[..ack.len() - 1].chain(Stop(Some(kind)));
             let error = host
-                .confirm_synthetic(&mut partial, &ID, first)
+                .confirm_pipelined(&mut partial, &ID, first)
                 .unwrap_err();
             assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), kind);
             assert_eq!(host.probes.len(), 1);
@@ -539,11 +539,11 @@ mod tests {
     fn truncated_wrong_session_stale_or_reordered_ack_never_completes_a_picture() {
         let mut host = Timing::default();
         let first = message(b"RCV1", &ID, [0, 1000, 10, 11]);
-        host.confirm_synthetic(&mut first.as_slice(), &ID, 0)
+        host.confirm_pipelined(&mut first.as_slice(), &ID, 0)
             .unwrap();
         let good = message(b"RCV1", &ID, [1, 1000, 15, 16]);
         for n in 0..good.len() {
-            assert!(host.confirm_synthetic(&mut &good[..n], &ID, 0).is_err());
+            assert!(host.confirm_pipelined(&mut &good[..n], &ID, 0).is_err());
         }
         for bad in [
             first,
@@ -553,7 +553,7 @@ mod tests {
             message(b"RCV1", &ID, [1, 1000, 9, 10]),
             message(b"RCV1", &ID, [1, 1000, 16, 15]),
         ] {
-            assert!(host.confirm_synthetic(&mut bad.as_slice(), &ID, 0).is_err());
+            assert!(host.confirm_pipelined(&mut bad.as_slice(), &ID, 0).is_err());
         }
         assert_eq!(host.probes.len(), 1);
     }

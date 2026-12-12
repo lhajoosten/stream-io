@@ -46,18 +46,25 @@ struct FrameSize {
 
 inline constexpr FrameSize encoded_size{pattern_width, pattern_height};
 
-// Only the default share helper can downscale a full 16:9 desktop. The
-// experimental helper requires an exact match, including after approval.
+// Every authorized source is 16:9. Use the largest exact 16:9 picture
+// whose centered edges all fall on NV12 chroma boundaries. Each output
+// dimension is divisible by four, so the scale in units of 16x9 must be too.
+inline constexpr auto picture_scale =
+    std::min(encoded_size.width / 16, encoded_size.height / 9) / 4 * 4;
+inline constexpr FrameSize picture_size{16 * picture_scale, 9 * picture_scale};
+inline constexpr auto picture_left = (encoded_size.width - picture_size.width) / 2;
+inline constexpr auto picture_top = (encoded_size.height - picture_size.height) / 2;
+static_assert(picture_left % 2 == 0 && picture_top % 2 == 0);
+
+// Never infer the physical source mode from a scaled stream resolution.
 inline std::optional<FrameSize> source_size(const host_routing::OutputIdentity& output,
                                             Purpose purpose) {
     const auto width = std::int64_t(output.right) - output.left;
     const auto height = std::int64_t(output.bottom) - output.top;
-#ifdef STREAM_IO_DESKTOP_1440
-    if (purpose != Purpose::share) return std::nullopt;
-#else
     if (purpose == Purpose::share && width == 2560 && height == 1440) return FrameSize{2560, 1440};
-#endif
+#ifndef STREAM_IO_DESKTOP_1440
     if (width == encoded_size.width && height == encoded_size.height) return encoded_size;
+#endif
     return std::nullopt;
 }
 

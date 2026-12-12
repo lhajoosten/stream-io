@@ -29,17 +29,23 @@ Expect `NotSigned`. The installer includes `Start-Here.txt`, `Hardware-Test-Guid
 
 For a new pair, choose [Pair devices](hardware-test-guide.md#2-pair-with-a-six-digit-code) on both devices. Show the code on the gaming PC, enter it on the laptop, compare both screens and approve on each. LAN discovery is the default. Optional Bluetooth discovery still requires a private LAN. Pairing by code requires no OpenSSL installation, hash entry or file copying. The paired app opens to [view-only desktop sharing](hardware-test-guide.md#share-your-desktop-from-the-app). **Find displays** reads local metadata only. Sharing waits for native approvals on both PCs and a separate confirmation of the monitor on the gaming PC. **Motion test** opens the generated presets. In this installed app, **Start live test** and **Start retry** each grant local permission for one generated test without another prompt. Keep the independent installer and payload checks above. Separate console tests still need verified hashes and approval.
 
-The hardware builder compiles five helpers before the setup window. It passes their exact SHA-256 values only to the hardware window build. The host keeps display discovery in the 1080p encoder. The dedicated 1440p helpers use `/DSTREAM_IO_DESKTOP_1440=1` for every translation unit and accept only supervised desktop streaming. Choosing 1440p requires a 2560 × 1440 source and matching approval on both PCs.
+The hardware builder compiles eleven helpers before the setup window. It passes their exact SHA-256 values only to the hardware window build. The host keeps display discovery in the 1080p encoder. The 1440p60 pair uses `/DSTREAM_IO_DESKTOP_1440=1`. The 120 fps pairs each use only `/DSTREAM_IO_DESKTOP_120=H` as the profile flag for every translation unit, where H is 1440, 1600 or 1800. All four dedicated pairs accept only supervised desktop streaming from a 2560 × 1440 source with matching approval on both PCs.
 
 | Installed role and file | Window build variable | Use |
 | --- | --- | --- |
 | `host/video-encode.exe` | `STREAM_IO_HOME_ENCODE_SHA256` | Generated motion |
 | `host/video-share.exe` | `STREAM_IO_SHARE_SHA256` | Display inventory and 1080p desktop |
-| `host/video-share-1440.exe` | `STREAM_IO_SHARE_1440_SHA256` | Experimental 1440p desktop |
+| `host/video-share-1440.exe` | `STREAM_IO_SHARE_1440_SHA256` | Experimental 1440p60 desktop |
+| `host/video-share-1440-120.exe` | `STREAM_IO_SHARE_1440_120_SHA256` | Experimental 2560 × 1440 at 120 fps |
+| `host/video-share-1600-120.exe` | `STREAM_IO_SHARE_1600_120_SHA256` | Experimental 2880 × 1600 at 120 fps |
+| `host/video-share-1800-120.exe` | `STREAM_IO_SHARE_1800_120_SHA256` | Experimental 2880 × 1800 at 120 fps |
 | `laptop/video-decode.exe` | `STREAM_IO_SHARE_DECODE_SHA256` | Generated motion and 1080p desktop |
-| `laptop/video-decode-1440.exe` | `STREAM_IO_SHARE_DECODE_1440_SHA256` | Experimental 1440p desktop |
+| `laptop/video-decode-1440.exe` | `STREAM_IO_SHARE_DECODE_1440_SHA256` | Experimental 1440p60 desktop |
+| `laptop/video-decode-1440-120.exe` | `STREAM_IO_SHARE_DECODE_1440_120_SHA256` | Experimental 2560 × 1440 at 120 fps |
+| `laptop/video-decode-1600-120.exe` | `STREAM_IO_SHARE_DECODE_1600_120_SHA256` | Experimental 2880 × 1600 at 120 fps |
+| `laptop/video-decode-1800-120.exe` | `STREAM_IO_SHARE_DECODE_1800_120_SHA256` | Experimental 2880 × 1800 at 120 fps |
 
-First Run separately pins the window and motion helpers. Staging and the disposable installation test check each role’s embedded hashes against its actual files. The [private first-run kit](first-run-kit.md) clears the hardware pins and omits the display encoders and 1440p decoder.
+First Run separately pins the window and motion helpers. Staging and the disposable installation test check each role’s embedded hashes against its actual files. The [private first-run kit](first-run-kit.md) clears the hardware pins and omits the display encoders and all dedicated desktop decoders.
 
 ## How a release gets its downloads
 
@@ -52,8 +58,8 @@ Keep `main` protected and permit the pinned actions and scoped workflow-token wr
 
 ## Preview and recovery
 
-- The read-only workflow builds the **exact PR head** for same-repository PRs. It labels both installers and the inventory `v0.4.0-rc.8` for `o001/idle-desktop` into `main`. PRs from `o001/windows-hardware` into `main` or `o001/game-audio` retain `hardware-preview-<first 12 commit characters>`. Repository readers can download all four files together as the Actions artifact `windows-hardware-<full commit SHA>` for one day.
-- PRs cannot publish. Publication of `v0.4.0-rc.8` requires separate owner authorization for a GitHub prerelease. Verify the successful check and build jobs, all four digests and the inventory tag. The prerelease tag must point to the exact reviewed PR head recorded as `Source` in the inventory. Rolling Release and manual retries accept only stable `vX.Y.Z` tags.
+- The read-only workflow builds the **exact PR head** for same-repository PRs. It labels both installers and the inventory `v0.4.0-rc.9` for `o001/panel120` into `main`. PRs from `o001/windows-hardware` into `main` or `o001/game-audio` retain `hardware-preview-<first 12 commit characters>`. Repository readers can download all four files together as the Actions artifact `windows-hardware-<full commit SHA>` for one day.
+- PRs cannot publish. Publication of `v0.4.0-rc.9` requires separate owner authorization for a GitHub prerelease. Verify the successful check and build jobs, all four digests and the inventory tag. The prerelease tag must point to the exact reviewed PR head recorded as `Source` in the inventory. Rolling Release and manual retries accept only stable `vX.Y.Z` tags.
 - Uploads are separate API requests. A network fault or race may leave a partial public set. Record the run, tag, commit, release ID and digests. If still authorized, **rerun the failed publish job in that same run** while its one-day artifact is available. It can skip byte-identical assets. A fresh build may produce different bytes even from the same commit.
 - For a missed trigger, a recovered Rolling Release publication or a new build with no conflicting files, use **Actions → Windows hardware installers → Run workflow** on protected default `main`. Supply the existing exact tag and full lowercase release landing SHA. Leave **publish** unchecked to validate, build and test without retaining or posting downloads. For an authorized retry check **publish**. Runs for the same SHA serialize. Verify each downloaded asset against the successful build, including after any retry.
 - Stop on conflicting bytes, incomplete upload states, a changed tag or release, missing rights or policy blocks. Preserve the evidence for owner review. Never delete or overwrite a conflicting asset to force a retry. If necessary plan a new reviewed release. A release upload and clean-machine verification are separate outcomes.
@@ -66,7 +72,7 @@ From the repository root with Git, Python 3.11+ and actionlint, run the disposab
 python3 -I -B -m unittest discover -s tools/first-run-kit -v -b
 python3 -I -B -m unittest discover -s tools/windows-packages -v -b
 python3 -I -B -m unittest discover -s tools/windows-hardware -v -b
-actionlint .github/workflows/windows-hardware.yml
+actionlint .github/workflows/windows-hardware.yml .github/workflows/hosted-msvc-synthetic-video.yml
 ```
 
 Review the notice inventory and redistribution terms for the actual build. Keep the clean Windows checks, installed-app behavior and [physical qualification](../operations/physical-test-handoff.md) separate from the hosted packaging result.

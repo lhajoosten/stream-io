@@ -50,12 +50,22 @@ export function SetupWindow({
   );
 }
 
-export function Screen({ ref, children, compact }: Content & { ref?: Ref<HTMLElement>; compact?: boolean }) {
+export function Screen({
+  ref,
+  children,
+  compact,
+}: Content & { ref?: Ref<HTMLElement>; compact?: boolean | "desktop" }) {
   return (
     <main
       ref={ref}
       tabIndex={-1}
-      className={compact ? "space-y-3 py-4 outline-none" : "space-y-4 py-6 outline-none"}
+      className={
+        compact === "desktop"
+          ? "space-y-2 py-2 outline-none"
+          : compact
+            ? "space-y-3 py-4 outline-none"
+            : "space-y-4 py-6 outline-none"
+      }
       onKeyDownCapture={(event) => {
         // Holding Start must not activate Stop when focus moves to it.
         if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();

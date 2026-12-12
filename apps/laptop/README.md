@@ -39,20 +39,37 @@ notifications before sharing. Stay present throughout.
    only. Choose the exact display to share, even if only one is listed.
    Supported NVIDIA sources are upright 8-bit SDR displays at 1920 × 1080
    or 2560 × 1440. The source size appears next to the display picker.
-2. Match **Stream resolution** and **Duration** on both devices. **1080p**
-   (default) sends 1920 × 1080 from either source size. **1440p · Experimental**
-   sends 2560 × 1440 only from an exact 2560 × 1440 source. Both modes
-   target 60 fps at 8 Mbps with the GDI laptop player. The viewer fits the
-   video to its window. Windows display settings stay unchanged. A mismatch
-   requires a new attempt. There is no automatic fallback.
-3. On both devices choose **15 seconds** (default) or explicitly opt into
+2. Match the resolution **and frame rate** under **Stream resolution**
+   on both devices. The GDI player fits the stream to its window without
+   changing Windows display settings. These are targets. Hardware and LAN
+   capacity can limit actual frame rates. An unsupported profile or a
+   mismatch requires a new attempt. There is no automatic fallback.
+
+   | Stream resolution | Target | Gaming PC display |
+   | --- | --- | --- |
+   | **1080p** (default) | 60 fps at 8 Mbps | Either source size |
+   | **1440p · Experimental** | 60 fps at 8 Mbps | 2560 × 1440 |
+   | **2560 × 1440** (experimental) | 120 fps at 60 Mbps | 2560 × 1440 |
+   | **2880 × 1600** (experimental) | 120 fps at 60 Mbps | 2560 × 1440, scaled with black bars at the sides |
+   | **2880 × 1800** (experimental) | 120 fps at 60 Mbps | 2560 × 1440, scaled with black bars above and below |
+
+   The larger streams preserve the full desktop and its proportions.
+   Scaling adds no desktop detail. Both devices must support the selected
+   H.264 profile. Try the short session first.
+3. Match **Bitrate** on both devices. **Profile default** uses the target
+   in the table. The experimental **120 Mbps** and **240 Mbps** options
+   override that target for any desktop profile, even if you switch
+   resolution or frame rate before starting. Actual bitrate can vary.
+   Use a LAN with headroom above the selected rate. Returning home
+   resets the choice to **Profile default**.
+4. On both devices choose **15 seconds** (default) or explicitly opt into
    **Up to 65 minutes** for this session. Choose **Share desktop** on
    the PC and verify the separate approval prompt. After approval, choose
    **Watch desktop** on the laptop and approve within 60 seconds.
-4. On the PC verify the exact display and paired laptop in the capture
+5. On the PC verify the exact display and paired laptop in the capture
    prompt within 30 seconds. Decline any mismatch. Keep the Stop control
    visible. The laptop viewer opens separately.
-5. **Stop** requests cancellation. Closing the app also requests Stop.
+6. **Stop** requests cancellation. Closing the app also requests Stop.
    Check both devices and verify that capture, playback and listening
    have ended before another attempt. Compare exchanged pictures and
    skipped source ticks. Local elapsed time includes approval. Distinct

@@ -14,13 +14,37 @@ Check the physical screen even if two monitors have identical resolutions.
 Cancel if any detail or the location is unexpected. Listing and selecting
 a screen never authorize capture.
 
-Choose the same video resolution and duration on both machines. The
-default 1920 × 1080 stream accepts either a 1080p or 1440p host display.
-The installed hardware app also offers an **experimental 2560 × 1440**
-stream from a native 2560 × 1440 display only. The laptop can fit the
-picture to a smaller window. The transmitted picture stays 2560 × 1440.
-Neither machine changes display settings. On a mismatch, unsupported
-codec or failed trial, make a new explicit choice and approve again.
+Choose the same video resolution, frame rate, bitrate and duration on both
+machines.
+The default 1920 × 1080 at 60 fps accepts either a 1080p or 1440p host display.
+The experimental 2560 × 1440 at 60 fps requires a 2560 × 1440 display.
+Both request 8 Mbps by default.
+
+Three experimental view-only profiles target **120 fps** from
+a 2560 × 1440 host display only. They default to 60 Mbps, use H.264 Main
+and support both durations. The processor preserves the full 16:9 desktop
+and centers it with even edges for NV12. It fills any remaining area
+with black.
+
+| Video size | Picture size | Padding per side (left/right, top/bottom) | Level | Trial marker | Session marker |
+| --- | --- | --- | --- | --- | --- |
+| 2560 × 1440 | 2560 × 1440 | 0, 0 | 5.2 | `H1415` | `H1465` |
+| 2880 × 1600 | 2816 × 1584 | 32, 8 | 6 | `H1615` | `H1665` |
+| 2880 × 1800 | 2880 × 1620 | 0, 90 | 6 | `H1815` | `H1865` |
+
+The installed app offers **Profile default**, **120 Mbps** and **240 Mbps**
+for all five view-only profiles. An override changes the requested average
+video bitrate. Both peers must agree before the codecs start. Confirm the
+target on the host approval prompt. Higher settings can exceed the available
+network or codec capacity. An oversized access unit still ends the attempt.
+Game, synthetic and local diagnostic modes keep their existing settings.
+
+Neither machine changes display settings. Scaling adds no desktop detail.
+The laptop can fit the video to a smaller window. The encoder schedule
+does not establish the rate of unique desktop updates, delivered frames
+or panel refreshes. Hardware support and sustained performance need testing
+on the selected pair. If a codec rejects a profile, the attempt ends.
+Make a new explicit choice and approve again.
 
 The [local display experiment](LOCAL-DISPLAY.md) still discards every access
 unit. Its executable cannot send video. The [synthetic trial](README.md)
@@ -51,19 +75,23 @@ Pin the host and laptop binaries independently. A rebuild requires fresh
 review and pins. Keep command lines, peer hints and private paths out of
 the results.
 
-The commands above build the default helpers. For the experimental mode
-use the hardware kit build, which compiles `video-share-1440.exe` and
-`video-decode-1440.exe` with `/DSTREAM_IO_DESKTOP_1440=1` across all
-translation units. Each has a separate executable pin. Keep this define
-off for the local diagnostic, synthetic tools and default binaries.
+The commands above build the default helpers. Use the hardware kit build
+for the experimental modes. It compiles `video-share-1440.exe` and
+`video-decode-1440.exe` for 60 fps with `/DSTREAM_IO_DESKTOP_1440=1`.
+For 120 fps it compiles `video-share-H-120.exe` and `video-decode-H-120.exe`
+with `/DSTREAM_IO_DESKTOP_120=H`, substituting 1440, 1600 or 1800 for H
+across all translation units. Each has a separate executable pin. Keep
+both defines off for the local diagnostic, synthetic tools and default
+binaries. Never pass both together.
 
 - `bash tools/check-portable.sh` exercises dual-display selection, bounded
-  metadata, both source and encoded profiles, cross-profile rejection,
+  metadata, source and encoded profiles, cross-profile rejection,
   mock approvals, expiration, route rejection, idle refreshes, transitions
   back to motion, stale updates, cancellation during a partial write,
-  wire bytes, invalid units and viewer policy. A fake clock and generated
-  records cover the full 234,000-tick schedule, skips, high-frequency QPC
-  arithmetic, bounded queues, overrun and drain.
+  default and override wire bytes, invalid options and units, and viewer
+  policy. A fake clock and generated records cover the full 234,000- and
+  468,000-tick schedules, skips, high-frequency QPC arithmetic, bounded
+  queues, overrun and drain.
 - [Hosted MSVC](../../../.github/workflows/hosted-msvc-synthetic-video.yml)
   builds and inspects the sharing executable without running it. A separate
   Windows test uses generated DXGI and D3D11 descriptors and control
@@ -95,8 +123,9 @@ for whole-display sharing, the receiving laptop and any retained metrics.
    display in the supervisor. After both sides authorize and authenticate,
    compare the duration, laptop certificate prefix, all five display
    fields, source resolution and selected video size in the host
-   prompt. For 1440p, check for the experimental label and 2560 × 1440
-   on both sides of the conversion. Cancel is initially focused. For the trial,
+   prompt. For experimental profiles, confirm the 2560 × 1440 source
+   and correct output size. Verify the fps and Mbps targets for every profile.
+   Cancel is initially focused. For the trial,
    choose **Share display once** within 30 seconds to allow the encoder
    to activate and start duplication. Never approve an unexpected prompt.
 3. Keep the top-left sharing control visible. **Stop sharing**, Esc with
@@ -131,10 +160,10 @@ The laptop child uses `--live-display-session` with its selected adapter.
 The 30-second confirmation deadline and 45-second initial media wait stay
 fixed. Neither packets nor continued activity can renew the grant.
 
-The separate 60 Hz session schedule admits ticks 0 through 233999, with
-no capture submissions after the 3,900-second acquisition window. It
-keeps only the next tick and submitted count alongside the existing fixed
-queues. The trial's cadence bins and turnaround arrays are disabled for
+The session schedule admits ticks 0 through 233999 at 60 fps or 0 through
+467999 at 120 fps. Capture ends after the 3,900-second acquisition window.
+The schedule keeps only the next tick and submitted count alongside the
+existing fixed queues. The trial's cadence bins and turnaround arrays are disabled for
 this mode. Both codecs reject a span of acquisition timestamps over 3,900
 seconds. The event loop allows five additional seconds for drain. The
 host approval budget includes setup and shutdown and ends after 3,915
@@ -163,6 +192,13 @@ The host resolves the selection again and asks for fresh approval before
 creating any media device.
 
 The default host command is `video-share.exe --share-display-once <adapter> <output> <0xDEVICE> <HIGH8:LOW8> <DISPLAYn>`.
+For an override the installed supervisors append exactly `--mbps 120` or
+`--mbps 240` as the final two arguments to both host and viewer sharing
+commands. Omit the option for Profile default. Both trial and session
+commands use this syntax. The inventory command takes no bitrate option.
+Supervisors authenticate the requested bitrate separately, so the local
+control markers remain unchanged.
+
 The private stdin byte pipe must deliver `VIEW1 `, the first eight bytes of
 the peer certificate SHA-256 as 16 uppercase hex characters, and one LF
 within five seconds. The trusted supervisor keeps its writer open. Extra
@@ -171,10 +207,11 @@ hint and liveness channel. The child cannot authenticate a parent or a
 remote peer from these bytes. Use only a trusted local session, reviewed
 supervisor and its private pipes.
 
-The 1440p helper accepts the same two sharing commands and no inventory
-command. Its local control markers are `QHD15` for the trial and `QHD65`
-for the longer session, with the same space, hint and LF. The supervisor
-separately authenticates the resolution and duration with the peer before
+The experimental helpers accept the same two sharing commands and no inventory
+command. The 1440p60 local control markers are `QHD15` for the trial and `QHD65`
+for the longer session. The table above lists the 120 fps markers. Each
+marker requires the same space, hint and LF. The supervisor separately
+authenticates the profile and duration with the peer before
 starting either codec. The default helper remains the sole inventory source.
 
 One UI thread owns the topmost prompt and Stop control. It publishes the
@@ -189,12 +226,18 @@ must enforce the outer deadline.
 The shared capture path retains one duplication lease, copies only a fresh
 image to a private GPU texture at the verified source resolution and converts
 it to BT.709 NV12. The default helper scales a 2560 × 1440 desktop to
-1920 × 1080 during this D3D11 video processor operation. The experimental
-helper keeps native 2560 × 1440 through conversion and encoding. It requests
-H.264 Main Level 5.1 and applies the viewer's bounded checks to the actual
-encoded pictures before writing them. A mismatched SPS size or level,
-interlaced format or crop ends the attempt. No display mode change, CPU
-readback, crop or fallback to another output is used.
+1920 × 1080 during this D3D11 video processor operation. The 1440p60
+helper keeps native 2560 × 1440 and requests H.264 Main Level 5.1.
+The default 1080p60 helper leaves level selection to the encoder at 8 Mbps.
+It requires Level 5.1 for either override. Other profiles retain their
+levels when the bitrate changes. At 120 fps or with any override the helper
+verifies the negotiated size, rate, square pixels, bitrate, profile and level.
+For every fixed-level share, the helper applies the viewer's bounded checks
+to actual encoded pictures before writing them.
+For 2880 × 1800 the SPS must specify 1808 coded rows with eight alignment
+rows removed at the bottom. All other experimental profiles require the
+full coded area. An unexpected size, level, interlace or crop ends the
+attempt. There is no CPU readback or fallback to another output.
 
 After duplication starts, the host updates the visible Stop window's status
 once to prompt a new presentation even on a still desktop. Only an unmasked,
@@ -206,14 +249,16 @@ rejects polls older than 100 ms. A pre-start, duplicate or obsolete image
 invalidates the previous texture until a fresh update arrives. Protected
 content, capture failure or lost approval aborts sharing.
 
-The hardware MFT requests H.264 Main, Balanced at 8,000,000 bps and 60/1,
-with four slots and at most 64 outstanding input credits. The default trial
-covers 900 ticks including warm-up, starting at zero and skipping obsolete
-work. The trial has a 20-second encoder deadline and a 25-second budget
-from approval including setup and drain.
+The hardware MFT requests H.264 Main at 60/1 or 120/1 with the selected
+average bitrate in bits per second. It uses four slots and at most 64
+outstanding input credits. The trial covers 900 or 1,800 ticks respectively
+including warm-up, starting at zero and skipping obsolete work. The trial
+has a 20-second encoder deadline and a 25-second budget from approval
+including setup and drain.
 
 The binary stdout pipe carries the [live SIO1 records](README.md) and
-`END1` count after matched drain and encoder shutdown. One validated unit
+`END1` count after matched drain and encoder shutdown. Each SIO1 record
+includes the selected bitrate in bps. A mismatch ends the run. One validated unit
 is bounded to 1 MiB. Each record has a one-second write deadline and the
 owner and supervisor are rechecked before each nonblocking write. A partial
 record is terminal. Only explicit local Cancel, Stop, Esc or close requests

@@ -124,11 +124,44 @@ impl Owner {
     }
 }
 
+fn bitrate_case(case: &str, host: bool) -> (&str, Option<u32>) {
+    if let Some(base) = case.strip_prefix("b120-") {
+        (base, Some(120))
+    } else if let Some(base) = case.strip_prefix("b240-") {
+        (base, Some(240))
+    } else {
+        let rate = match case {
+            "window-mismatch-default" if host => Some(120),
+            "window-mismatch-bitrate" => Some(if host { 120 } else { 240 }),
+            "window-wrong-bitrate" => Some(240),
+            _ => None,
+        };
+        (case, rate)
+    }
+}
+
+fn target_120(case: &str, host: bool) -> Option<u32> {
+    match case {
+        "window-120-1440-trial" | "window-120-1440-long" => Some(1440),
+        "window-120-1600-trial" | "window-120-1600-long" => Some(1600),
+        "window-120-1800-trial"
+        | "window-120-1800-long"
+        | "window-120-stop"
+        | "window-120-revoke"
+        | "window-mismatch-bitrate"
+        | "window-wrong-bitrate"
+        | "window-mismatch-120-length" => Some(1800),
+        "window-mismatch-120-size" => Some(if host { 1600 } else { 1800 }),
+        "window-mismatch-120-rate" if host => Some(1440),
+        _ => None,
+    }
+}
+
 fn high_resolution(case: &str, host: bool) -> bool {
     match case {
         "window-1440-trial" | "window-1440-long" | "window-mismatch-length" => true,
         "window-mismatch-host" => host,
-        "window-mismatch-laptop" => !host,
+        "window-mismatch-laptop" | "window-mismatch-120-rate" => !host,
         _ => false,
     }
 }
@@ -136,16 +169,21 @@ fn high_resolution(case: &str, host: bool) -> bool {
 fn long_session(case: &str, host: bool) -> bool {
     match case {
         "long" | "window-long" | "window-1440-long" | "window-mismatch-laptop" => true,
-        "wrong-length" | "window-mismatch-length" => host,
+        "wrong-length" | "window-mismatch-length" | "window-mismatch-120-length" => host,
+        "window-120-1440-long" | "window-120-1600-long" | "window-120-1800-long" => true,
         _ => false,
     }
 }
 
-fn high_codec(mut request: Share) -> Share {
+fn high_codec(request: Share) -> Share {
+    named_codec(request, "1440")
+}
+
+fn named_codec(mut request: Share, suffix: &str) -> Share {
     // Identical bytes under both names exercise the independent name check.
     let binary = codecs().join(match request.endpoint.role() {
-        Role::Host => "video-share-1440.exe",
-        Role::Laptop => "video-decode-1440.exe",
+        Role::Host => format!("video-share-{suffix}.exe"),
+        Role::Laptop => format!("video-decode-{suffix}.exe"),
     });
     if !binary.exists() {
         fs::copy(&request.executable, &binary).unwrap();
@@ -156,26 +194,56 @@ fn high_codec(mut request: Share) -> Share {
 
 // Use the same isolated pair and codecs to cover the app's public API
 // without constructing a gameplay session or granting optional channels.
-fn window(request: Share, case: &str, host: bool, length: ShareLength) {
+fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Option<u32>) {
     use stream_io_native_session::live::{Presenter, Preset};
 
     let cancel_here = matches!(
         (case, host),
-        ("window-pending", true) | ("window-stop", false)
+        ("window-pending", true) | ("window-stop" | "window-120-stop", false)
     );
     let marker = codecs().join(if case == "window-pending" {
         "encoded"
     } else {
         "active"
     });
-    let stop = || cancel_here && marker.exists();
-    let result = if high_resolution(case, host) {
-        high_codec(request).run_window_1440(length, stop)
-    } else {
-        request.run_window(length, stop)
+    let revoke = case == "window-120-revoke" && host;
+    let revoked = std::cell::Cell::new(false);
+    let dir = request.fixture.clone();
+    let stop = || {
+        if revoke && !revoked.get() && marker.exists() {
+            assert_eq!(review(&dir, Role::Host, |_| true).unwrap(), Change::Revoked);
+            revoked.set(true);
+        }
+        cancel_here && marker.exists()
     };
+    let output = target_120(case, host);
+    let (request, height, fps) = if let Some(height) = output {
+        (named_codec(request, &format!("{height}-120")), height, 120)
+    } else if high_resolution(case, host) {
+        (high_codec(request), 1440, 60)
+    } else {
+        (request, 1080, 60)
+    };
+    let result = match mbps {
+        Some(rate) => request.run_window_bitrate(length, height, fps, rate, stop),
+        None if fps == 120 => request.run_window_120(length, height, stop),
+        None if height == 1440 => request.run_window_1440(length, stop),
+        None => request.run_window(length, stop),
+    };
+    assert_eq!(revoked.get(), revoke);
     if case.starts_with("window-mismatch-") {
         assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    } else if case == "window-wrong-bitrate" {
+        assert_ne!(result.unwrap_err(), Failure::Cleanup);
+    } else if output.is_some() && !matches!(case, "window-120-stop" | "window-120-revoke") {
+        let report = result.unwrap();
+        assert_eq!(report.presenter, Presenter::Reference);
+        assert!(!report.saved && report.gpu_misses.is_none());
+        assert_eq!(report.frames.len(), 2);
+        assert_eq!(report.frames[0].tick, 0);
+        assert_eq!(report.frames[1].tick, length.ticks_120() - 1);
+        assert_eq!(report.timing.probes.len(), 5);
+        assert!(report.timing.ordered(true));
     } else if matches!(
         case,
         "window-trial" | "window-long" | "window-1440-trial" | "window-1440-long"
@@ -202,6 +270,7 @@ fn endpoint(case: &str, host: bool) {
     let role = if host { Role::Host } else { Role::Laptop };
     let suffix = if host { "server" } else { "client" };
     let dir = fixtures().join(format!("play-{case}-{suffix}"));
+    let (case, mbps) = bitrate_case(case, host);
     let length = if long_session(case, host) {
         ShareLength::UpTo65Minutes
     } else {
@@ -210,14 +279,16 @@ fn endpoint(case: &str, host: bool) {
     let adapter = match case {
         "pending" | "window-pending" if host => "13",
         "window-trial" | "window-1440-trial" => "0",
+        "window-wrong-bitrate" => "41",
         "window-long" | "window-1440-long" => "17",
-        "window-stop" => "16",
+        "window-stop" | "window-120-stop" | "window-120-revoke" => "16",
+        _ if target_120(case, host).is_some() => "0",
         "timeout" => "21",
         _ => "20",
     };
     let request = request(&dir, role, adapter);
     if case.starts_with("window-") {
-        return window(request, case, host, length);
+        return window(request, case, host, length, mbps);
     }
     if case == "view-only" && host {
         assert!(request.run(|| false).is_err());
@@ -295,6 +366,13 @@ fn launch(case: &str, host: bool, dir: &Path) -> Command {
         .env("STREAM_IO_FIXTURE_HINT", hint)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let (case, mbps) = bitrate_case(case, host);
+    if let Some(rate) = mbps {
+        child.env("STREAM_IO_FIXTURE_MBPS", rate.to_string());
+    }
+    if let Some(height) = target_120(case, host) {
+        child.env("STREAM_IO_FIXTURE_120", height.to_string());
+    }
     if high_resolution(case, host) {
         child.env("STREAM_IO_FIXTURE_1440", "1");
     }
@@ -321,6 +399,30 @@ fn one_authenticated_display_and_optional_channels() {
         "window-long",
         "window-1440-trial",
         "window-1440-long",
+        "window-120-1440-trial",
+        "window-120-1440-long",
+        "window-120-1600-trial",
+        "window-120-1600-long",
+        "window-120-1800-trial",
+        "window-120-1800-long",
+        "b120-window-trial",
+        "b240-window-long",
+        "b120-window-1440-long",
+        "b240-window-1440-trial",
+        "b120-window-120-1440-trial",
+        "b240-window-120-1440-long",
+        "b120-window-120-1600-long",
+        "b240-window-120-1600-trial",
+        "b120-window-120-1800-trial",
+        "b240-window-120-1800-long",
+        "window-mismatch-default",
+        "window-mismatch-bitrate",
+        "window-wrong-bitrate",
+        "window-120-stop",
+        "window-120-revoke",
+        "window-mismatch-120-length",
+        "window-mismatch-120-size",
+        "window-mismatch-120-rate",
         "window-mismatch-host",
         "window-mismatch-laptop",
         "window-mismatch-length",
@@ -348,11 +450,18 @@ fn one_authenticated_display_and_optional_channels() {
         let mut reported = String::new();
         errors.read_to_string(&mut reported).unwrap();
         assert!(status.success(), "{case}: {reported}");
+        if case == "window-wrong-bitrate" {
+            assert!(codecs().join("encoded").exists());
+            assert!(codecs().join("decoded").exists());
+        }
         if matches!(case, "wrong-length" | "view-only") || case.starts_with("window-mismatch-") {
             assert!(!codecs().join("encoded").exists());
             assert!(!codecs().join("decoded").exists());
         }
-        if case == "window-stop" {
+        if matches!(
+            case,
+            "window-stop" | "window-120-stop" | "window-120-revoke"
+        ) {
             fs::remove_file(codecs().join("active")).unwrap();
         }
         clean(&host, &laptop);
@@ -413,7 +522,31 @@ fn window_rejects_cross_resolution_codec_names_and_wrong_hashes_before_connectin
         let mut bad = high();
         bad.expected_sha256[0] ^= 1;
         let trial = ShareLength::Trial;
+        for (height, fps, rate) in [
+            (1080, 120, 120),
+            (1800, 60, 240),
+            (1440, 90, 120),
+            (1080, 60, 0),
+            (1080, 60, 8),
+            (1440, 120, 60),
+            (1080, 60, 121),
+            (1440, 120, u32::MAX),
+        ] {
+            let failure = low().run_window_bitrate(trial, height, fps, rate, || false);
+            assert_eq!(failure.unwrap_err(), Failure::At(Stage::Approval));
+        }
+        let fast = || named_codec(low(), "1440-120");
+        let mut bad_fast = fast();
+        bad_fast.expected_sha256[0] ^= 1;
+        assert_eq!(
+            fast().run_window_120(trial, 1080, || false).unwrap_err(),
+            Failure::At(Stage::Approval)
+        );
         for result in [
+            bad_fast.run_window_120(trial, 1440, || false),
+            high().run_window_120(trial, 1440, || false),
+            fast().run_window_120(trial, 1600, || false),
+            fast().run_window_1440(trial, || false),
             low().run_window_1440(trial, || false),
             high().run_window(trial, || false),
             high().run_for(trial, || false),
@@ -424,6 +557,8 @@ fn window_rejects_cross_resolution_codec_names_and_wrong_hashes_before_connectin
         let stopped = high().run_window_1440(trial, || true);
         assert_eq!(stopped.unwrap_err(), Failure::Cancelled);
         assert_eq!(review(dir, role, |_| true).unwrap(), Change::Revoked);
+        let denied_fast = fast().run_window_120(trial, 1440, || false);
+        assert_eq!(denied_fast.unwrap_err(), Failure::At(Stage::Approval));
         let denied = high().run_window_1440(trial, || false);
         assert_eq!(denied.unwrap_err(), Failure::At(Stage::Approval));
     }

@@ -27,8 +27,10 @@ COMMON = {UNINSTALL, "stream-io-first-run.exe", "stream-io-setup-window.exe", "s
           "windows_preflight.exe"}
 EXPECTED = {
     "host": COMMON | {"stream-io-host.exe", "stream-io-pair.exe", "video-encode.exe",
-                      "video-share.exe", "video-share-1440.exe", "dxgi-routing.exe"},
-    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe", "video-decode-1440.exe"},
+                      "video-share.exe", "video-share-1440.exe", "dxgi-routing.exe",
+                      "video-share-1440-120.exe", "video-share-1600-120.exe", "video-share-1800-120.exe"},
+    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe", "video-decode-1440.exe",
+                        "video-decode-1440-120.exe", "video-decode-1600-120.exe", "video-decode-1800-120.exe"},
 }
 DESKTOP = {
     "STREAM_IO_HOME_ENCODE_SHA256": "video-encode.exe",
@@ -36,6 +38,12 @@ DESKTOP = {
     "STREAM_IO_SHARE_DECODE_SHA256": "video-decode.exe",
     "STREAM_IO_SHARE_1440_SHA256": "video-share-1440.exe",
     "STREAM_IO_SHARE_DECODE_1440_SHA256": "video-decode-1440.exe",
+    "STREAM_IO_SHARE_1440_120_SHA256": "video-share-1440-120.exe",
+    "STREAM_IO_SHARE_1600_120_SHA256": "video-share-1600-120.exe",
+    "STREAM_IO_SHARE_1800_120_SHA256": "video-share-1800-120.exe",
+    "STREAM_IO_SHARE_DECODE_1440_120_SHA256": "video-decode-1440-120.exe",
+    "STREAM_IO_SHARE_DECODE_1600_120_SHA256": "video-decode-1600-120.exe",
+    "STREAM_IO_SHARE_DECODE_1800_120_SHA256": "video-decode-1800-120.exe",
 }
 DOCS = {"LICENSE.md": b"license", "Start-Here.txt": b"instructions", "Hardware-Test-Guide.txt": b"guide",
         "THIRD-PARTY-NOTICES.txt": b"Third-party notices\nrustls test"}
@@ -56,9 +64,9 @@ def image(name):
         data.extend(b"--live-synthetic <index> --preset <name>")
     if name == "video-share.exe":
         data.extend(b"--list-share-displays")
-    if name == "video-share-1440.exe":
+    if name.startswith("video-share-"):
         data.extend(b"--share-display-once --share-display-session")
-    if name == "video-decode-1440.exe":
+    if name.startswith("video-decode-"):
         data.extend(b"--live-display <index> --live-display-session <index>")
     if name == "video-decode.exe":
         data.extend(b"--live-synthetic <index> --live-display <index> --live-display-session <index>")
@@ -76,15 +84,17 @@ def image(name):
 def fake_build(work):
     rust = work / "target" / hardware.TARGET / "release"
     rust.mkdir(parents=True)
-    (work / "decode").mkdir()
-    (work / "decode-1440").mkdir()
     for name in set.union(*EXPECTED.values()):
         if name == UNINSTALL:
             (work / "tools/windows-hardware/uninstall.exe").write_bytes(image(name))
             continue
-        root = {"video-encode.exe": work, "video-share.exe": work, "video-share-1440.exe": work,
-                "dxgi-routing.exe": work, "windows_preflight.exe": work, "video-decode.exe": work / "decode",
-                "video-decode-1440.exe": work / "decode-1440"}.get(name, rust)
+        if name.startswith("video-decode"):
+            root = work / Path(name).stem.removeprefix("video-")
+            root.mkdir()
+        elif name.startswith("video-") or name in ("dxgi-routing.exe", "windows_preflight.exe"):
+            root = work
+        else:
+            root = rust
         (root / name).write_bytes(image(name))
     for extra in ("fixture.exe", "identity-key.der", "credentials", "profile", "sample.pdb"):
         (rust / extra).write_bytes(b"excluded")
@@ -208,7 +218,7 @@ class HardwareTests(unittest.TestCase):
 
     def test_desktop_candidate_builds_and_verifies_both_roles(self):
         sha = self.checkout()
-        tag = "v0.4.0-rc.8"
+        tag = "v0.4.0-rc.9"
         self.package(tag)
         release = import_module("windows-hardware.release")
         assets = release.verify(self.destination, tag, sha)
@@ -220,7 +230,7 @@ class HardwareTests(unittest.TestCase):
     def test_reject_bad_tags_dirty_source_and_existing_output(self):
         self.checkout()
         for tag in ("v1.0", "v1.0.0-rc", "v01.0.0", "v1.2.3\n", "hardware-preview-xxxxxxxxxxxx",
-                    "v0.4.0-rc", "v0.4.0-rc.7", "v0.4.0-rc.80", "v0.4.0-RC.8", "v0.4.0-rc.8\n",
+                    "v0.4.0-rc", "v0.4.0-rc.8", "v0.4.0-rc.90", "v0.4.0-RC.9", "v0.4.0-rc.9\n",
                     "../unsafe", "v1.0.0/dir"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "tag"):
                 hardware.package(self.destination, tag)
@@ -261,12 +271,17 @@ class HardwareTests(unittest.TestCase):
             self.package("v1.0.0", builder=private_kit)
         self.assertFalse(self.destination.exists())
 
-    def test_reject_missing_or_incompatible_1440_helpers_before_staging(self):
+    def test_reject_missing_or_incompatible_desktop_helpers_before_staging(self):
         self.checkout()
-        for helper, extra in (("video-share-1440.exe", b"--list-share-displays"),
-                              ("video-decode-1440.exe", b"--live-synthetic <index>")):
-            fallback = image(helper.replace("-1440", ""))
-            for content, reason in ((None, "invalid file"), (fallback, "1440p"), (image(helper) + extra, "1440p")):
+        for helper in DESKTOP.values():
+            if helper.startswith("video-share-"):
+                fallback, extra = "video-share.exe", b"--list-share-displays"
+            elif helper.startswith("video-decode-"):
+                fallback, extra = "video-decode.exe", b"--live-synthetic <index>"
+            else:
+                continue
+            for content, reason in ((None, "invalid file"), (image(fallback), "Expected desktop"),
+                                    (image(helper) + extra, "Expected desktop")):
                 def wrong_profile(work):
                     fake_build(work)
                     target = hardware.stage.program_path(work, helper)
@@ -279,6 +294,15 @@ class HardwareTests(unittest.TestCase):
                     self.package("v1.0.0", builder=wrong_profile)
                 self.assertFalse(self.entries)
                 self.assertFalse(self.destination.exists())
+
+    def test_reject_swapped_desktop_profiles_even_with_matching_modes(self):
+        for kind in ("share", "decode"):
+            helpers = [f"video-{kind}-{profile}.exe" for profile in ("1440", "1440-120", "1600-120", "1800-120")]
+            for helper in helpers:
+                for other in helpers:
+                    if helper != other:
+                        with self.subTest(helper=helper, other=other), self.assertRaisesRegex(ValueError, helper):
+                            hardware.verify_codec(helper, image(other))
 
     def test_reject_wrong_motion_encoder_before_packing(self):
         self.checkout()
@@ -411,6 +435,17 @@ class HardwareTests(unittest.TestCase):
         share = commands[index("/Fevideo-share-1440.exe")]
         for unit in ("encode/share.cpp", "conversion/synthetic_nv12.cpp", "pattern/pattern.cpp"):
             self.assertIn(self.temp / hardware.stage.VIDEO / unit, share)
+        for height in (1440, 1600, 1800):
+            encoder = index(f"/Fevideo-share-{height}-120.exe")
+            decoder = f"decode-{height}-120"
+            self.assertLess(encoder, window)
+            self.assertLess(index(decoder), window)
+            self.assertEqual(commands[index(decoder)],
+                             ("cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd",
+                              decoder, decoder))
+            self.assertEqual(tuple(str(arg) for arg in commands[encoder]),
+                             tuple(str(arg).replace("video-share-1440.exe", f"video-share-{height}-120.exe")
+                                   .replace("DESKTOP_1440=1", f"DESKTOP_120={height}") for arg in share))
         self.assertLess(window, index("stream-io-first-run"))
         npm = [cmd for cmd in commands if "npm.cmd" in cmd]
         self.assertIn("--offline", npm[0])
@@ -445,6 +480,7 @@ class HardwareTests(unittest.TestCase):
             self.assertIn(flag, launcher)
         self.assertEqual({arg for cmd in commands for arg in cmd if str(arg).startswith("/Fe")},
                          {"/Fevideo-encode.exe", "/Fevideo-share.exe", "/Fevideo-share-1440.exe",
+                          "/Fevideo-share-1440-120.exe", "/Fevideo-share-1600-120.exe", "/Fevideo-share-1800-120.exe",
                           "/Fewindows_preflight.exe",
                           "/Fedxgi-routing.exe", "/Feuninstall.exe"})
 

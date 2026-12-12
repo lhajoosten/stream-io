@@ -1,7 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#ifdef STREAM_IO_DESKTOP_1440
-#error The experimental 1440p encoder requires the supervised share entry point
+#if defined(STREAM_IO_DESKTOP_1440) || defined(STREAM_IO_DESKTOP_120)
+#error The experimental desktop encoder requires the supervised share entry point
 #endif
 #include "encoder.hpp"
 #include "live_pipe.hpp"
@@ -67,7 +67,7 @@ std::vector<BYTE> encode(IMFTransform& transform, IMFMediaEventGenerator& events
                 if (received >= submitted) {
                     throw Failure{"unmatched-output", Exit::mismatch};
                 }
-                if (read_output(transform, device, streams.output, received, received == 0,
+                if (read_output(transform, device, streams, received, received == 0,
                                 renegotiated, &fixture)) {
                     ++received;
                 }

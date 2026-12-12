@@ -1,6 +1,10 @@
 #pragma once
 
+#include "../pattern/pattern.hpp"
+
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 namespace windows_video {
 
@@ -8,10 +12,22 @@ namespace windows_video {
 // select the session budget or extend the original deadline.
 enum class ShareDuration { trial, session };
 
+// Explicit overrides use canonical decimal Mbps. Omitting the option is
+// the only way to request a profile's original bitrate.
+constexpr std::optional<std::uint32_t> display_bitrate(std::string_view token) {
+    if (token == "120") return 120'000'000;
+    if (token == "240") return 240'000'000;
+    return std::nullopt;
+}
+
+constexpr bool valid_display_bitrate(std::uint32_t bps) {
+    return bps == pattern_bitrate || bps == 120'000'000 || bps == 240'000'000;
+}
+
 inline constexpr std::uint32_t session_seconds = 65 * 60;
-inline constexpr std::uint32_t session_ticks = session_seconds * 60;
+inline constexpr std::uint32_t session_ticks = session_seconds * pattern_rate;
 inline constexpr std::uint32_t session_budget_seconds = session_seconds + 15;
-static_assert(session_ticks == 234'000);
+static_assert(session_ticks == (pattern_rate == 120 ? 468'000 : 234'000));
 
 // Drain grace never extends the span of image acquisitions. Compare by
 // subtraction to keep absolute QPC microseconds safe near the upper limit.

@@ -27,6 +27,7 @@ MOTION_PINS = {
     "STREAM_IO_ENCODE_SHA256": "video-encode.exe",
     "STREAM_IO_DECODE_SHA256": "video-decode.exe",
 }
+DESKTOP_120_HEIGHTS = (1440, 1600, 1800)
 DESKTOP_PINS = {
     "STREAM_IO_HOME_ENCODE_SHA256": "video-encode.exe",
     "STREAM_IO_SHARE_SHA256": "video-share.exe",
@@ -41,6 +42,13 @@ CODECS = {
     "video-decode.exe": Path("decode/video-decode.exe"),
     "video-decode-1440.exe": Path("decode-1440/video-decode-1440.exe"),
 }
+for height in DESKTOP_120_HEIGHTS:
+    encoder = f"video-share-{height}-120.exe"
+    decoder = f"video-decode-{height}-120.exe"
+    DESKTOP_PINS[f"STREAM_IO_SHARE_{height}_120_SHA256"] = encoder
+    DESKTOP_PINS[f"STREAM_IO_SHARE_DECODE_{height}_120_SHA256"] = decoder
+    CODECS[encoder] = Path(encoder)
+    CODECS[decoder] = Path(f"decode-{height}-120") / decoder
 
 
 def program_path(work, name):

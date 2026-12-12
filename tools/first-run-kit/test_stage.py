@@ -51,6 +51,7 @@ def fake_build(work):
         root = {"video-encode.exe": work, "video-decode.exe": work / "decode"}.get(name, rust)
         (root / name).write_bytes(image(name))
     for extra in ("video-share.exe", "video-share-1440.exe", "video-decode-1440.exe",
+                  *(f"video-{kind}-{height}-120.exe" for height in (1440, 1600, 1800) for kind in ("share", "decode")),
                   "stream-io-share.exe", "fixture.exe", "key.der", "profile"):
         (rust / extra).write_bytes(b"excluded")
 
@@ -172,6 +173,8 @@ class FirstRunKit(unittest.TestCase):
         fake_build(self.root)
         desktop = {"STREAM_IO_HOME_ENCODE_SHA256", "STREAM_IO_SHARE_SHA256", "STREAM_IO_SHARE_DECODE_SHA256",
                    "STREAM_IO_SHARE_1440_SHA256", "STREAM_IO_SHARE_DECODE_1440_SHA256"}
+        for height in (1440, 1600, 1800):
+            desktop.update({f"STREAM_IO_SHARE_{height}_120_SHA256", f"STREAM_IO_SHARE_DECODE_{height}_120_SHA256"})
         with patch.dict(os.environ, {key: "stale" for key in MOTION.keys() | desktop}), \
                 patch("stage.subprocess.check_output", side_effect=[b"rustc 1.100.1 (test)", b"v24", b"11"]), \
                 patch("stage.subprocess.run") as run:
@@ -179,7 +182,8 @@ class FirstRunKit(unittest.TestCase):
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([cmd[:4] for cmd in commands[:3]], [("cmd.exe", "/d", "/c", "npm.cmd")] * 3)
         self.assertEqual([cmd[0] for cmd in commands[3:]], ["cargo"] * 2 + ["cmd.exe", "cl.exe", "cargo", "cargo"])
-        self.assertFalse(any("1440" in arg for cmd in commands for arg in cmd if isinstance(arg, str)))
+        self.assertFalse(any(arg.startswith(("decode-", "/DSTREAM_IO_DESKTOP_"))
+                             for cmd in commands for arg in cmd if isinstance(arg, str)))
         self.assertIn("--offline", commands[0])
         self.assertIn("--ignore-scripts", commands[0])
         self.assertEqual([cmd[-1] for cmd in commands[1:3]], ["build:native", "build:setup"])

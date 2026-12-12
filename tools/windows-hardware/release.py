@@ -15,7 +15,7 @@ from packages import CHECKSUMS, MAX_BYTES, REPOSITORY, TARGET, checksums, digest
 transport = import_module("windows-packages.release")
 
 AUTHORS = ("rolling-release-log[bot]", "github-actions[bot]")
-DESKTOP_RC = "v0.4.0-rc.8"
+DESKTOP_RC = "v0.4.0-rc.9"
 REVIEW = ".rolling-release/review.json"
 INVENTORY = "INVENTORY.txt"
 INSTALLERS = ("Stream-IO-Desktop.exe", "Stream-IO-Laptop.exe")
@@ -27,8 +27,10 @@ COMMON = {
 }
 PAYLOAD = {
     "host": COMMON | {"stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe",
-                      "video-share.exe", "video-share-1440.exe", "dxgi-routing.exe"},
-    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe", "video-decode-1440.exe"},
+                      "video-share.exe", "video-share-1440.exe", "dxgi-routing.exe",
+                      "video-share-1440-120.exe", "video-share-1600-120.exe", "video-share-1800-120.exe"},
+    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe", "video-decode-1440.exe",
+                        "video-decode-1440-120.exe", "video-decode-1600-120.exe", "video-decode-1800-120.exe"},
 }
 
 
@@ -57,7 +59,7 @@ def select(env, event, publishing):
         tags = {
             ("o001/windows-hardware", "main"): preview,
             ("o001/windows-hardware", "o001/game-audio"): preview,
-            ("o001/idle-desktop", "main"): DESKTOP_RC,
+            ("o001/panel120", "main"): DESKTOP_RC,
             ("refactor/move-laptop-app", "main"): preview,
             ("refactor/session-layout", "main"): preview,
         }
