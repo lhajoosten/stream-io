@@ -28,6 +28,9 @@ fn exercise(dialog: HWND) {
     if let Some(buttons) = PANEL.with_borrow(|p| p.as_ref().map(trial::Panel::buttons)) {
         let before = status(dialog);
         assert!(before.starts_with("Control OFF"));
+        if buttons == trial::LAPTOP {
+            pad::check_initial_state(dialog);
+        }
         // Test a hidden dialog's real Start sender without opening a socket.
         // SAFETY: This child lives for the duration of the callback.
         let id = buttons[0].0;
@@ -84,6 +87,18 @@ fn exercise(dialog: HWND) {
     hold();
     notify(WM_SIZE, SIZE_MINIMIZED);
     check_off(dialog);
+
+    for msg in [
+        WM_CANCELMODE,
+        WM_ENTERMENULOOP,
+        WM_ENTERSIZEMOVE,
+        WM_SHOWWINDOW,
+        WM_ACTIVATEAPP,
+    ] {
+        hold();
+        notify(msg, 0);
+        check_off(dialog);
+    }
 
     hold();
     // An actual child handle still cannot authorize a nonforeground dialog.

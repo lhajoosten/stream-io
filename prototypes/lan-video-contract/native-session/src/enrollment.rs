@@ -127,6 +127,25 @@ pub enum Change {
 }
 
 impl Role {
+    #[cfg(any(test, all(windows, not(feature = "loopback-fixture"))))]
+    pub(crate) fn prerequisites(self) -> String {
+        let instructions = match self {
+            Self::Host => {
+                "Gaming PC · This PC waits for the laptop only when you choose Wait for laptop.\n\n\
+                On the laptop, open Native session (Alt+N) and choose Pair a PC or Test setup."
+            }
+            Self::Laptop => {
+                "Laptop · This device starts the connection when you choose Connect.\n\n\
+                On the gaming PC, open Stream I/O Pair. For practice without profiles, open the separate Stream I/O offline demo on this laptop."
+            }
+        };
+        format!(
+            "{instructions}\n\n\
+            Have both Windows devices on the same private LAN. Each needs its own owner-only profile with current certificates, a local private key and matching addresses. Keep each key on its device.\n\n\
+            Pairing permits a connection test. Screen sharing, audio and input stay off."
+        )
+    }
+
     fn peer(self) -> &'static str {
         match self {
             Self::Host => "laptop",
@@ -177,7 +196,10 @@ impl Role {
                 "approval",
             ),
         };
-        format!("{status}\n\nContinue to review {action}? Choose No to close without changes.")
+        format!(
+            "{status}\n\nContinue to review {action}? Choose No to close without changes. \
+            Reopen pairing to resume from the last saved decision."
+        )
     }
 }
 
@@ -270,5 +292,33 @@ fn confirm_change(
         }
         policy::commit(dir, role, before, Some(&proposed))?;
         Ok(Change::Approved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_roles_explain_the_local_requirements_and_where_to_continue() {
+        for (role, next) in [
+            (Role::Host, "On the laptop, open Native session"),
+            (Role::Laptop, "On the gaming PC, open Stream I/O Pair"),
+        ] {
+            let guide = role.prerequisites();
+            for step in [
+                next,
+                "Windows",
+                "private LAN",
+                "owner-only profile",
+                "current certificates",
+                "Keep each key on its device",
+                "Screen sharing, audio and input stay off",
+            ] {
+                assert!(guide.contains(step));
+            }
+            assert_eq!(guide.contains("offline demo"), role == Role::Laptop);
+            assert!(role.progress(None).contains("Reopen pairing to resume"));
+        }
     }
 }

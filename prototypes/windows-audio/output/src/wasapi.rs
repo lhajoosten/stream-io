@@ -5,6 +5,7 @@ use std::io::{self, BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use stream_io_audio_clock::{SAMPLE_RATE, SAMPLES};
+use stream_io_native_session::audio_trial::Source;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
@@ -101,11 +102,44 @@ impl Console for LocalConsole {
             println!("Playback begins with 100 ms of silence. Press Ctrl+C to stop.");
         }
         match prompt {
-            Prompt::Reselect { lost } => {
+            Prompt::Receive {
+                source,
+                settings,
+                code,
+                repeat,
+            } => {
+                let state = if settings.muted { "muted" } else { "audible" };
+                let description = match source {
+                    Source::Tone => "the generated tone",
+                    Source::SystemPlayback => "all playback from the approved host output",
+                };
+                println!(
+                    "Receive {description}. Current selection is {state} at level {}.",
+                    settings.level
+                );
+                println!(
+                    "Use safe listening conditions. Playback starts with 100 ms of silence. Press Ctrl+C to stop."
+                );
+                if repeat {
+                    println!(
+                        "Confirm a new trial on a unique output from this list. Enter {code} N keep ({state}) or {code} N mute. Enter q to cancel."
+                    );
+                } else {
+                    println!(
+                        "Enter {code} N mute, {code} N saved ({state}), {code} N unmute, or {code} N level G (audible 1–5). Enter q to cancel."
+                    );
+                }
+            }
+            Prompt::Reselect { lost, paired } => {
                 if lost {
                     println!("Output lost. Stream closed.");
                 } else {
                     println!("Stream drained and closed.");
+                }
+                if paired {
+                    println!(
+                        "Audio connection closed. Reconnect headphones if needed. A second trial requires fresh approval on the host."
+                    );
                 }
                 println!("Enter reselect for a fresh list and one more trial, or q to finish.");
             }

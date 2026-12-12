@@ -1,6 +1,7 @@
 //! A local display preference, never a connection target. The sidecar is
 //! optional so damage to it cannot grant access or hide a valid revocation.
 use super::{LOCK, NEXT, Policy, RECORD, Result, Role, replace, revoke, sha256};
+use crate::{Preset, playback};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read},
@@ -60,6 +61,17 @@ impl SavedPc {
         Self::for_role(dir, Role::Laptop)
     }
 
+    /// Advisory history only. Keep it out of SavedPc equality so saving a
+    /// request cannot change connection identity or invalidate a retry.
+    pub fn saved_playback(&self, dir: &Path) -> Option<Preset> {
+        let approval = self.approval.as_ref()?;
+        let guard = Self::shared_guard(dir).ok()??;
+        if Self::under_lock(dir, &guard, Role::Laptop).ok()? != *self {
+            return None;
+        }
+        Preset::restore(dir, &approval.binding).ok()
+    }
+
     pub(crate) fn for_role(dir: &Path, role: Role) -> Self {
         Self::read(dir, role).unwrap_or_else(|_| Self::unreadable())
     }
@@ -117,27 +129,33 @@ impl SavedPc {
     }
 
     fn read(dir: &Path, role: Role) -> Result<Self> {
-        let missing = Self::empty(LaptopPairing::Missing);
+        match Self::shared_guard(dir)? {
+            Some(guard) => Self::under_lock(dir, &guard, role),
+            None => Ok(Self::empty(LaptopPairing::Missing)),
+        }
+    }
+
+    fn shared_guard(dir: &Path) -> Result<Option<File>> {
         match dir.symlink_metadata() {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(missing),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Ok(meta) if meta.is_dir() => (),
-            _ => return Ok(Self::unreadable()),
+            _ => return Err("invalid profile directory".into()),
         }
         crate::check_storage(dir)?;
         if dir.join(NEXT).try_exists()? {
-            return Ok(Self::unreadable());
+            return Err("interrupted enrollment".into());
         }
         let lock = dir.join(LOCK);
         match lock.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound && !dir.join(RECORD).try_exists()? => {
-                return Ok(missing);
+                return Ok(None);
             }
             Ok(meta) if meta.is_file() => (),
-            _ => return Ok(Self::unreadable()),
+            _ => return Err("invalid policy lock".into()),
         }
         let guard = File::open(lock)?;
         guard.try_lock_shared()?;
-        Self::under_lock(dir, &guard, role)
+        Ok(Some(guard))
     }
 
     fn under_lock(dir: &Path, guard: &File, role: Role) -> Result<Self> {
@@ -159,6 +177,16 @@ impl SavedPc {
             false if permit.is_empty() => Self::empty(LaptopPairing::Revoked),
             _ => Self::unreadable(),
         })
+    }
+
+    // Called under the worker's existing host authorization lock. The
+    // approved peer must still be the one reviewed before dispatch.
+    pub(crate) fn matches_host(&self, profile: &crate::Profile) -> bool {
+        profile.role == Role::Host
+            && self.approval.as_ref().is_some_and(|policy| {
+                policy.role == Role::Host && policy.active && policy.binding == profile.binding()
+            })
+            && matches!(profile.dir.join(NEXT).try_exists(), Ok(false))
     }
 
     fn current(&self, dir: &Path) -> Result<(File, &Policy)> {
@@ -265,7 +293,7 @@ pub(super) fn reserve(dir: &Path) -> Result<File> {
 }
 
 pub(super) fn clear_name(dir: &Path) -> Result<()> {
-    for record in [NAME, STAGE, "live.quality", "live.quality.next"] {
+    for record in [NAME, STAGE, playback::QUALITY, playback::STAGE] {
         match fs::remove_file(dir.join(record)) {
             Err(e) if e.kind() == ErrorKind::NotFound => (),
             result => result?,
@@ -377,7 +405,7 @@ mod tests {
 #[test]
 #[ignore = "requires a fresh disposable root from tests/run_owned_pair.py prepare()"]
 fn setup_handoff_rechecks_only_the_current_local_pair() {
-    use crate::{Change, guided_review};
+    use crate::{Change, ReviewError, guided_review};
     let root = PathBuf::from(std::env::var_os("STREAM_IO_FIXTURE_ROOT").unwrap());
     for (role, local, peer) in [
         (Role::Laptop, "laptop", "host"),
@@ -402,6 +430,25 @@ fn setup_handoff_rechecks_only_the_current_local_pair() {
         fs::write(dir.join("client-ip.txt"), "127.0.0.1").unwrap();
         let load = || SavedPc::for_role(&dir, role);
         assert_eq!(
+            guided_review(&dir, role, |_| false, |_| panic!()).unwrap(),
+            Change::Declined
+        );
+        assert_eq!(load().status(), LaptopPairing::Missing);
+        assert_eq!(
+            guided_review(
+                &dir,
+                role,
+                |_| true,
+                |_| {
+                    fs::write(&address, "127.0.0.1:23457").unwrap();
+                    true
+                }
+            ),
+            Err(ReviewError::Failed)
+        );
+        assert_eq!(load().status(), LaptopPairing::Missing);
+        fs::write(&address, "127.0.0.1:23456").unwrap();
+        assert_eq!(
             guided_review(&dir, role, |_| true, |_| false).unwrap(),
             Change::Declined
         );
@@ -411,6 +458,11 @@ fn setup_handoff_rechecks_only_the_current_local_pair() {
             Change::Approved
         );
         let saved = load();
+        assert_eq!(
+            guided_review(&dir, role, |_| false, |_| panic!()).unwrap(),
+            Change::Declined
+        );
+        assert!(saved == load());
         assert_eq!(saved.setup_choice(&dir, || false, || panic!()), Some(false));
         let mut shown = false;
         assert_eq!(

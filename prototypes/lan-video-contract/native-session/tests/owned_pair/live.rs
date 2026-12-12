@@ -101,13 +101,20 @@ fn complete(host: &Path, laptop: &Path, preset: &str, saved: bool, rate: u32) {
 #[test]
 #[ignore = "uses disposable approved loopback pair and codec stand-ins"]
 fn exact_trial_preset_restore_and_no_save_on_failure() {
+    use stream_io_native_session::{Preset, SavedPc};
+
     for (name, preset, rate) in [
         ("low", "Low Latency", 5_000_000),
         ("mid", "Balanced", 8_000_000),
         ("high", "High Quality", 12_000_000),
     ] {
         let (host, laptop) = pair(name);
+        let pc = SavedPc::load(&laptop);
+        let expected = preset.parse::<Preset>().unwrap();
+        assert_eq!(pc.saved_playback(&laptop), None);
         complete(&host, &laptop, preset, false, rate);
+        assert!(pc == SavedPc::load(&laptop));
+        assert_eq!(pc.saved_playback(&laptop), Some(expected));
         let saved = laptop.join("live.quality");
         let before = fs::read(&saved).unwrap();
         assert_eq!(before.len(), 68);
@@ -115,6 +122,7 @@ fn exact_trial_preset_restore_and_no_save_on_failure() {
         complete(&host, &laptop, preset, true, rate);
         let (_, different) = pair(&format!("other-{name}"));
         fs::copy(&saved, different.join("live.quality")).unwrap();
+        assert_eq!(SavedPc::load(&different).saved_playback(&different), None);
         let stale = command("laptop", &different, "Saved", 0).output().unwrap();
         assert!(String::from_utf8_lossy(&stale.stderr).contains("Approval"));
         let server = start(&host, "Balanced", 0);
@@ -125,7 +133,12 @@ fn exact_trial_preset_restore_and_no_save_on_failure() {
         assert!(!failure.status.success() && failure.stdout.is_empty());
         server.finish(false);
         assert_eq!(fs::read(&saved).unwrap(), before);
+        assert_eq!(
+            SavedPc::load(&laptop).saved_playback(&laptop),
+            Some(expected)
+        );
         fs::write(&saved, b"invalid").unwrap();
+        assert_eq!(pc.saved_playback(&laptop), None);
         assert!(
             !command("laptop", &laptop, "Saved", 0)
                 .status()

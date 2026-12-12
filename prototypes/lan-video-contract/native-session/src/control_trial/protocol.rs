@@ -9,7 +9,7 @@ use std::{
 };
 
 pub(super) const OPEN: &[u8; 4] = b"CTL1";
-const ROUND: Duration = Duration::from_millis(750);
+pub(super) const ROUND: Duration = Duration::from_millis(750);
 const PERIOD: Duration = Duration::from_millis(40);
 
 // One outstanding challenge. The client echoes the session, exact next
@@ -93,6 +93,9 @@ pub(super) fn laptop(shared: &Shared, dir: &Path) -> Result<()> {
         OPEN,
         true,
     )?;
+    // A laptop blur must also interrupt a pending read for the next
+    // challenge. Use the same cancellable, deadline-bound I/O as the host.
+    Events::Window(shared.listener.clone()).prepare_io(&mut tls.sock)?;
     tls.sock.tcp.set_nodelay(true)?;
     let end = Instant::now() + MAX_SESSION;
     for seq in 1..=u32::MAX {
@@ -115,7 +118,7 @@ pub(super) fn laptop(shared: &Shared, dir: &Path) -> Result<()> {
                     0 if state.status.phase != Phase::On => Phase::AwaitingApproval,
                     _ => return Err("grant withdrawn".into()),
                 };
-                match state.queue.pop_front() {
+                match state.next_action()? {
                     None => 0,
                     Some(Action::Left) => 1,
                     Some(Action::Right) => 2,

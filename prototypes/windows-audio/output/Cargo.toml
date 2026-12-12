@@ -18,3 +18,8 @@ windows = { version = "=0.62.2", features = [
     "Win32_System_Variant",
     "Win32_UI_Shell_PropertiesSystem",
 ] }
+
+# Disposable software integration test only. Keep the Windows executable's
+# private-LAN policy separate from the loopback-only fixture build.
+[target.'cfg(unix)'.dev-dependencies]
+stream-io-native-session = { path = "../../lan-video-contract/native-session", features = ["loopback-fixture"] }

@@ -11,6 +11,62 @@ use stream_io_native_session::{Change, LaptopPairing, Role, SavedPc, guided_revi
 
 #[test]
 #[ignore = "disposable loopback runner only"]
+fn playback_history_is_advisory_for_one_saved_approval() {
+    use ring::digest::{SHA256, digest};
+    use stream_io_native_session::Preset;
+
+    let dir = profile("pc-playback", "laptop", "host", port());
+    let load = || SavedPc::load(&dir);
+    let history = dir.join("live.quality");
+    let stage = dir.join("live.quality.next");
+    let missing = load();
+    assert_eq!(missing.saved_playback(&dir), None);
+    approve(&dir, Role::Laptop);
+    let pc = load();
+    let binding = fs::read(dir.join("pair.lock")).unwrap();
+    let record = |tag: &[u8]| {
+        let mut bytes = [tag, &binding].concat();
+        bytes.extend(digest(&SHA256, &bytes).as_ref());
+        bytes
+    };
+    let saved = record(b"L008");
+    fs::write(&stage, &saved).unwrap();
+    assert_eq!(pc.saved_playback(&dir), None);
+    let mut damaged = saved.clone();
+    damaged[67] ^= 1;
+    for bad in [vec![], vec![0; 16385], record(b"OPEN"), damaged] {
+        fs::write(&history, bad).unwrap();
+        assert_eq!(load().saved_playback(&dir), None);
+        assert!(pc == load() && pc.checked_here(&dir));
+    }
+    fs::write(&history, &saved).unwrap();
+    assert_eq!(missing.saved_playback(&dir), None);
+    assert_eq!(load().saved_playback(&dir), Some(Preset::Balanced));
+    assert!(!dir.join("laptop.lock").exists());
+    let busy = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(dir.join("pair.lock"))
+        .unwrap();
+    busy.lock().unwrap();
+    assert_eq!(pc.saved_playback(&dir), None);
+    drop(busy);
+    assert!(!pc.forget(&dir, |_| false).unwrap());
+    assert_eq!(load().saved_playback(&dir), Some(Preset::Balanced));
+    assert!(pc.forget(&dir, |_| true).unwrap());
+    assert!(!history.exists() && !stage.exists());
+    fs::write(&history, saved).unwrap();
+    assert_eq!(load().saved_playback(&dir), None);
+    assert_eq!(pc.saved_playback(&dir), None);
+    assert!(pc.begin_connection(&dir).is_err());
+    fs::copy(fixtures().join("alternate-host.der"), dir.join("peer.der")).unwrap();
+    approve(&dir, Role::Laptop);
+    assert_eq!(load().saved_playback(&dir), None);
+    assert_eq!(pc.saved_playback(&dir), None);
+}
+
+#[test]
+#[ignore = "disposable loopback runner only"]
 fn local_name_survives_reload_without_changing_trust_or_contacting_the_pc() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();

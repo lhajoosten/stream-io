@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    ClientStream, Profile, Result, Role, SessionId, close_client, close_host, open_client,
+    ClientStream, Profile, Result, Role, SessionId, close_client, close_host, open_client_inner,
     open_host, receive, record,
 };
 use std::{
@@ -19,6 +19,15 @@ pub use preferences::Preferences;
 pub const BLOCKS: usize = 80;
 pub const CONTENT: std::ops::Range<usize> = 10..70;
 pub type Mono = [i16; 480];
+
+/// First sample position in 48 kHz media ticks, relative to this grant only.
+/// Never carry this clock or any queued samples across a connection boundary.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TimedBlock {
+    pub pts: u64,
+    pub pcm: Mono,
+}
+
 const TRANSFER: Duration = Duration::from_secs(3);
 const STALL: Duration = Duration::from_millis(250);
 // Allow one second to initialize both endpoints. Subsequent requests
@@ -119,7 +128,7 @@ fn frame(id: &SessionId, index: usize, pcm: Mono) -> [u8; FRAME] {
     bytes
 }
 
-fn decode(bytes: &[u8; FRAME], id: &SessionId, index: usize, source: Source) -> Result<Mono> {
+fn decode(bytes: &[u8; FRAME], id: &SessionId, index: usize, source: Source) -> Result<TimedBlock> {
     if index >= BLOCKS || bytes[..HEADER] != header(b"PCM1", id, index) {
         return Err("unexpected audio header".into());
     }
@@ -132,7 +141,10 @@ fn decode(bytes: &[u8; FRAME], id: &SessionId, index: usize, source: Source) -> 
     {
         return Err("unexpected audio samples".into());
     }
-    Ok(pcm)
+    Ok(TimedBlock {
+        pts: u64::from(u32::from_be_bytes(bytes[20..HEADER].try_into()?)),
+        pcm,
+    })
 }
 
 impl Host {
@@ -230,12 +242,15 @@ impl Laptop {
     }
 
     /// Connect only after explicit endpoint selection and local confirmation.
-    pub fn connect(self, source: Source, cancel: &AtomicBool) -> Result<Receiver<'_>> {
+    /// An enrollment is not a grant. Each call needs a fresh matching host
+    /// and full handshake, including after explicit local output reselection.
+    pub fn connect<'a>(&self, source: Source, cancel: &'a AtomicBool) -> Result<Receiver<'a>> {
         self.0.try_authorized(|| active(cancel))?;
-        let (profile, tls, id) = open_client(&self.0.dir, cancel, source.opening())?;
+        let profile = Profile::load(&self.0.dir, Role::Laptop)?;
         if self.0.binding() != profile.binding() {
             return Err("audio grant expired".into());
         }
+        let (profile, tls, id) = open_client_inner(profile, cancel, source.opening(), true)?;
         profile.try_authorized(|| active(cancel))?;
         tls.sock.tcp.set_nodelay(true)?;
         Ok(Receiver {
@@ -264,6 +279,11 @@ pub struct Receiver<'a> {
 
 impl Receiver<'_> {
     pub fn pull(&mut self) -> Result<Mono> {
+        self.pull_timed().map(|block| block.pcm)
+    }
+
+    /// Preserves the validated session timestamp for presentation.
+    pub fn pull_timed(&mut self) -> Result<TimedBlock> {
         let index = self
             .next
             .take()
@@ -279,14 +299,14 @@ impl Receiver<'_> {
         })?;
         let mut bytes = [0; FRAME];
         self.tls.read_exact(&mut bytes)?;
-        let pcm = decode(&bytes, &self.id, index, self.source)?;
+        let block = decode(&bytes, &self.id, index, self.source)?;
         self.profile.try_authorized(|| {
             active(self.cancel)?;
             self.tls.sock.remaining(STALL)?;
             Ok(())
         })?;
         self.next = Some(index + 1);
-        Ok(pcm)
+        Ok(block)
     }
 
     pub fn finish(self) -> Result<()> {
@@ -307,7 +327,22 @@ mod tests {
     fn rejects_wrong_session_replay_tone_corruption_and_unsafe_samples() {
         let id = [1; 16];
         let packet = frame(&id, 15, tone(15));
-        assert_eq!(decode(&packet, &id, 15, Source::Tone).unwrap(), tone(15));
+        assert_eq!(
+            decode(&packet, &id, 15, Source::Tone).unwrap(),
+            TimedBlock {
+                pts: 15 * 480,
+                pcm: tone(15)
+            }
+        );
+        for index in 0..BLOCKS {
+            let samples = tone(index);
+            let block = decode(&frame(&id, index, samples), &id, index, Source::Tone).unwrap();
+            assert_eq!(block.pts, index as u64 * 480);
+            assert_eq!(block.pcm, samples);
+        }
+        let mut shifted = packet;
+        shifted[HEADER - 1] ^= 1;
+        assert!(decode(&shifted, &id, 15, Source::SystemPlayback).is_err());
         assert!(decode(&packet, &[2; 16], 15, Source::Tone).is_err());
         assert!(decode(&packet, &id, 16, Source::Tone).is_err());
         let mut damaged = packet;

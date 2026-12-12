@@ -1,0 +1,196 @@
+use super::*;
+use stream_io_native_session::live::{Frame, Preset, Probe, Timing};
+
+fn trial() -> Report {
+    // All inputs here are deterministic and synthetic. Independent clock
+    // epochs and rates. Tick two is skipped and tick one gets no paint.
+    let probe = |h1, h4, c2, c3| Probe {
+        h1: h1 * 2u64,
+        h4: h4 * 2u64,
+        c2: c2 * 3u64,
+        c3: c3 * 3u64,
+    };
+    let frame = |tick, source_us, encoded_us, decoded_us, paint_us| Frame {
+        tick,
+        source_us,
+        encoded_us,
+        decoded_us: Some(decoded_us),
+        paint_us,
+        bytes: 42,
+    };
+    Report {
+        preset: Preset::Balanced,
+        saved: false,
+        frames: vec![
+            frame(0, 100, 850, 1_001_000, Some(1_100_000)),
+            frame(1, 1050, 1600, 1_100_001, None),
+            frame(3, 2500, 2900, 1_150_000, Some(1_200_001)),
+        ],
+        timing: Timing {
+            host_hz: 2_000_000,
+            laptop_hz: 3_000_000,
+            probes: vec![
+                probe(1, 30, 999_990, 1_000_000),
+                probe(900, 1000, 1_000_900, 1_000_950),
+                probe(1800, 2000, 1_001_800, 1_001_900),
+                probe(3000, 3500, 1_003_400, 1_003_450),
+                probe(5000, 400_000, 1_200_000, 1_350_000),
+                probe(401_000, 401_500, 1_401_000, 1_401_050),
+            ],
+        },
+    }
+}
+
+fn output(role: Role, report: &Report) -> String {
+    let mut out = Vec::new();
+    write_report(&mut out, role, report).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.ends_with("hardware=unverified display=unverified latency=unverified\n"));
+    text
+}
+
+#[cfg(not(feature = "loopback-fixture"))]
+#[test]
+fn joins_by_packet_position_and_accounts_for_both_edges() {
+    let text = output(Role::Laptop, &trial());
+    for line in [
+        "frame 1 0 42 100 850 1001000 1100000 99098 100002",
+        "frame 2 1 42 1050 1600 1100001 - - -",
+        "frame 3 3 42 2500 2900 1150000 1200001 196599 198103",
+        "endpoint=laptop source_ticks=900 skipped_source_ticks=897 decoded_pictures=3 withheld_paints=1",
+        "software_timing=diagnostic clock=uncalibrated",
+        "stage=source_to_encoded samples=3 p95_us=750",
+        "stage=picture_exchange samples=3 p95_us=500",
+        "stage=received_to_decoded samples=3 p95_us=146600",
+        "stage=decoded_to_paint samples=2 p95_us=99000",
+        "paint_window_us=350000 software_paints_per_s=5.714 paint_intervals=1 paint_gap_p95_us=100001 cadence_outliers=1 cadence_tolerance_us=8000",
+        "head_gap_us=100000 tail_gap_us=149999 longest_gap_with_edges_us=149999 software_stalls=2 stall_over_us=100000",
+        "paint_second=0 software_paints=2",
+        "source_to_software_paint=diagnostic emitted=3 matched=2 unbracketed_paints=0 unknown=1 widest_bracket_us=1504",
+        "matched_p95_lower_us=196599 matched_p95_mid_us=197351 matched_p95_upper_us=198103",
+        "emitted_p95_lower_us=196599 emitted_p95_upper_us=unbounded",
+        "payload_bytes=126 missing_source_ticks=897 longest_paint_gap_us=100001",
+    ] {
+        assert!(text.lines().any(|s| s == line), "missing {line}\n{text}");
+    }
+}
+
+#[cfg(not(feature = "loopback-fixture"))]
+#[test]
+fn a_single_paint_without_a_leading_anchor_has_no_gap_or_p95() {
+    let mut report = trial();
+    report.frames[0].source_us = 32; // within 2 us of PRE h4
+    report.frames[2].paint_us = None;
+    let text = output(Role::Laptop, &report);
+    assert!(text.contains("paint_intervals=0 paint_gap_p95_us=-"));
+    assert!(text.contains("longest_paint_gap_us=-"));
+    assert!(text.contains("matched=0 unbracketed_paints=1 unknown=3"));
+    assert!(text.contains("software_p95=unavailable reason=no_brackets"));
+    assert!(!text.contains("emitted_p95"));
+}
+
+#[test]
+fn host_does_not_infer_paints_or_omissions_from_absent_receipts() {
+    let mut report = trial();
+    for frame in &mut report.frames {
+        frame.decoded_us = None;
+        frame.paint_us = None;
+    }
+    let text = output(Role::Host, &report);
+    assert!(text.contains("decoded_pictures=- withheld_paints=-"));
+    assert!(text.contains("local_software_paints=-"));
+    assert!(text.contains("software_timing=unavailable"));
+    assert!(!text.contains("p95"));
+}
+
+#[cfg(feature = "loopback-fixture")]
+#[test]
+fn fixture_suppresses_brackets_and_statistics_even_with_matching_clocks() {
+    let text = output(Role::Laptop, &trial());
+    assert!(text.contains("frame 1 0 42 100 850 1001000 1100000 - -"));
+    assert!(text.contains("software_timing=unavailable reason=loopback_fixture"));
+    assert!(!text.contains("paint_window"));
+    assert!(!text.contains("p95"));
+}
+
+#[cfg(not(feature = "loopback-fixture"))]
+#[test]
+fn missing_and_invalid_observations_withhold_diagnostics() {
+    let check = |edit: fn(&mut Report), reason: &str| {
+        let mut report = trial();
+        edit(&mut report);
+        let text = output(Role::Laptop, &report);
+        assert!(text.contains(&format!("software_timing=unavailable reason={reason}")));
+        assert!(!text.contains("paint_window"));
+        assert!(text.contains("longest_paint_gap_us=-"));
+        assert!(!text.contains("p95"));
+        assert!(
+            text.lines()
+                .filter(|s| s.starts_with("frame "))
+                .all(|s| s.ends_with("- -"))
+        );
+    };
+    check(|r| r.timing.host_hz = 0, "invalid_clock");
+    check(|r| r.timing.laptop_hz = 0, "invalid_clock");
+    check(|r| r.timing.probes[2].h1 = 1, "invalid_clock");
+    check(|r| r.timing.probes.clear(), "missing_probes");
+    check(
+        |r| {
+            r.timing.probes.pop();
+        },
+        "missing_probes",
+    );
+    check(|r| r.frames[1].decoded_us = None, "missing_receipts");
+    check(|r| r.frames[2].paint_us = Some(u64::MAX), "invalid_window");
+    check(|r| r.frames[0].paint_us = Some(1_300_000), "invalid_window");
+    check(
+        |r| {
+            for f in &mut r.frames {
+                f.paint_us = None;
+            }
+        },
+        "no_paints",
+    );
+    assert_eq!(ticks_us(u64::MAX, 1), None);
+}
+
+#[test]
+fn sparse_seconds_include_the_end_and_compare_exact_periods() {
+    let mut out = Vec::new();
+    let paints = [0, 8666, 17333, 41999, 66666, 3_000_000];
+    let gaps: Vec<_> = paints.windows(2).map(|p| p[1] - p[0]).collect();
+    cadence(
+        &mut out,
+        Window {
+            start: 0,
+            end: 3_000_000,
+        },
+        &paints,
+        &gaps,
+    )
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("paint_intervals=5 paint_gap_p95_us=2933334 cadence_outliers=3"));
+    assert!(text.contains("paint_second=0 software_paints=5\npaint_second=2 software_paints=1"));
+}
+
+#[test]
+fn nearest_rank_counts_unknowns_and_ranks_endpoints_independently() {
+    let summarize = |bounds: &[Option<Bounds>]| {
+        let mut out = Vec::new();
+        latency(&mut out, bounds, bounds.len()).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let mut rows = [Some((45, 49)); 100];
+    rows[95..].fill(None);
+    assert!(summarize(&rows).contains("emitted_p95_lower_us=45 emitted_p95_upper_us=49"));
+    rows[94] = None;
+    assert!(summarize(&rows).contains("emitted_p95_lower_us=45 emitted_p95_upper_us=unbounded"));
+    let disjoint = summarize(&[Some((20, 40)), Some((10, 100))]);
+    assert!(
+        disjoint.contains("matched_p95_lower_us=20 matched_p95_mid_us=55 matched_p95_upper_us=100")
+    );
+    assert_eq!(p95((1..=20).rev()), Some(19));
+    assert_eq!(p95((1..=19).rev()), Some(19));
+    assert_eq!(p95(std::iter::empty()), None);
+}

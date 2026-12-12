@@ -1,5 +1,6 @@
 //! One modal dialog on the main thread. Native buttons provide tab order,
 //! access keys, focus indicators and labels. There is no raw input handler.
+mod pad;
 mod trial;
 use super::Mode;
 use super::fixture::{Action::*, Command, Command::*, Fixture};
@@ -45,7 +46,7 @@ fn template(role: Option<Role>) -> Vec<u32> {
         Some(Role::Laptop) => (
             "Laptop trial. Only the host test window can change.",
             trial::LAPTOP,
-            212,
+            177,
         ),
         None => (
             "Local simulation only. Buttons affect this window.",
@@ -61,6 +62,9 @@ fn template(role: Option<Role>) -> Vec<u32> {
         let mut style = WS_CHILD | WS_VISIBLE;
         if button {
             style |= WS_TABSTOP;
+        }
+        if id == pad::ID {
+            style |= WS_DISABLED;
         }
         // Each item starts on a DWORD boundary. No extended styles or
         // creation data. 0x80 and 0x82 name the system BUTTON and STATIC.
@@ -81,7 +85,7 @@ fn template(role: Option<Role>) -> Vec<u32> {
         (style >> 16) as u16,
         0,
         0,
-        (buttons.len() + 2) as u16,
+        (buttons.len() + 2 + usize::from(role == Some(Role::Laptop))) as u16,
         0,
         0,
         320,
@@ -107,6 +111,9 @@ fn template(role: Option<Role>) -> Vec<u32> {
             [10 + 153 * (pair % 2), 124 + 27 * (pair / 2), 147, 20]
         };
         item(&mut words, id, label, rect, true);
+    }
+    if role == Some(Role::Laptop) {
+        item(&mut words, pad::ID, pad::LABEL, [10, 125, 300, 40], true);
     }
     words.push(0);
     words
@@ -143,12 +150,31 @@ fn update(dialog: HWND, command: Option<Command>) -> windows::core::Result<()> {
     let text: Vec<u16> = status.encode_utf16().chain([0]).collect();
     // SAFETY: Live dialog and child on this thread. SetDlgItemTextW copies
     // the terminated UTF-16 string before returning.
-    unsafe { SetDlgItemTextW(dialog, i32::from(STATUS), PCWSTR(text.as_ptr())) }
+    unsafe { SetDlgItemTextW(dialog, i32::from(STATUS), PCWSTR(text.as_ptr()))? };
+    if let Some(enabled) = PANEL.with_borrow(|p| p.as_ref().and_then(trial::Panel::pad_enabled)) {
+        pad::enable(dialog, enabled)?;
+    }
+    Ok(())
+}
+
+fn active(dialog: HWND) -> bool {
+    // SAFETY: Inspect our live dialog on its owner thread.
+    unsafe {
+        GetForegroundWindow() == dialog
+            && !IsIconic(dialog).as_bool()
+            && IsWindowVisible(dialog).as_bool()
+    }
 }
 
 fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Result<isize> {
     match message {
         WM_INITDIALOG => {
+            if PANEL
+                .with_borrow(|p| p.as_ref().and_then(trial::Panel::pad_enabled))
+                .is_some()
+            {
+                pad::install(dialog)?;
+            }
             if PANEL.with_borrow(Option::is_some) {
                 // SAFETY: Use a window-owned timer on this thread, without
                 // a callback. Destruction also releases it on error.
@@ -160,19 +186,19 @@ fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Re
             return Ok(1);
         }
         WM_TIMER if w.0 == REFRESH && PANEL.with_borrow(Option::is_some) => {
-            // SAFETY: Inspect our live dialog on its owner thread.
-            let active = unsafe {
-                GetForegroundWindow() == dialog
-                    && !IsIconic(dialog).as_bool()
-                    && IsWindowVisible(dialog).as_bool()
-            };
-            update(dialog, Some(Focus(active)))?;
+            let foreground = active(dialog);
+            if foreground {
+                pad::check_focus(dialog)?;
+            }
+            update(dialog, Some(Focus(foreground)))?;
             return Ok(1);
         }
         WM_ACTIVATE => {
             let focused = w.0 as u16 != WA_INACTIVE as u16 && w.0 >> 16 == 0;
             update(dialog, Some(Focus(focused)))?;
         }
+        WM_CANCELMODE | WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => update(dialog, Some(Stop))?,
+        WM_SHOWWINDOW | WM_ACTIVATEAPP if w.0 == 0 => update(dialog, Some(Focus(false)))?,
         WM_SIZE if w.0 == SIZE_MINIMIZED as usize => update(dialog, Some(Focus(false)))?,
         WM_COMMAND if w.0 >> 16 == BN_CLICKED as usize => {
             let id = w.0 as u16;
@@ -189,12 +215,7 @@ fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Re
                 if button.0 as isize != l.0 {
                     return Ok(0);
                 }
-                // SAFETY: Query only our live dialog on its owner thread.
-                if unsafe {
-                    GetForegroundWindow() != dialog
-                        || IsIconic(dialog).as_bool()
-                        || !IsWindowVisible(dialog).as_bool()
-                } {
+                if !active(dialog) {
                     update(dialog, Some(Focus(false)))?;
                 } else {
                     update(dialog, Some(command))?;
@@ -229,13 +250,25 @@ unsafe extern "system" fn dialog_proc(dialog: HWND, msg: u32, w: WPARAM, l: LPAR
     match catch_unwind(|| handle(dialog, msg, w, l)) {
         Ok(Ok(result)) => result,
         _ => {
-            // SAFETY: Fail closed if status cannot be displayed. No model
-            // exists outside this process, even on abnormal termination.
-            if unsafe { EndDialog(dialog, -1) }.is_err() {
-                std::process::abort();
-            }
+            fail_closed(dialog);
             1
         }
+    }
+}
+
+fn fail_closed(dialog: HWND) {
+    // Stop before returning to the modal loop, even if the status update
+    // failed. Do not unwind across either of the native callbacks.
+    let stopped = catch_unwind(|| {
+        PANEL.with_borrow(|panel| {
+            if let Some(panel) = panel {
+                panel.stop();
+            }
+        })
+    });
+    // SAFETY: End only the modal dialog currently invoking the handler.
+    if stopped.is_err() || unsafe { EndDialog(dialog, -1) }.is_err() {
+        std::process::abort();
     }
 }
 
@@ -300,7 +333,11 @@ fn check_layout(role: Option<Role>, buttons: &[Button]) {
     let mut keys = std::collections::BTreeSet::new();
     let mut ids = std::collections::BTreeSet::new();
     let text_end = |start: usize| start + words[start..].iter().position(|&w| w == 0).unwrap();
-    assert_eq!(usize::from(words[4]), buttons.len() + 2);
+    let laptop = role == Some(Role::Laptop);
+    assert_eq!(
+        usize::from(words[4]),
+        buttons.len() + 2 + usize::from(laptop)
+    );
     assert_eq!(&words[9..11], &[0, 0]);
     let mut start = text_end(text_end(11) + 2) + 1; // title, point size, face
     for index in 0..usize::from(words[4]) {
@@ -313,6 +350,11 @@ fn check_layout(role: Option<Role>, buttons: &[Button]) {
         let end = text_end(start + 11);
         if index < 2 {
             assert_eq!(item[10], 0x82);
+        } else if laptop && index == buttons.len() + 2 {
+            assert_eq!(item[8], pad::ID);
+            assert_eq!(item[10], 0x80);
+            assert_ne!(item[1] & (WS_DISABLED.0 >> 16) as u16, 0);
+            assert_ne!(item[1] & (WS_TABSTOP.0 >> 16) as u16, 0);
         } else {
             let (id, label, _) = buttons[index - 2];
             assert_eq!(item[8], id);
