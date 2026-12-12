@@ -1,8 +1,11 @@
 //! Native, single-use dialog. User32 owns keyboard navigation, layout in
 //! dialog units and the message pump. Only the UI thread touches the HWND.
+#[path = "window/displays.rs"]
+mod displays;
+
 use std::{cell::RefCell, panic::catch_unwind, ptr, time::Duration};
 use stream_io_native_session::{
-    ListenerExpired, Result, desktop,
+    LaptopPairing, ListenerExpired, Result, desktop,
     host::{HostSession, Outcome, Phase, Status},
 };
 use windows_sys::Win32::{
@@ -14,14 +17,26 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+// User32 function gated behind the separate KeyboardAndMouse feature.
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn EnableWindow(hwnd: HWND, enable: i32) -> i32;
+}
+
 const WAIT: i32 = 100;
 const STATUS: i32 = 101;
+const PAIR: i32 = 102;
+const SCREEN: i32 = 103;
+const APPROVE: i32 = 104;
+const SELECTION: i32 = 105;
+const RECHECK: i32 = 106;
 const TICK: usize = 1;
+const MONITORS: usize = 2;
 
 // Standard DLGTEMPLATE followed by DWORD-aligned DLGITEMTEMPLATEs. Keeping
 // this small template here avoids a resource compiler and new build tools.
 #[repr(align(4))]
-struct Template([u16; 512]);
+struct Template([u16; 768]);
 
 fn template() -> Template {
     let mut words = Vec::new();
@@ -36,11 +51,11 @@ fn template() -> Template {
         (style >> 16) as u16,
         0,
         0,
-        4,
+        10,
         0,
         0,
-        278,
-        115,
+        324,
+        196,
         0,
         0,
     ]);
@@ -59,23 +74,42 @@ fn template() -> Template {
         words.extend(text.encode_utf16().chain([0, 0])); // terminator, no creation data
     };
     // 0x82 = STATIC, 0x80 = BUTTON. Close gets initial focus and Enter.
-    item(0x82, STATUS, 0, [12, 12, 254, 43], "");
+    item(0x82, STATUS, 0, [12, 9, 300, 33], "");
+    item(0x82, PAIR, 0, [12, 44, 300, 30], "");
     item(
         0x82,
         -1,
         0,
-        [12, 59, 254, 16],
-        "Screen sharing, audio and input are off.",
+        [12, 76, 300, 14],
+        "Screen sharing: Off     Audio: Off     Remote input: Off",
     );
     item(
         0x80,
         IDCANCEL,
         button | BS_DEFPUSHBUTTON as u32,
-        [195, 82, 71, 21],
+        [240, 164, 72, 21],
         "&Close",
     );
-    item(0x80, WAIT, button, [74, 82, 114, 21], "&Wait for laptop");
-    let mut template = Template([0; 512]);
+    item(0x80, WAIT, button, [119, 164, 113, 21], "&Wait for laptop");
+    item(0x80, RECHECK, button, [12, 164, 99, 21], "&Recheck");
+    // 0x85 = COMBOBOX. Non-editable. No automatic first choice.
+    item(0x82, -1, 0, [12, 94, 300, 13], "&Display on this PC");
+    item(
+        0x85,
+        SCREEN,
+        WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+        [12, 110, 189, 98],
+        "",
+    );
+    item(
+        0x80,
+        APPROVE,
+        button,
+        [208, 108, 104, 21],
+        "&Approve display",
+    );
+    item(0x82, SELECTION, 0, [12, 134, 300, 26], "");
+    let mut template = Template([0; 768]);
     template.0[..words.len()].copy_from_slice(&words);
     template
 }
@@ -91,7 +125,7 @@ fn message(status: Status) -> &'static str {
         }
         Status::Running(Phase::Authenticating) => "Authenticating the laptop…",
         Status::Running(Phase::Connected) => {
-            "Connected via TLS 1.3.\r\nThe laptop disconnects after two minutes. Stop here to interrupt the connection."
+            "Laptop connected via TLS 1.3. No sharing.\r\nThe laptop disconnects after two minutes. Stop here to interrupt the connection."
         }
         Status::Running(Phase::Stopping) => {
             "Stopping…\r\nKeep this window open until cleanup finishes."
@@ -119,9 +153,106 @@ fn message(status: Status) -> &'static str {
 struct Window {
     session: HostSession,
     shown: Option<Status>,
+    pairing: Option<desktop::HostPairing>,
+    displays: displays::Selection,
 }
 
 impl Window {
+    fn set_text(hwnd: HWND, control: i32, text: &str) -> Result<()> {
+        let text: Vec<_> = text.encode_utf16().chain([0]).collect();
+        // SAFETY: this live dialog and its controls belong to the calling
+        // UI thread. The terminated buffer is read synchronously.
+        if unsafe { SetDlgItemTextW(hwnd, control, text.as_ptr()) } == 0 {
+            return Err("cannot display local status".into());
+        }
+        Ok(())
+    }
+
+    fn refresh_list(
+        &mut self,
+        hwnd: HWND,
+        monitors: Vec<displays::Monitor>,
+        invalidate: bool,
+    ) -> Result<bool> {
+        if !self.displays.refresh(monitors, invalidate) {
+            return Ok(false);
+        }
+        // SAFETY: synchronous calls on the dialog thread. The non-owner-drawn
+        // drop-down copies each NUL-terminated UTF-16 label during CB_ADDSTRING.
+        unsafe {
+            SendDlgItemMessageW(hwnd, SCREEN, CB_RESETCONTENT, 0, 0);
+            for (index, display) in self.displays.monitors().iter().enumerate() {
+                let text: Vec<_> = display.label.encode_utf16().chain([0]).collect();
+                if SendDlgItemMessageW(hwnd, SCREEN, CB_ADDSTRING, 0, text.as_ptr() as isize)
+                    != index as isize
+                {
+                    return Err("cannot display monitor".into());
+                }
+            }
+        }
+        let status = if self.can_select() {
+            self.displays.status()
+        } else {
+            "Display changed. Approval cleared. Reopen to choose again."
+        };
+        Self::set_text(hwnd, SELECTION, status)?;
+        Ok(true)
+    }
+
+    // Never call while a worker is alive. An extra policy read can contend
+    // with its fail-closed authorization checks. Hotplug polls only User32.
+    fn refresh(&mut self, hwnd: HWND, explicit: bool) -> Result<bool> {
+        let pairing = desktop::HostPairing::read();
+        let changed = self.pairing.as_ref() != Some(&pairing);
+        let verified = explicit && desktop::directory().is_ok_and(|dir| pairing.checked_here(&dir));
+        let text = match pairing.status() {
+            LaptopPairing::Missing => {
+                "No laptop paired. Open Stream I/O Pair here and Pair a PC on the laptop, then Recheck."
+            }
+            LaptopPairing::Revoked => {
+                "Approval revoked here. Prepare a new laptop key and certificate before pairing again."
+            }
+            LaptopPairing::Unreadable => {
+                "Pairing busy or incomplete. Keep both apps offline and check Stream I/O Pair here."
+            }
+            LaptopPairing::Approved if !explicit => {
+                "Laptop · Approval saved here. Use Recheck to verify local credentials. Availability not checked."
+            }
+            LaptopPairing::Approved if verified => {
+                "Laptop · Local approval verified. Check the laptop’s approval before choosing Wait."
+            }
+            LaptopPairing::Approved => {
+                "Approval saved but could not be verified. Check the local profile and choose Recheck."
+            }
+        };
+        Self::set_text(hwnd, PAIR, text)?;
+        self.pairing = Some(pairing);
+        let reset = self.refresh_list(
+            hwnd,
+            displays::enumerate(),
+            changed || (explicit && !verified),
+        )?;
+        Ok(verified && !reset)
+    }
+
+    fn choose(&mut self, hwnd: HWND, approve: bool) -> Result<()> {
+        if approve && !self.refresh(hwnd, true)? {
+            return Ok(());
+        }
+        if !approve && self.refresh_list(hwnd, displays::enumerate(), false)? {
+            return Ok(());
+        }
+        // SAFETY: the live non-editable combo is on this UI thread. No
+        // pointer arguments. CB_ERR is outside the checked index range.
+        let index = unsafe { SendDlgItemMessageW(hwnd, SCREEN, CB_GETCURSEL, 0, 0) } as usize;
+        if approve {
+            self.displays.approve(index);
+        } else {
+            self.displays.choose(index);
+        }
+        Self::set_text(hwnd, SELECTION, self.displays.status())
+    }
+
     fn show(&mut self, hwnd: HWND, status: Status) -> Result<()> {
         if self.shown == Some(status) {
             return Ok(());
@@ -131,20 +262,37 @@ impl Window {
         } else {
             "&Close"
         };
-        let text: Vec<_> = message(status).encode_utf16().chain([0]).collect();
-        let action: Vec<_> = action.encode_utf16().chain([0]).collect();
-        // SAFETY: hwnd is the live dialog supplied by User32 on this thread.
-        // Control IDs come from template(). Both buffers are NUL-terminated
-        // UTF-16 and remain live through these synchronous calls.
-        unsafe {
-            if SetDlgItemTextW(hwnd, STATUS, text.as_ptr()) == 0
-                || SetDlgItemTextW(hwnd, IDCANCEL, action.as_ptr()) == 0
-            {
-                return Err("cannot display host status".into());
+        Self::set_text(hwnd, STATUS, message(status))?;
+        Self::set_text(hwnd, IDCANCEL, action)?;
+        if matches!(
+            status,
+            Status::Running(Phase::Stopping) | Status::Finished(_)
+        ) {
+            self.refresh_list(hwnd, Vec::new(), true)?;
+            Self::set_text(hwnd, PAIR, "Laptop · Reopen to check pairing again.")?;
+            Self::set_text(
+                hwnd,
+                SELECTION,
+                "Display check ended. Reopen to choose again.",
+            )?;
+        }
+        if self.shown == Some(Status::Idle) {
+            if matches!(status, Status::Running(Phase::Preparing)) {
+                Self::set_text(
+                    hwnd,
+                    PAIR,
+                    "Laptop · Connection test only. Display controls stay locked until you reopen.",
+                )?;
+                Self::set_text(hwnd, SELECTION, self.displays.locked_status())?;
             }
-            if self.shown == Some(Status::Idle) {
+            // SAFETY: live controls on the owning thread, synchronous
+            // message with a borrowed button handle and no pointer payload.
+            unsafe {
                 SendMessageW(hwnd, WM_NEXTDLGCTL, GetDlgItem(hwnd, IDCANCEL) as usize, 1);
                 ShowWindow(GetDlgItem(hwnd, WAIT), SW_HIDE);
+                for id in [SCREEN, APPROVE, RECHECK] {
+                    EnableWindow(GetDlgItem(hwnd, id), 0);
+                }
             }
         }
         self.shown = Some(status);
@@ -155,6 +303,35 @@ impl Window {
         match (msg, w) {
             (WM_INITDIALOG, _) => {
                 self.show(hwnd, Status::Idle)?;
+                // Hidden control tests never read a real profile or device.
+                if !cfg!(test) {
+                    self.refresh(hwnd, false)?;
+                    // SAFETY: timer belongs to the live UI dialog. No callback.
+                    if unsafe { SetTimer(hwnd, MONITORS, 2000, None) } == 0 {
+                        return Err("cannot monitor display changes".into());
+                    }
+                }
+            }
+            (WM_TIMER, MONITORS) | (WM_DISPLAYCHANGE, _) | (WM_DEVICECHANGE, _)
+                if !cfg!(test)
+                    && !matches!(
+                        self.shown,
+                        Some(Status::Running(Phase::Stopping) | Status::Finished(_))
+                    ) =>
+            {
+                self.refresh_list(hwnd, displays::enumerate(), msg == WM_DISPLAYCHANGE)?;
+            }
+            (WM_COMMAND, id) if id == RECHECK as usize && self.can_select() => {
+                self.refresh(hwnd, true)?;
+            }
+            (WM_COMMAND, id)
+                if self.can_select()
+                    && id == (SCREEN as usize | ((CBN_SELCHANGE as usize) << 16)) =>
+            {
+                self.choose(hwnd, false)?;
+            }
+            (WM_COMMAND, id) if self.can_select() && id == APPROVE as usize => {
+                self.choose(hwnd, true)?;
             }
             (WM_TIMER, TICK) if matches!(self.shown, Some(Status::Running(_))) => {
                 let status = self.session.poll();
@@ -166,6 +343,14 @@ impl Window {
             }
             (WM_COMMAND, id) if id == WAIT as usize && self.shown == Some(Status::Idle) => {
                 let dir = desktop::directory();
+                let current = desktop::HostPairing::read();
+                if self.pairing.as_ref() != Some(&current)
+                    || !dir.as_ref().is_ok_and(|dir| current.checked_here(dir))
+                {
+                    self.refresh(hwnd, true)?;
+                    return Ok(1);
+                }
+                self.refresh_list(hwnd, displays::enumerate(), false)?;
                 // SAFETY: User32 posts WM_TIMER to this live dialog, with no
                 // callback or pointers. The timer belongs to the window.
                 match dir {
@@ -178,7 +363,10 @@ impl Window {
             }
             (WM_DESTROY, _) => {
                 // SAFETY: release a timer on abnormal dialog teardown too.
-                unsafe { KillTimer(hwnd, TICK) };
+                unsafe {
+                    KillTimer(hwnd, TICK);
+                    KillTimer(hwnd, MONITORS);
+                }
                 return Ok(0);
             }
             (WM_COMMAND, id) if id == IDCANCEL as usize => self.cancel(hwnd)?,
@@ -186,6 +374,10 @@ impl Window {
             _ => return Ok(0),
         }
         Ok(1)
+    }
+
+    fn can_select(&self) -> bool {
+        self.shown == Some(Status::Idle)
     }
 
     fn cancel(&mut self, hwnd: HWND) -> Result<()> {
@@ -288,10 +480,41 @@ fn hidden_dialog_keeps_stop_available_until_cleanup() {
     assert_eq!(read(STATUS), message(Status::Idle));
     assert_eq!(read(WAIT), "&Wait for laptop");
     assert_eq!(read(IDCANCEL), "&Close");
-    for phase in [Phase::Waiting, Phase::Authenticating, Phase::Connected] {
+    assert_eq!(read(RECHECK), "&Recheck");
+    assert_eq!(read(APPROVE), "&Approve display");
+    WINDOW.with_borrow_mut(|window| {
+        assert!(window.can_select());
+        window
+            .refresh_list(hwnd, displays::tests::screens(&["a", "b"]), false)
+            .unwrap();
+        // SAFETY: synchronous, pointer-free queries on the live combo box.
+        unsafe {
+            assert_eq!(SendDlgItemMessageW(hwnd, SCREEN, CB_GETCOUNT, 0, 0), 2);
+            assert_eq!(SendDlgItemMessageW(hwnd, SCREEN, CB_GETCURSEL, 0, 0), -1);
+            assert_eq!(SendDlgItemMessageW(hwnd, SCREEN, CB_SETCURSEL, 1, 0), 1);
+        }
+        window.displays.choose(1);
+        window.displays.approve(1);
+        window
+            .refresh_list(hwnd, displays::tests::screens(&["a", "new"]), false)
+            .unwrap();
+        assert!(read(SELECTION).contains("cleared"));
+        // SAFETY: same dialog and combo box remain live.
+        assert_eq!(
+            unsafe { SendDlgItemMessageW(hwnd, SCREEN, CB_GETCURSEL, 0, 0) },
+            -1
+        );
+    });
+    for phase in [
+        Phase::Preparing,
+        Phase::Waiting,
+        Phase::Authenticating,
+        Phase::Connected,
+    ] {
         show(Status::Running(phase));
         assert_eq!(read(STATUS), message(Status::Running(phase)));
         assert_eq!(read(IDCANCEL), "&Stop");
+        assert!(!WINDOW.with_borrow(|window| window.can_select()));
     }
     // SAFETY: synchronous, pointer-free command to the same live dialog.
     unsafe { SendMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0) };
