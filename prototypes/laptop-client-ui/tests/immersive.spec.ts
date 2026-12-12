@@ -46,7 +46,7 @@ async function expectControls(page: Page, fullscreen: boolean) {
   for (const name of [
     "Mark a stutter",
     "Diagnostics",
-    "Stop sharing",
+    "Simulate host stop",
     "Disconnect",
     fullscreen ? "Exit fullscreen" : "Fullscreen",
   ]) {
@@ -139,7 +139,7 @@ test("mouse fullscreen releases both bars, keyboard focus and menus keep them op
   await expect(button(page, "Exit fullscreen")).toBeVisible();
   await scene(page).hover();
   await page.clock.fastForward(5500);
-  await expect(button(page, "Stop sharing")).toBeHidden();
+  await expect(button(page, "Simulate host stop")).toBeHidden();
   await expect(disconnect).toBeHidden();
   expect(await expectFittedScene(page)).toEqual(box);
   await page.screenshot({ path: testInfo.outputPath("idle.png") });
@@ -147,7 +147,7 @@ test("mouse fullscreen releases both bars, keyboard focus and menus keep them op
   await expect(disconnect).toBeFocused();
   await page.clock.fastForward(5500);
   await expect(disconnect).toBeFocused();
-  await expect(button(page, "Stop sharing")).toBeVisible();
+  await expect(button(page, "Simulate host stop")).toBeVisible();
   await button(page, "Session settings").press("Enter");
   await page.clock.fastForward(5500);
   await expect(button(page, "Use Headphones")).toBeVisible();
@@ -208,7 +208,7 @@ test.describe("touch", () => {
 
   for (const [action, width, height, fullscreen] of [
     ["Disconnect", 320, 320, false],
-    ["Stop sharing", 1280, 720, true],
+    ["Simulate host stop", 1280, 720, true],
     ["Pause motion", 400, 300, false],
   ] as const) {
     test(`an idle tap over ${action} reveals the action and a second tap activates it`, async ({ page }) => {
@@ -285,7 +285,7 @@ test.describe("touch", () => {
     await expect(page.getByRole("dialog")).toContainText("Health · Unknown");
     await button(page, "Close diagnostics").tap();
     expect(await scene(page).boundingBox()).toEqual(box);
-    await button(page, "Stop sharing").tap();
+    await button(page, "Simulate host stop").tap();
     await expect(scene(page)).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Host stopped sharing" })).toBeVisible();
   });
