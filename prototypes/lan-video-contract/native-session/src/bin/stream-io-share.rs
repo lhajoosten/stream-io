@@ -1,0 +1,92 @@
+//! Native, view-only display handoff. No synthetic switches or saved requests.
+use std::{io, process::ExitCode};
+use stream_io_native_session::live::{Display, Endpoint, Failure, Share, Stage};
+
+#[path = "stream-io-live-test/console.rs"]
+mod console;
+#[path = "stream-io-live-test/diagnostics.rs"]
+mod diagnostics;
+
+const TRIAL: &str = "live_display";
+
+fn request() -> Option<Share> {
+    let mut args = std::env::args_os().skip(1);
+    let role = args.next()?;
+    let adapter = args.next()?;
+    let adapter = adapter.to_str()?;
+    let endpoint = match role.to_str()? {
+        "host" => Endpoint::Host(Display::parse(
+            adapter,
+            args.next()?.to_str()?,
+            args.next()?.to_str()?,
+            args.next()?.to_str()?,
+            args.next()?.to_str()?,
+        )?),
+        "laptop" => {
+            let number: u32 = adapter.parse().ok()?;
+            if number.to_string() != adapter {
+                return None;
+            }
+            Endpoint::Laptop(number)
+        }
+        _ => return None,
+    };
+    let executable = args.next()?.into();
+    let expected_sha256 = console::pin(args.next()?.to_str()?)?;
+    #[cfg(feature = "loopback-fixture")]
+    let fixture = {
+        if args.next()? != "--approve-once" {
+            return None;
+        }
+        args.next()?.into()
+    };
+    if args.next().is_some() {
+        return None;
+    }
+    Some(Share {
+        endpoint,
+        executable,
+        expected_sha256,
+        #[cfg(feature = "loopback-fixture")]
+        fixture,
+    })
+}
+
+fn main() -> ExitCode {
+    let Some(request) = request() else {
+        eprintln!(
+            "Expected host ADAPTER OUTPUT 0xDEVICE HIGH8:LOW8 DISPLAYn ABSOLUTE_EXE SHA256\n      or laptop ADAPTER ABSOLUTE_EXE SHA256"
+        );
+        return ExitCode::from(2);
+    };
+    if !console::install() {
+        return ExitCode::FAILURE;
+    }
+    let role = request.endpoint.role();
+    match request.run(console::cancelled) {
+        Ok(report) => match diagnostics::write_report(&mut io::stdout().lock(), role, &report) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Err(reason) => {
+            let advice = match reason {
+                Failure::Cleanup => {
+                    "Busy or cleanup unconfirmed. Verify both processes and the local share fence before a fresh attempt."
+                }
+                Failure::ViewerClosed => "Disconnected in the local viewer.",
+                Failure::Cancelled => "Stopped locally.",
+                Failure::At(Stage::Approval) => "Check the local pairing and fresh approval.",
+                Failure::At(Stage::Setup) => {
+                    "Check the reviewed local codec, its path and SHA-256."
+                }
+                _ => "Verify both pairings, builds, display selection and hardware support.",
+            };
+            eprintln!("Display share incomplete ({reason:?}). {advice}");
+            if reason == Failure::ViewerClosed {
+                ExitCode::from(5)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}

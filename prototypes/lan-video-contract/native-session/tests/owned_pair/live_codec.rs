@@ -56,9 +56,23 @@ fn burst(encoder: bool) {
 
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    assert_eq!(args[0], "--live-synthetic");
+    let exe = env::current_exe().unwrap();
+    let sharing = exe.ends_with("video-share.exe");
+    let encoder = sharing || exe.ends_with("video-encode.exe");
     let case = args[1].to_str().unwrap();
-    let encoder = env::current_exe().unwrap().ends_with("video-encode.exe");
+    if sharing {
+        assert_eq!(args[0], "--share-display-once");
+        assert_eq!(&args[2..], ["2", "0x2704", "00000000:0000ABCD", "DISPLAY3"]);
+        let expected = env::var("STREAM_IO_FIXTURE_HINT").unwrap();
+        let mut bytes = [0; 23];
+        io::stdin().read_exact(&mut bytes).unwrap();
+        assert!(bytes == format!("VIEW1 {expected}\n").as_bytes());
+    } else if env::var_os("STREAM_IO_FIXTURE_HINT").is_some() {
+        assert!(!encoder);
+        assert_eq!(args[0], "--live-display");
+    } else {
+        assert_eq!(args[0], "--live-synthetic");
+    }
     let marker = fs::File::create(if encoder { "encoded" } else { "decoded" }).unwrap();
     marker.lock().unwrap();
     if case == "10" {
@@ -66,13 +80,24 @@ fn main() {
     }
     let end = b"END1\0\0\0\x02";
     if encoder {
-        assert_eq!(args.len(), 4);
-        assert_eq!(args[2], "--preset");
-        let rate = match args[3].to_str().unwrap() {
-            "Low Latency" => 5_000_000,
-            "Balanced" => 8_000_000,
-            "High Quality" => 12_000_000,
-            _ => panic!(),
+        let rate = if sharing {
+            match case {
+                "12" => process::exit(5), // explicit local refusal
+                "13" => thread::sleep(Duration::from_secs(30)),
+                "14" => thread::sleep(Duration::from_millis(5_300)),
+                "15" => process::exit(1), // failed source, no known cause
+                _ => (),
+            }
+            8_000_000
+        } else {
+            assert_eq!(args.len(), 4);
+            assert_eq!(args[2], "--preset");
+            match args[3].to_str().unwrap() {
+                "Low Latency" => 5_000_000,
+                "Balanced" => 8_000_000,
+                "High Quality" => 12_000_000,
+                _ => panic!(),
+            }
         };
         let mut out = io::stdout().lock();
         out.write_all(&packet(0, rate)).unwrap();
@@ -80,7 +105,7 @@ fn main() {
         if case == "3" {
             thread::sleep(Duration::from_secs(30));
         }
-        if case == "7" {
+        if matches!(case, "7" | "16") {
             thread::sleep(Duration::from_millis(650));
         }
         if case == "9" {
@@ -102,6 +127,13 @@ fn main() {
             process::exit(5);
         }
         let mut bytes = Vec::new();
+        if case == "16" {
+            let first = packet(0, 8_000_000);
+            bytes.resize(first.len(), 0);
+            io::stdin().read_exact(&mut bytes).unwrap();
+            assert!(bytes == first);
+            fs::File::create("active").unwrap();
+        }
         io::stdin().take(200).read_to_end(&mut bytes).unwrap();
         assert!(
             [5_000_000, 8_000_000, 12_000_000]

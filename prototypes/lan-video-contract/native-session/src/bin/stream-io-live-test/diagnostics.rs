@@ -1,5 +1,6 @@
-//! Numeric diagnostics after a completed generated-scene trial. One verified
+//! Numeric diagnostics after a completed live trial. One verified
 //! frame per emitted tick, at most 900. Keep raw rows for independent checks.
+use super::TRIAL;
 use std::io::{self, Write};
 use stream_io_native_session::{Role, live::Report};
 
@@ -273,7 +274,7 @@ pub(super) fn write_report(out: &mut impl Write, role: Role, report: &Report) ->
     )?;
     writeln!(
         out,
-        "live_synthetic=complete connection=confirmed encoder=completed transfer=confirmed decoder=confirmed pictures={} local_software_paints={} requested_bps={} saved={} hardware=unverified display=unverified latency=unverified",
+        "{TRIAL}=complete connection=confirmed encoder=completed transfer=confirmed decoder=confirmed pictures={} local_software_paints={} requested_bps={} saved={} hardware=unverified display=unverified latency=unverified",
         report.frames.len(),
         metric((!paints.is_empty()).then_some(paints.len())),
         report.preset.bps(),
