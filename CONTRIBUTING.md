@@ -49,6 +49,13 @@ Run the repository's portable suite from the root of your worktree:
 bash tools/check-portable.sh
 ```
 
+Run the portable Rust preview diagnostics and lifecycle policy tests from
+the worktree root with Rust 1.100.1, the version pinned in Windows CI.
+
+```bash
+cargo test --workspace --frozen
+```
+
 Then run the smallest check that exercises the changed entry point. The
 [offline fixture guide](prototypes/windows-video/fixture-gen/README.md) has a
 software-decode and reproducibility recipe. The

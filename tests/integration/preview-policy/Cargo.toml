@@ -1,0 +1,13 @@
+[package]
+name = "stream-io-preview-policy-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[test]]
+name = "fixture_diagnostics"
+path = "../../../prototypes/laptop-client-ui/src-tauri/src/fixture_diagnostics.rs"
+
+[[test]]
+name = "preview_lifecycle"
+path = "../../../prototypes/laptop-client-ui/src-tauri/src/preview_lifecycle.rs"
