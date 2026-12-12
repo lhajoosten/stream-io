@@ -2,8 +2,8 @@
 use super::{Change, LaptopPairing, Result, ReviewError, Role, SavedPc, guided_review};
 use std::path::PathBuf;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_TASKMODAL, MB_YESNO,
-    MessageBoxW,
+    IDNO, IDYES, MB_DEFBUTTON2, MB_DEFBUTTON3, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
+    MB_TASKMODAL, MB_YESNO, MB_YESNOCANCEL, MessageBoxW,
 };
 
 pub fn directory() -> Result<PathBuf> {
@@ -37,14 +37,8 @@ fn proceed(message: &str) -> bool {
 }
 
 fn review_here(role: Role) -> Option<(PathBuf, SavedPc)> {
-    let device = match role {
-        Role::Host => "Gaming PC · Host. Open Pair a PC on the laptop.",
-        Role::Laptop => "Laptop · Client. Open Stream I/O Pair on the gaming PC.",
-    };
-    let prerequisites = format!(
-        "{device}\nUse two Windows devices on the same private LAN with matching owner-only profiles. \
-        Approval allows a connection test only. Screen, audio and input stay off."
-    );
+    let prerequisites = role.prerequisites();
+    let mut resume = None;
     let dir = directory().ok();
     let result = dir.as_ref().ok_or(ReviewError::Unreadable).and_then(|dir| {
         let introduction = |message: &str| {
@@ -54,7 +48,22 @@ fn review_here(role: Role) -> Option<(PathBuf, SavedPc)> {
             let peer = SavedPc::for_role(dir, role);
             let progress = if peer.status() == LaptopPairing::Unreadable {
                 "Incomplete or busy local pairing. Keep both apps offline. Continue only to retry a failed revocation. Choose No to close."
-            } else if peer.status() == LaptopPairing::Approved && !peer.checked_here(dir) {
+            } else if peer.status() == LaptopPairing::Approved {
+                if peer.checked_here(dir) {
+                    // Keep the existing Yes path to a separate confirmation.
+                    // Resume only this snapshot. setup_choice rechecks it after the dialog.
+                    let choice = dialog(
+                        &format!(
+                            "{prerequisites}\n\nApproval saved here. The other device is unchecked.\n\n\
+                            Review revocation?\n\nYes · Review revocation\nNo · Keep approval and resume setup\nCancel · Return home"
+                        ),
+                        MB_ICONINFORMATION | MB_YESNOCANCEL | MB_DEFBUTTON3,
+                    );
+                    if choice == IDNO {
+                        resume = Some(peer);
+                    }
+                    return choice == IDYES;
+                }
                 "Local credentials or approval could not be verified. Do not connect. Continue to review revocation? Choose No to close."
             } else {
                 message
@@ -64,6 +73,7 @@ fn review_here(role: Role) -> Option<(PathBuf, SavedPc)> {
         guided_review(dir, role, introduction, confirm)
     });
     match result {
+        Ok(Change::Declined) => return Some((dir?, resume?)),
         Ok(Change::Approved) => {
             let dir = dir?;
             let peer = SavedPc::for_role(&dir, role);

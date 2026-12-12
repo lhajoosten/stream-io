@@ -1,5 +1,6 @@
 use super::{Profile, Result, Role};
-use crate::{local, policy};
+pub use crate::Preset;
+use crate::{local, playback, policy};
 use ring::digest::{Context, SHA256};
 use std::{
     fs::File,
@@ -7,49 +8,6 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Preset {
-    Balanced,
-    LowLatency,
-    HighQuality,
-}
-
-impl Preset {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Balanced => "Balanced",
-            Self::LowLatency => "Low Latency",
-            Self::HighQuality => "High Quality",
-        }
-    }
-    pub fn bps(self) -> u32 {
-        match self {
-            Self::Balanced => 8_000_000,
-            Self::LowLatency => 5_000_000,
-            Self::HighQuality => 12_000_000,
-        }
-    }
-    // A different opening for every request. In particular OPEN, V601 and
-    // V610 cannot acknowledge any live trial.
-    pub(super) fn opening(self) -> &'static [u8; 4] {
-        match self {
-            Self::Balanced => b"L008",
-            Self::LowLatency => b"L005",
-            Self::HighQuality => b"L012",
-        }
-    }
-}
-
-impl std::str::FromStr for Preset {
-    type Err = &'static str;
-    fn from_str(name: &str) -> std::result::Result<Self, Self::Err> {
-        [Self::Balanced, Self::LowLatency, Self::HighQuality]
-            .into_iter()
-            .find(|p| p.name() == name)
-            .ok_or("unsupported preset")
-    }
-}
 
 pub struct Request {
     pub role: Role,
@@ -63,29 +21,13 @@ pub struct Request {
     pub fixture: PathBuf,
 }
 
-const QUALITY: &str = "live.quality";
-
-fn preference(profile: &Profile, preset: Preset) -> Vec<u8> {
-    let mut data = [preset.opening().as_slice(), &profile.binding()].concat();
-    data.extend(policy::sha256(&data));
-    data
-}
-
-fn restore(profile: &Profile) -> Result<Preset> {
-    let data = crate::read(&profile.dir, QUALITY)?;
-    [Preset::Balanced, Preset::LowLatency, Preset::HighQuality]
-        .into_iter()
-        .find(|&p| preference(profile, p) == data)
-        .ok_or("no saved preset for current pair".into())
-}
-
 pub(super) fn save(profile: &Profile, preset: Preset) -> Result<()> {
     profile.try_authorized(|| {
         policy::replace(
             &profile.dir,
-            "live.quality.next",
-            QUALITY,
-            &preference(profile, preset),
+            playback::STAGE,
+            playback::QUALITY,
+            &preset.preference(&profile.binding()),
         )
     })
 }
@@ -115,7 +57,7 @@ impl Request {
         let profile = Profile::load(&dir, self.role)?;
         let preset = profile.try_authorized(|| match self.preset {
             Some(p) => Ok(p),
-            None => restore(&profile),
+            None => Preset::restore(&profile.dir, &profile.binding()),
         })?;
         let binding = profile.binding();
         #[cfg(all(windows, not(feature = "loopback-fixture")))]

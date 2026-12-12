@@ -7,7 +7,7 @@ use std::{
 use stream_io_laptop_shell::session_state::{
     Action, Completion, Outcome, SessionState, Stop, Token,
 };
-use stream_io_native_session::{LaptopPairing, SavedPc, desktop};
+use stream_io_native_session::{LaptopPairing, Preset, SavedPc, desktop};
 use tauri::{
     App, Manager, WebviewWindowBuilder, Window, Wry,
     menu::{Menu, MenuItem, Submenu},
@@ -36,6 +36,25 @@ fn label(pc: &SavedPc) -> String {
     }
 }
 
+fn playback_label(pc: &SavedPc) -> String {
+    if pc.status() != LaptopPairing::Approved {
+        return "Playback history · No verified local pairing".into();
+    }
+    let preset = directory().and_then(|dir| pc.saved_playback(&dir));
+    playback_history(preset)
+}
+
+fn playback_history(preset: Option<Preset>) -> String {
+    match preset {
+        Some(preset) => format!(
+            "Last saved playback request · {} · 1080p60 · {} Mbps",
+            preset.name(),
+            preset.bps() / 1_000_000
+        ),
+        None => "Playback history · No saved request available".into(),
+    }
+}
+
 // Only literal messages cross into the page. No commands, peer data, profile
 // values or error strings. Updating one persistent node preserves focus.
 macro_rules! notice {
@@ -54,14 +73,16 @@ fn pairing_notice(pc: &SavedPc) -> &'static str {
             notice!("Choose Pair a PC in Native session. Check both devices before connecting.")
         }
         LaptopPairing::Revoked => {
-            notice!("Approval revoked here. Review a new pairing before connecting.")
+            notice!(
+                "Approval revoked here. Prepare a new PC key and certificate, then choose Pair a PC."
+            )
         }
         LaptopPairing::Unreadable => {
             notice!("Cannot check approval. Check local files and refresh pairing.")
         }
         LaptopPairing::Approved => {
             notice!(
-                "Approval saved here. Check the PC, then choose Test setup. Availability not checked."
+                "Approval saved here. Choose Test setup to recheck this laptop. PC availability not checked."
             )
         }
     }
@@ -107,6 +128,7 @@ struct PairingMenu {
     retry: MenuItem<Wry>,
     disconnect: MenuItem<Wry>,
     status: MenuItem<Wry>,
+    playback: MenuItem<Wry>,
     connect: MenuItem<Wry>,
     manage: MenuItem<Wry>,
     setup: MenuItem<Wry>,
@@ -142,6 +164,7 @@ impl PairingMenu {
             )
         };
         self.status.set_text(label(&pc))?;
+        self.playback.set_text(playback_label(&pc))?;
         *self.displayed.lock().unwrap() = pc;
         self.connect.set_enabled(idle && approved && !retry)?;
         self.retry.set_enabled(retry)?;
@@ -323,6 +346,13 @@ pub fn attach<'a>(
     let approved = saved.status() == LaptopPairing::Approved;
     let initial_notice = Some(pairing_notice(&saved));
     let status = MenuItem::with_id(app, "pair-status", label(&saved), false, None::<&str>)?;
+    let playback = MenuItem::with_id(
+        app,
+        "pair-playback",
+        playback_label(&saved),
+        false,
+        None::<&str>,
+    )?;
     let refresh = MenuItem::with_id(
         app,
         "refresh-pair",
@@ -340,7 +370,7 @@ pub fn attach<'a>(
     let setup = MenuItem::with_id(
         app,
         "setup-pair",
-        "Test setup (no media)…",
+        "Resume · Test setup (no media)…",
         approved,
         None::<&str>,
     )?;
@@ -373,6 +403,7 @@ pub fn attach<'a>(
         true,
         &[
             &status,
+            &playback,
             &refresh,
             &manage,
             &setup,
@@ -392,6 +423,7 @@ pub fn attach<'a>(
         retry,
         disconnect,
         status,
+        playback,
         connect,
         manage,
         setup,
@@ -487,5 +519,21 @@ mod tests {
                 Some(pairing_notice(&pc))
             );
         }
+    }
+
+    #[test]
+    fn saved_request_is_labeled_as_history_in_the_native_menu_only() {
+        for (preset, name, rate) in [
+            (Preset::Balanced, "Balanced", 8),
+            (Preset::LowLatency, "Low Latency", 5),
+            (Preset::HighQuality, "High Quality", 12),
+        ] {
+            assert_eq!(
+                playback_history(Some(preset)),
+                format!("Last saved playback request · {name} · 1080p60 · {rate} Mbps")
+            );
+        }
+        assert!(playback_history(None).contains("No saved request available"));
+        assert!(!playback_label(&SavedPc::unreadable()).contains("Mbps"));
     }
 }
