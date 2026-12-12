@@ -7,7 +7,7 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     throw 'The native pane fixture is restricted to isolated interactive Windows CI runners.'
 }
 
-$ownership = Join-Path $PSScriptRoot '../../laptop-client-ui/tests/windows-shell/DesktopSmokeNative.cs'
+$ownership = Join-Path $PSScriptRoot '../../../apps/laptop/tests/windows-shell/DesktopSmokeNative.cs'
 Add-Type -Path $ownership
 $labels = @(
     'entered', 'abi_and_decode_entered', 'decoded_and_released',

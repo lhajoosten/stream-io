@@ -18,7 +18,7 @@ The account build writes only `dist-accounts/`. The Playwright suite uses
 mock responses on 127.0.0.1 port 4186. Install Playwright Chromium or point
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` at a local Chromium executable.
 For the actual API and mail delivery, follow the
-[account service guide](../account-service/README.md). Serve the account
+[account service guide](../../prototypes/account-service/README.md). Serve the account
 build through that service on the same origin. Use disposable test data for
 reviews. The ordinary `npm run build` still produces the offline `dist/`
 used by the desktop demo. Run `npm test` against that build.

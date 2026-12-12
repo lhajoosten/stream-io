@@ -13,9 +13,11 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 REPOSITORY = "lhajoosten/stream-io"
 TARGET = "x86_64-pc-windows-msvc"
+LAPTOP = "apps/laptop"
+LEGACY_LAPTOP = "prototypes/laptop-client-ui"
 CRATES = {
     "host": "prototypes/lan-video-contract/native-session",
-    "client": "prototypes/laptop-client-ui/src-tauri",
+    "client": f"{LAPTOP}/src-tauri",
 }
 PROGRAMS = {
     "host": ("stream-io-host.exe", "stream-io-pair.exe"),
@@ -38,6 +40,20 @@ def git(root, *args):
     return subprocess.check_output(["git", *args], cwd=root)
 
 
+def laptop_inputs(root, revision):
+    """Resolve the laptop app and its native page builder in the selected Git tree."""
+    layouts = (LAPTOP, LEGACY_LAPTOP)
+    paths = [f"{app}/{file}" for app in layouts
+             for file in ("src-tauri/Cargo.toml", "vite.native.config.ts")]
+    entries = git(root, "ls-tree", "-z", revision, "--", *paths).split(b"\0")
+    tracked = {entry.split(b"\t", 1)[1].decode() for entry in entries
+               if entry.startswith((b"100644 blob ", b"100755 blob "))}
+    apps = [app for app in layouts if f"{app}/src-tauri/Cargo.toml" in tracked]
+    require(len(apps) == 1, "Expected one tracked laptop app in the selected source")
+    app, = apps
+    return app, f"{app}/vite.native.config.ts" in tracked
+
+
 @dataclass(frozen=True)
 class Preview:
     tag: str
@@ -50,6 +66,8 @@ class Preview:
     @classmethod
     def from_source(cls, root):
         revision = os.environ["SOURCE_SHA"]
+        laptop, _ = laptop_inputs(root, revision)
+        crates = CRATES | {"client": f"{laptop}/src-tauri"}
 
         def blob(path):
             return git(root, "show", f"{revision}:{path}")
@@ -57,7 +75,7 @@ class Preview:
         return cls(
             os.environ["TAG"], revision, os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
             blob("LICENSE.md"),
-            {role: digest(blob(f"{path}/Cargo.lock")) for role, path in CRATES.items()},
+            {role: digest(blob(f"{path}/Cargo.lock")) for role, path in crates.items()},
         )
 
     def filename(self, role):

@@ -5,9 +5,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 from packages import (
-    CHECKSUMS, CRATES, PROGRAMS, TARGET, Preview, archive, checksums, digest, git, require, verify,
+    CHECKSUMS, CRATES, PROGRAMS, TARGET, Preview, archive, checksums, digest, git, laptop_inputs,
+    require, verify,
 )
 
 
@@ -60,8 +62,7 @@ def notices(metadata):
     return ("\n".join(lines) + "\n").encode()
 
 
-def build(source, role, target):
-    crate = source / CRATES[role]
+def build(crate, role, target):
     features = ["--no-default-features"]
     if role == "client":
         features.extend(["--features", "native-session"])
@@ -82,19 +83,33 @@ def build(source, role, target):
     return binaries, notices(metadata)
 
 
+def source_inputs(source):
+    revision = os.environ["SOURCE_SHA"]
+    require(git(source, "rev-parse", "HEAD").decode().strip() == revision, "Wrong checkout")
+    return laptop_inputs(source, revision)
+
+
 def main():
     source = Path("source").resolve()
+    if sys.argv[1:] == ["source-inputs"]:
+        laptop, generate_native = source_inputs(source)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"laptop={laptop}", file=output)
+            print(f"generate_native={'yes' if generate_native else 'no'}", file=output)
+        return
+    laptop, _ = source_inputs(source)
     preview = Preview.from_source(source)
-    for root, expected in [(source, preview.revision), ("tools-revision", preview.tools)]:
-        require(git(root, "rev-parse", "HEAD").decode().strip() == expected, "Wrong checkout")
+    require(git("tools-revision", "rev-parse", "HEAD").decode().strip() == preview.tools,
+            "Wrong checkout")
     print(f"Building {preview.tag} at {preview.revision} with tools at {preview.tools}")
     target = Path(os.environ["RUNNER_TEMP"]) / "windows-packages"
     target.mkdir()
     folder = Path("downloads")
     folder.mkdir()
     assets = {}
+    crates = CRATES | {"client": f"{laptop}/src-tauri"}
     for role in PROGRAMS:
-        files = preview.files(role, *build(source, role, target / role))
+        files = preview.files(role, *build(source / crates[role], role, target / role))
         name = preview.filename(role)
         assets[name] = archive(files)
         (folder / name).write_bytes(assets[name])

@@ -37,7 +37,8 @@ jobs:
       ((github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         (github.head_ref == 'o001/windows-hardware' ||
-         (github.head_ref == 'o001/idle-desktop' && github.base_ref == 'main'))) ||
+         ((github.head_ref == 'o001/idle-desktop' ||
+           github.head_ref == 'refactor/move-laptop-app') && github.base_ref == 'main'))) ||
        (github.ref == 'refs/heads/main' && github.ref_protected &&
         github.event.repository.default_branch == 'main' &&
         (github.event_name == 'workflow_dispatch' ||
@@ -49,6 +50,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       source: ${{ steps.select.outputs.source }}
+      laptop: ${{ steps.select.outputs.laptop }}
       tag: ${{ steps.select.outputs.tag }}
       release_id: ${{ steps.select.outputs.release_id }}
     steps:
@@ -79,16 +81,13 @@ jobs:
     env:
       TAG: ${{ needs.check.outputs.tag }}
       SOURCE_SHA: ${{ needs.check.outputs.source }}
+      LAPTOP_DIR: ${{ needs.check.outputs.laptop }}
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.check.outputs.source }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: prototypes/laptop-client-ui/.nvmrc
-          package-manager-cache: false
       - name: Verify source and hosted compiler path
         shell: pwsh
         run: |
@@ -96,17 +95,21 @@ jobs:
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           # installer.iss checks the actual compiler version during each build.
           if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Expected hosted Inno Setup 6' }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: ${{ env.LAPTOP_DIR }}/.nvmrc
+          package-manager-cache: false
       - name: Test staging with synthetic inputs
         run: python.exe -I -B -m unittest discover -s tools/windows-hardware -v -b
       - name: Populate the runner's npm cache
-        working-directory: prototypes/laptop-client-ui
+        working-directory: ${{ env.LAPTOP_DIR }}
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Populate the runner's Cargo cache
         shell: cmd
         run: |
           rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\lan-video-contract\native-session\Cargo.toml || exit /b 1
-          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\laptop-client-ui\src-tauri\Cargo.toml || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path "%LAPTOP_DIR%/src-tauri/Cargo.toml" || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\windows-audio\output\Cargo.toml || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path prototypes\windows-input\Cargo.toml || exit /b 1
       - name: Build both installers offline
@@ -131,7 +134,9 @@ jobs:
         shell: cmd
         run: python.exe -I -B tools\windows-hardware\release.py inspect "%RUNNER_TEMP%\windows-hardware"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        if: >-
+          (github.event_name != 'workflow_dispatch' || inputs.publish) &&
+          !(github.event_name == 'pull_request' && github.head_ref == 'refactor/move-laptop-app')
         with:
           name: windows-hardware-${{ needs.check.outputs.source }}
           path: ${{ runner.temp }}/windows-hardware/

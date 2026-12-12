@@ -12,12 +12,12 @@ on:
       - 'tests/integration/preview-policy/**'
       - 'prototypes/lan-video-contract/native-session/**'
       - 'prototypes/lan-video-contract/setup-test/**'
-      - 'prototypes/laptop-client-ui/src-tauri/**'
-      - 'prototypes/laptop-client-ui/src/setup/**'
-      - 'prototypes/laptop-client-ui/vite.setup.config.ts'
-      - 'prototypes/laptop-client-ui/vite.native.config.ts'
-      - 'prototypes/laptop-client-ui/.nvmrc'
-      - 'prototypes/laptop-client-ui/package*.json'
+      - 'apps/laptop/src-tauri/**'
+      - 'apps/laptop/src/setup/**'
+      - 'apps/laptop/vite.setup.config.ts'
+      - 'apps/laptop/vite.native.config.ts'
+      - 'apps/laptop/.nvmrc'
+      - 'apps/laptop/package*.json'
       - 'prototypes/windows-audio/Cargo.toml'
       - 'prototypes/windows-audio/output/Cargo.toml'
       - 'prototypes/windows-input/Cargo.toml'
@@ -32,12 +32,12 @@ on:
       - 'tests/integration/preview-policy/**'
       - 'prototypes/lan-video-contract/native-session/**'
       - 'prototypes/lan-video-contract/setup-test/**'
-      - 'prototypes/laptop-client-ui/src-tauri/**'
-      - 'prototypes/laptop-client-ui/src/setup/**'
-      - 'prototypes/laptop-client-ui/vite.setup.config.ts'
-      - 'prototypes/laptop-client-ui/vite.native.config.ts'
-      - 'prototypes/laptop-client-ui/.nvmrc'
-      - 'prototypes/laptop-client-ui/package*.json'
+      - 'apps/laptop/src-tauri/**'
+      - 'apps/laptop/src/setup/**'
+      - 'apps/laptop/vite.setup.config.ts'
+      - 'apps/laptop/vite.native.config.ts'
+      - 'apps/laptop/.nvmrc'
+      - 'apps/laptop/package*.json'
       - 'prototypes/windows-audio/Cargo.toml'
       - 'prototypes/windows-audio/output/Cargo.toml'
       - 'prototypes/windows-input/Cargo.toml'
@@ -70,12 +70,12 @@ jobs:
               'tools/first-run-kit/stage.py',
               'prototypes/lan-video-contract/native-session/Cargo.lock',
               'prototypes/lan-video-contract/native-session/Cargo.toml',
-              'prototypes/laptop-client-ui/src-tauri/Cargo.lock',
-              'prototypes/laptop-client-ui/src-tauri/Cargo.toml'
+              'apps/laptop/src-tauri/Cargo.lock',
+              'apps/laptop/src-tauri/Cargo.toml'
             ) }}
           locks: |
             prototypes/lan-video-contract/native-session/Cargo.lock
-            prototypes/laptop-client-ui/src-tauri/Cargo.lock
+            apps/laptop/src-tauri/Cargo.lock
       - name: Test dependency cache isolation
         run: python.exe -I -B -m unittest discover -s .github/actions/native-cache -v
       - name: Record revision and prepare the pinned toolchain
@@ -97,7 +97,7 @@ jobs:
         run: |
           $manifests = @(
             'prototypes/lan-video-contract/native-session/Cargo.toml'
-            'prototypes/laptop-client-ui/src-tauri/Cargo.toml'
+            'apps/laptop/src-tauri/Cargo.toml'
             'prototypes/windows-audio/Cargo.toml'
             'prototypes/windows-audio/output/Cargo.toml'
             'prototypes/windows-input/Cargo.toml'
@@ -138,11 +138,11 @@ jobs:
           python.exe -E -B tests\control_trial.py || exit /b 1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: prototypes/laptop-client-ui/.nvmrc
+          node-version-file: apps/laptop/.nvmrc
           cache: npm
-          cache-dependency-path: prototypes/laptop-client-ui/package-lock.json
+          cache-dependency-path: apps/laptop/package-lock.json
       - name: Build the static native page and isolated setup controls
-        working-directory: prototypes/laptop-client-ui
+        working-directory: apps/laptop
         shell: pwsh
         run: |
           if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
@@ -153,7 +153,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:setup
       - name: Link opt-in laptop and run no-window tests
-        working-directory: prototypes/laptop-client-ui/src-tauri
+        working-directory: apps/laptop/src-tauri
         shell: cmd
         run: |
           @echo off

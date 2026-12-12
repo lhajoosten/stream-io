@@ -1,11 +1,11 @@
 # Optional account checks
 
-Run from `prototypes/laptop-client-ui` with the Node version in `.nvmrc` and npm
+Run from `apps/laptop` with the Node version in `.nvmrc` and npm
 version in `package.json`. These checks need loopback sockets and headless
 Chromium. No service configuration, mail account or external delivery is needed.
 
 ```sh
-(cd ../account-service && npm ci --ignore-scripts --no-audit --no-fund && npm test)
+(cd ../../prototypes/account-service && npm ci --ignore-scripts --no-audit --no-fund && npm test)
 npm ci --ignore-scripts --no-audit --no-fund
 npm run build
 npm run build:accounts

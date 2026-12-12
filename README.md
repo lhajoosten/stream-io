@@ -15,12 +15,12 @@ audio or remote input.
 
 ## Try the offline demo
 
-You’ll need [Node.js 24.22.3](prototypes/laptop-client-ui/.nvmrc) and
-[npm 11.19.1](prototypes/laptop-client-ui/package.json). From the repository
+You’ll need [Node.js 24.22.3](apps/laptop/.nvmrc) and
+[npm 11.19.1](apps/laptop/package.json). From the repository
 root, install the dependencies and start the local server.
 
 ```sh
-cd prototypes/laptop-client-ui
+cd apps/laptop
 npm ci
 npm run dev
 ```
@@ -32,7 +32,7 @@ local illustration. You don’t need an account, a gaming PC or a second device.
 2. Open **Connection actions** → **Simulate interruption**. Choose **Retry**
    to bring the picture back, then **Disconnect**.
 3. Choose **Everyday play** → **Pair a PC** to [rehearse both sides of
-   pairing and screen sharing](prototypes/laptop-client-ui/README.md#rehearse-everyday-play)
+   pairing and screen sharing](apps/laptop/README.md#rehearse-everyday-play)
    in the same tab.
 
 Stop the server with Ctrl+C. To check the interface, stay in the same directory.
@@ -42,7 +42,7 @@ npm run build
 npm run test:unit
 ```
 
-The [client guide](prototypes/laptop-client-ui/README.md#run-and-test-locally)
+The [client guide](apps/laptop/README.md#run-and-test-locally)
 also covers browser tests and the default Windows shell.
 
 ## Windows prototypes
@@ -70,7 +70,7 @@ player require separate builds.
 [Rust](docs/adr/0001-rust-engine-cpp-reference.md) runs the host and
 session logic and [starts the synthetic setup test](prototypes/lan-video-contract/setup-test/README.md#one-attempt).
 The [reference video player](prototypes/windows-video/decode/README.md)
-uses C++. We build the [demo interface](prototypes/laptop-client-ui/)
+uses C++. We build the [demo interface](apps/laptop/)
 with React and TypeScript for the browser and Tauri shell. Developers
 use Python to [analyze latency](tools/latency-score/README.md).
 
@@ -114,7 +114,7 @@ or substantial portions of this work.
   and third-party notices generated for web builds and Windows packages.
 - The grant excludes the [concept trailer](docs/media/stream-io-wide.mp4),
   its [poster](docs/media/stream-io-wide.png) and Stream I/O brand assets,
-  including the logos, wordmark and [app icon](prototypes/laptop-client-ui/src-tauri/icons/icon.ico).
+  including the logos, wordmark and [app icon](apps/laptop/src-tauri/icons/icon.ico).
   It grants no trademark rights.
 
 For an earlier release, consult the license at that revision.

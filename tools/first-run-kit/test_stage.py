@@ -77,9 +77,8 @@ class FirstRunKit(unittest.TestCase):
 
     def assemble(self, builder=fake_build, headers=HEADERS):
         def verify_sources(work):
-            self.assertEqual({p.name for p in work.iterdir()}, {"prototypes"})
-            for path in (stage.CRATES["host"], stage.UI, stage.VIDEO):
-                self.assertEqual({p.name for p in (work / path).iterdir()}, {"tracked"})
+            self.assertEqual({p.relative_to(work).as_posix() for p in work.rglob("*") if p.is_file()},
+                             {f"{path}/tracked" for path in (stage.CRATES["host"], stage.UI, stage.VIDEO)})
             builder(work)
 
         with patch.object(stage, "build", side_effect=verify_sources), patch("stage.subprocess") as windows:

@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { createAccounts, failure, mailActions } from './accounts.js'
 import { createMail } from './mail.js'
 
-const ui = fileURLToPath(new URL('../laptop-client-ui/dist-accounts/', import.meta.url))
+const ui = fileURLToPath(new URL('../../apps/laptop/dist-accounts/', import.meta.url))
 const security = {
   'Content-Security-Policy': [
     "default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'",

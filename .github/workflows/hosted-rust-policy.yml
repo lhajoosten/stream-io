@@ -26,14 +26,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: prototypes/laptop-client-ui/src-tauri/src
+          sparse-checkout: apps/laptop/src-tauri/src
       - name: Run exact-main native Rust policy tests without a window
         shell: pwsh
         run: |
           $toolchain = '1.100.1-x86_64-pc-windows-msvc'
           rustup toolchain install $toolchain --profile minimal
           if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain installation failed.' }
-          rustup run $toolchain rustc --edition=2024 --test prototypes/laptop-client-ui/src-tauri/src/lib.rs -o policy-tests.exe
+          rustup run $toolchain rustc --edition=2024 --test apps/laptop/src-tauri/src/lib.rs -o policy-tests.exe
           if ($LASTEXITCODE -ne 0) { throw 'Policy test compilation failed.' }
           .\policy-tests.exe
           if ($LASTEXITCODE -ne 0) { throw 'Policy tests failed.' }

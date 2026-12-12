@@ -6,8 +6,8 @@ publish = false
 
 [[test]]
 name = "fixture_diagnostics"
-path = "../../../prototypes/laptop-client-ui/src-tauri/src/fixture_diagnostics.rs"
+path = "../../../apps/laptop/src-tauri/src/fixture_diagnostics.rs"
 
 [[test]]
 name = "preview_lifecycle"
-path = "../../../prototypes/laptop-client-ui/src-tauri/src/preview_lifecycle.rs"
+path = "../../../apps/laptop/src-tauri/src/preview_lifecycle.rs"

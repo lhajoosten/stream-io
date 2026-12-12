@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 release = import_module("windows-hardware.release")
-from packages import CHECKSUMS, REPOSITORY, TARGET, checksums, digest, git
+from packages import CHECKSUMS, LAPTOP as LAPTOP_APP, LEGACY_LAPTOP, REPOSITORY, TARGET, checksums, digest, git
 
 TAG = "v1.2.3"
 DESKTOP = "Stream-IO-Desktop.exe"
@@ -65,6 +65,9 @@ class Rehearsal(unittest.TestCase):
         builder = Path("tools/windows-hardware/build.py")
         builder.parent.mkdir(parents=True)
         builder.write_bytes(b"fixture")
+        manifest = Path(LEGACY_LAPTOP) / "src-tauri/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_bytes(b"fixture")
         self.base = self.commit()
         self.review = Path(release.REVIEW)
         self.review.parent.mkdir()
@@ -72,6 +75,8 @@ class Rehearsal(unittest.TestCase):
         self.review.write_text(json.dumps(self.record))
         self.sha = self.commit()
         Path("ordinary").write_bytes(b"later merge")
+        Path(LAPTOP_APP).parent.mkdir()
+        git(".", "mv", LEGACY_LAPTOP, LAPTOP_APP)
         self.main = self.commit()
         self.api = FakeGitHub(self.sha)
         self.downloads = root / "downloads"
@@ -111,7 +116,8 @@ class Rehearsal(unittest.TestCase):
 
     def test_select_inspect_and_attach_four_exact_assets(self):
         self.cli("check")
-        self.assertEqual(self.outputs.read_text(), f"tag={TAG}\nsource={self.sha}\nrelease_id=19\n")
+        self.assertEqual(self.outputs.read_text(),
+                         f"tag={TAG}\nsource={self.sha}\nlaptop={LEGACY_LAPTOP}\nrelease_id=19\n")
         self.cli("inspect", TAG=TAG, SOURCE_SHA=self.sha)
         self.assertIn(f"manifest={digest(checksums(self.assets))}\n", self.outputs.read_text())
         self.assertEqual(self.api.posts, [])
@@ -176,7 +182,8 @@ class Rehearsal(unittest.TestCase):
         for base in ("main", "o001/game-audio"):
             with patch.dict(pr["base"], ref=base):
                 self.cli("check")
-            self.assertEqual(self.outputs.read_text(), f"tag={tag}\nsource={self.main}\nrelease_id=\n")
+            self.assertEqual(self.outputs.read_text(),
+                             f"tag={tag}\nsource={self.main}\nlaptop={LAPTOP_APP}\nrelease_id=\n")
             self.outputs.unlink()
         preview = self.downloads.parent / "preview"
         preview.mkdir()
@@ -192,7 +199,8 @@ class Rehearsal(unittest.TestCase):
         self.outputs.unlink()
         self.cli("check")
         tag = "v0.4.0-rc.8"
-        self.assertEqual(self.outputs.read_text(), f"tag={tag}\nsource={self.main}\nrelease_id=\n")
+        self.assertEqual(self.outputs.read_text(),
+                         f"tag={tag}\nsource={self.main}\nlaptop={LAPTOP_APP}\nrelease_id=\n")
         self.downloads = preview.parent / "candidate"
         self.downloads.mkdir()
         self.assets = self.stage(tag, self.main)
@@ -209,6 +217,27 @@ class Rehearsal(unittest.TestCase):
                        dict(ref="o001/code-pairing"), dict(sha=self.sha), dict(sha="main")):
             with patch.dict(head, change), self.assertRaises(ValueError):
                 self.cli("check")
+        self.assertEqual(self.api.reads, [])
+        self.assertEqual(self.api.posts, [])
+
+    def test_move_laptop_rehearsal_requires_same_repo_exact_head_and_main_base(self):
+        self.env.update(GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/42/merge",
+                        GITHUB_REF_PROTECTED="false")
+        head = dict(repo=self.repo, ref="refactor/move-laptop-app", sha=self.main)
+        pr = dict(head=head, base={"ref": "main"})
+        self.event = dict(repository=self.repo, pull_request=pr)
+        self.cli("check")
+        tag = f"hardware-preview-{self.main[:12]}"
+        self.assertEqual(self.outputs.read_text(),
+                         f"tag={tag}\nsource={self.main}\nlaptop={LAPTOP_APP}\nrelease_id=\n")
+        for change in (dict(repo={"full_name": "fork/repo"}), dict(ref="refactor/move-laptop-app2"),
+                       dict(ref="refactor/Move-laptop-app"), dict(sha=self.sha)):
+            with patch.dict(head, change), self.assertRaises(ValueError):
+                self.cli("check")
+        with patch.dict(pr["base"], ref="o001/game-audio"), self.assertRaises(ValueError):
+            self.cli("check")
+        with self.assertRaises(ValueError):
+            self.publish()
         self.assertEqual(self.api.reads, [])
         self.assertEqual(self.api.posts, [])
 
