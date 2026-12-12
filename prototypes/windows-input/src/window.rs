@@ -1,0 +1,263 @@
+//! One modal dialog on the main thread. Native buttons provide tab order,
+//! access keys, focus indicators and labels. There is no raw input handler.
+use super::fixture::{Action::*, Command, Command::*, Fixture};
+use std::cell::RefCell;
+use std::panic::catch_unwind;
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::*,
+    },
+    core::PCWSTR,
+};
+
+const STATUS: u16 = 10;
+const BUTTONS: &[(u16, &str, Command)] = &[
+    (11, "&Pair new session", PairNew),
+    (12, "&Disconnect", Disconnect),
+    (13, "Re&voke", Revoke),
+    (14, "Approve &locally", Approve),
+    (IDCANCEL.0 as u16, "&Stop (Esc)", Stop),
+    (16, "Move le&ft", Simulate(Left)),
+    (17, "Move &right", Simulate(Right)),
+    (18, "Press &A", Simulate(A(true))),
+    (19, "Release A (&1)", Simulate(A(false))),
+    (20, "Press &B", Simulate(B(true))),
+    (21, "Release B (&2)", Simulate(B(false))),
+];
+
+// Standard DLGTEMPLATE followed by DLGITEMTEMPLATE records, using dialog
+// units so controls scale with the font. Only compile-time strings and
+// dimensions enter the template. Win32 reads little-endian pairs of WORDs.
+fn template() -> Vec<u32> {
+    fn append_text(words: &mut Vec<u16>, value: &str) {
+        words.extend(value.encode_utf16().chain([0]));
+    }
+
+    fn item(words: &mut Vec<u16>, id: u16, text: &str, rect: [u16; 4], button: bool) {
+        let mut style = WS_CHILD | WS_VISIBLE;
+        if button {
+            style |= WS_TABSTOP;
+        }
+        // Each item starts on a DWORD boundary. No extended styles or
+        // creation data. 0x80 and 0x82 name the system BUTTON and STATIC.
+        if words.len() % 2 == 1 {
+            words.push(0);
+        }
+        words.extend([style.0 as u16, (style.0 >> 16) as u16, 0, 0]);
+        words.extend(rect);
+        words.extend([id, 0xffff, if button { 0x80 } else { 0x82 }]);
+        append_text(words, text);
+        words.push(0);
+    }
+
+    let style = (WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX).0
+        | (DS_SETFONT | DS_MODALFRAME | DS_CENTER) as u32;
+    let mut words = vec![
+        style as u16,
+        (style >> 16) as u16,
+        0,
+        0,
+        (BUTTONS.len() + 2) as u16,
+        0,
+        0,
+        320,
+        236,
+        0,
+        0, // No menu, default dialog class
+    ];
+    append_text(&mut words, "Stream I/O - Synthetic control");
+    words.push(10);
+    append_text(&mut words, "Segoe UI");
+    item(
+        &mut words,
+        8,
+        "Local simulation only. Buttons affect this window.",
+        [10, 9, 300, 14],
+        false,
+    );
+    item(&mut words, STATUS, "", [10, 26, 300, 68], false);
+
+    // Session row, approval row, then movement and the two button pairs.
+    for (index, &(id, label, _)) in BUTTONS.iter().enumerate() {
+        let index = index as u16;
+        let rect = if index < 3 {
+            [10 + 102 * index, 98, 96, 20]
+        } else {
+            let pair = index - 3;
+            [10 + 153 * (pair % 2), 124 + 27 * (pair / 2), 147, 20]
+        };
+        item(&mut words, id, label, rect, true);
+    }
+    words.push(0);
+    words
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| u32::from(p[0]) | (u32::from(p[1]) << 16))
+        .collect()
+}
+
+thread_local! {
+    static MODEL: RefCell<Fixture> = RefCell::default();
+}
+
+fn update(dialog: HWND, command: Option<Command>) -> windows::core::Result<()> {
+    // Drop the borrow before the synchronous call into Win32 can reenter.
+    let status = MODEL.with_borrow_mut(|model| {
+        if let Some(command) = command {
+            model.apply(command);
+        }
+        model.status()
+    });
+    let text: Vec<u16> = status.encode_utf16().chain([0]).collect();
+    // SAFETY: Live dialog and child on this thread. SetDlgItemTextW copies
+    // the terminated UTF-16 string before returning.
+    unsafe { SetDlgItemTextW(dialog, i32::from(STATUS), PCWSTR(text.as_ptr())) }
+}
+
+fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Result<isize> {
+    match message {
+        WM_INITDIALOG => {
+            update(dialog, None)?;
+            return Ok(1);
+        }
+        WM_ACTIVATE => {
+            let focused = w.0 as u16 != WA_INACTIVE as u16 && w.0 >> 16 == 0;
+            update(dialog, Some(Focus(focused)))?;
+        }
+        WM_SIZE if w.0 == SIZE_MINIMIZED as usize => update(dialog, Some(Focus(false)))?,
+        WM_COMMAND if w.0 >> 16 == BN_CLICKED as usize => {
+            let id = w.0 as u16;
+            if i32::from(id) == IDCANCEL.0 {
+                update(dialog, Some(Stop))?;
+                return Ok(1);
+            }
+            if let Some(&(_, _, command)) = BUTTONS.iter().find(|b| b.0 == id) {
+                // SAFETY: Inspect only our live dialog. Compare the sender
+                // as an opaque value, never dereference message parameters.
+                let button = unsafe { GetDlgItem(Some(dialog), i32::from(id))? };
+                if button.0 as isize != l.0 {
+                    return Ok(0);
+                }
+                // SAFETY: No pointers or handles supplied to this query.
+                if unsafe { GetForegroundWindow() } != dialog {
+                    update(dialog, Some(Focus(false)))?;
+                } else {
+                    update(dialog, Some(command))?;
+                }
+                return Ok(1);
+            }
+        }
+        WM_CLOSE => {
+            MODEL.with_borrow_mut(|model| model.apply(Stop));
+            // SAFETY: End only the modal dialog currently invoking us.
+            unsafe { EndDialog(dialog, 1)? };
+            return Ok(1);
+        }
+        WM_DESTROY => MODEL.with_borrow_mut(|model| model.apply(Stop)),
+        _ => {}
+    }
+    Ok(0)
+}
+
+// SAFETY: Win32 supplies the dialog HWND and calls this function on its
+// owner thread with the DLGPROC ABI. Never unwind through the message loop.
+unsafe extern "system" fn dialog_proc(dialog: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    match catch_unwind(|| handle(dialog, msg, w, l)) {
+        Ok(Ok(result)) => result,
+        _ => {
+            // SAFETY: Fail closed if status cannot be displayed. No model
+            // exists outside this process, even on abnormal termination.
+            if unsafe { EndDialog(dialog, -1) }.is_err() {
+                std::process::abort();
+            }
+            1
+        }
+    }
+}
+
+pub(super) fn run() -> Result<(), &'static str> {
+    let layout = template();
+    // SAFETY: Borrow the process module. The DWORD-aligned, fully initialized
+    // template and callback outlive the modal call. The dialog manager owns
+    // and destroys all its child controls before returning.
+    let result = unsafe {
+        let module = GetModuleHandleW(None).map_err(|_| "Cannot obtain fixture module.")?;
+        DialogBoxIndirectParamW(
+            Some(module.into()),
+            layout.as_ptr().cast(),
+            None,
+            Some(dialog_proc),
+            LPARAM(0),
+        )
+    };
+    if result == 1 {
+        Ok(())
+    } else {
+        Err("Synthetic dialog failed.")
+    }
+}
+
+#[test]
+fn template_has_complete_aligned_controls_and_unique_access_keys() {
+    // Decode the exact memory layout consumed by the dialog manager. This
+    // test never calls a Win32 function or creates a window.
+    let bytes: Vec<_> = template().into_iter().flat_map(u32::to_le_bytes).collect();
+    let words: Vec<_> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .collect();
+    let mut keys = std::collections::BTreeSet::new();
+    let mut ids = std::collections::BTreeSet::new();
+    let text_end = |start: usize| start + words[start..].iter().position(|&w| w == 0).unwrap();
+    assert_eq!(usize::from(words[4]), BUTTONS.len() + 2);
+    assert_eq!(&words[9..11], &[0, 0]);
+    let mut start = text_end(text_end(11) + 2) + 1; // title, point size, face
+    for index in 0..usize::from(words[4]) {
+        start = start.next_multiple_of(2);
+        let item = &words[start..];
+        assert!(item[4] + item[6] <= words[7]);
+        assert!(item[5] + item[7] <= words[8]);
+        assert!(ids.insert(item[8]));
+        assert_eq!(item[9], 0xffff);
+        let end = text_end(start + 11);
+        if index < 2 {
+            assert_eq!(item[10], 0x82);
+        } else {
+            let (id, label, _) = BUTTONS[index - 2];
+            assert_eq!(item[8], id);
+            assert_eq!(item[10], 0x80);
+            assert_ne!(item[1] & (WS_TABSTOP.0 >> 16) as u16, 0);
+            assert_eq!(String::from_utf16(&words[start + 11..end]).unwrap(), label);
+            assert!(
+                keys.insert(
+                    label
+                        .split_once('&')
+                        .unwrap()
+                        .1
+                        .chars()
+                        .next()
+                        .unwrap()
+                        .to_ascii_lowercase()
+                )
+            );
+        }
+        assert_eq!(words[end + 1], 0);
+        start = end + 2;
+    }
+    assert!(ids.contains(&STATUS));
+    assert!(
+        BUTTONS
+            .iter()
+            .any(|&(id, _, command)| i32::from(id) == IDCANCEL.0 && command == Stop)
+    );
+    assert_eq!(start.next_multiple_of(2), words.len());
+}
+
+#[cfg(test)]
+mod lifecycle;
