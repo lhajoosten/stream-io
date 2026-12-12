@@ -4,16 +4,50 @@
 #include "received_contract.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 namespace windows_video::decode_fixture::live {
+
+// Only the explicit local launch selects a shared display. Wire data cannot
+// relax the synthetic color and counter checks.
+enum class Source { synthetic, display, display_session };
+
+constexpr std::optional<Source> parse_source(std::string_view command) {
+    if (command == "--live-synthetic") return Source::synthetic;
+#ifndef STREAM_IO_SYNTHETIC_KIT
+    if (command == "--live-display") return Source::display;
+    if (command == "--live-display-session") return Source::display_session;
+#endif
+    return std::nullopt;
+}
+
+constexpr bool is_display(Source source) {
+#ifdef STREAM_IO_SYNTHETIC_KIT
+    (void)source;
+    return false;
+#else
+    return source == Source::display || source == Source::display_session;
+#endif
+}
+
+constexpr ShareDuration duration(Source source) {
+    return is_display(source) && source == Source::display_session
+        ? ShareDuration::session : ShareDuration::trial;
+}
+
+constexpr const wchar_t* window_title(Source source) {
+    if (!is_display(source)) return L"Stream I/O synthetic player";
+    return duration(source) == ShareDuration::session
+        ? L"Stream I/O shared display (up to 65 minutes)" : L"Stream I/O shared display";
+}
 
 constexpr std::size_t tick_limit = 900;
 constexpr std::size_t byte_limit = 1u << 20;
 constexpr std::size_t pending_limit = 16;
 
 // A newer submission more than 100 ms ahead supersedes the older picture.
-// Both IDs have already passed the 0..899 source-tick bound.
+// Both IDs have already passed the selected source-tick bound.
 constexpr bool obsolete(std::uint32_t tick, std::uint32_t latest) {
     return latest > tick + 6;
 }
@@ -30,9 +64,13 @@ constexpr const wchar_t* preset(std::uint32_t rate) {
 // One reusable compressed AU. Nothing in this layer accepts a file name or
 // network address. The supervisor owns authentication and session lifetime.
 struct Stream {
+    explicit Stream(Source mode = Source::synthetic) : source_kind(mode) {}
+    const Source source_kind;
+
     std::vector<std::uint8_t> bytes;
     std::uint32_t tick = 0;
     std::uint32_t bitrate = 0;
+    std::uint64_t first_source = 0;
     std::uint64_t source = 0;
     std::uint64_t encoded = 0;
     std::size_t count = 0;
@@ -54,8 +92,9 @@ struct Stream {
             ended = true;
             return false;
         }
+        const auto limit = duration(source_kind) == ShareDuration::session ? session_ticks : tick_limit;
         if (ended || std::memcmp(header.data(), "SIO1", 4) != 0 ||
-            id >= tick_limit || (count ? id <= tick : id != 0)) {
+            id >= limit || (count ? id <= tick : id != 0)) {
             throw ReceivedMismatch{"live-sequence"};
         }
         received_exact(read, header.data() + 8, header.size() - 8);
@@ -63,7 +102,10 @@ struct Stream {
         const auto start = received_be(header.data() + 12, 8);
         const auto finish = received_be(header.data() + 20, 8);
         const auto size = received_be(header.data() + 28, 4);
-        if (!preset(rate) || finish < start || !size || size > byte_limit ||
+        if (!preset(rate) || (is_display(source_kind) && rate != 8'000'000) ||
+            finish < start || !size || size > byte_limit ||
+            (count && duration(source_kind) == ShareDuration::session &&
+             !within_session_span(first_source, start)) ||
             (count && (rate != bitrate || start < source || finish < encoded))) {
             throw ReceivedMismatch{"live-header"};
         }
@@ -77,6 +119,7 @@ struct Stream {
         idr = markers.idr;
         tick = id;
         bitrate = rate;
+        if (!count) first_source = start;
         source = start;
         encoded = finish;
         gaps = tick - count;

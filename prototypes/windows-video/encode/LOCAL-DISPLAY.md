@@ -6,9 +6,10 @@ approved test display for up to 15 seconds. Only numeric observations leave
 the encoder. The executable discards validated H.264 samples. It cannot
 send them to a client, write media or run the synthetic trial.
 
-The [synthetic encoder](README.md) keeps its separate entry point. The LAN
-supervisor still accepts only synthetic media. Pairing, connecting, selecting
-a monitor and previous consent grant no capture permission.
+The [synthetic encoder](README.md) and [supervised sharing trial](SHARE-DISPLAY.md)
+have separate entry points. The sharing supervisor cannot launch this local
+executable. Pairing, connecting, selecting a monitor and previous consent
+grant no capture permission.
 
 ## Software checks without a display
 
