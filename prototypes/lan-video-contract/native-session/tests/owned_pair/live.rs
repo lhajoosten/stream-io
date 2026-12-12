@@ -561,3 +561,22 @@ fn host_retry_reauthenticates_and_reports_local_revocation_during_transfer() {
     assert!(peer.join().unwrap().is_err());
     released();
 }
+
+#[test]
+#[ignore = "run only via tests/run_owned_pair.py --first-run"]
+fn guided_first_run_uses_the_same_approved_pair_for_all_three_presets() {
+    let root = fixtures().join("guided");
+    let host = root.join("host").join("Pair");
+    let laptop = root.join("laptop").join("Pair");
+    let pc = stream_io_native_session::SavedPc::load(&laptop);
+    assert!(pc.checked_here(&laptop));
+    assert_eq!(pc.saved_playback(&laptop), None);
+    for (name, rate) in [
+        ("Balanced", 8_000_000),
+        ("Low Latency", 5_000_000),
+        ("High Quality", 12_000_000),
+    ] {
+        complete(&host, &laptop, name, false, rate);
+        assert_eq!(pc.saved_playback(&laptop), Some(name.parse().unwrap()));
+    }
+}

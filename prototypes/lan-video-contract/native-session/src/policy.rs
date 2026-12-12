@@ -40,7 +40,7 @@ pub(super) struct Policy {
 }
 
 impl Policy {
-    fn encode(&self) -> Vec<u8> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         let mut bytes = VERSION.to_vec();
         bytes.extend([self.role as u8, u8::from(self.active)]);
         bytes.extend(self.binding);
@@ -123,6 +123,19 @@ pub(super) fn commit(
     before: Option<Policy>,
     proposed: Option<&Profile>,
 ) -> Result<()> {
+    commit_with(dir, role, before, proposed, || Ok(()))
+}
+
+// A newly prepared credential set may be installed only under the policy
+// lock, after checking the exact prior state and key history. No prompts,
+// processes or network operations inside the installer.
+pub(super) fn commit_with(
+    dir: &Path,
+    role: Role,
+    before: Option<Policy>,
+    proposed: Option<&Profile>,
+    install: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     // Re-read under lock after the modal prompt. Never let a delayed approval
     // replace a newer record, or a stale revocation target a new pairing.
     // A native laptop worker reserves the approved PC before spawning.
@@ -151,6 +164,7 @@ pub(super) fn commit(
         if next.active || next.keys.contains(&key) || next.keys.len() >= MAX_KEYS {
             return Err("replacement requires a new key".into());
         }
+        install()?;
         next.active = true;
         next.binding = profile.binding();
         next.keys.push(key);

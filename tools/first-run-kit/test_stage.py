@@ -1,0 +1,149 @@
+"""Offline tests. Use generated PE headers and replace the Windows toolchain."""
+
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import stage
+
+
+HEADERS = b"8664 machine (x64)\r\n  3 subsystem (Windows CUI)\r\n"
+COMMON = {"stream-io-first-run.exe", "stream-io-setup-window.exe"}
+EXPECTED = {
+    "host": COMMON | {"stream-io-pair.exe", "stream-io-host.exe", "video-encode.exe"},
+    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe"},
+}
+
+
+def image(name):
+    data = bytearray(512)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 64)
+    data[64:70] = b"PE\0\0\x64\x86"
+    struct.pack_into("<HHH", data, 84, 240, 2, 0x20B)
+    console = name.startswith("video-") or name == "stream-io-host.exe"
+    struct.pack_into("<H", data, 88 + 68, 3 if console else 2)
+    return bytes(data) + name.encode()
+
+
+def fake_build(work):
+    rust = work / "target" / stage.TARGET / "release"
+    rust.mkdir(parents=True)
+    (work / "decode").mkdir()
+    for name in set.union(*EXPECTED.values()):
+        root = {"video-encode.exe": work, "video-decode.exe": work / "decode"}.get(name, rust)
+        (root / name).write_bytes(image(name))
+    for extra in ("video-share.exe", "stream-io-share.exe", "fixture.exe", "key.der", "profile"):
+        (rust / extra).write_bytes(b"excluded")
+
+
+class FirstRunKit(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.output = self.root / "private kits"
+        self.log = self.enterContext(redirect_stdout(StringIO()))
+
+    def checkout(self):
+        source = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(stage, "ROOT", source))
+        stage.git(source, "init", "-q")
+        for path in (stage.CRATES["host"], stage.UI, stage.VIDEO):
+            folder = source / path
+            folder.mkdir(parents=True)
+            (folder / "tracked").write_bytes(b"fixture")
+        (source / ".gitignore").write_bytes(b"ignored\n")
+        (source / stage.UI / "ignored").write_bytes(b"stale")
+        stage.git(source, "add", ".")
+        stage.git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                  "-c", "commit.gpgsign=false", "commit", "-q", "-m", "synthetic")
+        return stage.git(source, "rev-parse", "HEAD").decode().strip()
+
+    def assemble(self, builder=fake_build, headers=HEADERS):
+        def verify_sources(work):
+            self.assertEqual({p.name for p in work.iterdir()}, {"prototypes"})
+            for path in (stage.CRATES["host"], stage.UI, stage.VIDEO):
+                self.assertEqual({p.name for p in (work / path).iterdir()}, {"tracked"})
+            builder(work)
+
+        with patch.object(stage, "build", side_effect=verify_sources), patch("stage.subprocess") as windows:
+            windows.check_output.return_value = headers
+            stage.stage(self.output)
+
+    def test_exact_roles_and_independent_digest_inventory(self):
+        revision = self.checkout()
+        self.assemble()
+        self.assertEqual({p.name for p in self.output.iterdir()}, {"host", "laptop", "INVENTORY.txt"})
+        expected = set()
+        for role, names in EXPECTED.items():
+            folder = self.output / role
+            self.assertEqual({p.name for p in folder.iterdir()}, names)
+            for name in names:
+                data = (folder / name).read_bytes()
+                self.assertEqual(data, image(name))
+                expected.add(f"{sha256(data).hexdigest()}  {role}/{name}")
+        inventory = (self.output / "INVENTORY.txt").read_bytes()
+        lines = inventory.decode().splitlines()
+        self.assertEqual(lines[:3], [f"Source {revision}", "Target x86_64-pc-windows-msvc", "SHA-256"])
+        self.assertCountEqual(lines[3:], expected)
+        self.assertIn(sha256(inventory).hexdigest(), self.log.getvalue())
+
+    def test_never_reuse_a_destination_or_build_dirty_source(self):
+        self.output.mkdir()
+        with patch.object(stage, "git", return_value=b" M changed") as git:
+            with self.assertRaisesRegex(ValueError, "new destination"):
+                stage.stage(self.output)
+            git.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "clean checkout"):
+                stage.stage(self.root / "new")
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_failures_leave_neither_role(self):
+        self.checkout()
+
+        def malformed(work):
+            fake_build(work)
+            (work / "target" / stage.TARGET / "release" / "stream-io-first-run.exe").write_bytes(b"x")
+
+        with self.assertRaisesRegex(ValueError, "DOS header"):
+            self.assemble(malformed)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            self.assemble(lambda work: None)
+        with self.assertRaisesRegex(ValueError, "console codec"):
+            self.assemble(headers=b"14C machine (x86)")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_offline_build_only_requested_programs(self):
+        ui = self.root / stage.UI
+        ui.mkdir(parents=True)
+        (ui / "package.json").write_text('{"engines":{"node":"24","npm":"11"}}')
+        with patch("stage.subprocess.check_output", side_effect=[b"rustc 1.100.1 (test)", b"v24", b"11"]), \
+                patch("stage.subprocess.run") as run:
+            stage.build(self.root)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual([cmd[:4] for cmd in commands[:3]], [("cmd.exe", "/d", "/c", "npm.cmd")] * 3)
+        self.assertEqual([cmd[0] for cmd in commands[3:]], ["cargo"] * 4 + ["cmd.exe", "cl.exe"])
+        self.assertIn("--offline", commands[0])
+        self.assertIn("--ignore-scripts", commands[0])
+        self.assertEqual([cmd[-1] for cmd in commands[1:3]], ["build:native", "build:setup"])
+        bins = {}
+        for cmd in commands[3:7]:
+            self.assertEqual(cmd[1:6], ("build", "--frozen", "--release", "--target", stage.TARGET))
+            self.assertIn("--no-default-features", cmd)
+            feature = cmd[cmd.index("--features") + 1] if "--features" in cmd else None
+            bins.update({cmd[i + 1]: feature for i, flag in enumerate(cmd) if flag == "--bin"})
+        self.assertEqual(bins, {"stream-io-host": None, "stream-io-pair": None,
+                                "stream-io-first-run": "live-test", "stream-io-laptop-shell": "native-session",
+                                "stream-io-setup-window": "setup-window"})
+        self.assertIn(r"prototypes\windows-video\decode\build_target.cmd", commands[-2])
+        self.assertEqual(run.call_args_list[-2].kwargs["env"]["STREAM_IO_SYNTHETIC_KIT"], "1")
+        self.assertIn(self.root / stage.VIDEO / "encode/main.cpp", commands[-1])
+        self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+
+
+if __name__ == "__main__":
+    unittest.main()

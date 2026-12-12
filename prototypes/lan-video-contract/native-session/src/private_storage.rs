@@ -1,4 +1,4 @@
-//! Require a local owner-provisioned NTFS ACL. Never change OS permissions.
+//! Require a local owner-only NTFS ACL. Never change existing permissions.
 use std::{
     mem::{MaybeUninit, size_of},
     os::windows::{
@@ -30,31 +30,84 @@ struct User {
     sid: [u8; 68],
 }
 
-/// SAFETY: sid must point to a complete, validated SID for the duration of this call.
-unsafe fn current_user_matches(sid: PSID) -> bool {
+// The returned SID borrows the caller's aligned token buffer.
+fn current_user(user: &mut MaybeUninit<User>) -> Option<PSID> {
     let mut handle = 0;
     // SAFETY: the pseudo process handle is borrowed, the output points to
     // writable HANDLE storage. On success transfer the new token handle once.
     let token = unsafe {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) == 0 {
-            return false;
+            return None;
         }
         OwnedHandle::from_raw_handle(handle as _)
     };
-    let mut user = MaybeUninit::<User>::uninit();
     let mut size = 0;
     // SAFETY: aligned TOKEN_USER plus space for a maximum-length SID. Read
-    // only the initialized header on success. Both SID buffers outlive
-    // EqualSid: the token information above and the descriptor held by caller.
+    // only the initialized header on success.
     unsafe {
-        GetTokenInformation(
+        (GetTokenInformation(
             token.as_raw_handle() as _,
             TokenUser,
             user.as_mut_ptr().cast(),
             size_of::<User>() as u32,
             &mut size,
-        ) != 0
-            && EqualSid((*user.as_ptr()).token.User.Sid, sid) != 0
+        ) != 0)
+            .then(|| (*user.as_ptr()).token.User.Sid)
+    }
+}
+
+/// SAFETY: sid must point to a complete, validated SID for the duration of this call.
+unsafe fn current_user_matches(sid: PSID) -> bool {
+    let mut user = MaybeUninit::uninit();
+    // SAFETY: both SID buffers outlive EqualSid.
+    current_user(&mut user).is_some_and(|ours| unsafe { EqualSid(ours, sid) != 0 })
+}
+
+/// Create a new directory with a protected DACL from its first instant.
+/// On an existing directory the caller can only verify, never repair, its ACL.
+#[cfg(all(feature = "live-test", any(not(feature = "loopback-fixture"), test)))]
+pub(super) fn create_private(path: &Path) -> bool {
+    use windows_sys::Win32::{
+        Security::{
+            ACL_REVISION, AddAccessAllowedAceEx, InitializeAcl, InitializeSecurityDescriptor,
+            SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+            SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
+        },
+        Storage::FileSystem::{CreateDirectoryW, FILE_ALL_ACCESS},
+        System::SystemServices::SECURITY_DESCRIPTOR_REVISION,
+    };
+    let mut user = MaybeUninit::uninit();
+    let Some(sid) = current_user(&mut user) else {
+        return false;
+    };
+    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut words = [0u32; 32];
+    let acl = words.as_mut_ptr().cast();
+    let mut buffer = MaybeUninit::<SECURITY_DESCRIPTOR>::uninit();
+    let descriptor = buffer.as_mut_ptr().cast();
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: the aligned 128-byte ACL fits its header and one allowed
+    // ACE with a maximum-length SID. The absolute descriptor is initialized
+    // before setters run. Its ACL, token buffer, attributes and NUL-terminated
+    // path stay live through synchronous CreateDirectoryW. No handles escape.
+    unsafe {
+        InitializeAcl(acl, size_of_val(&words) as u32, ACL_REVISION) != 0
+            && AddAccessAllowedAceEx(
+                acl,
+                ACL_REVISION,
+                OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                FILE_ALL_ACCESS,
+                sid,
+            ) != 0
+            && InitializeSecurityDescriptor(descriptor, SECURITY_DESCRIPTOR_REVISION) != 0
+            && SetSecurityDescriptorOwner(descriptor, sid, 0) != 0
+            && SetSecurityDescriptorDacl(descriptor, 1, acl, 0) != 0
+            && SetSecurityDescriptorControl(descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED) != 0
+            && CreateDirectoryW(name.as_ptr(), &attributes) != 0
     }
 }
 
