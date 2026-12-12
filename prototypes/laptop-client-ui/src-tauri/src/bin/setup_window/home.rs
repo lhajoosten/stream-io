@@ -1,7 +1,9 @@
-//! A pairing dialog and a live trial are mutually exclusive. The controller
-//! owns both workers and only checks local pairing while the trial is idle
-//! or on the trial's own thread immediately before native approval.
-use super::{Failure, Live, Recovery, Reply, Role, Stage, State, reviewed};
+//! Pairing, motion and desktop workers are mutually exclusive. Check pairing
+//! on the active worker immediately before every native approval.
+use super::{
+    DesktopReply, Failure, Live, Recovery, Reply, Role, Stage, State, desktop::Desktop, ordinal,
+    reviewed,
+};
 use std::{
     sync::atomic::Ordering,
     thread::{self, JoinHandle},
@@ -12,6 +14,7 @@ use stream_io_native_session::first_run::{home_manage, home_status};
 pub struct Home {
     live: Live,
     manager: Option<JoinHandle<()>>,
+    desktop: Option<Box<Desktop>>,
 }
 
 enum Action {
@@ -25,15 +28,7 @@ impl Action {
         match action {
             "home_status" => Some(Self::Status),
             "home_manage" => Some(Self::Manage),
-            _ => {
-                let digits = action.strip_prefix("home_adapter_")?;
-                let index = match digits.as_bytes() {
-                    [d @ b'0'..=b'9'] => d - b'0',
-                    [b'1', d @ b'0'..=b'5'] => 10 + (d - b'0'),
-                    _ => return None,
-                };
-                Some(Self::Adapter(index.into()))
-            }
+            _ => ordinal(action.strip_prefix("home_adapter_")?).map(Self::Adapter),
         }
     }
 }
@@ -41,15 +36,24 @@ impl Action {
 impl Home {
     pub(super) fn new(live: Live) -> Self {
         Self {
+            desktop: Desktop::installed(&live.owner).map(Box::new),
             live,
             manager: None,
         }
     }
 
     pub(super) fn initialization(&self) -> &'static str {
-        match self.live.owner.role {
-            Role::Host => "window.__SETUP_LIVE__ = 'host'; window.__STREAM_HOME__ = true;",
-            Role::Laptop => "window.__SETUP_LIVE__ = 'laptop'; window.__STREAM_HOME__ = true;",
+        match (self.live.owner.role, self.desktop.is_some()) {
+            (Role::Host, true) => {
+                "window.__SETUP_LIVE__ = 'host'; window.__STREAM_HOME__ = true; window.__STREAM_DESKTOP__ = true;"
+            }
+            (Role::Laptop, true) => {
+                "window.__SETUP_LIVE__ = 'laptop'; window.__STREAM_HOME__ = true; window.__STREAM_DESKTOP__ = true;"
+            }
+            (Role::Host, false) => "window.__SETUP_LIVE__ = 'host'; window.__STREAM_HOME__ = true;",
+            (Role::Laptop, false) => {
+                "window.__SETUP_LIVE__ = 'laptop'; window.__STREAM_HOME__ = true;"
+            }
         }
     }
 
@@ -65,26 +69,62 @@ impl Home {
         status: impl FnOnce(Role) -> &'static str + Send + 'static,
         manage: impl FnOnce(Role) + Send + 'static,
     ) -> Option<Reply> {
+        if action.starts_with("desktop_") {
+            let desktop = self.desktop.as_mut()?;
+            let reply = desktop.command(action, &self.live, self.manager.is_some(), status)?;
+            if matches!(reply, DesktopReply::State("cleanup")) {
+                self.live.state = State::Closed;
+            }
+            return Some(Reply::Desktop(reply));
+        }
+        let desktop_busy = self.desktop.as_ref().is_some_and(|d| d.busy());
         if action.starts_with("home_") {
             let action = Action::parse(action)?;
-            return Some(Reply::Home(self.pairing(action, status, manage)));
+            if desktop_busy {
+                return Some(Reply::Home("busy"));
+            }
+            let poll = matches!(action, Action::Status);
+            let reply = self.pairing(action, status, manage);
+            if !poll || reply != "paired" {
+                self.forget_displays();
+            }
+            return Some(Reply::Home(reply));
         }
-        if self.manager.is_some() {
+        if self.manager.is_some() || desktop_busy {
             return None;
         }
-        self.live
+        let motion = self.desktop.as_ref().map(|kit| kit.motion.clone());
+        let reply = self
+            .live
             .command(action, move |request, retry, stop| {
-                // An earlier snapshot is never permission. Recheck even for
-                // retries, then retain every check in Request::run_reviewed.
+                // Recheck local pairing for every Start, including retries.
                 if stop.load(Ordering::Acquire) {
                     return (Err(Failure::Cancelled), Recovery::None);
                 }
                 if status(request.role) != "paired" {
                     return (Err(Failure::At(Stage::Approval)), Recovery::None);
                 }
-                reviewed(request, retry, stop)
+                match motion {
+                    // Only the pinned hardware home uses the explicit
+                    // in-app Start as approval for one synthetic attempt.
+                    Some(pin) if pin.matches(&request) => {
+                        request.run_home_motion(retry, || stop.load(Ordering::Acquire))
+                    }
+                    Some(_) => (Err(Failure::At(Stage::Approval)), Recovery::None),
+                    None => reviewed(request, retry, stop),
+                }
             })
-            .map(|reply| Reply::Live(Box::new(reply)))
+            .map(|reply| Reply::Live(Box::new(reply)));
+        if !matches!(self.live.state, State::Ready) {
+            self.forget_displays();
+        }
+        reply
+    }
+
+    fn forget_displays(&mut self) {
+        if let Some(desktop) = &mut self.desktop {
+            desktop.forget_displays();
+        }
     }
 
     fn pairing(
@@ -137,7 +177,9 @@ impl Home {
 
     pub(super) fn allow_close(&mut self) -> bool {
         self.reap_manager();
-        self.manager.is_none() && self.live.allow_close()
+        self.manager.is_none()
+            && self.desktop.as_mut().is_none_or(|d| d.allow_close())
+            && self.live.allow_close()
     }
 }
 

@@ -87,6 +87,17 @@ listener or trial. Use **Review pairing** to check fingerprints privately
 or revoke local approval. These controls are absent from the direct
 `--live` commands below.
 
+In the installed hardware app, open **Advanced** to change adapter 0.
+Review the generated motion request on both devices. Choose **Start live
+test** on the gaming PC first, then on the laptop within 60 seconds.
+That action authorizes one local synthetic attempt. **Start retry**
+requires another explicit review and decision. Neither action opens a
+second approval dialog in the verified hardware home. Both still check
+local pairing, the requested setup and the pinned sibling executable.
+A failed check stops the attempt. Desktop sharing always needs separate
+native approvals. The private kit and the direct window below retain
+their additional native test prompt.
+
 Use the same physical handoff, Windows enrollment, approved builds, adapter
 indices and independent codec pins as for the console trial. Close other
 sessions. On either or both approved devices, build and review the extra
@@ -167,7 +178,9 @@ increase in outgoing retransmitted bytes. Missing samples or a decreasing
 counter leave this result unavailable. TCP does not provide a packet loss
 percentage here. Zero retransmitted bytes cannot prove that no packets were lost.
 
-Only native code handles paths, pins, pairing credentials and final consent.
+Only native code handles paths, pins and pairing credentials. The
+hardware home uses `Request::run_home_motion` for the reviewed synthetic
+Start action. The separate `run_reviewed` entry retains its native prompt.
 The isolated WebView can send fixed, empty-body actions. It receives
 no raw probes, pictures or credentials. Only home mode adds local pairing
 status, pairing management and adapter choices (0–15). Native code rechecks

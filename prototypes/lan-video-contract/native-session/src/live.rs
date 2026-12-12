@@ -4,6 +4,7 @@ mod decoder;
 mod diagnostics;
 mod engine;
 pub mod gameplay;
+mod inventory;
 mod network;
 mod pending;
 mod recovery;
@@ -21,6 +22,7 @@ use super::{
 pub use approval::{Preset, Request};
 pub use diagnostics::{Interruption, Limit, Step};
 pub use engine::EngineActivity;
+pub use inventory::{DisplayChoice, list_displays};
 pub use network::NetworkMetrics;
 pub use recovery::{Recovery, Retry};
 pub use share::{Display, Endpoint, Share, ShareLength};
@@ -122,14 +124,23 @@ impl Request {
     /// Call on a dedicated native worker. Every private-LAN run uses a
     /// fresh local confirmation. Cancellation is polled after the dialog.
     pub fn run(self, cancel: impl Fn() -> bool) -> std::result::Result<Report, Failure> {
-        supervisor::run(self.approved(&cancel)?, cancel)
+        supervisor::run(
+            self.approved(approval::MotionReview::Native, &cancel)?,
+            cancel,
+        )
     }
 
-    fn approved(self, cancel: &impl Fn() -> bool) -> std::result::Result<Approved, Failure> {
+    fn approved(
+        self,
+        review: approval::MotionReview,
+        cancel: &impl Fn() -> bool,
+    ) -> std::result::Result<Approved, Failure> {
         if cancel() {
             return Err(Failure::Cancelled);
         }
-        let approved = self.approve().map_err(|_| Failure::At(Stage::Approval))?;
+        let approved = self
+            .approve(review)
+            .map_err(|_| Failure::At(Stage::Approval))?;
         if cancel() {
             return Err(Failure::Cancelled);
         }
@@ -221,12 +232,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 // through encoder exit so a lost supervisor stops capture.
                 let input = pipes.input.as_mut().ok_or("missing owner pipe")?;
                 profile.try_authorized(|| {
-                    writeln!(
-                        input,
-                        "{} {}",
-                        length.greeting(),
-                        share::peer_hint(&profile)
-                    )?;
+                    writeln!(input, "{} {}", trial.greeting(), share::peer_hint(&profile))?;
                     input.flush()?;
                     Ok(())
                 })?;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../pattern/pattern.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -12,9 +14,16 @@
 
 namespace present_reference {
 
-constexpr int width = 1920;
-constexpr int coded_height = 1088;
-constexpr int visible_height = 1080;
+// One fixed profile per binary. NV12 maps, CPU output and the player use
+// the same visible extent, independent of any size advertised by the peer.
+constexpr int width = windows_video::pattern_width;
+constexpr int visible_height = windows_video::pattern_height;
+constexpr int coded_height = ((visible_height + 15) / 16) * 16;
+static_assert(width % 16 == 0);
+
+constexpr bool surface_size(std::uint32_t columns, std::uint32_t rows) {
+    return columns == width && (rows == visible_height || rows == coded_height);
+}
 constexpr auto frame_width = static_cast<std::size_t>(width);
 constexpr auto coded_rows = static_cast<std::size_t>(coded_height);
 constexpr auto visible_rows = static_cast<std::size_t>(visible_height);

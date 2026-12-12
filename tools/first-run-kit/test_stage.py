@@ -34,6 +34,8 @@ def image(name):
     struct.pack_into("<HHH", data, 84, 240, 2, 0x20B)
     console = name.startswith("video-") or name == "stream-io-host.exe"
     struct.pack_into("<H", data, 88 + 68, 3 if console else 2)
+    if name == "video-decode.exe":
+        data.extend(b"--live-synthetic <index>")
     if name == "stream-io-first-run.exe":
         for program in MOTION.values():
             data.extend(sha256(image(program)).hexdigest().encode())
@@ -47,7 +49,8 @@ def fake_build(work):
     for name in set.union(*EXPECTED.values()):
         root = {"video-encode.exe": work, "video-decode.exe": work / "decode"}.get(name, rust)
         (root / name).write_bytes(image(name))
-    for extra in ("video-share.exe", "stream-io-share.exe", "fixture.exe", "key.der", "profile"):
+    for extra in ("video-share.exe", "video-share-1440.exe", "video-decode-1440.exe",
+                  "stream-io-share.exe", "fixture.exe", "key.der", "profile"):
         (rust / extra).write_bytes(b"excluded")
 
 
@@ -137,18 +140,32 @@ class FirstRunKit(unittest.TestCase):
                 self.assemble(changed)
             self.assertFalse(self.output.exists())
 
+    def test_reject_desktop_decoders_in_private_kit(self):
+        self.checkout()
+        for marker in (b"--live-display <index>", b"--live-display-session <index>"):
+            def hardware(work):
+                fake_build(work)
+                (work / "decode/video-decode.exe").write_bytes(image("video-decode.exe") + marker)
+
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "synthetic-only"):
+                self.assemble(hardware)
+            self.assertFalse(self.output.exists())
+
     def test_offline_build_only_requested_programs(self):
         ui = self.root / stage.UI
         ui.mkdir(parents=True)
         (ui / "package.json").write_text('{"engines":{"node":"24","npm":"11"}}')
         fake_build(self.root)
-        with patch.dict(os.environ, {key: "stale" for key in MOTION}), \
+        desktop = {"STREAM_IO_HOME_ENCODE_SHA256", "STREAM_IO_SHARE_SHA256", "STREAM_IO_SHARE_DECODE_SHA256",
+                   "STREAM_IO_SHARE_1440_SHA256", "STREAM_IO_SHARE_DECODE_1440_SHA256"}
+        with patch.dict(os.environ, {key: "stale" for key in MOTION.keys() | desktop}), \
                 patch("stage.subprocess.check_output", side_effect=[b"rustc 1.100.1 (test)", b"v24", b"11"]), \
                 patch("stage.subprocess.run") as run:
             stage.build(self.root)
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([cmd[:4] for cmd in commands[:3]], [("cmd.exe", "/d", "/c", "npm.cmd")] * 3)
-        self.assertEqual([cmd[0] for cmd in commands[3:]], ["cargo"] * 3 + ["cmd.exe", "cl.exe", "cargo"])
+        self.assertEqual([cmd[0] for cmd in commands[3:]], ["cargo"] * 2 + ["cmd.exe", "cl.exe", "cargo", "cargo"])
+        self.assertFalse(any("1440" in arg for cmd in commands for arg in cmd if isinstance(arg, str)))
         self.assertIn("--offline", commands[0])
         self.assertIn("--ignore-scripts", commands[0])
         self.assertEqual([cmd[-1] for cmd in commands[1:3]], ["build:native", "build:setup"])
@@ -163,9 +180,11 @@ class FirstRunKit(unittest.TestCase):
         self.assertEqual(bins, {"stream-io-host": None, "stream-io-pair": None,
                                 "stream-io-first-run": "live-test", "stream-io-laptop-shell": "native-session",
                                 "stream-io-setup-window": "setup-window"})
-        self.assertIn(r"prototypes\windows-video\decode\build_target.cmd", commands[-3])
-        self.assertEqual(run.call_args_list[-3].kwargs["env"]["STREAM_IO_SYNTHETIC_KIT"], "1")
-        self.assertIn(self.root / stage.VIDEO / "encode/main.cpp", commands[-2])
+        self.assertIn(r"prototypes\windows-video\decode\build_target.cmd", commands[-4])
+        self.assertEqual(run.call_args_list[-4].kwargs["env"]["STREAM_IO_SYNTHETIC_KIT"], "1")
+        self.assertIn(self.root / stage.VIDEO / "encode/main.cpp", commands[-3])
+        self.assertEqual(commands[-2][-1], "stream-io-setup-window")
+        self.assertTrue(all(desktop.isdisjoint(call.kwargs["env"]) for call in run.call_args_list))
         self.assertEqual(commands[-1][-1], "stream-io-first-run")
         for call in run.call_args_list[:-1]:
             self.assertTrue(MOTION.keys().isdisjoint(call.kwargs["env"]))

@@ -72,11 +72,11 @@ inline void require_interactive_desktop() {
 }
 
 // Created, pumped and destroyed on one dedicated UI thread. Keep this
-// topmost control fixed on the primary work area so dragging or opening a
-// system menu cannot enter a modal loop and suspend its checks.
+// topmost control fixed on the selected monitor so the owner can identify
+// it even among identical displays. No dragging or modal system menu.
 class Window {
 public:
-    explicit Window(Consent& consent) : consent_(consent) {}
+    Window(Consent& consent, HMONITOR monitor) : consent_(consent), monitor_(monitor) {}
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
     ~Window() {
@@ -85,19 +85,31 @@ public:
         if (registered_) UnregisterClassW(class_name, instance_);
     }
 
-    void run(const Selection& selection, std::string_view hint, const std::atomic<bool>& closing) {
+    void run(const Selection& selection, FrameSize size, std::string_view hint,
+             const std::atomic<bool>& closing) {
         require_interactive_desktop();
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if (!GetMonitorInfoW(monitor_, &info) ||
+            !host_routing::exact_display(local_name(info.szDevice), selection.display)) {
+            throw Failure{"share-monitor", Exit::unsupported};
+        }
+        work_ = info.rcWork;
         const std::wstring name(selection.display.begin(), selection.display.end());
         const std::wstring peer(hint.begin(), hint.end());
         wchar_t prompt[512]{};
         const auto count = std::swprintf(prompt, ARRAYSIZE(prompt),
-            L"Share the entire %ls desktop for %ls?\r\n"
+            L"Share this entire screen (%ls) for %ls?\r\n"
+#ifdef STREAM_IO_DESKTOP_1440
+            L"Experimental 1440p sharing\r\n"
+#endif
+            L"%u x %u SDR desktop to %u x %u video\r\n"
             L"Paired laptop certificate starts with %ls\r\n"
             L"NVIDIA adapter %u, output %u, PCI 0x%04X, LUID %08X:%08X\r\n"
-            L"Approve video only. Audio and input require separate approval.\r\n"
-            L"Check the laptop and clean test scene. This request expires in 30 seconds.",
-            name.c_str(), duration_label(consent_.duration()), peer.c_str(), selection.adapter,
-            selection.output,
+            L"No audio or remote input. Close private windows first.\r\n"
+            L"Check the laptop. This request expires in 30 seconds.",
+            name.c_str(), duration_label(consent_.duration()), size.width, size.height,
+            encoded_size.width, encoded_size.height, peer.c_str(), selection.adapter, selection.output,
             selection.expected.device, selection.expected.luid.high, selection.expected.luid.low);
         if (count <= 0 || static_cast<std::size_t>(count) >= ARRAYSIZE(prompt)) {
             throw Failure{"share-prompt", Exit::error};
@@ -124,12 +136,13 @@ public:
             DWORD cloaked = 0;
             if (FAILED(DwmGetWindowAttribute(window_, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) ||
                 cloaked || !IsWindowVisible(window_) || IsIconic(window_) ||
+                MonitorFromWindow(window_, MONITOR_DEFAULTTONULL) != monitor_ ||
                 !IsWindowVisible(stop_) || !IsWindowEnabled(stop_)) {
                 throw Failure{"share-window-hidden", Exit::error};
             }
             if (requested_ && state == State::waiting) {
-                const auto active = L"Sharing " + name + L" with laptop " + peer +
-                                    L" (video, " + duration_label(consent_.duration()) + L")";
+                const auto active = L"Sharing " + name + L" for " + duration_label(consent_.duration()) +
+                                    L"\r\nVideo to laptop " + peer;
                 if (!DestroyWindow(share_) || !SetWindowTextW(label_, active.c_str()) ||
                     !SetWindowTextW(stop_, L"Stop sharing (Esc)")) {
                     throw Failure{"share-stop", Exit::error};
@@ -155,16 +168,18 @@ private:
         cls.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
         cls.lpszClassName = class_name;
         registered_ = RegisterClassW(&cls) != 0;
+        if (!registered_) throw Failure{"share-window-class", Exit::error};
+        window_ = CreateWindowExW(WS_EX_TOPMOST, class_name, L"Stream I/O display sharing",
+                                  WS_POPUP, work_.left, work_.top, 1, 1,
+                                  nullptr, nullptr, instance_, this);
+        if (!window_) throw Failure{"share-window", Exit::error};
         NONCLIENTMETRICSW metrics{};
         metrics.cbSize = sizeof(metrics);
-        if (!registered_ ||
-            !SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) ||
+        if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0,
+                                        GetDpiForWindow(window_)) ||
             !(font_ = CreateFontIndirectW(&metrics.lfMessageFont))) {
-            throw Failure{"share-window-class", Exit::error};
+            throw Failure{"share-window-font", Exit::error};
         }
-        window_ = CreateWindowExW(WS_EX_TOPMOST, class_name, L"Stream I/O display sharing",
-                                  WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance_, this);
-        if (!window_) throw Failure{"share-window", Exit::error};
         label_ = child(L"STATIC", prompt, SS_CENTER | SS_NOPREFIX);
         stop_ = child(L"BUTTON", L"Cancel (Esc)", BS_PUSHBUTTON);
         const auto action = consent_.duration() == ShareDuration::session
@@ -184,10 +199,7 @@ private:
     }
 
     void layout(const wchar_t* text) const {
-        RECT work{}, measured{};
-        if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
-            throw Failure{"share-work-area", Exit::error};
-        }
+        RECT measured{};
         const auto dc = GetDC(window_);
         if (!dc) throw Failure{"share-dc", Exit::error};
         const auto old = SelectObject(dc, font_);
@@ -199,13 +211,13 @@ private:
         const auto top = lines + 2 * margin;
         const auto button = 3 * margin;
         const auto height = top + button + margin;
-        if (!old || !lines || margin < 1 || width > work.right - work.left ||
-            height > work.bottom - work.top ||
+        if (!old || !lines || margin < 1 || width > work_.right - work_.left ||
+            height > work_.bottom - work_.top ||
             !MoveWindow(label_, margin, margin, width - 2 * margin, lines, TRUE) ||
             !MoveWindow(stop_, margin, top, (share_ ? width / 2 : width) - 2 * margin,
                         button, TRUE) ||
             (share_ && !MoveWindow(share_, width / 2, top, width / 2 - margin, button, TRUE)) ||
-            !SetWindowPos(window_, HWND_TOPMOST, work.left, work.top, width, height, SWP_SHOWWINDOW) ||
+            !SetWindowPos(window_, HWND_TOPMOST, work_.left, work_.top, width, height, SWP_SHOWWINDOW) ||
             !RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW)) {
             throw Failure{"share-layout", Exit::error};
         }
@@ -251,6 +263,8 @@ private:
 
     static constexpr auto class_name = L"StreamIoShareDisplay";
     Consent& consent_;
+    const HMONITOR monitor_;
+    RECT work_{};
     HINSTANCE instance_ = GetModuleHandleW(nullptr);
     HWND window_{}, label_{}, share_{}, stop_{};
     HFONT font_{};
@@ -264,11 +278,11 @@ struct Cancelled {};
 // supervisor through join. Only the encoder reads the control pipe.
 class Owner {
 public:
-    Owner(const Selection& selection, const Supervisor& supervisor)
+    Owner(const Selection& selection, HMONITOR monitor, FrameSize size, const Supervisor& supervisor)
         : supervisor_(supervisor), consent_(GetTickCount64(), supervisor.duration()),
-          ui_([this, &selection, hint = supervisor.hint()] {
+          ui_([this, &selection, monitor, size, hint = supervisor.hint()] {
               try {
-                  Window(consent_).run(selection, hint, closing_);
+                  Window(consent_, monitor).run(selection, size, hint, closing_);
               } catch (...) {
                   consent_.fail();
               }

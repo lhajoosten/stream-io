@@ -3,6 +3,9 @@
 #include "annex_b.hpp"
 #include "encode_policy.hpp"
 #include "live_stream.hpp"
+#ifdef STREAM_IO_DESKTOP_1440
+#include "../decode/live_h264.hpp"
+#endif
 #include "../conversion/synthetic_nv12.hpp"
 
 #include <d3d11_4.h>
@@ -27,6 +30,11 @@ using Clock = std::chrono::steady_clock;
 
 constexpr UINT frame_count = 6;
 constexpr UINT32 h264_main_profile = 77;
+#ifdef STREAM_IO_DESKTOP_1440
+// 160 x 90 macroblocks at 60 Hz requires 864,000 macroblocks/s.
+constexpr UINT32 h264_desktop_level = decode_fixture::live::h264_level;
+static_assert(h264_desktop_level == 51);
+#endif
 constexpr DWORD max_stream_bytes = 8 * 1024 * 1024;
 constexpr auto event_timeout = std::chrono::seconds(10);
 
@@ -194,6 +202,9 @@ inline void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& de
     const auto average_bitrate = preset.bitrate_bps;
     check(output->SetUINT32(MF_MT_AVG_BITRATE, average_bitrate), "h264-bitrate");
     check(output->SetUINT32(MF_MT_MPEG2_PROFILE, h264_main_profile), "h264-profile");
+#ifdef STREAM_IO_DESKTOP_1440
+    check(output->SetUINT32(MF_MT_MPEG2_LEVEL, h264_desktop_level), "h264-level");
+#endif
     if (paced) {
         check(output->SetUINT32(MF_MT_MAX_KEYFRAME_SPACING, sustained::max_idr_interval),
               "h264-keyframe-spacing");
@@ -212,6 +223,11 @@ inline void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& de
 }
 
 inline bool matches_h264_type(IMFMediaType& media_type) {
+#ifdef STREAM_IO_DESKTOP_1440
+    UINT32 level = 0;
+    if (FAILED(media_type.GetUINT32(MF_MT_MPEG2_LEVEL, &level)) ||
+        level != h264_desktop_level) return false;
+#endif
     GUID major{};
     GUID subtype{};
     UINT32 width = 0;
@@ -358,7 +374,14 @@ inline std::optional<EncodedSample> read_output(IMFTransform& transform, ID3D11D
     }
     const std::string_view payload(reinterpret_cast<const char*>(data.bytes), data.length);
     AnnexBMarkers markers;
-    if (!check_annex_b_sample(payload, first, markers, live_checks)) {
+#ifdef STREAM_IO_DESKTOP_1440
+    // Check the actual hardware bitstream with the same bounded parser as
+    // the viewer. Reject a substituted resolution, crop or level before IPC.
+    const bool valid = live_checks && decode_fixture::live::check_picture(payload, first, markers);
+#else
+    const bool valid = check_annex_b_sample(payload, first, markers, live_checks);
+#endif
+    if (!valid) {
         std::fprintf(stderr, "frame=%u sample_bytes=%lu sps=%d pps=%d idr=%d non_idr=%d\n",
                      frame, size, markers.sps, markers.pps, markers.idr, markers.non_idr);
         throw Failure{"h264-annex-b-markers", Exit::mismatch};

@@ -3,8 +3,48 @@
 #include "display_policy.hpp"
 
 #include <atomic>
+#include <cstdio>
+#include <string>
 
 namespace windows_video::display::share {
+
+inline constexpr std::uint32_t inventory_limit = 16;
+inline constexpr std::size_t inventory_line_limit = 80;
+
+inline std::optional<std::uint32_t> parse_inventory(int argc, const char* const* argv) {
+    std::uint32_t adapter = 0;
+    if (argc != 3 || std::string_view(argv[1]) != "--list-share-displays" ||
+        !canonical_index(argv[2], adapter) || adapter >= inventory_limit) return std::nullopt;
+    return adapter;
+}
+
+inline std::string display_label(std::wstring_view local) {
+    constexpr std::wstring_view prefix = LR"(\\.\)";
+    if (local.substr(0, prefix.size()) != prefix) return {};
+    std::string label;
+    for (const auto c : local.substr(prefix.size())) {
+        if (static_cast<unsigned>(c) > 127) return {};
+        label.push_back(static_cast<char>(c));
+    }
+    return host_routing::valid_display(label) ? label : std::string{};
+}
+
+inline std::string inventory_line(const Selection& selection, FrameSize size) {
+    const auto& expected = selection.expected;
+    const auto label = selection.display;
+    if (!host_routing::valid_display(label) || selection.output >= inventory_limit ||
+        !expected.device || expected.device > 0xffff || !(expected.luid.high || expected.luid.low)) {
+        throw std::runtime_error("invalid display metadata");
+    }
+    char line[inventory_line_limit + 1]{};
+    const auto count = std::snprintf(line, sizeof(line), "%.*s %u 0x%04X %08X:%08X %u %u\n",
+        static_cast<int>(label.size()), label.data(), selection.output, expected.device,
+        expected.luid.high, expected.luid.low, size.width, size.height);
+    if (count <= 0 || static_cast<std::size_t>(count) > inventory_line_limit) {
+        throw std::runtime_error("invalid display record");
+    }
+    return {line, static_cast<std::size_t>(count)};
+}
 
 struct Request {
     Selection selection;
@@ -30,7 +70,11 @@ inline constexpr const wchar_t* duration_label(ShareDuration duration) {
 inline constexpr std::size_t greeting_size = 6 + 16 + 1;
 inline std::string_view peer_hint(std::string_view greeting,
                                   ShareDuration duration = ShareDuration::trial) {
+#ifdef STREAM_IO_DESKTOP_1440
+    const auto marker = duration == ShareDuration::session ? "QHD65 " : "QHD15 ";
+#else
     const auto marker = duration == ShareDuration::session ? "PLAY1 " : "VIEW1 ";
+#endif
     if (greeting.size() != greeting_size || greeting.substr(0, 6) != marker ||
         greeting.back() != '\n') return {};
     const auto hint = greeting.substr(6, 16);

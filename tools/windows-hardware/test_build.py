@@ -27,8 +27,15 @@ COMMON = {UNINSTALL, "stream-io-first-run.exe", "stream-io-setup-window.exe", "s
           "windows_preflight.exe"}
 EXPECTED = {
     "host": COMMON | {"stream-io-host.exe", "stream-io-pair.exe", "video-encode.exe",
-                      "video-share.exe", "dxgi-routing.exe"},
-    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe"},
+                      "video-share.exe", "video-share-1440.exe", "dxgi-routing.exe"},
+    "laptop": COMMON | {"stream-io-laptop-shell.exe", "video-decode.exe", "video-decode-1440.exe"},
+}
+DESKTOP = {
+    "STREAM_IO_HOME_ENCODE_SHA256": "video-encode.exe",
+    "STREAM_IO_SHARE_SHA256": "video-share.exe",
+    "STREAM_IO_SHARE_DECODE_SHA256": "video-decode.exe",
+    "STREAM_IO_SHARE_1440_SHA256": "video-share-1440.exe",
+    "STREAM_IO_SHARE_DECODE_1440_SHA256": "video-decode-1440.exe",
 }
 DOCS = {"LICENSE.md": b"license", "Start-Here.txt": b"instructions", "Hardware-Test-Guide.txt": b"guide",
         "THIRD-PARTY-NOTICES.txt": b"Third-party notices\nrustls test"}
@@ -45,10 +52,21 @@ def image(name):
     gui = name in (UNINSTALL, "stream-io-pair.exe", "stream-io-laptop-shell.exe",
                    "stream-io-first-run.exe", "stream-io-setup-window.exe")
     struct.pack_into("<H", data, 88 + 68, 2 if gui else 3)
+    if name == "video-encode.exe":
+        data.extend(b"--live-synthetic <index> --preset <name>")
+    if name == "video-share.exe":
+        data.extend(b"--list-share-displays")
+    if name == "video-share-1440.exe":
+        data.extend(b"--share-display-once --share-display-session")
+    if name == "video-decode-1440.exe":
+        data.extend(b"--live-display <index> --live-display-session <index>")
     if name == "video-decode.exe":
         data.extend(b"--live-synthetic <index> --live-display <index> --live-display-session <index>")
     if name == "dxgi-routing.exe":
         data.extend(b"--check-host-routing scope=routing-only")
+    if name == "stream-io-setup-window.exe":
+        for program in DESKTOP.values():
+            data.extend(sha256(image(program)).hexdigest().upper().encode())
     if name == "stream-io-first-run.exe":
         for program in ("stream-io-setup-window.exe", "video-encode.exe", "video-decode.exe"):
             data.extend(sha256(image(program)).hexdigest().encode())
@@ -59,12 +77,14 @@ def fake_build(work):
     rust = work / "target" / hardware.TARGET / "release"
     rust.mkdir(parents=True)
     (work / "decode").mkdir()
+    (work / "decode-1440").mkdir()
     for name in set.union(*EXPECTED.values()):
         if name == UNINSTALL:
             (work / "tools/windows-hardware/uninstall.exe").write_bytes(image(name))
             continue
-        root = {"video-encode.exe": work, "video-share.exe": work, "dxgi-routing.exe": work,
-                "windows_preflight.exe": work, "video-decode.exe": work / "decode"}.get(name, rust)
+        root = {"video-encode.exe": work, "video-share.exe": work, "video-share-1440.exe": work,
+                "dxgi-routing.exe": work, "windows_preflight.exe": work, "video-decode.exe": work / "decode",
+                "video-decode-1440.exe": work / "decode-1440"}.get(name, rust)
         (root / name).write_bytes(image(name))
     for extra in ("fixture.exe", "identity-key.der", "credentials", "profile", "sample.pdb"):
         (rust / extra).write_bytes(b"excluded")
@@ -173,9 +193,9 @@ class HardwareTests(unittest.TestCase):
         for entries in self.entries.values():
             self.assertEqual(entries["INVENTORY.txt"], inventory)
 
-    def test_motion_candidate_builds_and_verifies_both_roles(self):
+    def test_desktop_candidate_builds_and_verifies_both_roles(self):
         sha = self.checkout()
-        tag = "v0.4.0-rc.6"
+        tag = "v0.4.0-rc.7"
         self.package(tag)
         release = import_module("windows-hardware.release")
         assets = release.verify(self.destination, tag, sha)
@@ -187,7 +207,7 @@ class HardwareTests(unittest.TestCase):
     def test_reject_bad_tags_dirty_source_and_existing_output(self):
         self.checkout()
         for tag in ("v1.0", "v1.0.0-rc", "v01.0.0", "v1.2.3\n", "hardware-preview-xxxxxxxxxxxx",
-                    "v0.4.0-rc", "v0.4.0-rc.5", "v0.4.0-rc.60", "v0.4.0-RC.6", "v0.4.0-rc.6\n",
+                    "v0.4.0-rc", "v0.4.0-rc.6", "v0.4.0-rc.70", "v0.4.0-RC.7", "v0.4.0-rc.7\n",
                     "../unsafe", "v1.0.0/dir"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "tag"):
                 hardware.package(self.destination, tag)
@@ -228,6 +248,65 @@ class HardwareTests(unittest.TestCase):
             self.package("v1.0.0", builder=private_kit)
         self.assertFalse(self.destination.exists())
 
+    def test_reject_missing_or_incompatible_1440_helpers_before_staging(self):
+        self.checkout()
+        for helper, extra in (("video-share-1440.exe", b"--list-share-displays"),
+                              ("video-decode-1440.exe", b"--live-synthetic <index>")):
+            fallback = image(helper.replace("-1440", ""))
+            for content, reason in ((None, "invalid file"), (fallback, "1440p"), (image(helper) + extra, "1440p")):
+                def wrong_profile(work):
+                    fake_build(work)
+                    target = hardware.stage.program_path(work, helper)
+                    if content is None:
+                        target.unlink()
+                    else:
+                        target.write_bytes(content)
+
+                with self.subTest(helper=helper, reason=reason), self.assertRaisesRegex(ValueError, reason):
+                    self.package("v1.0.0", builder=wrong_profile)
+                self.assertFalse(self.entries)
+                self.assertFalse(self.destination.exists())
+
+    def test_reject_wrong_motion_encoder_before_packing(self):
+        self.checkout()
+
+        def incorrect(work):
+            fake_build(work)
+            (work / "video-encode.exe").write_bytes(image("video-share.exe"))
+
+        with self.assertRaisesRegex(ValueError, "motion encoder"):
+            self.package("v1.0.0", builder=incorrect)
+        self.assertFalse(self.entries)
+        self.assertFalse(self.destination.exists())
+
+    def test_reject_old_share_helper_without_display_inventory(self):
+        self.checkout()
+
+        def old_helper(work):
+            fake_build(work)
+            (work / "video-share.exe").write_bytes(image("video-share.exe").replace(b"--list-share-displays", b""))
+
+        with self.assertRaisesRegex(ValueError, "Missing desktop display inventory"):
+            self.package("v1.0.0", builder=old_helper)
+        self.assertFalse(self.destination.exists())
+
+    def test_reject_stale_desktop_pins_even_when_motion_pins_match(self):
+        self.checkout()
+        for codec in DESKTOP.values():
+            def stale(work):
+                fake_build(work)
+                window = hardware.stage.program_path(work, "stream-io-setup-window.exe")
+                launcher = hardware.stage.program_path(work, "stream-io-first-run.exe")
+                original = window.read_bytes()
+                pin = sha256(image(codec)).hexdigest().upper().encode()
+                window.write_bytes(original.replace(pin, b"0" * 64))
+                launcher.write_bytes(launcher.read_bytes().replace(
+                    digest(original).encode(), digest(window.read_bytes()).encode()))
+
+            with self.subTest(codec=codec), self.assertRaisesRegex(ValueError, f"Missing desktop pin for {codec}"):
+                self.package("v1.0.0", builder=stale)
+            self.assertFalse(self.destination.exists())
+
     def test_reject_capture_probe_in_place_of_routing_only_helper(self):
         self.checkout()
         for marker in (b"--confirm-clean-output", b"--confirm-clean-nvidia-output", b"D3D11CreateDevice"):
@@ -266,32 +345,68 @@ class HardwareTests(unittest.TestCase):
                 self.package("v1.0.0", builder=bad_image)
             self.assertFalse(self.destination.exists())
 
-    def test_offline_build_and_shared_decoder(self):
+    def prepare_offline_build(self):
         ui = self.temp / hardware.stage.UI
         ui.mkdir(parents=True)
         (ui / "package.json").write_text('{"engines":{"node":"24","npm":"11"}}')
         (self.temp / "tools/windows-hardware").mkdir(parents=True)
         fake_build(self.temp)
+        self.enterContext(patch("subprocess.check_output", side_effect=[b"rustc 1.100.1 (test)", b"v24", b"11"]))
+        return self.enterContext(patch("subprocess.run"))
+
+    def test_duplicate_profile_stops_before_window_compilation(self):
+        run = self.prepare_offline_build()
+        (self.temp / "video-share-1440.exe").write_bytes(image("video-share.exe"))
+        with self.assertRaisesRegex(ValueError, "distinct hardware codecs"):
+            hardware.build(self.temp)
+        self.assertFalse(any("stream-io-setup-window" in call.args[0] for call in run.call_args_list))
+
+    def test_offline_build_and_shared_decoder(self):
+        run = self.prepare_offline_build()
+        desktop = {key: sha256(image(name)).hexdigest().upper() for key, name in DESKTOP.items()}
         with patch.dict(os.environ, {"STREAM_IO_SYNTHETIC_KIT": "1", "CL": "/DFAKE",
-                                     "STREAM_IO_DECODE_SHA256": "stale"}), \
-                patch("subprocess.check_output", side_effect=[b"rustc 1.100.1 (test)", b"v24", b"11"]), \
-                patch("subprocess.run") as run:
+                                     **dict.fromkeys(desktop, "stale"),
+                                     "STREAM_IO_DECODE_SHA256": "stale"}):
             hardware.build(self.temp)
         commands = [call.args[0] for call in run.call_args_list]
         for call in run.call_args_list:
             self.assertTrue(call.kwargs["check"])
             self.assertNotIn("STREAM_IO_SYNTHETIC_KIT", call.kwargs["env"])
             self.assertNotIn("CL", call.kwargs["env"])
+            if "stream-io-setup-window" in call.args[0]:
+                for key, pin in desktop.items():
+                    self.assertEqual(call.kwargs["env"][key], pin)
+            else:
+                self.assertTrue(desktop.keys().isdisjoint(call.kwargs["env"]))
             if "stream-io-first-run" in call.args[0]:
                 self.assertEqual(call.kwargs["env"]["STREAM_IO_DECODE_SHA256"],
                                  sha256(image("video-decode.exe")).hexdigest())
             else:
                 self.assertNotIn("STREAM_IO_DECODE_SHA256", call.kwargs["env"])
-        self.assertIn("--offline", commands[0])
-        self.assertIn("--ignore-scripts", commands[0])
-        self.assertEqual([cmd[-1] for cmd in commands[1:3]], ["build:native", "build:setup"])
+
+        def index(token):
+            position, = [i for i, cmd in enumerate(commands) if token in cmd]
+            return position
+
+        window = index("stream-io-setup-window")
+        self.assertLess(index("/Fevideo-encode.exe"), window)
+        self.assertLess(index("/Fevideo-share.exe"), window)
+        self.assertLess(index("decode"), window)
+        self.assertLess(index("/Fevideo-share-1440.exe"), window)
+        self.assertLess(index("decode-1440"), window)
+        self.assertEqual(index("/DSTREAM_IO_DESKTOP_1440=1"), index("/Fevideo-share-1440.exe"))
+        share = commands[index("/Fevideo-share-1440.exe")]
+        for unit in ("encode/share.cpp", "conversion/synthetic_nv12.cpp", "pattern/pattern.cpp"):
+            self.assertIn(self.temp / hardware.stage.VIDEO / unit, share)
+        self.assertLess(window, index("stream-io-first-run"))
+        npm = [cmd for cmd in commands if "npm.cmd" in cmd]
+        self.assertIn("--offline", npm[0])
+        self.assertIn("--ignore-scripts", npm[0])
+        self.assertEqual([cmd[-1] for cmd in npm[1:]], ["build:native", "build:setup"])
         self.assertIn(("cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd",
                        "decode"), commands)
+        self.assertIn(("cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd",
+                       "decode-1440", "decode-1440"), commands)
         bins = {}
         for cmd in commands:
             if cmd[0] == "cargo":
@@ -316,7 +431,8 @@ class HardwareTests(unittest.TestCase):
                      "/MANIFESTUAC:level='asInvoker' uiAccess='false'"):
             self.assertIn(flag, launcher)
         self.assertEqual({arg for cmd in commands for arg in cmd if str(arg).startswith("/Fe")},
-                         {"/Fevideo-encode.exe", "/Fevideo-share.exe", "/Fewindows_preflight.exe",
+                         {"/Fevideo-encode.exe", "/Fevideo-share.exe", "/Fevideo-share-1440.exe",
+                          "/Fewindows_preflight.exe",
                           "/Fedxgi-routing.exe", "/Feuninstall.exe"})
 
     def test_per_user_installer_and_scoped_shortcut_upgrade(self):
@@ -374,6 +490,11 @@ class HardwareTests(unittest.TestCase):
                     self.assertIn(b"AppId=StreamIOHardware{#KitRole}", script.splitlines())
                     self.assertFalse((setup.parent / lifecycle.FIRST_RUN).read_bytes().startswith(b"MZ"))
                     entries = (setup.parent / "payload.iss").read_text(encoding="ascii")
+                    codecs = {codec for codec in DESKTOP.values() if codec in entries}
+                    expected = set() if tag == lifecycle.OLD else EXPECTED[role].intersection(DESKTOP.values())
+                    self.assertEqual(codecs, expected)
+                    for codec in codecs:
+                        self.assertFalse((setup.parent / codec).read_bytes().startswith(b"MZ"))
                     if tag == lifecycle.OLD:
                         self.assertIn(b'Uninstall Stream IO {#KitRole}"; Filename: "{uninstallexe}"', script)
                         self.assertNotIn(UNINSTALL, entries)
@@ -511,7 +632,7 @@ def check_installers(folder, tag, sha, payload, winreg):
                 "Unexpected installed files")
         require(hardware.read(app / hardware.INVENTORY) == manifest, "Wrong installed inventory")
         hashes[role] = {file: digest(hardware.read(app / file)) for file in files}
-        hardware.stage.verify_motion_pins(app, role, hashes[role])
+        hardware.verify_pins(app, role, hashes[role])
         expected = f"{hashes[role][UNINSTALL]}  {role}/{UNINSTALL}".encode()
         require(expected in manifest.splitlines(), "Wrong installed removal launcher")
         invalid = subprocess.run([app / UNINSTALL, "/SILENT"], check=False, timeout=15)

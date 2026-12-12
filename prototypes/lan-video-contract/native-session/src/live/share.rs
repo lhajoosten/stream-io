@@ -112,6 +112,48 @@ pub struct Share {
     pub fixture: PathBuf,
 }
 
+/// A single choice binds the native review, authenticated opening,
+/// executable pin and child greeting. Gameplay never uses the 1440 path.
+pub(super) enum Surface {
+    Console,
+    Window,
+    Window1440,
+    Gameplay(Session),
+}
+
+impl Surface {
+    pub(super) fn channels(&self) -> Option<&Session> {
+        match self {
+            Self::Gameplay(session) => Some(session),
+            _ => None,
+        }
+    }
+}
+
+// Keep an explicit native decline distinct from a missing/revoked
+// profile or a dialog creation error at the shared approval boundary.
+#[derive(Debug)]
+struct WindowRefusal(Failure);
+
+impl std::fmt::Display for WindowRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("display review not approved")
+    }
+}
+
+impl std::error::Error for WindowRefusal {}
+
+#[cfg(any(test, all(windows, not(feature = "loopback-fixture"))))]
+fn window_decision(answer: Option<bool>, elapsed: Duration) -> Result<()> {
+    let failure = match answer {
+        _ if elapsed >= Duration::from_secs(60) => Failure::Timeout(Stage::Approval),
+        Some(true) => return Ok(()),
+        Some(false) => Failure::Cancelled,
+        None => Failure::At(Stage::Approval),
+    };
+    Err(WindowRefusal(failure).into())
+}
+
 pub(super) fn peer_hint(profile: &Profile) -> String {
     policy::sha256(profile.peer.as_ref())[..8]
         .iter()
@@ -153,16 +195,14 @@ impl Endpoint {
         }
     }
 
-    #[cfg(all(windows, not(feature = "loopback-fixture")))]
-    pub(super) fn confirm(
+    #[cfg(any(test, all(windows, not(feature = "loopback-fixture"))))]
+    fn review_text(
         &self,
         profile: &Profile,
         pin: &[u8; 32],
         length: ShareLength,
-        channels: Option<&Session>,
-        stopped: &dyn Fn() -> bool,
-    ) -> Result<()> {
-        use std::time::Instant;
+        surface: &Surface,
+    ) -> String {
         let duration = match length {
             ShareLength::Trial => "up to 900 ticks (15 seconds)",
             ShareLength::UpTo65Minutes => "up to 65 minutes. Stay present throughout",
@@ -182,28 +222,60 @@ impl Endpoint {
             .map(|b| format!("{b:02X}"))
             .collect();
         let executable: String = pin.iter().map(|b| format!("{b:02X}")).collect();
-        let mode = if channels.is_some() {
+        let mode = if matches!(surface, Surface::Gameplay(_)) {
             format!(
                 "1080p60 · 8 Mbps · {duration}. Starts view only. Both owners must separately approve sharing ALL playback on one selected host output or controlling the built-in test pad. No microphone or system input. Stop in the controls window."
+            )
+        } else if matches!(surface, Surface::Window1440) {
+            format!(
+                "View only · GDI · Experimental 2560 × 1440 at 60 Hz · Balanced (8 Mbps) · {duration}. Exact source size only. No fallback, audio or remote input. Select Stop in the app to end this attempt."
+            )
+        } else if matches!(surface, Surface::Window) {
+            format!(
+                "View only · GDI · 1080p60 · Balanced (8 Mbps) · {duration}. No audio or remote input. Select Stop in the app to end this attempt."
             )
         } else {
             format!(
                 "View only · 1080p60 · 8 Mbps · {duration}. No audio or remote input. Stop with Ctrl+C in this console."
             )
         };
-        let prompt = format!(
-            "{action}\n\n{mode}\n\nCheck the enrolled peer certificate SHA-256\n{peer}\n\nCheck the reviewed local codec SHA-256\n{executable}\n\nApprove only this attempt within 60 seconds."
-        );
+        // Keep both full fingerprints visible in the fixed-width native dialog.
+        let wrap = |digest: String| match surface {
+            Surface::Console => digest,
+            _ => format!("{}\n{}", &digest[..32], &digest[32..]),
+        };
+        format!(
+            "{action}\n\n{mode}\n\nCheck the enrolled peer certificate SHA-256\n{}\n\nCheck the reviewed local codec SHA-256\n{}\n\nApprove only this attempt within 60 seconds.",
+            wrap(peer),
+            wrap(executable)
+        )
+    }
+
+    #[cfg(all(windows, not(feature = "loopback-fixture")))]
+    pub(super) fn confirm(
+        &self,
+        profile: &Profile,
+        pin: &[u8; 32],
+        length: ShareLength,
+        surface: &Surface,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        use std::time::Instant;
+        let prompt = self.review_text(profile, pin, length, surface);
         let started = Instant::now();
-        let approved = if let Some(session) = channels {
-            let yes = prompt::confirm(&prompt, stopped, started);
+        let approved = if matches!(surface, Surface::Console) {
+            crate::desktop::confirm(&prompt)
+        } else {
+            let channels = surface.channels();
+            let answer = prompt::confirm(&prompt, stopped, started, channels.is_some());
+            let Some(session) = channels else {
+                return window_decision(answer, started.elapsed());
+            };
             if !stopped() && started.elapsed() >= Duration::from_secs(60) {
                 session.handle().set_reason(Some(Reason::Timeout));
                 return Err("display approval expired".into());
             }
-            yes
-        } else {
-            crate::desktop::confirm(&prompt)
+            answer == Some(true)
         };
         if !approved || started.elapsed() >= Duration::from_secs(60) {
             return Err("display approval declined or expired".into());
@@ -216,7 +288,7 @@ impl Share {
     fn approve(
         self,
         length: ShareLength,
-        channels: Option<Session>,
+        surface: Surface,
         stopped: &dyn Fn() -> bool,
     ) -> Result<super::Approved> {
         let request = Request {
@@ -233,7 +305,7 @@ impl Share {
             #[cfg(feature = "loopback-fixture")]
             fixture: self.fixture,
         };
-        request.approve_mode(Mode::Display(self.endpoint, length, channels), stopped)
+        request.approve_mode(Mode::Display(self.endpoint, length, surface), stopped)
     }
 
     /// Run once on a dedicated native worker. No connection or child exists
@@ -249,7 +321,29 @@ impl Share {
         length: ShareLength,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
-        self.execute(length, None, cancel)
+        self.execute(length, Surface::Console, cancel)
+    }
+
+    /// Run one view-only share on a dedicated native worker. Keep the
+    /// app's Stop control available and cancellation latched through return.
+    /// The local native review polls Stop before opening any connection.
+    pub fn run_window(
+        self,
+        length: ShareLength,
+        cancel: impl Fn() -> bool,
+    ) -> std::result::Result<Report, Failure> {
+        self.execute(length, Surface::Window, cancel)
+    }
+
+    /// One experimental view-only 2560 × 1440 attempt. The caller must
+    /// supply the separately reviewed 1440 executable and its build pin.
+    /// Both peers must explicitly choose the same resolution and length.
+    pub fn run_window_1440(
+        self,
+        length: ShareLength,
+        cancel: impl Fn() -> bool,
+    ) -> std::result::Result<Report, Failure> {
+        self.execute(length, Surface::Window1440, cancel)
     }
 
     /// The caller owns a local, attended control surface throughout this
@@ -263,26 +357,28 @@ impl Share {
         if self.endpoint.role() != session.handle().role() {
             return Err(Failure::At(Stage::Approval));
         }
-        self.execute(length, Some(session), cancel)
+        self.execute(length, Surface::Gameplay(session), cancel)
     }
 
     fn execute(
         self,
         length: ShareLength,
-        channels: Option<Session>,
+        surface: Surface,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
-        let handle = channels.as_ref().map(Session::handle);
+        let handle = surface.channels().map(Session::handle);
         let stopped = || cancel() || handle.as_ref().is_some_and(Handle::requested);
         if stopped() {
             return Err(Failure::Cancelled);
         }
-        let approval = self.approve(length, channels, &stopped);
+        let approval = self.approve(length, surface, &stopped);
         if stopped() {
             return Err(Failure::Cancelled);
         }
-        let approved = approval.map_err(|_| {
-            if handle.as_ref().and_then(Handle::reason) == Some(Reason::Timeout) {
+        let approved = approval.map_err(|error| {
+            if let Some(refusal) = error.downcast_ref::<WindowRefusal>() {
+                refusal.0
+            } else if handle.as_ref().and_then(Handle::reason) == Some(Reason::Timeout) {
                 Failure::Timeout(Stage::Approval)
             } else {
                 Failure::At(Stage::Approval)
@@ -336,6 +432,80 @@ mod tests {
         assert_eq!(long.ticks(), 234_000);
         assert_eq!(long.transfer(), Duration::from_secs(3915));
         assert_ne!(short.greeting(), long.greeting());
+    }
+
+    #[test]
+    fn only_a_timely_explicit_native_decision_can_approve() {
+        let deny = |answer, seconds| {
+            window_decision(answer, Duration::from_secs(seconds))
+                .unwrap_err()
+                .downcast::<WindowRefusal>()
+                .unwrap()
+                .0
+        };
+        assert!(window_decision(Some(true), Duration::from_secs(59)).is_ok());
+        assert_eq!(deny(Some(false), 0), Failure::Cancelled);
+        assert_eq!(deny(None, 0), Failure::At(Stage::Approval));
+        for answer in [Some(true), None] {
+            assert_eq!(deny(answer, 60), Failure::Timeout(Stage::Approval));
+        }
+    }
+
+    #[test]
+    fn native_review_binds_display_peer_codec_duration_and_local_controls() {
+        let profile = Profile {
+            dir: PathBuf::new(),
+            role: Role::Host,
+            root: vec![].into(),
+            identity: vec![].into(),
+            key: vec![],
+            peer: b"abc".to_vec().into(),
+            host: "127.0.0.1:8000".parse().unwrap(),
+            client_ip: "127.0.0.2".parse().unwrap(),
+        };
+        let host = Endpoint::Host(
+            Display::parse("0", "1", "0x2704", "00000000:0000ABCD", "DISPLAY3").unwrap(),
+        );
+        let laptop = Endpoint::Laptop(7);
+        let pin = std::array::from_fn(|i| i as u8);
+        let short = ShareLength::Trial;
+        let long = ShareLength::UpTo65Minutes;
+        let share = host.review_text(&profile, &pin, long, &Surface::Window);
+        let view = laptop.review_text(&profile, &pin, short, &Surface::Window);
+        for prompt in [&share, &view] {
+            for detail in [
+                "View only · GDI · 1080p60 · Balanced (8 Mbps)",
+                "No audio or remote input.",
+                "Select Stop in the app",
+                "BA7816BF8F01CFEA414140DE5DAE2223\nB00361A396177A9CB410FF61F20015AD",
+                "000102030405060708090A0B0C0D0E0F\n101112131415161718191A1B1C1D1E1F",
+                "Approve only this attempt within 60 seconds.",
+            ] {
+                assert!(prompt.contains(detail), "{detail}");
+            }
+            assert!(!prompt.contains("Ctrl+C") && !prompt.contains("test pad"));
+        }
+        assert!(share.contains("paired laptop at 127.0.0.2"));
+        assert!(share.contains("entire contents of DISPLAY3 (adapter 0, output 1, PCI 0x2704, LUID 00000000:0000ABCD) in a separate prompt"));
+        assert!(share.contains("65 minutes") && !share.contains("15 seconds"));
+        assert!(view.contains("paired PC at 127.0.0.1:8000"));
+        assert!(view.contains("decoder adapter 7"));
+        assert!(view.contains("15 seconds") && !view.contains("65 minutes"));
+        for (endpoint, length) in [(&host, long), (&laptop, short)] {
+            let high = endpoint.review_text(&profile, &pin, length, &Surface::Window1440);
+            assert!(high.contains("Experimental 2560 × 1440 at 60 Hz"));
+            assert!(high.contains("Balanced (8 Mbps)"));
+            assert!(high.contains("No fallback, audio or remote input"));
+            assert!(high.contains("Select Stop in the app"));
+            assert!(!high.contains("1080") && !high.contains("test pad"));
+            assert_eq!(high.contains("65 minutes"), length == long);
+            assert_eq!(high.contains("15 seconds"), length == short);
+        }
+        let cli = host.review_text(&profile, &pin, short, &Surface::Console);
+        assert!(cli.contains("Ctrl+C in this console") && !cli.contains("in the app"));
+        let (session, _) = Session::new(Role::Host);
+        let play = host.review_text(&profile, &pin, long, &Surface::Gameplay(session));
+        assert!(play.contains("Stop in the controls window") && play.contains("test pad"));
     }
 
     #[test]

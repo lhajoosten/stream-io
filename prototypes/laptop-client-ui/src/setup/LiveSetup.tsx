@@ -1,6 +1,6 @@
 import { SetupWindow, Screen, Heading, Note, Actions, Button } from "./Controls";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bridge, homeMode, useSetup } from "./bridge";
+import { bridge, desktopMode, homeMode, useSetup } from "./bridge";
 import {
   presenters,
   readLive,
@@ -23,6 +23,7 @@ type Selection = { choice: Choice; reviewing: boolean; retry?: "same" | "saved";
 
 function Trial({ role }: { role: Role }) {
   const [selection, setSelection] = useState<Selection>();
+  const [motion, setMotion] = useState(false);
   const [adapter, setAdapter] = useState(0);
   const choice = selection?.choice;
   const retry = selection?.retry;
@@ -76,12 +77,20 @@ function Trial({ role }: { role: Role }) {
   // clearing a result or leaving review, preserving the local adapter.
   if (homeMode === true && session.kind === "idle" && !reviewing) {
     return (
-      <DeviceHome role={role} adapter={adapter} setAdapter={setAdapter} initial={choice} choose={choose} />
+      <DeviceHome
+        motion={motion}
+        setMotion={setMotion}
+        role={role}
+        adapter={adapter}
+        setAdapter={setAdapter}
+        initial={choice}
+        choose={choose}
+      />
     );
   }
 
   return (
-    <Screen ref={main}>
+    <Screen ref={main} compact={desktopMode && reviewing}>
       <div role="status" aria-atomic="true" className={title ? undefined : "sr-only"}>
         {title && <Heading>{title}</Heading>}
       </div>
@@ -89,6 +98,7 @@ function Trial({ role }: { role: Role }) {
       {session.kind === "idle" && !reviewing && <Presets role={role} initial={choice} choose={choose} />}
       {selection && reviewing && (session.kind === "idle" || session.kind === "ended") && (
         <Review
+          inAppApproval={desktopMode}
           role={role}
           adapter={homeMode === true ? adapter : undefined}
           choice={selection.choice}
@@ -121,16 +131,28 @@ function Trial({ role }: { role: Role }) {
             </Button>
           </Actions>
           {session.stopping ? (
-            <p>Decline any open prompt so the worker can finish. Wait for the local program to close.</p>
+            <p>
+              {!desktopMode && "Decline any open prompt so the worker can finish. "}Wait for the local program
+              to close.
+            </p>
           ) : (
             <>
+              {desktopMode ? (
+                <p>
+                  {laptop
+                    ? "Keep the separate player visible for this motion test."
+                    : "Start the matching motion test on the laptop within 60 seconds."}
+                </p>
+              ) : (
+                <p>
+                  If approval is still pending, check the separate prompt on this device.
+                  {!laptop &&
+                    " If you haven’t started the same test on the laptop yet, do so within 60 seconds of approving here."}
+                </p>
+              )}
               <p>
-                If approval is still pending, check the separate prompt on this device.
-                {!laptop &&
-                  " If you haven’t started the same test on the laptop yet, do so within 60 seconds of approving here."}
-              </p>
-              <p>
-                After both approvals, just wait for the results. The player may take a moment to close.
+                {!desktopMode && "After both approvals, just wait for the results. "}The player may take a
+                moment to close.
                 {laptop && " Watch the moving counter and color bars. Escape disconnects the player."}{" "}
                 <strong>Stop the test if the picture flickers.</strong>
               </p>
@@ -140,7 +162,10 @@ function Trial({ role }: { role: Role }) {
               </p>
             </>
           )}
-          <Note>Closing this window also requests Stop. Dismiss any approval prompt to finish stopping.</Note>
+          <Note>
+            Closing this window also requests Stop.
+            {!desktopMode && " Dismiss any approval prompt to finish stopping."}
+          </Note>
         </>
       )}
       {session.kind === "unknown" && (
@@ -149,8 +174,8 @@ function Trial({ role }: { role: Role }) {
             <Heading>Test status unavailable</Heading>
           </div>
           <p>
-            Stop the test on both devices. Decline any open prompts and verify the encoder, player and
-            listener have closed.
+            Stop the test on both devices. {!desktopMode && "Decline any open prompts. "}Verify the encoder,
+            player and listener have closed.
           </p>
           <Actions align="end">
             <Button variant="secondary" onClick={() => void request("live_status")}>
@@ -187,8 +212,13 @@ export function LiveSetup({ role }: { role: unknown }) {
   const device = role === "host" ? "Gaming PC" : "Laptop";
   return (
     <SetupWindow
+      device={valid && desktopMode ? role : undefined}
       title={valid && homeMode === true ? device : `${valid ? device + " · " : ""}Live setup test`}
-      footer="Each test needs fresh approval on both devices. A saved preset grants no permissions."
+      footer={
+        desktopMode
+          ? "Each session needs fresh approval on both devices. Pairing alone never starts a stream."
+          : "Each test needs fresh approval on both devices. A saved preset grants no permissions."
+      }
     >
       {valid && bridge ? (
         <Trial role={role} />

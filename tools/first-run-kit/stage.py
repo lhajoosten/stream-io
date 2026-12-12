@@ -28,7 +28,20 @@ MOTION_PINS = {
     "STREAM_IO_ENCODE_SHA256": "video-encode.exe",
     "STREAM_IO_DECODE_SHA256": "video-decode.exe",
 }
-CODECS = {"video-encode.exe": Path("video-encode.exe"), "video-decode.exe": Path("decode/video-decode.exe")}
+DESKTOP_PINS = {
+    "STREAM_IO_HOME_ENCODE_SHA256": "video-encode.exe",
+    "STREAM_IO_SHARE_SHA256": "video-share.exe",
+    "STREAM_IO_SHARE_DECODE_SHA256": "video-decode.exe",
+    "STREAM_IO_SHARE_1440_SHA256": "video-share-1440.exe",
+    "STREAM_IO_SHARE_DECODE_1440_SHA256": "video-decode-1440.exe",
+}
+CODECS = {
+    "video-encode.exe": Path("video-encode.exe"),
+    "video-share.exe": Path("video-share.exe"),
+    "video-share-1440.exe": Path("video-share-1440.exe"),
+    "video-decode.exe": Path("decode/video-decode.exe"),
+    "video-decode-1440.exe": Path("decode-1440/video-decode-1440.exe"),
+}
 
 
 def program_path(work, name):
@@ -52,7 +65,7 @@ def verify_motion_pins(folder, role, hashes):
 def build_environment(*, synthetic_kit):
     env = os.environ.copy()
     for key in ("CL", "_CL_", "LINK", "_LINK_", "TAURI_CONFIG", "RUSTFLAGS",
-                "STREAM_IO_SYNTHETIC_KIT", *MOTION_PINS):
+                "STREAM_IO_SYNTHETIC_KIT", *MOTION_PINS, *DESKTOP_PINS):
         env.pop(key, None)
     env.update(RUSTUP_TOOLCHAIN="1.100.1-" + TARGET, RUSTUP_AUTO_INSTALL="0",
                CARGO_ENCODED_RUSTFLAGS="", NPM_CONFIG_OFFLINE="true")
@@ -65,7 +78,7 @@ def build(work):
     build_programs(work, build_environment(synthetic_kit=True))
 
 
-def build_programs(work, env):
+def build_programs(work, env, *, desktop=False):
     """Work contains only tracked sources extracted from the selected commit."""
 
     def run(cwd, *args, build_env=env):
@@ -92,7 +105,6 @@ def build_programs(work, env):
 
     cargo("host", "--bin", "stream-io-pair", "--bin", "stream-io-host")
     cargo("client", "--features", "native-session", "--bin", "stream-io-laptop-shell")
-    cargo("client", "--features", "setup-window", "--bin", "stream-io-setup-window")
 
     # STREAM_IO_SYNTHETIC_KIT keeps display modes out of the private kit.
     run(work, "cmd.exe", "/d", "/c", r"prototypes\windows-video\decode\build_target.cmd", "decode")
@@ -102,6 +114,17 @@ def build_programs(work, env):
         src / "encode/main.cpp", src / "conversion/synthetic_nv12.cpp", src / "pattern/pattern.cpp",
         "/link", "/MACHINE:X64", "d3d11.lib", "dxgi.lib", "dxguid.lib", "mfplat.lib",
         "mfuuid.lib", "ole32.lib")
+
+    # Pin all motion and desktop helpers in the hardware home window
+    # before First Run pins that window and its own motion helpers.
+    window_env = env
+    if desktop:
+        require("STREAM_IO_SYNTHETIC_KIT" not in env, "Desktop requires the hardware decoders")
+        pins = {key: digest(read_program(program_path(work, name))).upper()
+                for key, name in DESKTOP_PINS.items()}
+        require(len(set(pins.values())) == len(pins), "Expected distinct hardware codecs")
+        window_env = env | pins
+    cargo("client", "--features", "setup-window", "--bin", "stream-io-setup-window", build_env=window_env)
 
     # Pin only this build's helpers. The private and hardware decoder builds differ.
     pins = {key: digest(read_program(program_path(work, name))) for key, name in MOTION_PINS.items()}
@@ -120,6 +143,9 @@ def assemble(work, revision):
         for name in names:
             path = program_path(work, name)
             data = read_program(path)
+            if name == "video-decode.exe":
+                require(b"--live-synthetic " in data and b"--live-display " not in data
+                        and b"--live-display-session " not in data, "Expected synthetic-only decoder")
             if name in CODECS:
                 headers = subprocess.check_output(["dumpbin.exe", "/headers", path])
                 require(re.search(rb"(?im)^\s*8664 machine \(x64\)", headers)

@@ -13,14 +13,15 @@ struct Selection {
     std::string_view display;
 };
 
+inline bool canonical_index(std::string_view token, std::uint32_t& result) {
+    return parse_adapter_index(token, result) && (token.size() == 1 || token.front() != '0');
+}
+
 inline std::optional<Selection> parse_selection(int argc, const char* const* argv,
                                                 std::string_view command) {
     Selection s{};
-    const auto index = [](std::string_view token, std::uint32_t& result) {
-        return parse_adapter_index(token, result) && (token.size() == 1 || token.front() != '0');
-    };
     if (argc != 7 || std::string_view(argv[1]) != command ||
-        !index(argv[2], s.adapter) || !index(argv[3], s.output) ||
+        !canonical_index(argv[2], s.adapter) || !canonical_index(argv[3], s.output) ||
         !host_routing::parse_expected(argv[4], argv[5], s.expected) ||
         !s.expected.device || !(s.expected.luid.high || s.expected.luid.low) ||
         !host_routing::valid_display(argv[6])) {
@@ -34,16 +35,40 @@ inline std::optional<Selection> parse(int argc, const char* const* argv) {
     return parse_selection(argc, argv, "--local-display-once");
 }
 
+enum class Purpose { local, share };
+
+struct FrameSize {
+    std::uint32_t width;
+    std::uint32_t height;
+};
+
+inline constexpr FrameSize encoded_size{pattern_width, pattern_height};
+
+// Only the default share helper can downscale a full 16:9 desktop. The
+// experimental helper requires an exact match, including after approval.
+inline std::optional<FrameSize> source_size(const host_routing::OutputIdentity& output,
+                                            Purpose purpose) {
+    const auto width = std::int64_t(output.right) - output.left;
+    const auto height = std::int64_t(output.bottom) - output.top;
+#ifdef STREAM_IO_DESKTOP_1440
+    if (purpose != Purpose::share) return std::nullopt;
+#else
+    if (purpose == Purpose::share && width == 2560 && height == 1440) return FrameSize{2560, 1440};
+#endif
+    if (width == encoded_size.width && height == encoded_size.height) return encoded_size;
+    return std::nullopt;
+}
+
 inline const char* reject_output(const Selection& selection, bool attached, bool current,
                                  bool upright_sdr, std::wstring_view device_name,
                                  const host_routing::OutputIdentity& actual,
-                                 const host_routing::OutputIdentity& original) {
+                                 const host_routing::OutputIdentity& original,
+                                 Purpose purpose = Purpose::local) {
     if (const auto* reason = host_routing::strict_output_rejection(
             attached, current, device_name, selection.display, actual, original)) {
         return reason;
     }
-    if (!upright_sdr || std::int64_t(actual.right) - actual.left != pattern_width ||
-        std::int64_t(actual.bottom) - actual.top != pattern_height) {
+    if (!upright_sdr || !source_size(actual, purpose)) {
         return "display-mode";
     }
     return nullptr;

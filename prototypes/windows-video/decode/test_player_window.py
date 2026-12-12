@@ -50,6 +50,10 @@ def check(binary, mode, outcomes):
 
 if __name__ == "__main__":
     executable = Path(sys.argv[1]).resolve(strict=True)
+    if sys.argv[2:] == ["--desktop-1440"]:
+        for case in ("display", "display-session"):
+            check(executable, case, ["accepted", "hidden", "hidden", "accepted", "accepted", "accepted"])
+        sys.exit(0)
     check(executable, "bars", ["accepted"] * 4)
     for case in ("recover", "display", "display-session", "gpu-recover"):
         check(executable, case, ["accepted", "hidden", "hidden", "accepted", "accepted", "accepted"])

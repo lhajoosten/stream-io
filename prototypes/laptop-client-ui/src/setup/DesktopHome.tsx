@@ -1,0 +1,264 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useSetup } from "./bridge";
+import { Actions, Button, Heading, Measurements, Note, Screen } from "./Controls";
+import {
+  advice,
+  desktopStart,
+  supports1440,
+  displayName,
+  durationLabels,
+  readDesktop,
+  type DesktopAction,
+  type DesktopSession,
+  type Source,
+  type Resolution,
+  type Duration,
+  type Result,
+} from "./desktop";
+import { DesktopHero } from "./DesktopHero";
+import { SetupIcon } from "./SetupIcon";
+import { DisplayPicker, StreamOptions } from "./StreamOptions";
+import type { Role } from "./live";
+
+const idle = { kind: "idle" } as const;
+const lost = { kind: "unknown" } as const;
+const active = { kind: "active", stopping: false } as const;
+
+type Props = {
+  role: Role;
+  adapter: number;
+  changing: boolean;
+  controls: ReactNode;
+  motion: () => void;
+  back: () => void;
+};
+
+const endings = {
+  cancelled: ["Stopped on this device", "Check the other device before starting again."],
+  viewer: ["Player disconnected", "Check that the gaming PC stopped sharing."],
+  cleanup: ["Cleanup unconfirmed", "Close Stream I/O. Verify both devices have stopped before reopening."],
+  unavailable: ["Desktop unavailable", "Close Stream I/O and check the installed hardware kit."],
+  busy: ["Device busy", "Finish other pairing or testing steps before starting."],
+  list_failed: [
+    "Couldn’t find displays",
+    "Check the gaming PC’s adapter, displays and installed hardware kit.",
+  ],
+  idle: ["No desktop result available", "Check the other device and verify that sharing has stopped."],
+} as const;
+
+function DesktopResult({ result, back }: { result: Result; back: () => void }) {
+  let summary;
+  if (result.reason === "complete") {
+    const rows: [string, string][] = [
+      ["Pictures exchanged", String(result.pictures)],
+      ["Skipped source ticks", String(result.skipped)],
+      ["Local time including approval", `${(result.elapsedMs / 1000).toFixed(1)} s`],
+    ];
+    if (result.paints !== null) rows.push(["Distinct GDI paints", String(result.paints)]);
+    summary = (
+      <>
+        <Heading>Desktop session complete</Heading>
+        <Measurements rows={rows} />
+        <Note>
+          Compare picture and skip counts on both devices. A clean finish does not confirm streaming duration,
+          physical display timing or sustained 60 fps.
+        </Note>
+      </>
+    );
+  } else {
+    const [title, detail] =
+      result.reason === "failed" || result.reason === "timeout"
+        ? [
+            result.reason === "failed" ? "Desktop session interrupted" : "Desktop session timed out",
+            advice[result.stage],
+          ]
+        : endings[result.reason];
+    summary = (
+      <>
+        <Heading>{title}</Heading>
+        <p>{detail}</p>
+      </>
+    );
+  }
+  return (
+    <>
+      {summary}
+      <p>Check that capture, the player and the gaming PC’s listener have stopped.</p>
+      {result.reason !== "cleanup" && result.reason !== "unavailable" && (
+        <Actions align="end">
+          <Button onClick={back}>Back to home</Button>
+        </Actions>
+      )}
+    </>
+  );
+}
+
+export function Desktop({ role, adapter, changing, controls, motion, back }: Props) {
+  const host = role === "host";
+  const [duration, setDuration] = useState<Duration>("trial");
+  const [source, setSource] = useState<Source>();
+  const [resolution, setResolution] = useState<Resolution>("1080p");
+  const start = desktopStart(role, source, resolution, duration);
+  const listing = host && !source;
+  const read = useCallback(
+    (reply: unknown, action: DesktopAction) =>
+      readDesktop(reply, action, role, duration, listing || action === "desktop_list"),
+    [role, duration, listing],
+  );
+  const { session, request } = useSetup<DesktopAction, DesktopSession>({
+    status: "desktop_status",
+    stop: "desktop_stop",
+    read,
+    lost,
+    idle,
+  });
+  const displays = session.kind === "listed" ? session.displays : undefined;
+  const stopping = session.kind === "active" && session.stopping;
+  const main = useRef<HTMLElement>(null);
+  const displayMenu = useRef<HTMLSelectElement>(null);
+  const stop = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    (displayMenu.current ?? (stopping ? null : stop.current) ?? main.current)?.focus();
+  }, [session.kind, stopping]);
+
+  function findDisplays() {
+    setSource(undefined);
+    void request("desktop_list", active);
+  }
+
+  if (session.kind === "idle" || session.kind === "listed") {
+    return (
+      <Screen ref={main} compact>
+        <DesktopHero host={host} />
+        <div className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
+          {controls}
+          <fieldset className="min-w-0 space-y-3 px-4 py-4 sm:px-5" disabled={changing}>
+            {host && (
+              <DisplayPicker
+                ref={displayMenu}
+                displays={displays}
+                source={source}
+                select={setSource}
+                find={findDisplays}
+              />
+            )}
+            <StreamOptions
+              resolution={resolution}
+              duration={duration}
+              highResolution={supports1440(role, source)}
+              changeResolution={setResolution}
+              changeDuration={setDuration}
+            />
+          </fieldset>
+        </div>
+        <div className="flex items-start gap-2 text-sm leading-5">
+          <SetupIcon name="lock" />
+          <p id="desktop-permission">
+            {host ? (
+              <>
+                <strong>Your entire display will be visible, including notifications.</strong> Hide private
+                content. Approve here, then on the laptop within 60 seconds. Confirm the display on this PC.
+              </>
+            ) : (
+              <>
+                <strong>Start on the gaming PC first.</strong> Approve here within 60 seconds of PC approval.
+                The PC owner must confirm the display before you can view it. Keep this screen private.
+              </>
+            )}{" "}
+            Stay present throughout.
+          </p>
+        </div>
+        <Actions align="end">
+          <Button variant="secondary" disabled={changing} aria-describedby="pattern" onClick={motion}>
+            <span className="flex items-center justify-center gap-2">
+              <SetupIcon name="motion" />
+              Motion test
+            </span>
+          </Button>
+          <span id="pattern" className="text-sm sm:mr-auto">
+            Generated pattern only
+          </span>
+          <Button
+            disabled={!start || changing}
+            aria-describedby="desktop-permission"
+            onClick={(event) => {
+              if (event.detail <= 1 && start) void request(start, active);
+            }}
+          >
+            <span className="flex items-center justify-center gap-3">
+              {host ? "Share desktop" : "Watch desktop"}
+              <SetupIcon name="forward" />
+            </span>
+          </Button>
+        </Actions>
+      </Screen>
+    );
+  }
+
+  const unknown = session.kind === "unknown";
+  return (
+    <Screen ref={main}>
+      <p className="font-semibold text-teal-700 dark:text-teal-300">
+        Adapter {adapter}
+        {source && ` · ${displayName(source.display)}`}
+        {!listing &&
+          ` · ${durationLabels[duration]} · ${resolution} stream${resolution === "1440p" ? " (experimental)" : ""}`}
+      </p>
+      {session.kind === "ended" ? (
+        <DesktopResult result={session.result} back={back} />
+      ) : (
+        <>
+          <div role={unknown ? "alert" : "status"}>
+            <Heading>
+              {unknown
+                ? "Desktop status unavailable"
+                : stopping
+                  ? "Stopping"
+                  : listing
+                    ? "Finding displays"
+                    : "Desktop session in progress"}
+            </Heading>
+          </div>
+          <Actions align="end">
+            {unknown && (
+              <Button variant="secondary" onClick={() => void request("desktop_status")}>
+                Check status
+              </Button>
+            )}
+            <Button
+              ref={stop}
+              disabled={stopping}
+              onClick={() => void request("desktop_stop", { kind: "active", stopping: true })}
+            >
+              {stopping ? "Stopping…" : "Stop"}
+            </Button>
+          </Actions>
+          {unknown || stopping ? (
+            <p>
+              Decline open prompts. Check both devices and verify that capture, the player and the listener
+              have stopped.
+            </p>
+          ) : listing ? (
+            <p>Checking display information only. Capture stays off.</p>
+          ) : (
+            <>
+              <p>
+                Check the separate Windows prompt. Verify the paired device, program, resolution and duration
+                before approving.
+                {host
+                  ? " Start on the laptop within 60 seconds of approval here. Then confirm the exact display in the capture window within 30 seconds."
+                  : " Wait for the PC owner to confirm the display. Video opens in a separate player."}
+              </p>
+              <p>
+                Stay present. Stop if private content may appear.{" "}
+                {host ? "Keep the Stop sharing control visible." : "You can also disconnect in the player."}
+              </p>
+            </>
+          )}
+          <Note>Closing this window also requests Stop.</Note>
+        </>
+      )}
+    </Screen>
+  );
+}

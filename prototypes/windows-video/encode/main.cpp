@@ -1,5 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#ifdef STREAM_IO_DESKTOP_1440
+#error The experimental 1440p encoder requires the supervised share entry point
+#endif
 #include "encoder.hpp"
 #include "live_pipe.hpp"
 

@@ -70,9 +70,10 @@ jobs:
           set "failed=0"
           call :build conversion "d3d11.lib dxgi.lib dxguid.lib" || set "failed=1"
           call :build encode "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib" || set "failed=1"
-          rem Both display executables are compile-only. Never start a capture trial here.
+          rem Display encoders are compile-only. Never start a capture trial here.
           call :build display "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib user32.lib" || set "failed=1"
           call :build share "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib user32.lib gdi32.lib dwmapi.lib" || set "failed=1"
+          call :build share-1440 "d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib user32.lib gdi32.lib dwmapi.lib" "/DSTREAM_IO_DESKTOP_1440=1" || set "failed=1"
           set "STREAM_IO_SYNTHETIC_KIT="
           call :reject_decoder_environment STREAM_IO_SYNTHETIC_KIT 2 || set "failed=1"
           call :reject_decoder_environment VSCMD_ARG_HOST_ARCH x86 || set "failed=1"
@@ -80,11 +81,16 @@ jobs:
           call :reject_decoder_environment VCToolsVersion 14.43.0 || set "failed=1"
           call :reject_decoder_environment WindowsSDKVersion 10.0.22621.0 || set "failed=1"
           call "%src%\decode\build_target.cmd" "%out%\decode" || set "failed=1"
+          call "%src%\decode\build_target.cmd" "%out%\decode-1440" decode-1440 || set "failed=1"
           set "STREAM_IO_SYNTHETIC_KIT=1"
+          call "%src%\decode\build_target.cmd" "%out%\invalid kit" decode-1440
+          if not "%ERRORLEVEL%"=="2" set "failed=1"
+          if exist "%out%\invalid kit" set "failed=1"
           call "%src%\decode\build_target.cmd" "%out%\kit" || set "failed=1"
           set "STREAM_IO_SYNTHETIC_KIT="
           call :bridge_vectors || set "failed=1"
           call :player_window || set "failed=1"
+          call :player_window -1440 "/DSTREAM_IO_DESKTOP_1440=1" || set "failed=1"
           call :gpu_presenter || set "failed=1"
           call :share_supervisor || set "failed=1"
           exit /b %failed%
@@ -99,9 +105,9 @@ jobs:
 
           :player_window
           pushd "%out%" || exit /b 1
-          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fetest-player-window.exe "%src%\decode\test_player_window.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 user32.lib gdi32.lib d3d11.lib dxgi.lib dxguid.lib
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 %~2 /Fetest-player-window%~1.exe "%src%\decode\test_player_window.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 user32.lib gdi32.lib d3d11.lib dxgi.lib dxguid.lib
           set "player_exit=%ERRORLEVEL%"
-          echo target=player-window compile_exit=%player_exit%
+          echo target=player-window%~1 compile_exit=%player_exit%
           popd
           exit /b %player_exit%
 
@@ -137,9 +143,10 @@ jobs:
           set "entry=%target%\main.cpp"
           if "%target%"=="display" set "entry=encode\display.cpp"
           if "%target%"=="share" set "entry=encode\share.cpp"
+          if "%target%"=="share-1440" set "entry=encode\share.cpp"
           mkdir "%out%\%target%" || exit /b 1
           pushd "%out%\%target%" || exit /b 1
-          cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-%target%.exe "%src%\%entry%" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 %libs%
+          cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 %~3 /Fevideo-%target%.exe "%src%\%entry%" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 %libs%
           set "build_exit=%ERRORLEVEL%"
           echo target=%target% compile_exit=%build_exit%
           if "%build_exit%"=="0" (
@@ -155,7 +162,7 @@ jobs:
           COMPILE_OUTCOME: ${{ steps.build.outcome }}
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video'
-          foreach ($target in 'conversion','encode','display','share','decode','kit') {
+          foreach ($target in 'conversion','encode','display','share','share-1440','decode','decode-1440','kit') {
             $name = if ($target -eq 'kit') { 'decode' } else { $target }
             $binary = Join-Path $out "$target/video-$name.exe"
             $headersFile = Join-Path $out "$target/headers.txt"
@@ -173,7 +180,7 @@ jobs:
             $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
             Write-Output "target=$target machine=x64 subsystem=console sha256=$hash"
           }
-      - name: Verify the synthetic kit excludes both display commands
+      - name: Verify synthetic-only and display-only decoder entry points
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video'
@@ -182,18 +189,23 @@ jobs:
           import sys
           from pathlib import Path
 
-          for target in ("kit", "decode"):
-              binary = Path(sys.argv[1]) / target / "video-decode.exe"
-              for mode in ("--live-synthetic", "--live-synthetic-d3d11", "--live-display", "--live-display-session"):
+          for target in ("kit", "decode", "decode-1440"):
+              desktop = target == "decode-1440"
+              binary = Path(sys.argv[1]) / target / ("video-decode-1440.exe" if desktop else "video-decode.exe")
+              modes = ("--live-synthetic", "--live-synthetic-d3d11", "--live-display", "--live-display-session")
+              if desktop:
+                  modes += ("--adapter", "--show-window60")
+              for mode in modes:
                   # Invalid record and impossible adapter. No successful media or device path.
                   child = subprocess.run([binary, mode, "4294967295"], input=b"invalid!",
                                          capture_output=True, timeout=5)
-                  disabled = target == "kit" and mode.startswith("--live-display")
+                  display = mode.startswith("--live-display")
+                  disabled = (target == "kit" and display) or (desktop and not display)
                   code, marker = (2, b"usage:") if disabled else (4, b"stage=live-sequence")
                   if child.returncode != code or child.stdout or marker not in child.stderr:
                       raise SystemExit(f"unexpected {target} {mode} exit {child.returncode}")
-                  if disabled and b"--live-display" in child.stderr:
-                      raise SystemExit("kit advertises unavailable commands")
+                  if (target == "kit" and b"--live-display" in child.stderr) or (disabled and mode.encode() in child.stderr):
+                      raise SystemExit(f"{target} advertises unavailable commands")
                   print(f"{target} {mode} guard passed")
           '@ | python -B - $out
       - name: Exercise the display control pipe with generated markers and no capture
@@ -225,6 +237,10 @@ jobs:
           }
           Write-Output "player_window_sha256=$((Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash)"
           python -B prototypes/windows-video/decode/test_player_window.py $bin
+          if ($LASTEXITCODE -ne 0) { throw "Player test failed: $LASTEXITCODE" }
+          $experimental = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/test-player-window-1440.exe'
+          Write-Output "player_window_1440_sha256=$((Get-FileHash -LiteralPath $experimental -Algorithm SHA256).Hash)"
+          python -B prototypes/windows-video/decode/test_player_window.py $experimental --desktop-1440
       - name: Check flip presentation with WARP on a private synthetic HWND
         timeout-minutes: 1
         shell: pwsh

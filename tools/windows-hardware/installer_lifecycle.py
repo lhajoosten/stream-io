@@ -38,6 +38,9 @@ def payload(work, role, tag):
     files = {FIRST_RUN: f"fixture {role} {tag}".encode(), GUIDE: (HERE / GUIDE).read_bytes()}
     if tag == NEW:
         files[WINDOW] = b"inert icon target"
+        for name in build.stage.DESKTOP_PINS.values():
+            if name in build.PROGRAMS[role.lower()]:
+                files[name] = f"inert {role} {name}".encode()
         files[build.LAUNCHER] = (work / "uninstall.exe").read_bytes()
     return files
 

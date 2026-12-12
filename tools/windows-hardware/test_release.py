@@ -149,7 +149,7 @@ class Rehearsal(unittest.TestCase):
     def test_inventory_must_match_selected_release_even_with_valid_handoff_hashes(self):
         preview = f"hardware-preview-{self.sha[:12]}"
         for tag, sha in (("v1.2.4", self.sha), (TAG, self.main), (preview, self.sha),
-                         ("v0.4.0-rc.6", self.sha)):
+                         ("v0.4.0-rc.7", self.sha)):
             with self.subTest(tag=tag, sha=sha):
                 self.assets = self.stage(tag, sha)
                 with self.assertRaisesRegex(ValueError, "Unexpected inventory or source"):
@@ -185,13 +185,13 @@ class Rehearsal(unittest.TestCase):
         self.cli("inspect", TAG=tag, SOURCE_SHA=self.main)
         with self.assertRaises(ValueError):
             self.publish()
-        head["ref"] = "o001/presentation-evidence"
+        head["ref"] = "o001/desktop-home"
         with self.assertRaises(ValueError):
             self.cli("check")
         pr["base"]["ref"] = "main"
         self.outputs.unlink()
         self.cli("check")
-        tag = "v0.4.0-rc.6"
+        tag = "v0.4.0-rc.7"
         self.assertEqual(self.outputs.read_text(), f"tag={tag}\nsource={self.main}\nrelease_id=\n")
         self.downloads = preview.parent / "candidate"
         self.downloads.mkdir()
@@ -203,8 +203,9 @@ class Rehearsal(unittest.TestCase):
         for change in (dict(repo={"full_name": "fork/repo"}), dict(ref="o001/windows-hardware2"),
                        dict(ref="o001/pairing-connection"), dict(ref="o001/motion-flow"),
                        dict(ref="o001/motion-drain"), dict(ref="o001/d3d11-player"),
-                       dict(ref="o001/present-pacing"), dict(ref="o001/presentation-evidence2"),
-                       dict(ref="o001/Presentation-evidence"),
+                       dict(ref="o001/present-pacing"), dict(ref="o001/presentation-evidence"),
+                       dict(ref="o001/desktop-home2"),
+                       dict(ref="o001/Desktop-home"),
                        dict(ref="o001/code-pairing"), dict(sha=self.sha), dict(sha="main")):
             with patch.dict(head, change), self.assertRaises(ValueError):
                 self.cli("check")
@@ -212,27 +213,27 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(self.api.posts, [])
 
     def test_candidate_inspection_requires_exact_tag_and_source(self):
-        tag = "v0.4.0-rc.6"
+        tag = "v0.4.0-rc.7"
         self.downloads = self.downloads.parent / "candidate"
         self.downloads.mkdir()
         original = self.stage(tag, self.main)[release.INVENTORY]
-        for invalid in ("v0.4.0-rc", "v0.4.0-rc.5", "v0.4.0-rc.60", "v0.4.0-RC.6"):
+        for invalid in ("v0.4.0-rc", "v0.4.0-rc.6", "v0.4.0-rc.70", "v0.4.0-RC.7"):
             with self.subTest(tag=invalid), self.assertRaisesRegex(ValueError, "Expected vX.Y.Z"):
                 self.cli("inspect", TAG=invalid, SOURCE_SHA=self.main)
-        for old, new in ((self.main, self.sha), (tag, TAG), (tag, "v0.4.0-rc.5")):
+        for old, new in ((self.main, self.sha), (tag, TAG), (tag, "v0.4.0-rc.6")):
             (self.downloads / release.INVENTORY).write_bytes(original.replace(old.encode(), new.encode()))
             with self.assertRaisesRegex(ValueError, "inventory or source"):
                 self.cli("inspect", TAG=tag, SOURCE_SHA=self.main)
         self.assertFalse(self.outputs.exists())
 
-    def test_motion_candidate_rejected_by_rolling_release_and_dispatch(self):
-        self.review.write_text(json.dumps(self.record | dict(source=self.main, version="0.4.0-rc.6")))
+    def test_desktop_candidate_rejected_by_rolling_release_and_dispatch(self):
+        self.review.write_text(json.dumps(self.record | dict(source=self.main, version="0.4.0-rc.7")))
         sha = self.commit()
         self.run["head_sha"] = self.env["GITHUB_SHA"] = sha
         for kind in ("workflow_run", "workflow_dispatch"):
             self.env["GITHUB_EVENT_NAME"] = kind
             if kind == "workflow_dispatch":
-                inputs = dict(revision=sha, tag="v0.4.0-rc.6", publish="true")
+                inputs = dict(revision=sha, tag="v0.4.0-rc.7", publish="true")
                 self.event = dict(repository=self.repo, inputs=inputs)
             for operation in ("check", "publish"):
                 with self.subTest(kind=kind, operation=operation), \
@@ -329,6 +330,21 @@ class Rehearsal(unittest.TestCase):
         self.api.assets = [item, item]
         with self.assertRaises(ValueError):
             self.publish()
+        self.assertEqual(self.api.posts, [])
+
+    def test_both_1440_helpers_required_only_in_the_correct_roles(self):
+        inventory = self.assets[release.INVENTORY]
+        self.assertLess(len(inventory), 16384)
+        for helper in (b"host/video-share-1440.exe", b"laptop/video-decode-1440.exe"):
+            row, = [line for line in inventory.splitlines(keepends=True) if helper in line]
+            other = helper.replace(b"share", b"decode") if b"share" in helper else helper.replace(b"decode", b"share")
+            for replacement in (b"", row + row, row.replace(helper, other)):
+                changed = inventory.replace(row, replacement)
+                self.assets[release.INVENTORY] = changed
+                (self.downloads / release.INVENTORY).write_bytes(changed)
+                with self.subTest(helper=helper), self.assertRaisesRegex(ValueError, "inventory|installed"):
+                    self.publish()
+        self.assertEqual(self.api.reads, [])
         self.assertEqual(self.api.posts, [])
 
     def test_transfer_tampering_and_unexpected_inventory_fail_before_api_use(self):

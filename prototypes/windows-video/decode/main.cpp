@@ -29,9 +29,9 @@ using namespace windows_video;
 namespace fixture = decode_fixture;
 using Clock = std::chrono::steady_clock;
 
-constexpr UINT coded_height = 1088;
+constexpr UINT coded_height = present_reference::coded_height;
 constexpr UINT32 h264_main = 77;
-constexpr UINT32 h264_level = 42;
+constexpr UINT32 h264_level = fixture::live::h264_level;
 constexpr auto decode_timeout = std::chrono::seconds(10);
 // DXVA_NoEncrypt from dxva.h. Retained MinGW has its declaration without an import.
 constexpr GUID no_encryption{
@@ -161,7 +161,7 @@ void set_output_type(IMFTransform& transform, DWORD stream, ID3D11Device& device
         const auto width = static_cast<UINT32>(size >> 32);
         const auto height = static_cast<UINT32>(size);
         std::printf("offered_output=NV12 index=%lu width=%u height=%u\n", i, width, height);
-        if (width != pattern_width || (height != pattern_height && height != coded_height) ||
+        if (!present_reference::surface_size(width, height) ||
             !matching_aperture(*type.Get(), height)) {
             continue;
         }
@@ -335,8 +335,7 @@ Surface validated_surface(IMFSample& sample, const VideoDevice& graphics, std::s
                 "format=%u bind_flags=0x%x\n", index + 1, subresource, desc.ArraySize, desc.Width,
                 desc.Height, static_cast<unsigned>(desc.Format), desc.BindFlags);
     if (desc.Format != DXGI_FORMAT_NV12 || !(desc.BindFlags & D3D11_BIND_DECODER) ||
-        desc.Usage != D3D11_USAGE_DEFAULT || desc.Width != pattern_width ||
-        (desc.Height != pattern_height && desc.Height != coded_height) ||
+        desc.Usage != D3D11_USAGE_DEFAULT || !present_reference::surface_size(desc.Width, desc.Height) ||
         desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || subresource >= desc.ArraySize) {
         throw Failure{"output-decoder-surface-required", Exit::unsupported};
     }
@@ -838,8 +837,10 @@ int main(int argc, char** argv) {
     std::uint32_t index = 0;
     const bool probe = argc == 3 && std::string_view(argv[1]) == "--probe" &&
                        parse_adapter_index(argv[2], index);
+#ifndef STREAM_IO_DESKTOP_1440
     const bool decode_frames = argc == 3 && std::string_view(argv[1]) == "--adapter" &&
                                parse_adapter_index(argv[2], index);
+#endif
     std::uint32_t duration = 0;
     const bool preview = argc == 4 && std::string_view(argv[1]) == "--show-reference-bgra60" &&
                          parse_adapter_index(argv[2], index) &&
@@ -865,6 +866,13 @@ int main(int argc, char** argv) {
     const bool pre_eos = preview || reference_bridge || continuous ||
                          (argc == 3 && std::string_view(argv[1]) == "--pre-eos60" &&
                           parse_adapter_index(argv[2], index));
+#ifdef STREAM_IO_DESKTOP_1440
+    // The pinned experimental helper accepts the two approved desktop
+    // pipes only. No adapter probes, file playback or synthetic modes.
+    if (!live_mode) {
+        std::fputs("usage: video-decode-1440.exe --live-display <index> | "
+                   "--live-display-session <index> (approved 1440p display byte pipe)\n", stderr);
+#else
     if (!list && !probe && !decode_frames && !pre_eos && !live_mode) {
         std::fputs("usage: video-decode --list-adapters | --probe <index> | "
                    "--adapter <index> < pinned-csv-then-h264 | "
@@ -882,6 +890,7 @@ int main(int argc, char** argv) {
                    "--show-received-window60 <index> (setup-test byte pipe) | "
                    "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
                    stderr);
+#endif
         return static_cast<int>(Exit::usage);
     }
     try {

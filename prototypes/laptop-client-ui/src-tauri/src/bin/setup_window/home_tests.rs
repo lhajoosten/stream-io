@@ -223,3 +223,208 @@ fn pairing_is_rechecked_before_trial_and_frozen_until_clear() {
     wait_until(|| home.live.status().0 == "cancelled");
     assert!(home.allow_close());
 }
+
+fn hardware(role: Role) -> Home {
+    let mut home = home(role);
+    let desktop = Desktop::mock(&home.live.owner);
+    home.desktop = Some(Box::new(desktop));
+    home
+}
+
+fn desktop(home: &mut Home, action: &str) -> DesktopReply {
+    let Some(Reply::Desktop(reply)) = home.dispatch(action, |_| panic!(), |_| panic!()) else {
+        panic!()
+    };
+    reply
+}
+
+#[test]
+fn desktop_requires_hardware_home_and_latest_pairing() {
+    for role in [Role::Host, Role::Laptop] {
+        for mut other in [
+            Controller::new(std::iter::empty()),
+            Controller::new(args(role).into_iter()),
+            Controller::new(launch(role).into_iter()),
+        ] {
+            assert!(!other.initialization().contains("__STREAM_DESKTOP__"));
+            for action in [
+                "desktop_list",
+                "desktop_trial_0",
+                "desktop_session_0",
+                "desktop_1440_trial_0",
+                "desktop_1440_session_0",
+                "desktop_status",
+                "desktop_stop",
+            ] {
+                assert!(other.command(action).is_none());
+            }
+        }
+        let mut home = hardware(role);
+        assert!(
+            home.initialization()
+                .contains("window.__STREAM_DESKTOP__ = true;")
+        );
+        assert_eq!(pairing(&mut home, "home_status", |_| "paired"), "paired");
+        let (action, state) = if role == Role::Host {
+            ("desktop_list", "listing")
+        } else {
+            ("desktop_session_0", "running")
+        };
+        assert!(
+            matches!(home.dispatch(action, |_| "review", |_| panic!()), Some(Reply::Desktop(DesktopReply::State(label))) if label == state)
+        );
+        wait_until(|| match desktop(&mut home, "desktop_status") {
+            DesktopReply::State(label) if label == state => false,
+            reply => {
+                assert_eq!(reply, DesktopReply::Failed("failed", "approval"));
+                true
+            }
+        });
+        assert_eq!(
+            desktop(&mut home, "desktop_status"),
+            DesktopReply::State("idle")
+        );
+        home.dispatch("home_manage", |_| panic!(), |_| ()).unwrap();
+        assert_eq!(desktop(&mut home, action), DesktopReply::State("busy"));
+        wait_until(|| pairing(&mut home, "home_status", |_| "paired") == "paired");
+        home.dispatch("live_balanced", |_| "unpaired", |_| panic!())
+            .unwrap();
+        assert_eq!(desktop(&mut home, action), DesktopReply::State("busy"));
+        wait_until(|| home.live.status().0 != "running");
+        assert_eq!(desktop(&mut home, action), DesktopReply::State("busy"));
+        home.command("live_clear").unwrap();
+        assert_eq!(
+            desktop(&mut home, "desktop_stop"),
+            DesktopReply::State("unavailable")
+        );
+        assert_eq!(
+            desktop(&mut home, action),
+            DesktopReply::State("unavailable")
+        );
+    }
+}
+
+#[test]
+fn desktop_stop_and_close_exclude_every_other_worker_until_join() {
+    for (close, start) in [(true, "desktop_trial_0"), (false, "desktop_1440_session_0")] {
+        let mut home = hardware(Role::Laptop);
+        let (entered, worker) = mpsc::sync_channel(0);
+        let (release, wait) = mpsc::sync_channel(0);
+        let caller = thread::current().id();
+        home.dispatch(
+            start,
+            move |role| {
+                assert!(role == Role::Laptop);
+                assert_ne!(thread::current().id(), caller);
+                entered.send(()).unwrap();
+                wait.recv_timeout(TIMEOUT).unwrap();
+                "review"
+            },
+            |_| panic!(),
+        )
+        .unwrap();
+        worker.recv_timeout(TIMEOUT).unwrap();
+        if close {
+            assert!(!home.allow_close());
+        } else {
+            assert_eq!(
+                desktop(&mut home, "desktop_stop"),
+                DesktopReply::State("stopping")
+            );
+        }
+        assert_eq!(
+            desktop(&mut home, "desktop_status"),
+            DesktopReply::State("stopping")
+        );
+        for action in [
+            "desktop_trial_0",
+            "desktop_session_0",
+            "desktop_1440_trial_0",
+            "desktop_1440_session_0",
+        ] {
+            assert_eq!(desktop(&mut home, action), DesktopReply::State("busy"));
+        }
+        for action in ["home_manage", "home_status", "home_adapter_1"] {
+            assert_eq!(pairing(&mut home, action, |_| panic!()), "busy");
+        }
+        for action in ["live_stop", "live_balanced", "live_clear", "live_retry"] {
+            assert!(home.command(action).is_none());
+        }
+        release.send(()).unwrap();
+        wait_until(|| match desktop(&mut home, "desktop_status") {
+            DesktopReply::State("stopping") => false,
+            reply => {
+                assert_eq!(reply, DesktopReply::State("cancelled"));
+                true
+            }
+        });
+        assert!(home.allow_close());
+        assert_eq!(
+            desktop(&mut home, "desktop_trial_0"),
+            DesktopReply::State("unavailable")
+        );
+    }
+}
+
+#[test]
+fn desktop_worker_panic_blocks_pairing_motion_and_desktop_rearm() {
+    let mut home = hardware(Role::Host);
+    assert_eq!(
+        desktop(&mut home, "desktop_list"),
+        DesktopReply::State("listing")
+    );
+    wait_until(|| desktop(&mut home, "desktop_status") == DesktopReply::State("cleanup"));
+    for action in ["desktop_list", "desktop_stop", "desktop_status"] {
+        assert_eq!(desktop(&mut home, action), DesktopReply::State("cleanup"));
+    }
+    assert_eq!(
+        pairing(&mut home, "home_manage", |_| panic!()),
+        "unavailable"
+    );
+    assert!(
+        matches!(home.command("live_balanced"), Some(Reply::Live(reply)) if reply.0 == "halted")
+    );
+    assert!(home.allow_close());
+}
+
+#[test]
+fn hardware_motion_repeated_start_uses_one_worker_and_keeps_stop() {
+    for role in [Role::Host, Role::Laptop] {
+        let mut home = hardware(role);
+        let (entered, worker) = mpsc::sync_channel(0);
+        let (release, wait) = mpsc::sync_channel(0);
+        home.dispatch(
+            "live_balanced",
+            move |selected| {
+                assert!(selected == role);
+                entered.send(()).unwrap();
+                wait.recv_timeout(TIMEOUT).unwrap();
+                "paired"
+            },
+            |_| panic!(),
+        )
+        .unwrap();
+        worker.recv_timeout(TIMEOUT).unwrap();
+        for action in ["live_balanced", "live_high_quality", "live_clear"] {
+            assert!(
+                matches!(home.dispatch(action, |_| panic!(), |_| panic!()), Some(Reply::Live(reply)) if reply.0 == "running")
+            );
+        }
+        assert!(home.command("live_retry").is_none());
+        assert_eq!(pairing(&mut home, "home_manage", |_| panic!()), "busy");
+        assert_eq!(
+            desktop(&mut home, "desktop_1440_session_0"),
+            DesktopReply::State("busy")
+        );
+        assert!(
+            matches!(home.command("live_stop"), Some(Reply::Live(reply)) if reply.0 == "stopping")
+        );
+        // The real synthetic entry point sees Stop before loading any profile.
+        release.send(()).unwrap();
+        wait_until(|| home.live.status().0 != "stopping");
+        assert_eq!(home.live.status().0, "cancelled");
+        assert!(
+            matches!(home.dispatch("live_balanced", |_| panic!(), |_| panic!()), Some(Reply::Live(reply)) if reply.0 == "cancelled")
+        );
+    }
+}

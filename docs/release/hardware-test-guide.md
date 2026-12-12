@@ -1,10 +1,12 @@
 # Try Stream I/O on two Windows x64 PCs
 
-Use **Host** on the gaming PC and **Laptop** on the viewer. Start with
-generated motion. You can stop there. Whole-display sharing and the optional
-audio and test pad are separate experiments. This unsigned preview cannot
-control your game. Hardware support, sustained frame rate, physical latency
-and audio sync still need independent testing.
+Use **Host** on the gaming PC and **Laptop** on the viewer. With both
+devices already paired on the same verified build, check the adapters
+in step 3 and [share a clean desktop from the app](#share-your-desktop-from-the-app)
+in step 5. The optional **Motion test** in step 4 sends generated pictures
+and keeps the desktop private. This unsigned preview cannot control your
+game. Hardware support, sustained frame rate, physical latency and audio
+sync still need independent testing.
 
 Only the device owners should run these steps, in person. Agree on each
 operation and any results to retain before proceeding. Use the
@@ -127,7 +129,7 @@ accept a broad prompt.
    Compare **all eight digits** of the separate **Safety number** side by
    side. Cancel both attempts if anything differs or seems unexpected.
 4. Choose **Approve pairing** on each device. Check that both apps show
-   **Paired here** and the presets. Each result confirms only that device’s
+   **Paired here** and the home screen. Each result confirms only that device’s
    approval. Remove any temporary pairing rules. You can stop here.
    Pairing grants no access to the display, sound or controls.
 
@@ -187,33 +189,44 @@ The laptop panel may use a different GPU. Choose the approved decoder.
 On the host, verify the intended GPU model independently of vendor
 `0x10DE`. Keep its adapter and attached output rows handy for step 5.
 
-## 4. Test generated motion
-
 Before a video test, confirm the approved private route. Have the
 network owner limit any temporary inbound exception to the specific
 host program, Private profile, gaming PC address and port, and paired
 laptop address. Remove it when finished. Do not accept broad prompts or
 expose a public port. Use one test at a time with fresh approval.
 
-In each app, check **Adapter** against the approved local index from step 3.
-Leave it at 0 only if that is the right adapter. If the correct index is
-outside the offered range (0–15), stop. The gaming PC’s listener for
-this test runs in `stream-io-setup-window.exe`.
+For both desktop and generated motion in the app, the host program is
+`stream-io-setup-window.exe`. Use the host address and TCP port in the
+approved pairing. The separate console tests use their own executables.
+
+- To send the actual desktop, continue to **step 5**.
+- To try generated motion first, choose **Motion test** on both PCs.
+
+## 4. Test generated motion
+
+Open **Advanced** in each app. Check **Adapter** against the approved
+local index from step 3. Leave it at 0 only if that is the right adapter.
+If the correct index is outside the offered range (0–15), stop.
 
 Both choose **Balanced** then **Review test**.
 On the laptop, leave **Player for this test only** set to **GDI (reference)**
 for the first run. **D3D11 (experimental)** is optional for generated motion.
 
-Choose **Start live test** only after completing the checks and obtaining
-permission on both sides. This choice confirms both. At each local prompt
-check the preset, adapter and full codec SHA-256 against the approved build.
-Choose **Send test once** on the gaming PC first. Start on the laptop and
-choose **View test once** within 60 seconds.
+Before starting, check the preset, adapter and paired devices on both
+sides. Confirm the local files against step 1, including `video-encode.exe`
+on the gaming PC and `video-decode.exe` on the laptop. Get both owners’
+permission first.
 
-Look for steady color bars, a moving box and a changing counter. Compare
-both results. **Stop test** cancels. Before another test verify that both
-codecs, the player and listener have closed. **Start retry** requires the
-same checks and fresh approvals.
+1. Choose **Start live test** on the gaming PC. This is the final local
+   approval for **one generated motion test** in the installed app. The PC
+   can start listening immediately. There is no second approval popup.
+2. Within 60 seconds choose **Start live test** on the laptop to approve
+   receiving this test. Look for color bars, a moving box and a changing
+   counter. Compare both results. **Stop test** cancels.
+3. Before trying again, verify both codecs, the player and listener have
+   closed. Each **Start retry** gives fresh permission for just that
+   attempt. Desktop sharing keeps its own native prompts. The private
+   kit and console tests still require separate local approval.
 
 After a successful test, check the [connection results](../measurement/d3d11-player.md#check-the-connection)
 on both PCs. Compare **Send gap p95** with **Arrival gap p95**. A long
@@ -229,7 +242,7 @@ Look for encode activity on the gaming PC and decode activity on the laptop.
 Unavailable counters leave acceleration unknown. Even positive samples
 cannot prove hardware processing for every picture.
 
-To [compare players](../measurement/d3d11-player.md) in RC.6, repeat step 4
+To [compare players](../measurement/d3d11-player.md) in RC.7, repeat step 4
 with **High Quality** on both PCs for two fresh tests. Use GDI first, then
 D3D11. Keep the player visible at the same size. Note stutter, full test
 and active rates, and gaps between paints or accepted submissions. For
@@ -239,11 +252,103 @@ p95. A missing match needn’t mean a dropped picture. Neither player’s rate
 measures screen FPS.
 For detailed timings, follow the console steps in the comparison guide.
 
+## 5. Share a clean display, view only
+
+**Everything visible on the chosen desktop can be sent**, including
+notifications, control windows and device names. Keep private content
+off both screens. Prepare a clean moving test scene. Keep Stop visible
+and stay present. Stop if anything unexpected could appear.
+
+Use one active physical output on the selected NVIDIA adapter, connected
+via HDMI, external DisplayPort or DVI, upright in 8-bit SDR. The source
+must be 1920 × 1080 or 2560 × 1440. You can choose one of two eligible
+monitors. Leave Windows resolution and scaling alone.
+
+Choose the same **Stream resolution** on both machines. Check the
+corresponding files against the verified INVENTORY.txt from step 1.
+
+| Stream | Eligible desktop | Gaming PC | Laptop |
+| --- | --- | --- | --- |
+| **1080p** (default) | 1920 × 1080 or 2560 × 1440 | `video-share.exe` | `video-decode.exe` |
+| **1440p · Experimental** | 2560 × 1440 only | `video-share-1440.exe` | `video-decode-1440.exe` |
+
+At 1080p the host reduces a 2560 × 1440 desktop to 1920 × 1080. The
+experimental choice sends the full 2560 × 1440 over the LAN. It requires
+compatible H.264 encode and decode at that size and does not upscale a
+1080p desktop. At the same bitrate more pixels can mean more compression
+artifacts, higher GPU load or skipped frames. A successful 1080p test
+does not establish 1440p support.
+
+### Share your desktop from the app
+
+1. If you just tested motion, choose **Back to desktop**. On both paired
+   home screens, open **Advanced** to check **Adapter** against step 3.
+   Leave the default 0 when confirmed locally, for example NVIDIA on the
+   gaming PC and Intel on the laptop.
+2. On the gaming PC choose **Find displays**. This checks local display
+   information without capturing a picture. Choose the intended **Display**
+   by its DISPLAY number and size. If two displays have the same size,
+   use the exact output from step 3. Stop if the list is empty or unclear.
+   Refresh the list after a restart or hardware change.
+3. Choose matching **Stream resolution** and **15 seconds** on both sides.
+   For a 1440p trial select the 2560 × 1440 display first, then choose
+   **1440p · Experimental** on each PC. On the gaming PC choose **Share
+   desktop**. In the native window check the addresses, paired peer
+   fingerprint, codec hash, action, resolution and duration against the
+   approved records. Choose **Approve once** within 60 seconds only if
+   correct. Enter alone on opening does not approve the request. Choose
+   **Cancel** or press Esc to decline.
+4. The gaming PC now waits up to 60 seconds. On the laptop choose
+   **Watch desktop** and check its native prompt the same way. Approve
+   only the expected gaming PC. After authentication the host has a
+   separate 30-second confirmation. Verify the physical monitor, source
+   and stream dimensions and laptop fingerprint prefix before choosing
+   **Share display once**. Decline any unexpected or ambiguous prompt.
+5. Check that the laptop shows the moving scene on that monitor. Keep
+   native controls accessible. Use **Stop sharing** or Esc in the host
+   sharing window, **Disconnect** in the viewer or **Stop** in the app
+   to end the attempt.
+   Stop on both PCs and [check cleanup](#stop-recover-or-uninstall).
+   A local stop cannot recall pictures already sent.
+6. On normal completion, compare the picture and skipped tick counts
+   on both PCs. A static desktop or pointer movement alone can leave
+   the encoder with no new picture. A stall or disconnect can end the
+   session early. Resolution or duration mismatches prevent sharing.
+   There is no automatic fallback. If either side fails, check cleanup,
+   route, display and pairing before trying again. To switch to 1080p
+   choose it on both PCs and start a fresh attempt.
+7. For a longer attended session, return **Back to home** and repeat
+   with **Up to 65 minutes** chosen on both sides. Check the longer
+   duration at each prompt and choose **Share up to 65 minutes** on
+   the gaming PC. Stay present. Each attempt needs fresh local approvals.
+   A running session cannot be extended.
+
+Both modes request 60 pictures per second at 8 Mbps using H.264 and the
+GDI reference player. They carry video only. Motion presets and D3D11
+settings do not change desktop sharing. Successful viewing does not
+establish sustained 60 FPS, hardware acceleration or latency. The 1440p
+experiment is separate from the 1080p hardware qualification below.
+
+### Size the picture on the laptop
+
+Use **Fit / 1:1 (F8)** in the viewer or press **F8** with the player in
+focus. This changes only the local presentation. At 200% Windows scaling,
+a 2880 × 1800 panel can have a logical size of 1440 × 900. Use physical
+pixels when checking fullscreen sizing on that panel.
+
+- **Fit** starts each session with the largest centered 16:9 picture.
+  Expect 2880 × 1620 with 90 black pixels above and below for either
+  stream resolution.
+- **1:1** centers one physical pixel per decoded pixel. For a 1920 × 1080
+  stream expect 480 black pixels on each side and 360 above and below.
+  For 2560 × 1440 expect 160 on each side and 180 above and below.
+  A smaller window uses Fit until there is room for 1:1.
+
 ### Console settings for the optional tests
 
-Skip this section if you’re stopping after the app’s motion test.
+Skip this section if you’re using only the app.
 For the separate [console test](../../prototypes/lan-video-contract/native-session/LIVE-TEST.md)
-or steps 5 and 6, set these values in the PowerShell window from step 1.
+or the console procedures below, use the PowerShell window from step 1.
 Use the approved adapter from step 3 and all 64 hexadecimal digits
 from the independent build records for each hash. Never approve a
 program based solely on its own local hash.
@@ -277,12 +382,11 @@ $LASTEXITCODE
 $LASTEXITCODE
 ```
 
-## 5. Share a clean display, view only
+### Console display test and hardware qualification
 
-**Everything visible on the chosen desktop can be sent**, including
-notifications, control windows and device names. Keep private content
-off both screens. Prepare a clean moving test scene. Keep Stop visible
-and stay present. Stop if anything unexpected could appear.
+Keep the original 1080p helpers for these console steps and gameplay.
+The experimental 1440p helpers are for supervised desktop sharing in the
+installed app only.
 
 First require the approved pairing, [hardware encode](../../prototypes/windows-video/encode/README.md#approved-operator-procedure)
 and [decode](../research/004-native-decoder-target-check.md) checks
@@ -295,9 +399,8 @@ hash-verified synthetic files and an approved runner as described in
 the linked procedure. These test inputs and tools are outside the kit.
 Stop here if any evidence is missing.
 
-Use one active physical path on the selected NVIDIA adapter,
-HDMI, external DisplayPort or DVI, upright
-8-bit SDR 1920 x 1080. From step 3 take `device` and `luid` from the
+Use the display requirements at the start of step 5.
+From step 3 take `device` and `luid` from the
 adapter row and `index` and `display` from its intended output row.
 For `\\.\DISPLAY1`, enter only `DISPLAY1`.
 
@@ -325,7 +428,8 @@ Require exit 0 and `ok scope=routing-only`. Match the adapter, output,
 device, LUID and desktop bounds to the intended display. Keep the results
 private. Repeat step 3 and this check after any reboot or display change.
 
-For video in **steps 5 and 6**, launch on the gaming PC first. Check each
+For console video in **steps 5 and 6**, launch on the gaming PC first.
+Check each
 prompt's mode, duration, addresses, full peer certificate fingerprint
 and local codec hash. Approve each within 60 seconds only if correct.
 Start the laptop during the PC's 60-second wait. After authentication,
@@ -407,7 +511,7 @@ any withdrawn channel again once motion resumes. If the session ends,
 verify cleanup on both PCs before a fresh launch, approval and
 authentication. A timeout alone cannot tell you what caused the stall.
 
-With new approval, repeat step 5's precautions, selections and prompt
+With new approval, repeat step 5's console precautions, selections and prompt
 checks using **only** the following commands. Use an interactive console
 without redirection. This starts view only. Neither optional channel is
 required. Each needs its own explicit permission from both owners.
@@ -446,7 +550,8 @@ A clean video close alone cannot prove sound or input worked.
 
 ## Stop, recover or uninstall
 
-- Decline pending prompts. Use **Stop sharing** on the PC or
+- Decline pending prompts. For desktop sharing use **Stop** in either app,
+  **Stop sharing** on the PC or
   **Disconnect** in the viewer or session controls. Ctrl+C also stops
   the synthetic and view-only console tests. Stop on both machines.
 - For normal console completion require exit 0 on both. A nonzero

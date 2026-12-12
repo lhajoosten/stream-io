@@ -1,10 +1,15 @@
 #pragma once
 
 #include "../encode/annex_b.hpp"
+#include "../pattern/pattern.hpp"
 
 #include <cstdint>
 
 namespace windows_video::decode_fixture::live {
+
+constexpr std::uint32_t h264_level = pattern_height == 1440 ? 51 : 42;
+constexpr std::uint32_t mb_columns = pattern_width / 16;
+constexpr std::uint32_t mb_rows = (pattern_height + 15) / 16;
 
 // A bounded prefix reader for the expected Main-profile encoder. The Windows
 // MFT still owns full syntax/codec validation. Never allocate from an RBSP field.
@@ -56,8 +61,10 @@ private:
 
 inline void check_sps(Bits bits) {
     Bits::require(bits.take(8) == 77); // Main, 8-bit 4:2:0
-    bits.take(8); // constraints
-    bits.take(8); // level
+    Bits::require((bits.take(8) & 3u) == 0); // reserved_zero_2bits
+    const auto level = bits.take(8);
+    // The existing 1080p encoder leaves level selection to the MFT.
+    Bits::require(pattern_height != 1440 || level == h264_level);
     Bits::require(bits.ue() <= 31 && bits.ue() <= 12); // SPS id and log2_max_frame_num_minus4
     const auto poc = bits.ue();
     Bits::require(poc <= 2);
@@ -75,9 +82,15 @@ inline void check_sps(Bits bits) {
     }
     Bits::require(bits.ue() <= 16); // max_num_ref_frames
     bits.take();
-    Bits::require(bits.ue() == 119 && bits.ue() == 67 && bits.take()); // 1920x1088 progressive
+    Bits::require(bits.ue() == mb_columns - 1 && bits.ue() == mb_rows - 1 &&
+                  bits.take()); // frame_mbs_only_flag, progressive
     bits.take();
-    Bits::require(bits.take() && !bits.ue() && !bits.ue() && !bits.ue() && bits.ue() == 4);
+    if constexpr (pattern_height == 1440) {
+        Bits::require(!bits.take()); // 2560x1440 already fills the coded picture
+    } else {
+        // 1920x1088 with exactly eight coded rows cropped at the bottom.
+        Bits::require(bits.take() && !bits.ue() && !bits.ue() && !bits.ue() && bits.ue() == 4);
+    }
     if (!bits.take()) {
         return; // optional VUI
     }
@@ -137,7 +150,8 @@ inline bool check_picture(std::string_view bytes, bool first, AnnexBMarkers& mar
                 Bits::require(!bits.ue()); // no slice groups
             } else if (type == 1 || type == 5) {
                 const auto block = bits.ue();
-                Bits::require(block < 120 * 68 && (started ? block > previous : block == 0));
+                Bits::require(block < mb_columns * mb_rows &&
+                              (started ? block > previous : block == 0));
                 const auto slice = bits.ue();
                 Bits::require(slice == 2 || slice == 7 ||
                               (type == 1 && (slice == 0 || slice == 5)));

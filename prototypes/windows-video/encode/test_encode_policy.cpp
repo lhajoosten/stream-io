@@ -15,6 +15,12 @@ namespace {
 using namespace windows_video;
 using namespace windows_video::sustained;
 
+#ifdef STREAM_IO_DESKTOP_1440
+constexpr bool experimental = true;
+#else
+constexpr bool experimental = false;
+#endif
+
 // 100 fake QPC units per frame so one-unit boundary errors are observable.
 constexpr std::uint64_t frequency = 6'000;
 constexpr std::uint64_t end = 15 * frequency;
@@ -360,7 +366,7 @@ void check_display_scope() {
     const auto reject = [&](host_routing::OutputIdentity observed) {
         return reject_output(*selection, true, true, true, name, observed, original);
     };
-    check(!reject(original) && reject({0, -1920, -180, 0, 900}) &&
+    check((reject(original) != nullptr) == experimental && reject({0, -1920, -180, 0, 900}) &&
           reject({4, -1920, -180, 0, 900}) && reject({3, -1919, -180, 1, 900}) &&
           reject_output(*selection, false, true, true, name, original, original) &&
           reject_output(*selection, true, false, true, name, original, original) &&
@@ -396,6 +402,69 @@ void check_display_scope() {
     check(calls == "vyvrvyvr", "consent reused");
 }
 
+void check_share_displays() {
+    using namespace windows_video::display;
+    constexpr auto flag = "--list-share-displays";
+    const auto list = [](std::initializer_list<const char*> args) {
+        return share::parse_inventory(static_cast<int>(args.size()), args.begin());
+    };
+    check(list({"exe", flag, "0"}) == 0 && list({"exe", flag, "15"}) == 15 &&
+          !list({"exe", flag}) && !list({"exe", flag, "0", "extra"}) &&
+          !list({"exe", "--share-display-once", "0"}) &&
+          parse({"exe", flag, "0"}).mode == EncodeMode::invalid, "inventory CLI");
+    for (const auto* token : {"", "00", "+1", "-1", "16", "1 ", "4294967296"}) {
+        check(!list({"exe", flag, token}), "invalid inventory adapter");
+    }
+
+    constexpr auto name = LR"(\\.\DISPLAY42)";
+    check(share::display_label(name) == "DISPLAY42" &&
+          share::display_label(LR"(\\.\DISPLAY01)").empty() &&
+          share::display_label(L"DISPLAY1").empty() &&
+          share::display_label(L"\\\\.\\DISPLAY1\n").empty() &&
+          share::display_label(L"\\\\.\\DISPLAY\u0131").empty(), "non-canonical display name");
+
+    constexpr host_routing::Expected expected{0x2704, {0, 0x16e4e}};
+    constexpr Selection selected{0, 1, expected, "DISPLAY42"};
+    constexpr host_routing::OutputIdentity left{1, -2560, -180, 0, 1260};
+    constexpr host_routing::OutputIdentity right{2, 0, 0, 2560, 1440};
+    constexpr host_routing::OutputIdentity hd{1, 0, 0, 1920, 1080};
+    const auto source = source_size(left, Purpose::share);
+    check(source && source->width == 2560 && source->height == 1440 &&
+          encoded_size.width == (experimental ? 2560u : 1920u) &&
+          encoded_size.height == (experimental ? 1440u : 1080u) &&
+          source_size(hd, Purpose::share).has_value() == !experimental &&
+          (reject_output(selected, true, true, true, name, hd, hd, Purpose::share) != nullptr)
+              == experimental &&
+          !source_size(left, Purpose::local) &&
+          !source_size({2, 0, 0, 1440, 2560}, Purpose::share) &&
+          !source_size({2, 0, 0, 2560, 1080}, Purpose::share) &&
+          !source_size({2, 0, 0, 3840, 2160}, Purpose::share) &&
+          !source_size({2, INT32_MIN, 0, INT32_MAX, 1440}, Purpose::share),
+          "unexpected capture or encoded dimensions");
+    const auto blocked = [&](host_routing::OutputIdentity actual, bool sdr = true) {
+        return reject_output(selected, true, true, sdr, name, actual, left, Purpose::share);
+    };
+    check(!blocked(left) && blocked(left, false) && blocked(right) && blocked(hd) &&
+          blocked({1, -2560, 0, 0, 1440}) &&
+          reject_output(selected, true, false, true, name, left, left, Purpose::share) &&
+          reject_output(selected, true, true, true, LR"(\\.\DISPLAY1)", left, left, Purpose::share),
+          "changed share route accepted");
+
+    const auto first = share::inventory_line({0, 0, expected, "DISPLAY1"}, *source);
+    const auto second = share::inventory_line(selected, *source);
+    check(first + second == "DISPLAY1 0 0x2704 00000000:00016E4E 2560 1440\n"
+                            "DISPLAY42 1 0x2704 00000000:00016E4E 2560 1440\n",
+          "dual display inventory");
+    const auto largest = share::inventory_line(
+        {15, 15, {0xabcd, {0xf0000000, 0xffffffff}}, "DISPLAY99999"}, {1920, 1080});
+    check(largest == "DISPLAY99999 15 0xABCD F0000000:FFFFFFFF 1920 1080\n" &&
+          largest.size() <= 80 && largest.size() * share::inventory_limit <= 1280,
+          "inventory bounds");
+    rejects([&] { share::inventory_line({0, 16, expected, "DISPLAY1"}, *source); });
+    rejects([&] { share::inventory_line({0, 1, expected, "DISPLAY1\n"}, *source); });
+    rejects([&] { share::inventory_line({0, 1, {}, "DISPLAY1"}, *source); });
+}
+
 void check_share_policy() {
     using namespace display::share;
     const auto select = [](std::initializer_list<const char*> args) {
@@ -414,7 +483,9 @@ void check_share_policy() {
     check(!display::parse(static_cast<int>(args.size()), args.begin()) &&
           parse_encode_options(static_cast<int>(args.size()), args.begin()).mode ==
               EncodeMode::invalid, "non-sharing executable accepted share command");
-    check(!select({"exe", "--local-display-once", "2", "0", device, luid, output}) &&
+    check(!select({"exe", "--list-share-displays", "0"}) &&
+          !select({"exe", "--live-synthetic", "0", "--preset", "Balanced"}) &&
+          !select({"exe", "--local-display-once", "2", "0", device, luid, output}) &&
           !select({"exe", flag, "2", "0", device, luid, output, "--output", "file"}) &&
           !select({"exe", flag, "2", "0", device, luid, output, "--preset", "Balanced"}) &&
           !select({"exe", flag, "2", "00", device, luid, output}) &&
@@ -432,8 +503,15 @@ void check_share_policy() {
           !display::parse(static_cast<int>(extended.size()), extended.begin()) &&
           parse_encode_options(static_cast<int>(extended.size()), extended.begin()).mode ==
               EncodeMode::invalid, "explicit session selection");
-    constexpr std::string_view greeting = "VIEW1 0123456789ABCDEF\n";
-    constexpr std::string_view playing = "PLAY1 0123456789ABCDEF\n";
+    constexpr std::string_view standard_trial = "VIEW1 0123456789ABCDEF\n";
+    constexpr std::string_view standard_session = "PLAY1 0123456789ABCDEF\n";
+    constexpr std::string_view high_trial = "QHD15 0123456789ABCDEF\n";
+    constexpr std::string_view high_session = "QHD65 0123456789ABCDEF\n";
+    constexpr auto greeting = experimental ? high_trial : standard_trial;
+    constexpr auto playing = experimental ? high_session : standard_session;
+    check(peer_hint(experimental ? standard_trial : high_trial).empty() &&
+          peer_hint(experimental ? standard_session : high_session, session->duration).empty(),
+          "accepted wrong desktop profile");
     check(peer_hint(playing, session->duration) == "0123456789ABCDEF" &&
           peer_hint(playing, request->duration).empty() &&
           peer_hint(greeting, session->duration).empty() &&
@@ -777,6 +855,9 @@ int main() {
     check_display_scope();
     check_display_updates();
     std::cout << "PASS local display policy (simulated)\n";
+    check_share_displays();
+    std::cout << "PASS dual display selection, inventory and " << pattern_width << "x"
+              << pattern_height << " share dimensions (simulated)\n";
     check_share_policy();
     check_session_schedule();
     std::cout << "PASS 234000-tick display session limits and schedule (simulated)\n";

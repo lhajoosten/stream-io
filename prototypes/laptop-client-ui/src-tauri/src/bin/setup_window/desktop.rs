@@ -1,0 +1,438 @@
+//! Single-use, view-only desktop attempts. A picker ordinal selects one
+//! native endpoint from the last successful scan. It never names a DXGI
+//! output directly. Only the worker touches enrollment, codecs or sessions.
+use super::{Failure, Live, Owner, Report, Role, Stage, State, ordinal, parse_pin, stage};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use stream_io_native_session::live::{DisplayChoice, Endpoint, Share, ShareLength, list_displays};
+
+// Requested ceiling in seconds, distinct coded pictures, missing source
+// ticks, optional local GDI paints, local attempt ms (including approval).
+type Counts = (u32, usize, usize, Option<usize>, u64);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DesktopReply {
+    State(&'static str),
+    Failed(&'static str, &'static str),
+    Listed(Vec<[u32; 3]>),
+    Complete(Counts),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Resolution {
+    P1080,
+    P1440,
+}
+
+enum Action {
+    List,
+    Start(Resolution, ShareLength, u32),
+    Poll,
+    Stop,
+}
+
+impl Action {
+    fn parse(name: &str, role: Role) -> Option<Self> {
+        match name {
+            "desktop_status" => Some(Self::Poll),
+            "desktop_stop" => Some(Self::Stop),
+            "desktop_list" if role == Role::Host => Some(Self::List),
+            _ => {
+                let (resolution, start) = match name.strip_prefix("desktop_1440_") {
+                    Some(start) => (Resolution::P1440, start),
+                    None => (Resolution::P1080, name.strip_prefix("desktop_")?),
+                };
+                let (length, digits) = match start.strip_prefix("trial_") {
+                    Some(digits) => (ShareLength::Trial, digits),
+                    None => (ShareLength::UpTo65Minutes, start.strip_prefix("session_")?),
+                };
+                let n = ordinal(digits)?;
+                (role == Role::Host || n == 0).then_some(Self::Start(resolution, length, n))
+            }
+        }
+    }
+}
+
+enum Job {
+    List(PathBuf, [u8; 32], u32),
+    Share(Share, ShareLength, Resolution),
+}
+
+enum Output {
+    Inventory(Vec<DisplayChoice>),
+    Result(DesktopReply),
+}
+
+impl Job {
+    fn execute(self, stop: &AtomicBool) -> Result<Output, Failure> {
+        match self {
+            Self::List(path, pin, adapter) => {
+                list_displays(&path, pin, adapter).map(Output::Inventory)
+            }
+            Self::Share(share, length, resolution) => {
+                let role = share.endpoint.role();
+                let start = Instant::now();
+                let cancelled = || stop.load(Ordering::Acquire);
+                let report = match resolution {
+                    Resolution::P1080 => share.run_window(length, cancelled),
+                    Resolution::P1440 => share.run_window_1440(length, cancelled),
+                }?;
+                let counts = counts(role, length, report, start.elapsed());
+                Ok(Output::Result(DesktopReply::Complete(counts)))
+            }
+        }
+    }
+}
+
+fn counts(role: Role, length: ShareLength, report: Report, elapsed: Duration) -> Counts {
+    // The native wire validator enforces distinct, increasing ticks inside
+    // the selected budget. Paint markers are not physical refresh evidence.
+    let pictures = report.frames.len();
+    let paints = (role == Role::Laptop).then(|| {
+        report
+            .frames
+            .iter()
+            .filter(|f| f.paint_us.is_some())
+            .count()
+    });
+    (
+        length.seconds(),
+        pictures,
+        length.ticks() as usize - pictures,
+        paints,
+        elapsed.as_millis() as u64,
+    )
+}
+
+fn failed(reason: Failure, listing: bool) -> DesktopReply {
+    use DesktopReply::{Failed, State};
+    match reason {
+        Failure::Cleanup => State("cleanup"),
+        Failure::Cancelled => State("cancelled"),
+        Failure::At(Stage::Approval) => Failed("failed", "approval"),
+        _ if listing => State("list_failed"),
+        Failure::ViewerClosed => State("viewer"),
+        Failure::At(at) => Failed("failed", stage(at)),
+        Failure::Timeout(at) => Failed("timeout", stage(at)),
+        Failure::Interrupted(obs) => Failed(
+            if obs.limit.is_some() {
+                "timeout"
+            } else {
+                "failed"
+            },
+            stage(obs.step.stage()),
+        ),
+        Failure::D3d11Unavailable | Failure::D3d11DeviceLost => State("unavailable"),
+    }
+}
+
+struct Worker {
+    listing: bool,
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<Result<Output, Failure>>,
+}
+
+enum Phase {
+    Ready(Vec<DisplayChoice>),
+    Working(Worker),
+    Halted,
+    Cleanup,
+}
+
+struct Codec {
+    executable: PathBuf,
+    pin: [u8; 32],
+}
+
+#[derive(Clone, Copy)]
+struct Pins<'a> {
+    motion_host: &'a str,
+    host: &'a str,
+    laptop: &'a str,
+    host_1440: &'a str,
+    laptop_1440: &'a str,
+}
+
+/// Only an installed hardware home has this capability. The synthetic
+/// worker checks its actual request (including a retry) against it.
+pub(super) struct Motion {
+    role: Role,
+    codec: Codec,
+}
+
+impl Motion {
+    pub(super) fn matches(&self, request: &super::Request) -> bool {
+        request.role == self.role
+            && request.executable == self.codec.executable
+            && request.expected_sha256 == self.codec.pin
+    }
+}
+
+pub(super) struct Desktop {
+    pub(super) motion: Arc<Motion>,
+    p1080: Codec,
+    p1440: Codec,
+    phase: Phase,
+}
+
+impl Desktop {
+    pub(super) fn installed(owner: &Owner) -> Option<Self> {
+        // Packaging checks that all five ASCII pins survived release optimization.
+        // Neither the runtime environment nor the supplied motion pin grants
+        // access to any other desktop executable.
+        let pins = Pins {
+            motion_host: option_env!("STREAM_IO_HOME_ENCODE_SHA256")?,
+            host: option_env!("STREAM_IO_SHARE_SHA256")?,
+            laptop: option_env!("STREAM_IO_SHARE_DECODE_SHA256")?,
+            host_1440: option_env!("STREAM_IO_SHARE_1440_SHA256")?,
+            laptop_1440: option_env!("STREAM_IO_SHARE_DECODE_1440_SHA256")?,
+        };
+        Self::package(
+            owner,
+            &std::env::current_exe().ok()?,
+            std::hint::black_box(pins),
+        )
+    }
+
+    fn package(owner: &Owner, window: &Path, pins: Pins<'_>) -> Option<Self> {
+        let motion_host = parse_pin(pins.motion_host)?;
+        let host = parse_pin(pins.host)?;
+        let laptop = parse_pin(pins.laptop)?;
+        let host_1440 = parse_pin(pins.host_1440)?;
+        let laptop_1440 = parse_pin(pins.laptop_1440)?;
+        // A repeated digest could run the default binary for a 1440p
+        // request or substitute a desktop encoder for synthetic motion.
+        if host == host_1440 || laptop == laptop_1440 || [host, host_1440].contains(&motion_host) {
+            return None;
+        }
+        if !window.is_absolute()
+            || !window
+                .file_name()?
+                .eq_ignore_ascii_case("stream-io-setup-window.exe")
+        {
+            return None;
+        }
+        let folder = window.parent()?;
+        let codec = |name: &str, pin| Codec {
+            executable: folder.join(name),
+            pin,
+        };
+        let (motion, p1080, p1440) = match owner.role {
+            Role::Host => (
+                codec("video-encode.exe", motion_host),
+                codec("video-share.exe", host),
+                codec("video-share-1440.exe", host_1440),
+            ),
+            Role::Laptop => (
+                codec("video-decode.exe", laptop),
+                codec("video-decode.exe", laptop),
+                codec("video-decode-1440.exe", laptop_1440),
+            ),
+        };
+        if owner.executable != motion.executable || owner.pin != motion.pin {
+            return None;
+        }
+        Some(Self {
+            motion: Arc::new(Motion {
+                role: owner.role,
+                codec: motion,
+            }),
+            p1080,
+            p1440,
+            phase: Phase::Ready(Vec::new()),
+        })
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        matches!(self.phase, Phase::Working(_))
+    }
+
+    pub(super) fn forget_displays(&mut self) {
+        if let Phase::Ready(displays) = &mut self.phase {
+            displays.clear();
+        }
+    }
+
+    pub(super) fn command(
+        &mut self,
+        action: &str,
+        live: &Live,
+        managing: bool,
+        status: impl FnOnce(Role) -> &'static str + Send + 'static,
+    ) -> Option<DesktopReply> {
+        let action = Action::parse(action, live.owner.role)?;
+        let state = |name| Some(DesktopReply::State(name));
+        if matches!(self.phase, Phase::Cleanup) {
+            return state("cleanup");
+        }
+        if matches!(self.phase, Phase::Halted) || matches!(live.state, State::Closed) {
+            return state("unavailable");
+        }
+        if managing || !matches!(live.state, State::Ready) {
+            return state("busy");
+        }
+        match action {
+            Action::Poll => Some(self.poll()),
+            Action::Stop => {
+                if let Phase::Working(worker) = &self.phase {
+                    worker.stop.store(true, Ordering::Release);
+                    // Only Status consumes a result. A late Stop cannot hide
+                    // a cleanup failure or race a second poll to rearm.
+                    return state("stopping");
+                }
+                // Stop can overtake Start. Ignore delayed launches until the
+                // owner opens a fresh window, even on the inventory-free laptop.
+                self.phase = Phase::Halted;
+                state("unavailable")
+            }
+            _ if self.busy() => state("busy"),
+            _ => self.start(action, &live.owner, status, Job::execute),
+        }
+    }
+
+    fn start(
+        &mut self,
+        action: Action,
+        owner: &Owner,
+        status: impl FnOnce(Role) -> &'static str + Send + 'static,
+        run: impl FnOnce(Job, &AtomicBool) -> Result<Output, Failure> + Send + 'static,
+    ) -> Option<DesktopReply> {
+        let Phase::Ready(displays) = &mut self.phase else {
+            return None;
+        };
+        let role = owner.role;
+        let job = match action {
+            Action::List => Job::List(self.p1080.executable.clone(), self.p1080.pin, owner.adapter),
+            Action::Start(resolution, length, index) => {
+                let endpoint = match role {
+                    Role::Host => {
+                        // Keep the original inventory order across profiles.
+                        // The native helper rechecks this before capture.
+                        let display = std::mem::take(displays).into_iter().nth(index as usize)?;
+                        if resolution == Resolution::P1440
+                            && (display.width, display.height) != (2560, 1440)
+                        {
+                            return None;
+                        }
+                        Endpoint::Host(display.endpoint)
+                    }
+                    Role::Laptop => Endpoint::Laptop(owner.adapter),
+                };
+                let codec = match resolution {
+                    Resolution::P1080 => &self.p1080,
+                    Resolution::P1440 => &self.p1440,
+                };
+                Job::Share(
+                    Share {
+                        endpoint,
+                        executable: codec.executable.clone(),
+                        expected_sha256: codec.pin,
+                    },
+                    length,
+                    resolution,
+                )
+            }
+            _ => return None,
+        };
+        displays.clear();
+        let listing = matches!(job, Job::List(..));
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&stop);
+        let worker = thread::Builder::new().spawn(move || {
+            if signal.load(Ordering::Acquire) {
+                return Err(Failure::Cancelled);
+            }
+            let paired = status(role) == "paired";
+            if signal.load(Ordering::Acquire) {
+                return Err(Failure::Cancelled);
+            }
+            if !paired {
+                return Err(Failure::At(Stage::Approval));
+            }
+            run(job, &signal)
+        });
+        let Ok(handle) = worker else {
+            return Some(DesktopReply::State("unavailable"));
+        };
+        self.phase = Phase::Working(Worker {
+            listing,
+            stop,
+            handle,
+        });
+        Some(DesktopReply::State(if listing {
+            "listing"
+        } else {
+            "running"
+        }))
+    }
+
+    fn poll(&mut self) -> DesktopReply {
+        let Phase::Working(worker) = &self.phase else {
+            return DesktopReply::State("idle");
+        };
+        let stopped = worker.stop.load(Ordering::Acquire);
+        if !worker.handle.is_finished() {
+            return DesktopReply::State(if stopped {
+                "stopping"
+            } else if worker.listing {
+                "listing"
+            } else {
+                "running"
+            });
+        }
+        let Phase::Working(worker) = std::mem::replace(&mut self.phase, Phase::Ready(Vec::new()))
+        else {
+            unreachable!()
+        };
+        match worker.handle.join().unwrap_or(Err(Failure::Cleanup)) {
+            Err(Failure::Cleanup) => {
+                self.phase = Phase::Cleanup;
+                DesktopReply::State("cleanup")
+            }
+            // Inventory is a bounded metadata subprocess. A Stop while it
+            // drains discards all choices, even if it succeeded.
+            _ if stopped && worker.listing => DesktopReply::State("cancelled"),
+            Err(reason) => failed(reason, worker.listing),
+            Ok(Output::Result(reply)) => reply,
+            Ok(Output::Inventory(displays)) => {
+                let list = displays
+                    .iter()
+                    .map(|d| [d.number, d.width, d.height])
+                    .collect();
+                self.phase = Phase::Ready(displays);
+                DesktopReply::Listed(list)
+            }
+        }
+    }
+
+    pub(super) fn allow_close(&mut self) -> bool {
+        if let Phase::Working(worker) = &self.phase {
+            worker.stop.store(true, Ordering::Release);
+            if !worker.handle.is_finished() {
+                return false;
+            }
+            self.poll();
+        }
+        true
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        if let Phase::Working(worker) = std::mem::replace(&mut self.phase, Phase::Halted) {
+            worker.stop.store(true, Ordering::Release);
+            let _ = worker.handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "desktop_tests.rs"]
+mod tests;

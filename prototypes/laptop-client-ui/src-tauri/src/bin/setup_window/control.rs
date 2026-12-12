@@ -14,6 +14,9 @@ use stream_io_native_session::{
     live::{Failure, Limit, Presenter, Preset, Recovery, Report, Request, Retry, Stage, Step},
 };
 
+#[path = "desktop.rs"]
+mod desktop;
+pub use desktop::DesktopReply;
 #[path = "home.rs"]
 mod home;
 use home::Home;
@@ -29,6 +32,7 @@ pub enum Reply {
     Replay(launcher::Snapshot),
     Live(Box<Snapshot>),
     Home(&'static str),
+    Desktop(DesktopReply),
 }
 
 impl Controller {
@@ -120,15 +124,9 @@ impl Owner {
         if !executable.is_absolute() || !executable.file_name()?.eq_ignore_ascii_case(expected) {
             return None;
         }
-        let hash = args.next()?;
-        let hash = hash.to_str()?;
-        if args.next().is_some() || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-        {
+        let pin = parse_pin(args.next()?.to_str()?)?;
+        if args.next().is_some() {
             return None;
-        }
-        let mut pin = [0; 32];
-        for (i, byte) in pin.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).ok()?;
         }
         Some(Self {
             role,
@@ -169,6 +167,25 @@ impl Owner {
             preset,
             save_working,
         }
+    }
+}
+
+fn parse_pin(hash: &str) -> Option<[u8; 32]> {
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut pin = [0; 32];
+    for (i, byte) in pin.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(pin)
+}
+
+fn ordinal(digits: &str) -> Option<u32> {
+    match digits.as_bytes() {
+        [d @ b'0'..=b'9'] => Some((d - b'0').into()),
+        [b'1', d @ b'0'..=b'5'] => Some((10 + (d - b'0')).into()),
+        _ => None,
     }
 }
 
