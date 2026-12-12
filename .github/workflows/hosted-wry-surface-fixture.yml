@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - ".github/actions/native-cache/**"
       - ".github/workflows/hosted-wry-surface-fixture.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-surface-fixture/**"
@@ -11,6 +12,7 @@ on:
   push:
     branches: [main]
     paths:
+      - ".github/actions/native-cache/**"
       - ".github/workflows/hosted-wry-surface-fixture.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-surface-fixture/**"
@@ -57,6 +59,18 @@ jobs:
             throw 'Unexpected Wry release.'
           }
           Copy-Item -LiteralPath 'prototypes/windows-surface-fixture/same_window.rs' -Destination (Join-Path $wry 'examples/stream_io_geometry.rs')
+      - uses: ./.github/actions/native-cache
+        with:
+          scope: wry-debug-1.100.1-x86_64-pc-windows-msvc
+          key: >-
+            ${{ hashFiles(
+              '.github/workflows/hosted-wry-pane-clip.yml',
+              '.github/workflows/hosted-wry-surface-fixture.yml',
+              '.github/scripts/stream-io-msvc.cmd',
+              '.wry-geometry-source/Cargo.lock',
+              '.wry-geometry-source/Cargo.toml'
+            ) }}
+          locks: .wry-geometry-source/Cargo.lock
       - name: Compile the Windows test-only fixture
         working-directory: .wry-geometry-source
         shell: cmd
@@ -89,3 +103,6 @@ jobs:
           FIXTURE_SHA: ${{ steps.fixture.outputs.sha }}
         run: |
           & 'prototypes/windows-surface-fixture/run-hosted.ps1' -ExpectedSha $env:FIXTURE_SHA
+      - uses: ./.github/actions/native-cache
+        with:
+          save: 'true'

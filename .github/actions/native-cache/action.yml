@@ -1,0 +1,49 @@
+name: Cache locked Rust dependencies for CI
+description: Reuse crates.io packages and compiled dependencies in non-publishing jobs.
+inputs:
+  scope:
+    description: Build family, profiles and pinned Rust toolchain with target triple
+    required: false
+  key:
+    description: Hash of lockfiles, manifests and build recipe
+    required: false
+  locks:
+    description: Newline-separated Cargo.lock paths relative to the workspace
+    required: false
+  save:
+    description: Set to true once at the end of a successful job to populate a miss
+    default: 'false'
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Restore dependency archive
+      if: inputs.save != 'true'
+      id: archive
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: rust-ci-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ hashFiles('.github/actions/native-cache/**') }}-${{ inputs.key }}
+        path: |
+          ~/.cargo/registry/cache/index.crates.io-*
+          ~/.cargo/registry/index/index.crates.io-*
+          ${{ runner.temp }}/ci-crates
+    - name: Select locked third-party intermediates
+      if: inputs.save != 'true'
+      shell: pwsh
+      env:
+        LOCK_FILES: ${{ inputs.locks }}
+        SAVE_KEY: ${{ steps.archive.outputs.cache-hit != 'true' && steps.archive.outputs.cache-primary-key || '' }}
+      run: python -I -B "$env:GITHUB_ACTION_PATH/cache.py" restore
+    - name: Stage locked third-party intermediates
+      if: inputs.save == 'true' && env.NATIVE_CACHE_SAVE_KEY != ''
+      shell: pwsh
+      run: python -I -B "$env:GITHUB_ACTION_PATH/cache.py" save
+    - name: Save dependency archive
+      if: inputs.save == 'true' && env.NATIVE_CACHE_SAVE_KEY != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ env.NATIVE_CACHE_SAVE_KEY }}
+        path: |
+          ~/.cargo/registry/cache/index.crates.io-*
+          ~/.cargo/registry/index/index.crates.io-*
+          ${{ runner.temp }}/ci-crates
