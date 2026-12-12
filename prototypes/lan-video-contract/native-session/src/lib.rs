@@ -313,6 +313,22 @@ fn open_client_inner(
     opening: &[u8; 4],
     fail_on_contention: bool,
 ) -> Result<(Profile, ClientStream, SessionId)> {
+    open_client_while(
+        profile,
+        || cancel.load(Ordering::Acquire),
+        opening,
+        fail_on_contention,
+        None,
+    )
+}
+
+fn open_client_while(
+    profile: Profile,
+    cancelled: impl Fn() -> bool,
+    opening: &[u8; 4],
+    fail_on_contention: bool,
+    control: Option<&Events<'_>>,
+) -> Result<(Profile, ClientStream, SessionId)> {
     if profile.role != Role::Laptop {
         return Err("laptop profile required".into());
     }
@@ -324,7 +340,7 @@ fn open_client_inner(
         }
     };
     authorize(&mut || Ok(()))?;
-    if cancel.load(Ordering::Acquire) {
+    if cancelled() {
         return Err("cancelled".into());
     }
     let tcp = TcpStream::connect_timeout(&profile.host, IO_TIMEOUT)?;
@@ -332,10 +348,13 @@ fn open_client_inner(
         return Err("socket endpoint does not match enrolled pair".into());
     }
     let mut socket = DeadlineSocket::new(tcp);
+    if let Some(control) = control {
+        control.prepare_io(&mut socket)?;
+    }
     let name = ServerName::IpAddress(profile.host.ip().into());
     let mut conn = ClientConnection::new(profile.client_config()?, name)?;
     while conn.is_handshaking() {
-        if cancel.load(Ordering::Acquire) {
+        if cancelled() {
             return Err("cancelled".into());
         }
         conn.complete_io(&mut socket)?;
@@ -347,7 +366,7 @@ fn open_client_inner(
         &profile.peer,
         profile.host.ip(),
     )?;
-    if cancel.load(Ordering::Acquire) {
+    if cancelled() {
         return Err("cancelled".into());
     }
     socket.phase(IO_TIMEOUT, IO_TIMEOUT);
@@ -357,7 +376,7 @@ fn open_client_inner(
         .fill(&mut id)
         .map_err(|_| "random source failed")?;
     authorize(&mut || {
-        if cancel.load(Ordering::Acquire) {
+        if cancelled() {
             return Err("cancelled".into());
         }
         write_record(&mut s, opening, &id)
@@ -423,9 +442,18 @@ pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Res
     close_client(&profile, s, id)
 }
 
-fn close_client(profile: &Profile, mut s: ClientStream, id: SessionId) -> Result<()> {
+fn close_client(profile: &Profile, s: ClientStream, id: SessionId) -> Result<()> {
+    close_client_inner(profile, s, id, &Events::Console(&mut io::sink()))
+}
+
+fn close_client_inner(
+    profile: &Profile,
+    mut s: ClientStream,
+    id: SessionId,
+    status: &Events<'_>,
+) -> Result<()> {
     s.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
-    profile.authorized(|| write_record(&mut s, b"CLOS", &id))?;
+    status.authorized(profile, || write_record(&mut s, b"CLOS", &id))?;
     receive(&mut s, b"DONE", &id)?;
     s.conn.send_close_notify();
     s.flush()?;
@@ -454,7 +482,7 @@ fn open_host_inner(
     opening: &[u8; 4],
     status: &mut Events<'_>,
 ) -> Result<(Profile, HostStream, SessionId)> {
-    open_host_while(dir, window, opening, status, |_| true)
+    open_host_while(dir, window, opening, status, None, |_| true)
 }
 
 fn open_host_while(
@@ -462,6 +490,7 @@ fn open_host_while(
     window: Duration,
     opening: &[u8; 4],
     status: &mut Events<'_>,
+    mut log: Option<&mut dyn Write>,
     active: impl Fn(&Profile) -> bool,
 ) -> Result<(Profile, HostStream, SessionId)> {
     if window.is_zero() || window > Duration::from_secs(300) {
@@ -474,6 +503,9 @@ fn open_host_while(
     let (listener, deadline) = status.bind(&profile, window)?;
     listener.set_nonblocking(true)?;
     status.waiting(window)?;
+    if let Some(out) = log.as_mut() {
+        Events::Console(out).waiting(window)?;
+    }
     let (socket, peer) = loop {
         if !active(&profile) || Instant::now() >= deadline {
             return Err(Box::new(ListenerExpired));
@@ -490,6 +522,9 @@ fn open_host_while(
     };
     drop(listener);
     status.authenticating()?;
+    if let Some(out) = log {
+        Events::Console(out).authenticating()?;
+    }
     if peer.ip() != IpAddr::V4(profile.client_ip) {
         return Err("source address does not match enrolled client".into());
     }
