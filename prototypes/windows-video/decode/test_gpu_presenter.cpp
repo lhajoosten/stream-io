@@ -59,16 +59,39 @@ struct GpuPresenterProbe {
         using namespace std::chrono_literals;
         GpuPresenter gpu;
         gpu.ready_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        require(gpu.ready_ && gpu.wait_for_slot(0ms) == GpuSlot::timeout, "initial-poll");
+        require(gpu.ready_ != nullptr, "create-latency-event");
+        require(gpu.wait_for_slot(0ms) == GpuSlot::timeout, "initial-poll");
+
+        // Test the two MsgWait wake sources independently. The message
+        // queue may win when both are ready with MWMO_INPUTAVAILABLE.
+        require(SetEvent(gpu.ready_) != 0, "signal-ready-wait");
+        require(gpu.wait_for_slot(4ms) == GpuSlot::ready, "ready-wake");
+        require(gpu.permit_, "ready-wake-permit");
+        require(gpu.submit(S_OK) == PresentOutcome::accepted, "ready-wake-submit");
+        require(gpu.wait_for_slot(0ms) == GpuSlot::timeout, "ready-wake-consumed");
+
         MSG msg{};
         PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE); // create the thread queue
-        require(PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0) &&
-                gpu.wait_for_slot(4ms) == GpuSlot::messages, "queued-input");
-        require(SetEvent(gpu.ready_) && gpu.wait_for_slot(4ms) == GpuSlot::ready &&
-                gpu.wait_for_slot(0ms) == GpuSlot::ready && gpu.permit_ &&
-                PeekMessageW(&msg, nullptr, WM_APP, WM_APP, PM_REMOVE), "permit-first");
-        require(gpu.submit(S_OK) == PresentOutcome::accepted &&
-                gpu.wait_for_slot(0ms) == GpuSlot::timeout, "single-permit");
+        require(PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0) != 0, "post-input");
+        require(gpu.wait_for_slot(4ms) == GpuSlot::messages, "queued-input");
+        require(!gpu.permit_, "input-no-permit");
+
+        // Leave the message queued. With both sources ready, production's
+        // initial zero-time poll checks the event alone before any MsgWait.
+        require(SetEvent(gpu.ready_) != 0, "signal-priority-poll");
+        using Clock = std::chrono::steady_clock;
+        const bool ready = wait_for_gpu(Clock::now() + 500ms, [&](auto timeout) {
+            require(timeout == 0ms, "priority-poll-only");
+            return gpu.wait_for_slot(timeout);
+        }, [] { return false; }, [] { return Clock::now(); });
+        require(ready, "priority-poll-ready");
+        require(gpu.permit_, "priority-poll-permit");
+        require(gpu.wait_for_slot(0ms) == GpuSlot::ready, "permit-retained");
+        require(PeekMessageW(&msg, nullptr, WM_APP, WM_APP, PM_REMOVE) != 0, "input-preserved");
+        require(msg.message == WM_APP, "input-identity");
+        require(gpu.submit(S_OK) == PresentOutcome::accepted, "priority-submit");
+        require(!gpu.permit_, "permit-consumed");
+        require(gpu.wait_for_slot(0ms) == GpuSlot::timeout, "single-permit");
         gpu.close();
         check_closed(gpu);
     }
