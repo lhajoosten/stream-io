@@ -108,9 +108,11 @@ public:
         }
         // Query outside the paint path only when opening Diagnostics or
         // after a move, resize or mode change. Zero means unavailable.
-        if (pattern_rate == 120 && overlay_.diagnostics && !monitor_hz_) {
-            monitor_hz_ = current_monitor_hz(window_.handle);
-            InvalidateRect(window_.handle, nullptr, FALSE);
+        if constexpr (pattern_rate == 120) {
+            if (overlay_.diagnostics && !monitor_hz_) {
+                monitor_hz_ = current_monitor_hz(window_.handle);
+                InvalidateRect(window_.handle, nullptr, FALSE);
+            }
         }
         if (overlay_.expire(Clock::now())) {
             InvalidateRect(window_.handle, nullptr, FALSE);
