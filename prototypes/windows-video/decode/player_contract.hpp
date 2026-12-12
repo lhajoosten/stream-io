@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <limits>
@@ -34,6 +35,15 @@ constexpr Bounds fit_picture(int width, int height) {
     const int x = (width - static_cast<int>(w)) / 2;
     const int y = (height - static_cast<int>(h)) / 2;
     return {x, y, x + static_cast<int>(w), y + static_cast<int>(h)};
+}
+
+// The picture fills one dimension. Either border can be empty, including
+// a one-pixel difference after rounding. Keep all clears outside the blit.
+constexpr std::array<Bounds, 2> picture_borders(int width, int height, Bounds fit) {
+    if (fit.width() == width) {
+        return {{{0, 0, width, fit.top}, {0, fit.bottom, width, height}}};
+    }
+    return {{{0, 0, fit.left, height}, {fit.right, 0, width, height}}};
 }
 
 constexpr int minimum_width = 400;
