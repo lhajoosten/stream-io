@@ -44,6 +44,22 @@ PROGRAMS = {
 }
 GUI = {LAUNCHER, "stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-pair.exe",
        "stream-io-laptop-shell.exe"}
+INSTALLERS = {"host": "Stream-IO-Desktop.exe", "laptop": "Stream-IO-Laptop.exe"}
+
+
+def build_launcher(directory, env=None):
+    """Compile the same removal launcher for packaging and the disposable lifecycle test."""
+    if env is None:
+        env = stage.build_environment(synthetic_kit=False)
+
+    def run(*args):
+        subprocess.run(args, cwd=directory, env=env, check=True)
+
+    run("rc.exe", "/nologo", "/fo", "uninstall.res", "uninstall.rc")
+    run("cl.exe", "/nologo", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
+        "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/D_WIN32_WINNT=0x0A00", "/Feuninstall.exe",
+        "uninstall.cpp", "uninstall.res", "/link", "/SUBSYSTEM:WINDOWS", "/MACHINE:X64",
+        "/MANIFESTUAC:level='asInvoker' uiAccess='false'", "advapi32.lib", "user32.lib")
 
 
 def build(work):
@@ -60,11 +76,7 @@ def build(work):
     run(work / AUDIO / "output", *cargo, "--bin", "stream-io-audio-output")
     run(work / INPUT, *cargo, "--bin", "stream-io-input-fixture")
 
-    run(work / TOOLS, "rc.exe", "/nologo", "/fo", "uninstall.res", "uninstall.rc")
-    run(work / TOOLS, "cl.exe", "/nologo", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
-        "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/D_WIN32_WINNT=0x0A00", "/Feuninstall.exe",
-        "uninstall.cpp", "uninstall.res", "/link", "/SUBSYSTEM:WINDOWS", "/MACHINE:X64",
-        "/MANIFESTUAC:level='asInvoker' uiAccess='false'", "advapi32.lib", "user32.lib")
+    build_launcher(work / TOOLS, env)
 
     src = work / stage.VIDEO
     run(work, "cl.exe", "/nologo", "/Bv", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
@@ -87,7 +99,9 @@ def read(path):
 
 
 def filename(role, tag):
-    return f"Stream-IO-Installer-{role.title()}-{tag}-windows-x64.exe"
+    """Setup metadata and the inventory carry the tag. Each role keeps one filename."""
+    require(role in INSTALLERS, "Unknown installer role")
+    return INSTALLERS[role]
 
 
 def inventory(revision, tag, hashes):

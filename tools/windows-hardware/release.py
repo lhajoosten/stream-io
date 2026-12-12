@@ -18,6 +18,7 @@ AUTHORS = ("rolling-release-log[bot]", "github-actions[bot]")
 PAIRING_RC = "v0.4.0-rc"
 REVIEW = ".rolling-release/review.json"
 INVENTORY = "INVENTORY.txt"
+INSTALLERS = ("Stream-IO-Desktop.exe", "Stream-IO-Laptop.exe")
 COMMON = {
     "stream-io-first-run.exe", "stream-io-setup-window.exe", "stream-io-live-test.exe",
     "stream-io-share.exe", "stream-io-audio-output.exe", "stream-io-input-fixture.exe",
@@ -98,14 +99,13 @@ def verify(folder, tag, sha):
     revision(sha)
     if tag not in (PAIRING_RC, f"hardware-preview-{sha[:12]}"):
         release_tag(tag)
-    names = [f"Stream-IO-Installer-{role.title()}-{tag}-windows-x64.exe" for role in PAYLOAD]
-    require({path.name for path in folder.iterdir()} == {*names, INVENTORY, CHECKSUMS},
+    require({path.name for path in folder.iterdir()} == {*INSTALLERS, INVENTORY, CHECKSUMS},
             "Unexpected hardware downloads")
     for path in folder.iterdir():
-        limit = MAX_BYTES if path.name in names else 16384
+        limit = MAX_BYTES if path.name in INSTALLERS else 16384
         require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit,
                 "Expected bounded regular files")
-    assets = {name: (folder / name).read_bytes() for name in names}
+    assets = {name: (folder / name).read_bytes() for name in INSTALLERS}
     require(all(data.startswith(b"MZ") for data in assets.values()), "Missing setup executable")
     sums = (folder / CHECKSUMS).read_bytes()
     require(sums == checksums(assets), "Installer checksum mismatch")

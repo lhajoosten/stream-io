@@ -6,18 +6,19 @@ Use the [hardware test guide](hardware-test-guide.md) for role selection, prereq
 
 | File | Purpose |
 | --- | --- |
-| `Stream-IO-Installer-Host-<tag>-windows-x64.exe` | Install on the gaming PC |
-| `Stream-IO-Installer-Laptop-<tag>-windows-x64.exe` | Install on the laptop |
+| `Stream-IO-Desktop.exe` | Install **Host** on the gaming PC |
+| `Stream-IO-Laptop.exe` | Install **Laptop** on the viewing PC |
 | `SHA256SUMS.txt` | SHA-256 of both installers |
 | `INVENTORY.txt` | Full source commit, tag, target and hashes of each role's installed payload |
 
-Use both roles from **one** successful build. Before installing, compare all four hashes to the **Verify both installers** step of the trusted [Windows hardware installers workflow](../../.github/workflows/windows-hardware.yml) for the exact revision. Confirm the inventory matches that revision and tag and the two installer hashes match the sums. SHA-256 identifies bytes. It does not authenticate a publisher.
+The installer names stay the same across builds. Download all four files from **one** successful build into an empty folder. Before installing, compare all four hashes to the **Verify both installers** step of the trusted [Windows hardware installers workflow](../../.github/workflows/windows-hardware.yml) for the exact revision. Confirm the inventory matches that revision and tag and the two installer hashes match the sums. SHA-256 identifies bytes. It does not authenticate a publisher.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -Path .\Stream-IO-Installer-*-windows-x64.exe, .\INVENTORY.txt, .\SHA256SUMS.txt
+$installers = '.\Stream-IO-Desktop.exe', '.\Stream-IO-Laptop.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath ($installers + '.\INVENTORY.txt' + '.\SHA256SUMS.txt')
 Get-Content .\SHA256SUMS.txt
 Get-Content .\INVENTORY.txt
-Get-AuthenticodeSignature -FilePath .\Stream-IO-Installer-*-windows-x64.exe | Select-Object Path, Status
+Get-AuthenticodeSignature -LiteralPath $installers | Select-Object Path, Status
 ```
 
 Expect `NotSigned`. The installer includes `Start-Here.txt`, `Hardware-Test-Guide.txt`, `LICENSE.md`, `THIRD-PARTY-NOTICES.txt` and the inventory. It creates per-user shortcuts. The **Stream-IO Uninstaller** shortcut opens `Stream-IO Uninstaller.exe`, which checks the local registration and launches the role’s Inno Setup uninstaller (`unins000.exe` on a clean installation). It does not start the app, install prerequisites, change trust, open a listener, adjust the firewall or configure updates. Verify the installed files for your role before launching. Removing the application does not revoke a pairing.

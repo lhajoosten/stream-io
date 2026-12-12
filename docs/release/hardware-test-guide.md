@@ -26,13 +26,13 @@ Use only a reviewed build with this guide. If a matching
 [release](https://github.com/lhajoosten/stream-io/releases) is available,
 download SHA256SUMS.txt, INVENTORY.txt and your installer into a fresh folder.
 
-- Gaming PC uses `Stream-IO-Installer-Host-<tag>-windows-x64.exe`.
-- Laptop uses `Stream-IO-Installer-Laptop-<tag>-windows-x64.exe`.
+- Gaming PC uses `Stream-IO-Desktop.exe` to install **Host**.
+- Laptop uses `Stream-IO-Laptop.exe` to install **Laptop**.
 
-Use the actual release tag in place of `<tag>`. Open ordinary interactive
-PowerShell in the download folder. Run one step at a time and stop on
-errors, uncertainty, warnings or policy blocks. Never bypass Windows
-security or broaden network access.
+Installer names stay the same across builds. Keep each build in its own
+folder. Open ordinary interactive PowerShell in the download folder.
+Run one step at a time and stop on errors, uncertainty, warnings or
+policy blocks. Never bypass Windows security or broaden network access.
 
 ```powershell
 Get-Content .\SHA256SUMS.txt
@@ -45,7 +45,8 @@ Expect **NotSigned**. Compare the installer hash to its exact filename
 in SHA256SUMS.txt. Independently confirm the release tag, full 40-character
 source commit, installer and inventory hashes with the trusted build
 record. Files from the same download alone cannot authenticate a publisher.
-Both owners must agree on the same revision.
+Both owners must use the same build. Check that the tag, source commit
+and inventory hash match on both PCs.
 
 Double-click the verified installer. In **Stream-IO Installer**, check
 the role and the per-user folder before proceeding.

@@ -117,10 +117,10 @@ jobs:
       - name: Require unsigned preview installers
         shell: pwsh
         run: |
-          foreach ($role in 'Host', 'Laptop') {
-            $file = Join-Path $env:RUNNER_TEMP "windows-hardware\Stream-IO-Installer-${role}-${env:TAG}-windows-x64.exe"
+          foreach ($name in 'Stream-IO-Desktop.exe', 'Stream-IO-Laptop.exe') {
+            $file = Join-Path $env:RUNNER_TEMP "windows-hardware\$name"
             $status = (Get-AuthenticodeSignature -LiteralPath $file).Status
-            Write-Output "$role signing status $status"
+            Write-Output "$name signing status $status"
             if ($status -ne 'NotSigned') { throw 'Unexpected signature status' }
           }
       - name: Install, check payloads and uninstall on this disposable runner without launching the apps

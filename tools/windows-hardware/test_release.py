@@ -16,6 +16,8 @@ release = import_module("windows-hardware.release")
 from packages import CHECKSUMS, REPOSITORY, TARGET, checksums, digest, git
 
 TAG = "v1.2.3"
+DESKTOP = "Stream-IO-Desktop.exe"
+LAPTOP = "Stream-IO-Laptop.exe"
 
 
 class FakeGitHub:
@@ -86,8 +88,7 @@ class Rehearsal(unittest.TestCase):
         self.assets = self.stage(TAG, self.sha)
 
     def stage(self, tag, sha):
-        files = {f"Stream-IO-Installer-{role.title()}-{tag}-windows-x64.exe": b"MZ" + role.encode()
-                 for role in release.PAYLOAD}
+        files = {DESKTOP: b"MZhost", LAPTOP: b"MZlaptop"}
         lines = [f"Source {sha}", f"Tag {tag}", f"Target {TARGET}", "Unsigned hardware preview", "SHA-256"]
         for role, names in release.PAYLOAD.items():
             lines.extend(f"{digest(name.encode())}  {role}/{name}" for name in sorted(names))
@@ -119,6 +120,41 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(self.api.assets[0], {"name": "unrelated.md"})
         self.publish()
         self.assertEqual(self.api.posts, list(self.assets))
+
+    def test_only_exact_installer_names_are_accepted(self):
+        for expected, incorrect in (
+            (DESKTOP, "Stream-IO-Host.exe"),
+            (DESKTOP, f"Stream-IO-Installer-Host-{TAG}-windows-x64.exe"),
+            (LAPTOP, f"Stream-IO-Installer-Laptop-{TAG}-windows-x64.exe"),
+            (LAPTOP, "Stream-IO-Laptop (1).exe"),
+        ):
+            with self.subTest(name=incorrect):
+                renamed = (self.downloads / expected).rename(self.downloads / incorrect)
+                with self.assertRaisesRegex(ValueError, "Unexpected hardware downloads"):
+                    self.cli("inspect", TAG=TAG, SOURCE_SHA=self.sha)
+                renamed.rename(self.downloads / expected)
+
+    def test_swapped_installers_fail_even_if_transfer_checksums_are_rewritten(self):
+        swapped = {DESKTOP: self.assets[LAPTOP], LAPTOP: self.assets[DESKTOP]}
+        for name, data in swapped.items():
+            (self.downloads / name).write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "Installer checksum mismatch"):
+            self.cli("inspect", TAG=TAG, SOURCE_SHA=self.sha)
+        (self.downloads / CHECKSUMS).write_bytes(checksums(swapped))
+        with self.assertRaisesRegex(ValueError, "differs from build"):
+            self.publish()
+        self.assertEqual(self.api.reads, [])
+        self.assertEqual(self.api.posts, [])
+
+    def test_inventory_must_match_selected_release_even_with_valid_handoff_hashes(self):
+        preview = f"hardware-preview-{self.sha[:12]}"
+        for tag, sha in (("v1.2.4", self.sha), (TAG, self.main), (preview, self.sha)):
+            with self.subTest(tag=tag, sha=sha):
+                self.assets = self.stage(tag, sha)
+                with self.assertRaisesRegex(ValueError, "Unexpected inventory or source"):
+                    self.publish()
+        self.assertEqual(self.api.reads, [])
+        self.assertEqual(self.api.posts, [])
 
     def test_ordinary_push_skips_without_querying_or_uploading(self):
         self.run["head_sha"] = self.main
