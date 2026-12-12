@@ -10,35 +10,40 @@ import "./insights.css";
 export { LastSession } from "./LastSession";
 export { useInsights, type Insights } from "./useInsights";
 
-// Take the first snapshot on user request. Keep the display clock independent
-// of scene sampling and release both snapshots when the dialog closes.
+function expiresAt(mark: Reading) {
+  return (mark.intervals[0]?.elapsedMs ?? mark.elapsedMs) + retentionMs;
+}
+
+// Playback owns one mark across dialog visits. Only the open dialog polls.
 export function useDiagnostics(inspect: Insights["inspect"]) {
   const [live, setLive] = useState<Reading>();
   const [mark, setMark] = useState<Reading>();
   const active = !!live;
   useEffect(() => {
     if (!active) return;
-    const timer = window.setInterval(() => {
-      const reading = inspect();
-      setLive(reading);
-      setMark((previous) => {
-        if (!reading || !previous) return undefined;
-        const oldest = previous.intervals[0]?.elapsedMs ?? previous.elapsedMs;
-        return reading.elapsedMs - oldest < retentionMs ? previous : undefined;
-      });
-    }, 500);
+    const timer = window.setInterval(() => setLive(inspect()), 500);
     return () => window.clearInterval(timer);
   }, [active, inspect]);
+
+  useEffect(() => {
+    if (!mark) return;
+    const now = inspect();
+    const remaining = now ? expiresAt(mark) - now.elapsedMs : 0;
+    const timer = window.setTimeout(() => setMark(undefined), Math.ceil(remaining));
+    return () => window.clearTimeout(timer);
+  }, [mark, inspect]);
 
   return {
     live,
     mark,
-    open: () => setLive(inspect()),
-    close: () => {
-      setLive(undefined);
-      setMark(undefined);
+    open: () => {
+      const current = inspect();
+      // Background tabs can delay timer delivery.
+      if (mark && (!current || current.elapsedMs >= expiresAt(mark))) setMark(undefined);
+      setLive(current);
     },
-    toggleMark: () => setMark(mark ? undefined : inspect()),
+    close: () => setLive(undefined),
+    markNow: () => setMark(inspect()),
     clearMark: () => setMark(undefined),
   };
 }
@@ -52,7 +57,7 @@ export function Diagnostics({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [example, setExample] = useState<Example | "">("");
-  const { live, mark, clearMark, toggleMark } = readings;
+  const { live, mark, clearMark, markNow } = readings;
 
   useLayoutEffect(() => {
     const panel = dialog.current!;
@@ -131,7 +136,10 @@ export function Diagnostics({
               </p>
             ) : (
               <div className="ins-mark flex items-center gap-4">
-                <Button onClick={toggleMark} leading={<Icon name={mark ? "play" : "clock"} />}>
+                <Button
+                  onClick={mark ? clearMark : markNow}
+                  leading={<Icon name={mark ? "play" : "clock"} />}
+                >
                   {mark ? "Return to now" : "Mark a stutter"}
                 </Button>
                 <p role="status">

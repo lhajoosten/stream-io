@@ -102,7 +102,8 @@ test("controls survive idle, fullscreen, resizing and keyboard navigation", asyn
     await expect(button(page, "Exit fullscreen")).toBeVisible();
     await page.clock.fastForward(5500);
     await expect(button(page, "Exit fullscreen")).toBeVisible();
-    await expect(button(page, "Show controls")).toBeVisible();
+    await expect(button(page, "Exit fullscreen")).toBeFocused();
+    await expect(button(page, "Disconnect")).toBeVisible();
     await expect
       .poll(async () => {
         const picture = await scene(page).boundingBox();

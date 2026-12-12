@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Insights } from "../insights";
 
 export function useMotion(record: Insights["record"]) {
@@ -56,30 +56,42 @@ export function useFullscreen() {
   return { player, fullscreenButton, fullscreen, denied, toggleFullscreen };
 }
 
-export function useControlBar(pinned: boolean, scrollIntoView: boolean) {
+export function useControlBar(screen: RefObject<HTMLElement | null>, pinned: boolean) {
   const [visible, setVisible] = useState(true);
   const bar = useRef<HTMLDivElement>(null);
   const idle = useRef<number>(undefined);
+  const pendingFocus = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (visible && pendingFocus.current) {
+      pendingFocus.current.focus();
+      pendingFocus.current = null;
+    }
+  }, [visible]);
   const scheduleHide = useCallback(() => {
     window.clearTimeout(idle.current);
     if (pinned) return;
     idle.current = window.setTimeout(() => {
-      if (!bar.current?.contains(document.activeElement)) setVisible(false);
+      // Mouse clicks also focus buttons. Keep actual keyboard navigation and
+      // native popovers pinned, but release pointer focus before hiding.
+      if (bar.current?.querySelector(":focus-visible, :popover-open")) return;
+      if (bar.current?.contains(document.activeElement)) screen.current?.focus();
+      setVisible(false);
     }, 5000);
-  }, [pinned]);
+  }, [pinned, screen]);
 
   useEffect(() => {
     scheduleHide();
     return () => window.clearTimeout(idle.current);
   }, [scheduleHide]);
 
-  useEffect(() => {
-    if (scrollIntoView) bar.current?.scrollIntoView({ block: "nearest" });
-  }, [scrollIntoView]);
-
   function reveal() {
     setVisible(true);
     scheduleHide();
   }
-  return { visible: pinned || visible, bar, reveal, hide: () => setVisible(false) };
+  function focusOnReveal(button: HTMLButtonElement | null) {
+    if (visible) button?.focus();
+    else pendingFocus.current = button;
+    reveal();
+  }
+  return { visible: pinned || visible, bar, reveal, focusOnReveal, hide: () => setVisible(false) };
 }

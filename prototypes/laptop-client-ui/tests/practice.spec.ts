@@ -233,15 +233,26 @@ test("changing themes exits practice and all palettes keep the ring visible", as
   }
 });
 
-test("practice keeps controls available at idle and ends at the letterbox", async ({ page }) => {
+test("practice survives idle, can mark without moving the ring and ends at the letterbox", async ({
+  page,
+}) => {
   await page.clock.install();
-  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.setViewportSize({ width: 1440, height: 720 });
   await play(page);
   await start(page);
   await page.clock.fastForward(6000);
+  await expect(button(page, "Stop practice")).toBeHidden();
+  await expect(button(page, "Disconnect")).toBeHidden();
+  await expect(target(page)).toBeFocused();
+  await target(page).hover();
   await expect(button(page, "Stop practice")).toBeVisible();
   await expect(button(page, "Disconnect")).toBeVisible();
   await expect(target(page)).toBeFocused();
+  const before = await position(page);
+  await choose(page, "Mark a stutter");
+  expect(await position(page)).toEqual(before);
+  await expect(target(page)).toBeFocused();
+  await expect(page.locator(".sp-mark-status")).toContainText("Marked at");
   const screen = page.locator(".sp-screen");
   const { width, height } = (await screen.boundingBox())!;
   expect(width - (await picture(page).boundingBox())!.width).toBeGreaterThan(40);

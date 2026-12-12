@@ -87,13 +87,8 @@ export function Everyday({
               ? "Gaming PC control center"
               : "Everyday play";
 
-  return (
-    <Screen header={<RehearsalHeader role={role} />}>
-      <p className="ep-banner">
-        {accounts
-          ? "Play is simulated · Accounts are optional · No capture or remote control"
-          : "Local rehearsal only · Fictional devices · No network, capture or remote control"}
-      </p>
+  const notices = (
+    <>
       {appearance.temporary && (
         <p className="ep-banner" role="status">
           Theme couldn’t be saved and may reset on reload.
@@ -108,6 +103,21 @@ export function Everyday({
               : "Practice data unavailable. New progress may be lost on reload."}
         </p>
       )}
+    </>
+  );
+  const header = (
+    <>
+      <RehearsalHeader role={role} />
+      <p className="ep-banner">
+        {accounts
+          ? "Play is simulated · Accounts are optional · No capture or remote control"
+          : "Local rehearsal only · Fictional devices · No network, capture or remote control"}
+      </p>
+      {notices}
+    </>
+  );
+  return (
+    <Screen header={screen === "play" ? undefined : header}>
       {screen === "preferences" ? (
         <PreferencesPanel
           role={role}
@@ -121,6 +131,8 @@ export function Everyday({
       ) : player ? (
         <Player
           kind={screen === "play" ? "play" : "test"}
+          header={screen === "play" ? header : undefined}
+          notices={notices}
           prefs={laptop}
           insights={insights}
           {...playerControls}

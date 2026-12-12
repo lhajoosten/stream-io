@@ -47,7 +47,7 @@ function count(value?: number) {
 }
 
 // Only the last five intervals can be inspected. One extra frozen reading may
-// be held by the panel for a mark. A mark never copies the session or summary.
+// be held by the player for a mark. A mark never copies the session or summary.
 export class Session {
   private intervals: Interval[] = [];
   private updates = 0;
