@@ -70,7 +70,8 @@ to use a control or place the practice ring.
 From the idle picture, Shift+Tab goes straight to **Disconnect**.
 Keyboard focus and an open menu keep the controls visible. Press Esc to
 leave practice or close a menu first, then to leave fullscreen or hide
-the controls. **Stop sharing** ends the simulation from the host side.
+the controls. **Simulate host stop** ends sharing from the gaming PC.
+**Disconnect** ends the session from the laptop and leaves the game open.
 
 **Session settings** holds the simulated output and quality options. With
 host audio approved, use the speaker icon for local mute. On narrow screens

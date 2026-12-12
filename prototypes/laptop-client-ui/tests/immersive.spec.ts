@@ -4,8 +4,8 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const scene = (page: Page) => page.locator(".sp-picture");
 const badge = (page: Page) => page.getByText("Simulated play", { exact: true });
 
-async function play(page: Page) {
-  await page.clock.install();
+async function play(page: Page, freezeAtStart = false) {
+  await page.clock.install({ time: new Date("2026-01-02T00:00:00Z") });
   await page.goto("/");
   for (const step of [
     "Everyday play",
@@ -22,6 +22,7 @@ async function play(page: Page) {
     await button(page, step).click();
   await page.getByRole("checkbox", { name: "Allow input" }).check();
   await page.getByRole("checkbox", { name: "Allow audio" }).check();
+  if (freezeAtStart) await page.clock.pauseAt(new Date("2026-01-02T00:01:00Z"));
   await button(page, "Approve sharing").click();
   await button(page, "View on laptop").click();
   await expect(page.locator(".topbar")).toHaveCount(0);
@@ -46,7 +47,7 @@ async function expectControls(page: Page, fullscreen: boolean) {
   for (const name of [
     "Mark a stutter",
     "Diagnostics",
-    "Stop sharing",
+    "Simulate host stop",
     "Disconnect",
     fullscreen ? "Exit fullscreen" : "Fullscreen",
   ]) {
@@ -99,18 +100,49 @@ test("approved controls overlay the entire picture in compact windows and fullsc
   }
 });
 
+for (const [width, height, zoom] of [
+  [1366, 768, 2],
+  [800, 600, 2],
+  [320, 300, 1],
+] as const) {
+  test(`Diagnostics keeps keyboard focus visible as samples arrive at ${width}px and ${zoom * 100}% zoom`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await play(page, true);
+    await page.evaluate((scale) => {
+      document.documentElement.style.zoom = String(scale);
+    }, zoom);
+    await button(page, "Fullscreen").click();
+    await button(page, "Exit fullscreen").click();
+    await button(page, "Diagnostics").click();
+    const dialog = page.getByRole("dialog", { name: "Diagnostics" });
+    const mark = dialog.getByRole("button", { name: "Mark a stutter" });
+    await expect(button(page, "Close diagnostics")).toBeFocused();
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+    await expect(dialog).toContainText("No sample yet");
+    for (let samples = 0; samples <= 5; samples++) {
+      if (samples) await page.clock.runFor(1000);
+      await expect(dialog.getByRole("listitem")).toHaveCount(samples < 2 ? 0 : samples);
+      await expect(mark).toBeFocused();
+      await expect(mark).toBeInViewport({ ratio: 1 });
+      await expect(dialog.getByRole("status")).toBeInViewport({ ratio: 1 });
+    }
+  });
+}
+
 test("delayed fullscreen entry and exit preserve a newer mark focus", async ({ page }) => {
   await play(page);
   const mark = button(page, "Mark a stutter");
   for (const entering of [true, false]) {
     // Let Chromium switch modes but hold the notification until the player marks a stutter.
     const pending = await page.evaluateHandle(() => ({
-      change: new Promise<Event>((resolve) => {
+      change: new Promise<void>((resolve) => {
         window.addEventListener(
           "fullscreenchange",
           (event) => {
             event.stopImmediatePropagation();
-            resolve(event);
+            resolve();
           },
           { capture: true, once: true },
         );
@@ -121,7 +153,11 @@ test("delayed fullscreen entry and exit preserve a newer mark focus", async ({ p
     await mark.press("Enter");
     await expect(mark).toBeFocused();
     await expect(mark).toHaveAttribute("data-marked", "true");
-    await pending.evaluate(async ({ change }) => document.dispatchEvent(await change));
+    await pending.evaluate(async ({ change }) => {
+      await change;
+      // The captured event can still be dispatching when this promise settles.
+      document.dispatchEvent(new Event("fullscreenchange", { bubbles: true }));
+    });
     await pending.dispose();
     await expect(button(page, entering ? "Exit fullscreen" : "Fullscreen")).toBeVisible();
     await expect(mark).toBeFocused();
@@ -139,7 +175,7 @@ test("mouse fullscreen releases both bars, keyboard focus and menus keep them op
   await expect(button(page, "Exit fullscreen")).toBeVisible();
   await scene(page).hover();
   await page.clock.fastForward(5500);
-  await expect(button(page, "Stop sharing")).toBeHidden();
+  await expect(button(page, "Simulate host stop")).toBeHidden();
   await expect(disconnect).toBeHidden();
   expect(await expectFittedScene(page)).toEqual(box);
   await page.screenshot({ path: testInfo.outputPath("idle.png") });
@@ -147,7 +183,7 @@ test("mouse fullscreen releases both bars, keyboard focus and menus keep them op
   await expect(disconnect).toBeFocused();
   await page.clock.fastForward(5500);
   await expect(disconnect).toBeFocused();
-  await expect(button(page, "Stop sharing")).toBeVisible();
+  await expect(button(page, "Simulate host stop")).toBeVisible();
   await button(page, "Session settings").press("Enter");
   await page.clock.fastForward(5500);
   await expect(button(page, "Use Headphones")).toBeVisible();
@@ -208,7 +244,7 @@ test.describe("touch", () => {
 
   for (const [action, width, height, fullscreen] of [
     ["Disconnect", 320, 320, false],
-    ["Stop sharing", 1280, 720, true],
+    ["Simulate host stop", 1280, 720, true],
     ["Pause motion", 400, 300, false],
   ] as const) {
     test(`an idle tap over ${action} reveals the action and a second tap activates it`, async ({ page }) => {
@@ -285,7 +321,7 @@ test.describe("touch", () => {
     await expect(page.getByRole("dialog")).toContainText("Health · Unknown");
     await button(page, "Close diagnostics").tap();
     expect(await scene(page).boundingBox()).toEqual(box);
-    await button(page, "Stop sharing").tap();
+    await button(page, "Simulate host stop").tap();
     await expect(scene(page)).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Host stopped sharing" })).toBeVisible();
   });

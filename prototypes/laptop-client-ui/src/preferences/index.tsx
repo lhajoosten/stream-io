@@ -149,9 +149,11 @@ export function PreferencesPanel({ prefs, role, paired, onBack }: PanelProps) {
         return (
           <Setting label={pairing}>
             <p>
-              {paired
-                ? "Manage pairing from the home screen. Forgetting removes this pair’s quality presets and keeps local volume, mute and theme choices."
-                : "Start pairing on the laptop, then confirm on both devices. Resetting preferences cannot pair devices."}
+              {!paired
+                ? "Start pairing on the laptop, then confirm on both devices. Resetting preferences cannot pair devices."
+                : laptop
+                  ? "Go back to the laptop home screen and choose Forget this PC. Confirm to remove the pairing and its saved quality presets. Local volume, mute and theme choices stay."
+                  : "Go back to Host center and choose Revoke laptop access. Confirm to block the laptop and remove the pairing. You’ll need to pair again to reconnect."}
             </p>
           </Setting>
         );

@@ -100,6 +100,7 @@
   max-width: 100%;
   min-width: 0;
 }
+.ep :is(input, select, summary) { scroll-margin-block: 12px; }
 .ep :is(input, select, summary):focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;

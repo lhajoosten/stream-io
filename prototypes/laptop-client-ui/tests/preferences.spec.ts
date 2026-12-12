@@ -52,6 +52,26 @@ test("enlarged keyboard focus stays visible when the paired Streaming panel grow
   await expect(tab(page, "Streaming")).toBeInViewport({ ratio: 1 });
 });
 
+test("Devices points each role to its own pairing confirmation", async ({ page }) => {
+  await page.goto("/");
+  await go(page, "Everyday play");
+  await pair(page);
+  await go(page, "Preferences");
+  await tab(page, "Devices").click();
+  const panel = page.getByRole("tabpanel", { name: "Devices" });
+  await expect(panel).toContainText("laptop home screen and choose Forget this PC");
+  await expect(panel).toContainText("saved quality presets");
+  await go(page, "Back", "Forget this PC");
+  await expect(button(page, "Confirm forget")).toBeVisible();
+  await go(page, "Cancel", "Host center", "Preferences");
+  await tab(page, "Devices").click();
+  await expect(panel).toContainText("Host center and choose Revoke laptop access");
+  await expect(panel).toContainText("pair again to reconnect");
+  await expect(panel).not.toContainText("Forget");
+  await go(page, "Back", "Revoke laptop access");
+  await expect(button(page, "Confirm revocation")).toBeVisible();
+});
+
 test("keyboard navigation, preview and reset affect only the current role", async ({ page }) => {
   await page.goto("/");
   await go(page, "Everyday play");
@@ -311,6 +331,7 @@ test("session reset keeps approvals, output and current request while restoring 
   await expect(
     page.getByText("This session · Requested · Low Latency · 1080p · 60 fps · 5 Mb/s"),
   ).toBeVisible();
+  await expect(page.getByText("Low Latency requested · Actual profile unavailable")).toBeVisible();
   await expect(page.getByText("Next session · Balanced · 1080p · 60 fps · 8 Mb/s")).toBeVisible();
   await expect(button(page, "Save as working")).toHaveCount(0);
   await expect(button(page, "Saved for this pair")).toHaveCount(0);

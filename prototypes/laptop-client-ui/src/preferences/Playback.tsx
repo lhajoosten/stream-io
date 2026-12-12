@@ -247,5 +247,5 @@ export function usePlaybackOptions(prefs: Preferences, audioAllowed: boolean) {
       <ResetPreferences variant="session" prefs={prefs} current={quality} />
     </div>
   );
-  return { audioStatus, warnings, settings };
+  return { audioStatus, quality, warnings, settings };
 }

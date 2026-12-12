@@ -70,6 +70,39 @@ test("setup test and play without permission have no input surface", async ({ pa
   await expect(marker(page)).toHaveCount(0);
 });
 
+test("host approvals keep keyboard focus in view and compact playback shows both grants", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await pair(page);
+  await choose(page, "Return home", "Connect", "Review on gaming PC");
+  await page.getByRole("combobox", { name: "Selected display" }).focus();
+  for (const name of ["Allow audio", "Allow input"]) {
+    await page.keyboard.press("Tab");
+    const grant = page.getByRole("checkbox", { name });
+    await expect(grant).toBeFocused();
+    const box = (await grant.boundingBox())!;
+    expect(box.y + box.height + 6).toBeLessThanOrEqual(844);
+    await page.keyboard.press("Space");
+  }
+  await choose(page, "Approve sharing", "View on laptop");
+  await button(page, "Start practice").focus();
+  for (const zoom of [1, 2]) {
+    await page.setViewportSize({ width: 320 * zoom, height: 300 * zoom });
+    await page.evaluate((scale) => {
+      document.documentElement.style.zoom = String(scale);
+    }, zoom);
+    for (const text of [
+      "Input approved",
+      "Audio approved",
+      "Balanced requested · Actual profile unavailable",
+    ]) {
+      await expect(page.getByText(text, { exact: true })).toBeInViewport({ ratio: 1 });
+    }
+    await expect(button(page, "Unmute")).toBeInViewport({ ratio: 1 });
+  }
+});
+
 test("explicit entry, only plain arrow presses and primary clicks, local Escape and stop", async ({
   page,
 }) => {

@@ -90,6 +90,31 @@ test("simulated failure results distinguish missing host, software fallback and 
   }
 });
 
+test("the player identifies the simulated host action and explains disconnect before activation", async ({
+  page,
+}) => {
+  await setup(page);
+  const disconnect = button(page, "Disconnect");
+  const help = page.getByText("Disconnect ends sharing. Your game stays open.");
+  await expect(disconnect).toHaveAccessibleDescription("Disconnect ends sharing. Your game stays open.");
+  await expect(button(page, "Simulate host stop")).toBeVisible();
+  await expect(button(page, "Stop sharing")).toHaveCount(0);
+  await disconnect.hover();
+  await expect(help).toBeInViewport({ ratio: 1 });
+  await scene(page).hover();
+  await expect(help).toBeHidden();
+  await page.setViewportSize({ width: 320, height: 300 });
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+  await page.clock.fastForward(5500);
+  await page.keyboard.press("Shift+Tab");
+  await expect(disconnect).toBeFocused();
+  await expect(help).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("Host audio off")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("Input off at host")).toBeInViewport({ ratio: 1 });
+  await expect(button(page, "Unmute")).toHaveCount(0);
+  await expect(scene(page)).toBeVisible();
+});
+
 test("controls survive idle, fullscreen, resizing and keyboard navigation", async ({ page }) => {
   await setup(page, "play", true);
   await page.clock.fastForward(5500);
@@ -170,7 +195,7 @@ test("timeout requires manual reconnect and renewed host approval", async ({ pag
   await select(page, "Connect", "Review on gaming PC");
   await expect(page.getByRole("checkbox", { name: "Allow audio" })).not.toBeChecked();
   await expect(scene(page)).toHaveCount(0);
-  await select(page, "Approve sharing", "View on laptop", "Stop sharing");
+  await select(page, "Approve sharing", "View on laptop", "Simulate host stop");
   await page.clock.fastForward(800);
   await expect(page.getByRole("heading", { name: "Host stopped sharing" })).toBeVisible();
   await expect(button(page, "Check PC")).toHaveCount(0);

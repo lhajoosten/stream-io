@@ -26,7 +26,7 @@ export function Playback({
 }: PlayerProps & { stop: (reason: Reason) => void }) {
   const { player, fullscreen, denied, toggleFullscreen } = useFullscreen();
   const motion = useMotion(insights.record);
-  const { audioStatus, settings, warnings } = usePlaybackOptions(prefs, audioAllowed);
+  const { audioStatus, quality, settings, warnings } = usePlaybackOptions(prefs, audioAllowed);
   const readings = useDiagnostics(insights.inspect);
   const screen = useRef<HTMLDivElement>(null);
   const diagnosticsButton = useRef<HTMLButtonElement>(null);
@@ -153,8 +153,12 @@ export function Playback({
       >
         <Actions className="sp-top">
           <div className="sp-source mr-auto">
-            <h1 id="sp-title">{pcName}</h1>
-            <p>{inputAllowed ? "Input approved (simulated)" : "Input off at host"}</p>
+            <div className="flex items-center gap-2">
+              <h1 id="sp-title">{pcName}</h1>
+              <span>{inputAllowed ? "Input approved" : "Input off at host"}</span>
+              <span>{audioAllowed ? "Audio approved" : audioStatus}</span>
+            </div>
+            <p>{quality} requested · Actual profile unavailable</p>
           </div>
           {inputAllowed && (
             <PracticeControl
@@ -178,7 +182,8 @@ export function Playback({
           <ThemePicker disabled={false} />
           <Control
             icon="stopSharing"
-            label="Stop sharing"
+            className="sp-host-stop"
+            label="Simulate host stop"
             caption
             onClick={() => stop("Host stopped sharing")}
           />
@@ -186,16 +191,14 @@ export function Playback({
 
         <Actions className="sp-bar">
           <MotionControl {...motion} />
-          {audioAllowed ? (
-            <LocalVolume prefs={prefs} compact />
-          ) : (
-            <span className="sp-muted grid place-items-center" title={audioStatus}>
-              <Icon name="muted" />
-            </span>
+          {audioAllowed && (
+            <>
+              <LocalVolume prefs={prefs} compact />
+              <p role="status" className="sp-audio-status">
+                {audioStatus}
+              </p>
+            </>
           )}
-          <p role="status" className="sp-audio-status">
-            {audioStatus}
-          </p>
           <div className="flex-1" />
           <MarkControl elapsedMs={readings.mark?.elapsedMs} onMark={readings.markNow} />
           <Control
@@ -233,7 +236,7 @@ export function Playback({
             aria-describedby="sp-stop-note"
             onClick={() => stop("Disconnected")}
           />
-          <span id="sp-stop-note" className="sr-only">
+          <span id="sp-stop-note" className="sp-stop-note">
             Disconnect ends sharing. Your game stays open.
           </span>
         </Actions>
