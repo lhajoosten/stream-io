@@ -115,6 +115,9 @@ playback start to summary, including waits for incoming pictures and time
 after the last paint. A partial rate describes only that interval.
 Missing or contradictory playback counters leave the rate unknown, as
 does a zero duration. Zero paints over a measured interval gives zero.
+The launcher rejects intervals longer than its watchdog and deadline
+misses that could not have occurred by the last paint. A failed paint
+ends playback, so at most one verified picture can remain unpainted.
 This rate cannot establish physical refresh, network cause or end-to-end
 latency. The launcher saves no report or logs. If cleanup is unconfirmed,
 it withholds all observations and prints only the player report.

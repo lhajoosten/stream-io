@@ -11,6 +11,7 @@ import threading
 import time
 
 WATCHDOG_SECONDS = 120
+MAX_ELAPSED_100NS = WATCHDOG_SECONDS * 10_000_000
 MAX_DIAGNOSTICS = 4 * 1024 * 1024  # per stream, including discarded lines
 # ContinuousStats in windows-video/decode/continuous_contract.hpp
 PENDING_LIMIT = 60
@@ -28,11 +29,16 @@ def synthetic_pts(index):
 
 
 def check_timing(stats):
+    # Local playback is nested inside the launcher's watchdog interval.
+    # Bound the summary itself, including time after the last paint.
+    elapsed = stats["elapsed_100ns"]
+    if elapsed > MAX_ELAPSED_100NS:
+        raise ValueError
     # The final gap counts only on incomplete playback. After blit 600,
     # teardown time is reported separately and cannot introduce a stall.
     blits = stats["distinct_gdi_blits"]
     since = stats["since_last_blit_100ns"]
-    last = stats["elapsed_100ns"] - since
+    last = elapsed - since
     tail = since if blits < 600 else 0
     longest = stats["max_gap_100ns"]
     stalls = stats["stalls"]
@@ -49,9 +55,15 @@ def check_timing(stats):
     missed = stats["missed_blit_deadlines"]
     last_due = synthetic_pts(blits - 1) if blits else 0
     submitted = stats["submitted"]
-    if ((submitted and stats["elapsed_100ns"] < synthetic_pts(submitted - 1))
+    if ((submitted and elapsed < synthetic_pts(submitted - 1))
             or last < last_due or (not missed and last > last_due + DEADLINE_SLACK)
             or stats["peak_pending"] > 7 + missed + stats["drops"]):
+        raise ValueError
+
+    # Even the earliest possible N misses require the Nth deadline to
+    # have passed. Only actual paints can miss, never the unfinished tail.
+    if ((missed and last <= synthetic_pts(missed - 1) + DEADLINE_SLACK)
+            or elapsed < synthetic_pts(stats["late_inputs"])):
         raise ValueError
 
     # Only the first blit lacks a cadence interval. Every subsequent
@@ -78,6 +90,11 @@ def parse_summary(line):
     submitted = stats["submitted"]
     verified = stats["verified"]
     blits = stats["distinct_gdi_blits"]
+    # Each verified output is presented synchronously before the next
+    # output. A failed paint ends playback, including before drain.
+    if verified > blits + 1 or (stats["drain_verified"]
+                               and stats["pre_eos_verified"] != stats["pre_eos_blits"]):
+        raise ValueError
     if not (blits <= verified <= submitted <= 600
             and stats["unsubmitted"] == 600 - submitted
             and stats["pending"] == submitted - verified
@@ -89,8 +106,10 @@ def parse_summary(line):
             and (not stats["drain_verified"] or submitted == 600)):
         raise ValueError
     # A submission enters the queue before any output is pulled. All
-    # drain outputs were still pending when the final input was accepted.
-    minimum_peak = max(int(submitted > 0), stats["pending"] + stats["drain_verified"])
+    # drain outputs and any final failed paint were pending when the
+    # final input was accepted. A failed drain paint counts only once.
+    final_outputs = max(stats["drain_verified"], verified - blits)
+    minimum_peak = max(int(submitted > 0), stats["pending"] + final_outputs)
     if not minimum_peak <= stats["peak_pending"] <= min(submitted, PENDING_LIMIT):
         raise ValueError
     check_timing(stats)

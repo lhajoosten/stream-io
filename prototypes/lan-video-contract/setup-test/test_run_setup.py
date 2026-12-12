@@ -125,6 +125,9 @@ for stream in (sys.stderr, sys.stdout):
             (dict(late_inputs=601), "outside"),
             (dict(max_gap_100ns=0), "within"),
             (dict(elapsed_100ns=1 << 64), "within"),
+            # Preserve the last paint timestamp while inflating the tail.
+            (dict(elapsed_100ns=2**64 - 1, since_last_blit_100ns=2**64 - 1 - 99_999_500), "within"),
+            (dict(elapsed_100ns=1_200_000_001, since_last_blit_100ns=1_100_000_501), "within"),
             (dict(since_last_blit_100ns=100_000_001), "within"),
         ):
             with self.subTest(counters=counters):
@@ -145,6 +148,7 @@ for stream in (sys.stderr, sys.stdout):
                   missed_blit_deadlines=54, cadence_outliers=59), "outside"),
             # Time after the final marker is excluded from playback stalls.
             (dict(elapsed_100ns=102_000_000, since_last_blit_100ns=2_000_500), "within"),
+            (dict(elapsed_100ns=1_200_000_000, since_last_blit_100ns=1_100_000_500), "within"),
         ):
             with self.subTest(counters=counters):
                 script = DECODER.replace(SUMMARY, summary(**counters)).replace("within", timing)
@@ -246,6 +250,49 @@ for stream in (sys.stderr, sys.stdout):
             self.assertIn("Native decode 0 | Distinct GDI blits 0 | Drops 0", text)
             self.assertIn("Timing unknown | Stalls 0", text)
             self.assertIn(rate, text)
+
+    def test_partial_paint_and_deadline_boundaries(self):
+        first = dict.fromkeys(setup.SUMMARY_FIELDS, 0)
+        first.update(elapsed_100ns=500_000, submitted=1, unsubmitted=599, verified=1,
+                     pre_eos_verified=1, distinct_gdi_blits=1, pre_eos_blits=1,
+                     peak_pending=1, max_gap_100ns=500_000)
+        for changes, rate in (
+            ({}, "20"),
+            # One failed presentation may end playback after verification.
+            (dict(submitted=2, unsubmitted=598, verified=2, pre_eos_verified=2,
+                  peak_pending=2, drops=1), "20"),
+            (dict(submitted=3, unsubmitted=597, verified=3, pre_eos_verified=3,
+                  drops=2), None),
+            (dict(submitted=3, unsubmitted=597, verified=2, pre_eos_verified=2,
+                  drops=2, pending=1), None),  # peak must include the final failed paint
+            (dict(missed_blit_deadlines=1), None),
+            (dict(missed_blit_deadlines=1, elapsed_100ns=1_500_000,
+                  since_last_blit_100ns=1_000_000, max_gap_100ns=1_000_000), None),
+            (dict(elapsed_100ns=1_000_000, max_gap_100ns=1_000_000), "10"),
+            (dict(elapsed_100ns=1_000_000, max_gap_100ns=1_000_000,
+                  missed_blit_deadlines=1), None),
+            (dict(elapsed_100ns=1_000_001, max_gap_100ns=1_000_001,
+                  missed_blit_deadlines=1, stalls=1), "9.99999"),
+            (dict(elapsed_100ns=166_665, max_gap_100ns=166_665, late_inputs=1), None),
+            (dict(elapsed_100ns=166_666, max_gap_100ns=166_666, late_inputs=1), "60.0002"),
+        ):
+            with self.subTest(changes=changes):
+                partial = summary(**(first | changes))
+                code, text = self.execute(decoder=READ + f"print({partial!r})")
+                self.assertEqual(code, 1)
+                if rate is None:
+                    self.assertIn("Invalid diagnostics", text)
+                    self.assertIn("Distinct GDI blits/s unknown", text)
+                else:
+                    self.assertIn("Playback incomplete", text)
+                    self.assertIn(f"- {rate} distinct GDI blits/s", text)
+
+    def test_draining_after_a_failed_pre_eos_paint_is_impossible(self):
+        partial = summary(distinct_gdi_blits=599, pre_eos_blits=597, drops=1)
+        code, text = self.execute(decoder=READ + f"print({partial!r})")
+        self.assertEqual(code, 1)
+        self.assertIn("Invalid diagnostics", text)
+        self.assertIn("Distinct GDI blits/s unknown", text)
 
     def test_conflicting_timing_never_produces_a_rate(self):
         code, text = self.execute(decoder=DECODER.replace("late_inputs=0", "late_inputs=1"))
