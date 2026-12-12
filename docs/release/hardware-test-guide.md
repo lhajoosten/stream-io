@@ -264,8 +264,9 @@ via HDMI, external DisplayPort or DVI, upright in 8-bit SDR. The source
 must be 1920 × 1080 or 2560 × 1440. You can choose one of two eligible
 monitors. Leave Windows resolution and scaling alone.
 
-Choose the same dimensions **and frame rate** on both machines. Check
-the corresponding files against the verified INVENTORY.txt from step 1.
+Match **resolution, frame rate, bitrate and duration** on both PCs.
+Check the corresponding files against the verified INVENTORY.txt from
+step 1. Changing bitrate uses the same helpers for that stream target.
 
 | Stream target | Eligible desktop | Gaming PC | Laptop |
 | --- | --- | --- | --- |
@@ -275,19 +276,30 @@ the corresponding files against the verified INVENTORY.txt from step 1.
 | 2880 × 1600, 120 fps | 2560 × 1440 only | `video-share-1600-120.exe` | `video-decode-1600-120.exe` |
 | 2880 × 1800, 120 fps | 2560 × 1440 only | `video-share-1800-120.exe` | `video-decode-1800-120.exe` |
 
-The original 60 fps modes request 8 Mbps. At 1080p the host reduces a
-2560 × 1440 desktop to 1920 × 1080. At 1440p it sends the full desktop.
-More pixels at the same bitrate may show more compression artifacts.
-
-The experimental 120 fps modes request 60 Mbps. Allow extra LAN capacity
-for bursts and protocol overhead. Both the encoder and decoder must
-support H.264 Main at the requested size and rate. The 2560 × 1440
-option needs Level 5.2. Both 2880 options need Level 6.0, which some
-Windows codecs and GPUs cannot handle. The 1800-line picture uses
-1808 coded rows with eight padding rows cropped by the codec. The host
+At 1080p the host reduces a 2560 × 1440 desktop to 1920 × 1080. At
+1440p it sends the full desktop. For both 2880-wide options, the host
 scales the whole desktop to fit, with black padding where needed.
-Neither option adds source detail or changes a display mode. Expect
-a failed attempt if the required profile is unavailable.
+Neither option adds source detail or changes a display mode. The
+1800-line picture uses 1808 coded rows with eight padding rows cropped
+by the codec.
+
+### Choose a desktop bitrate
+
+The **Bitrate** control applies to all five view-only profiles in the
+installed app, for both durations. **Profile default** requests 8 Mbps
+at 60 fps and 60 Mbps at 120 fps. To try a higher video bitrate, choose
+**120 Mbps** or **240 Mbps** on both PCs. These are targets. Actual
+traffic varies with the encoder and scene. Allow extra LAN capacity
+for bursts and protocol overhead. Higher bitrates can reduce compression
+artifacts, but a congested connection may skip pictures or disconnect.
+
+Both devices need H.264 Main support at the selected size, frame rate
+and bitrate. At 1080p either bitrate override requires Level 5.1.
+At 2560 × 1440 the stream needs Level 5.1 for 60 fps or 5.2 for 120 fps.
+Both 2880 options need Level 6.0, which some Windows codecs and GPUs
+cannot handle. Even with the required level, a codec may reject a high
+bitrate. A single encoded picture over 1 MiB also stops the attempt.
+There is no automatic fallback.
 
 ### Share your desktop from the app
 
@@ -300,13 +312,14 @@ a failed attempt if the required profile is unavailable.
    by its DISPLAY number and size. If two displays have the same size,
    use the exact output from step 3. Stop if the list is empty or unclear.
    Refresh the list after a restart or hardware change.
-3. Choose **15 seconds** on both sides. Start with **1080p**. For later
-   trials with a 2560 × 1440 display, choose **1440p · Experimental**
-   for 60 fps or choose matching dimensions in the experimental
-   **120 fps · 60 Mbps** row. On the gaming PC choose **Share desktop**.
-   In the native window check the addresses, paired peer fingerprint,
-   codec hash, action, resolution, requested rate and duration against
-   the approved records. Choose **Approve once** within 60 seconds only if
+3. Choose **15 seconds** on both sides. Start with **1080p** and
+   **Profile default**. For later trials with a 2560 × 1440 display,
+   choose **1440p · Experimental** for 60 fps or matching dimensions
+   in the experimental 120 fps row. Match **Bitrate** on both PCs.
+   On the gaming PC choose **Share desktop**. In the native window
+   check the addresses, paired peer fingerprint, codec hash, action,
+   resolution, fps, Mbps and duration against the approved records.
+   Choose **Approve once** within 60 seconds only if
    correct. Enter alone on opening does not approve the request. Choose
    **Cancel** or press Esc to decline.
 4. The gaming PC now waits up to 60 seconds. On the laptop choose
@@ -325,16 +338,25 @@ a failed attempt if the required profile is unavailable.
    on both PCs. When the desktop is still, the gaming PC keeps checking
    for changes and sending refreshes. Those pictures count toward video
    delivery, but each refresh uses the same desktop image. A stall or
-   disconnect can end the session early. Resolution, frame rate or
-   duration mismatches prevent sharing.
-   There is no automatic fallback. If either side fails, check cleanup,
-   route, display and pairing before trying again. To switch to 1080p
-   choose it on both PCs and start a fresh attempt.
+   disconnect can end the session early. A resolution, frame rate,
+   bitrate or duration mismatch prevents sharing. If either side fails,
+   check cleanup, route, display and pairing before trying again.
+   To return to the original settings, choose **1080p** and **Profile
+   default** on both PCs and start a fresh attempt.
 7. For a longer attended session, return **Back to home** and repeat
    with **Up to 65 minutes** chosen on both sides. Check the longer
    duration at each prompt and choose **Share up to 65 minutes** on
    the gaming PC. Stay present. Each attempt needs fresh local approvals.
    A running session cannot be extended.
+
+To compare bitrates, hold the scene, resolution and frame rate fixed.
+Run a fresh 15-second trial with **Profile default** and then one for
+each higher target supported by both devices and the LAN. Confirm the
+requested Mbps in both native approvals each time. Compare fine detail
+during motion, received pictures and skips. The approval confirms the
+requested bitrate. To estimate actual throughput, watch network traffic
+in Task Manager during each run with other network activity quiet.
+Those figures include protocol overhead and other applications.
 
 To check a quiet desktop, start a fresh approved trial with a clean,
 still scene. Leave it untouched for six seconds, move only the pointer,

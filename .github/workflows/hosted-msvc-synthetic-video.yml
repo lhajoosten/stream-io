@@ -212,16 +212,22 @@ jobs:
               if desktop:
                   modes += ("--adapter", "--show-window60")
               for mode in modes:
-                  # Invalid record and impossible adapter. No successful media or device path.
-                  child = subprocess.run([binary, mode, "4294967295"], input=b"invalid!",
-                                         capture_output=True, timeout=5)
                   display = mode.startswith("--live-display")
                   disabled = (target == "kit" and display) or (desktop and not display)
-                  code, marker = (2, b"usage:") if disabled else (4, b"stage=live-sequence")
-                  if child.returncode != code or child.stdout or marker not in child.stderr:
-                      raise SystemExit(f"unexpected {target} {mode} exit {child.returncode}")
-                  if (target == "kit" and b"--live-display" in child.stderr) or (disabled and mode.encode() in child.stderr):
-                      raise SystemExit(f"{target} advertises unavailable commands")
+                  for rate in (None, "120", "240", "0120"):
+                      # Invalid record and impossible adapter. No successful media or device path.
+                      args = [binary, mode, "4294967295"]
+                      if rate is not None:
+                          args += ["--mbps", rate]
+                      child = subprocess.run(args, input=b"invalid!", capture_output=True, timeout=5)
+                      allowed = not disabled and (rate is None or (display and rate in ("120", "240")))
+                      code, marker = (4, b"stage=live-sequence") if allowed else (2, b"usage:")
+                      if child.returncode != code or child.stdout or marker not in child.stderr:
+                          raise SystemExit(f"unexpected {target} {mode} rate={rate} exit {child.returncode}")
+                      if target == "kit" and (b"--live-display" in child.stderr or b"--mbps" in child.stderr):
+                          raise SystemExit("synthetic kit advertises desktop commands")
+                      if disabled and mode.encode() in child.stderr:
+                          raise SystemExit(f"{target} advertises unavailable commands")
                   print(f"{target} {mode} guard passed")
           '@ | python -B - $out
       - name: Exercise the display control pipe with generated markers and no capture

@@ -3,9 +3,7 @@
 #include "annex_b.hpp"
 #include "encode_policy.hpp"
 #include "live_stream.hpp"
-#ifdef STREAM_IO_DESKTOP_1440
 #include "../decode/live_h264.hpp"
-#endif
 #include "../conversion/synthetic_nv12.hpp"
 
 #include <d3d11_4.h>
@@ -166,19 +164,34 @@ struct OpenTransform {
 struct Streams {
     DWORD input = 0;
     DWORD output = 0;
+    EncodePreset preset;
+
+    // 1080p defaults leave level selection to the MFT. Both overrides
+    // require level 5.1 to allow up to 240 Mbps at Main profile.
+    bool fixed_level() const {
+        return pattern_height != 1080 || preset.overrides_display_bitrate();
+    }
+
+    UINT32 level() const {
+        return decode_fixture::live::display_level(preset.overrides_display_bitrate());
+    }
+
+    bool verify_bitrate() const {
+        return pattern_rate == 120 || preset.overrides_display_bitrate();
+    }
 };
 
-inline Streams get_streams(IMFTransform& transform) {
+inline Streams get_streams(IMFTransform& transform, EncodePreset preset) {
     DWORD input_count = 0;
     DWORD output_count = 0;
     check(transform.GetStreamCount(&input_count, &output_count), "mft-stream-count");
     if (input_count != 1 || output_count != 1) {
         throw Failure{"mft-stream-topology", Exit::unsupported};
     }
-    Streams streams;
+    Streams streams{0, 0, preset};
     const auto result = transform.GetStreamIDs(1, &streams.input, 1, &streams.output);
     if (result == E_NOTIMPL) {
-        return {};
+        return {0, 0, preset};
     }
     check(result, "mft-stream-ids");
     return streams;
@@ -197,27 +210,26 @@ inline ComPtr<IMFMediaType> video_type(const GUID& subtype) {
     return type;
 }
 
-#ifdef STREAM_IO_DESKTOP_120
-inline bool matches_h264_type(IMFMediaType& media_type);
+inline bool matches_h264_type(IMFMediaType& media_type, Streams streams);
 
-inline void verify_desktop_profile(IMFTransform& transform, DWORD stream) {
+inline void verify_desktop_profile(IMFTransform& transform, Streams streams) {
+    if (!streams.verify_bitrate()) return;
     ComPtr<IMFMediaType> current;
-    check(transform.GetOutputCurrentType(stream, current.GetAddressOf()), "get-desktop-h264-type");
-    if (!current || !matches_h264_type(*current.Get())) {
+    check(transform.GetOutputCurrentType(streams.output, current.GetAddressOf()), "get-desktop-h264-type");
+    if (!current || !matches_h264_type(*current.Get(), streams)) {
         throw Failure{"unsupported-desktop-h264-profile", Exit::unsupported};
     }
 }
-#endif
 
 inline void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& device,
-               bool paced, EncodePreset preset) {
+                      bool paced) {
     auto output = video_type(MFVideoFormat_H264);
-    const auto average_bitrate = preset.bitrate_bps;
+    const auto average_bitrate = streams.preset.bitrate_bps;
     check(output->SetUINT32(MF_MT_AVG_BITRATE, average_bitrate), "h264-bitrate");
     check(output->SetUINT32(MF_MT_MPEG2_PROFILE, h264_main_profile), "h264-profile");
-#ifdef STREAM_IO_DESKTOP_1440
-    check(output->SetUINT32(MF_MT_MPEG2_LEVEL, h264_desktop_level), "h264-level");
-#endif
+    if (streams.fixed_level()) {
+        check(output->SetUINT32(MF_MT_MPEG2_LEVEL, streams.level()), "h264-level");
+    }
     if (paced) {
         check(output->SetUINT32(MF_MT_MAX_KEYFRAME_SPACING, sustained::max_idr_interval),
               "h264-keyframe-spacing");
@@ -230,29 +242,27 @@ inline void negotiate(IMFTransform& transform, Streams streams, ID3D11Device& de
     check(input->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709), "nv12-primaries");
     check(input->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709), "nv12-transfer");
     check(transform.SetInputType(streams.input, input.Get(), 0), "set-nv12-input", &device);
-#ifdef STREAM_IO_DESKTOP_120
-    verify_desktop_profile(transform, streams.output);
-#endif
+    verify_desktop_profile(transform, streams);
     std::printf("negotiated=ok in_stream=%lu out_stream=%lu width=%d height=%d rate=%u/1 "
                 "h264_requested_profile=%u requested_bitrate=%u\n", streams.input, streams.output,
                 pattern_width, pattern_height, pattern_rate, h264_main_profile, average_bitrate);
 }
 
-inline bool matches_h264_type(IMFMediaType& media_type) {
-#ifdef STREAM_IO_DESKTOP_120
-    UINT32 bitrate = 0;
-    UINT32 aspect_x = 0;
-    UINT32 aspect_y = 0;
-    if (FAILED(media_type.GetUINT32(MF_MT_AVG_BITRATE, &bitrate)) ||
-        bitrate != pattern_bitrate ||
-        FAILED(MFGetAttributeRatio(&media_type, MF_MT_PIXEL_ASPECT_RATIO, &aspect_x, &aspect_y)) ||
-        !aspect_x || aspect_x != aspect_y) return false;
-#endif
-#ifdef STREAM_IO_DESKTOP_1440
-    UINT32 level = 0;
-    if (FAILED(media_type.GetUINT32(MF_MT_MPEG2_LEVEL, &level)) ||
-        level != h264_desktop_level) return false;
-#endif
+inline bool matches_h264_type(IMFMediaType& media_type, Streams streams) {
+    if (streams.verify_bitrate()) {
+        UINT32 bitrate = 0;
+        UINT32 aspect_x = 0;
+        UINT32 aspect_y = 0;
+        if (FAILED(media_type.GetUINT32(MF_MT_AVG_BITRATE, &bitrate)) ||
+            bitrate != streams.preset.bitrate_bps ||
+            FAILED(MFGetAttributeRatio(&media_type, MF_MT_PIXEL_ASPECT_RATIO, &aspect_x, &aspect_y)) ||
+            !aspect_x || aspect_x != aspect_y) return false;
+    }
+    if (streams.fixed_level()) {
+        UINT32 level = 0;
+        if (FAILED(media_type.GetUINT32(MF_MT_MPEG2_LEVEL, &level)) ||
+            level != streams.level()) return false;
+    }
     GUID major{};
     GUID subtype{};
     UINT32 width = 0;
@@ -274,7 +284,8 @@ inline bool matches_h264_type(IMFMediaType& media_type) {
            profile == h264_main_profile;
 }
 
-inline void renegotiate_h264(IMFTransform& transform, ID3D11Device& device, DWORD stream) {
+inline void renegotiate_h264(IMFTransform& transform, ID3D11Device& device, Streams streams) {
+    const auto stream = streams.output;
     for (DWORD i = 0; i < 32; ++i) {
         ComPtr<IMFMediaType> type;
         const auto result = transform.GetOutputAvailableType(stream, i, type.GetAddressOf());
@@ -282,11 +293,9 @@ inline void renegotiate_h264(IMFTransform& transform, ID3D11Device& device, DWOR
             break;
         }
         check(result, "get-updated-h264-type", &device);
-        if (matches_h264_type(*type.Get())) {
+        if (matches_h264_type(*type.Get(), streams)) {
             check(transform.SetOutputType(stream, type.Get(), 0), "set-updated-h264-type", &device);
-#ifdef STREAM_IO_DESKTOP_120
-            verify_desktop_profile(transform, stream);
-#endif
+            verify_desktop_profile(transform, streams);
             UINT32 header_size = 0;
             type->GetBlobSize(MF_MT_MPEG_SEQUENCE_HEADER, &header_size);
             std::printf("output_format_change=accepted width=%d height=%d rate=%u/1 "
@@ -335,10 +344,11 @@ struct EncodedSample {
     bool idr;
 };
 
-inline std::optional<EncodedSample> read_output(IMFTransform& transform, ID3D11Device& device, DWORD stream,
+inline std::optional<EncodedSample> read_output(IMFTransform& transform, ID3D11Device& device, Streams streams,
                                          UINT frame, bool first, bool& renegotiated,
                                          std::vector<BYTE>* fixture = nullptr,
                                          bool live_checks = false, std::string* live_sample = nullptr) {
+    const auto stream = streams.output;
     MFT_OUTPUT_STREAM_INFO info{};
     check(transform.GetOutputStreamInfo(stream, &info), "get-output-stream-info", &device);
     ComPtr<IMFSample> supplied;
@@ -371,7 +381,7 @@ inline std::optional<EncodedSample> read_output(IMFTransform& transform, ID3D11D
             output.dwStatus != MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE) {
             throw Failure{"unexpected-h264-stream-change", Exit::unsupported, result};
         }
-        renegotiate_h264(transform, device, stream);
+        renegotiate_h264(transform, device, streams);
         renegotiated = true;
         return std::nullopt;
     }
@@ -402,13 +412,12 @@ inline std::optional<EncodedSample> read_output(IMFTransform& transform, ID3D11D
     }
     const std::string_view payload(reinterpret_cast<const char*>(data.bytes), data.length);
     AnnexBMarkers markers;
-#ifdef STREAM_IO_DESKTOP_1440
-    // Check the actual hardware bitstream with the same bounded parser as
-    // the viewer. Reject a substituted resolution, crop or level before IPC.
-    const bool valid = live_checks && decode_fixture::live::check_picture(payload, first, markers);
-#else
-    const bool valid = check_annex_b_sample(payload, first, markers, live_checks);
-#endif
+    // Fixed-level shares validate the actual SPS with the viewer's bounded
+    // parser before IPC, including the 1080p bitrate overrides.
+    const bool valid = streams.fixed_level()
+        ? live_checks && decode_fixture::live::check_picture(
+            payload, first, markers, streams.preset.overrides_display_bitrate())
+        : check_annex_b_sample(payload, first, markers, live_checks);
     if (!valid) {
         std::fprintf(stderr, "frame=%u sample_bytes=%lu sps=%d pps=%d idr=%d non_idr=%d\n",
                      frame, size, markers.sps, markers.pps, markers.idr, markers.non_idr);
@@ -655,7 +664,7 @@ void encode_paced(IMFTransform& transform, IMFMediaEventGenerator& events, Strea
                 }
                 const auto tick = progress.expected_id();
                 const auto slot = progress.output_slot();
-                const auto sample = read_output(transform, device, streams.output, tick,
+                const auto sample = read_output(transform, device, streams, tick,
                                                 !progress.received(), renegotiated, nullptr,
                                                 source.live_timing(), source.payload());
                 if (sample) {
@@ -763,8 +772,8 @@ void run(const SelectedAdapter& selected, bool paced, EncodePreset preset, Encod
                                    reinterpret_cast<ULONG_PTR>(manager.Get())),
           "bind-mft-dxgi-manager", &device);
     std::puts("d3d_manager=bound");
-    const auto streams = get_streams(transform);
-    negotiate(transform, streams, device, paced, preset);
+    const auto streams = get_streams(transform, preset);
+    negotiate(transform, streams, device, paced);
     encode(transform, *events.Get(), streams, graphics, inputs);
     events.Reset();
     attributes.Reset();

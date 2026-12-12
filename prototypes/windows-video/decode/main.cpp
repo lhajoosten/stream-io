@@ -31,7 +31,6 @@ using Clock = std::chrono::steady_clock;
 
 constexpr UINT coded_height = present_reference::coded_height;
 constexpr UINT32 h264_main = 77;
-constexpr UINT32 h264_level = fixture::live::h264_level;
 constexpr auto decode_timeout = std::chrono::seconds(10);
 // DXVA_NoEncrypt from dxva.h. Retained MinGW has its declaration without an import.
 constexpr GUID no_encryption{
@@ -102,7 +101,7 @@ Streams decoder_streams(IMFTransform& transform) {
     return streams;
 }
 
-void set_input_type(IMFTransform& transform, DWORD input, ID3D11Device& device) {
+void set_input_type(IMFTransform& transform, DWORD input, ID3D11Device& device, UINT32 h264_level) {
     ComPtr<IMFMediaType> type;
     check(MFCreateMediaType(type.GetAddressOf()), "create-input-type");
     check(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "set-input-major");
@@ -820,7 +819,8 @@ void run(const SelectedAdapter& selected, const DecodeInput* input,
           "bind-mft-dxgi-manager", &device);
     std::puts("d3d_manager=bound");
     const auto streams = decoder_streams(*transform.Get());
-    set_input_type(*transform.Get(), streams.input, device);
+    const auto level = fixture::live::display_level(live && live->stream.override_bitrate());
+    set_input_type(*transform.Get(), streams.input, device, level);
     set_output_type(*transform.Get(), streams.output, device);
     if (live) {
         decode_live(*transform.Get(), streams, graphics, *live);
@@ -847,9 +847,9 @@ int main(int argc, char** argv) {
                          present_reference::parse_duration(std::string_view(argv[3]), duration);
     const bool reference_bridge = argc == 3 && std::string_view(argv[1]) == "--reference-bgra60" &&
                                   parse_adapter_index(argv[2], index);
-    const auto source = argc == 3 ? fixture::live::parse_source(argv[1]) : std::nullopt;
-    const bool live_mode = source && parse_adapter_index(argv[2], index);
-    const bool gpu_mode = live_mode && *source == fixture::live::Source::synthetic_d3d11;
+    const auto launch = fixture::live::parse_launch(argc, argv);
+    const bool live_mode = launch && parse_adapter_index(argv[2], index);
+    const bool gpu_mode = live_mode && launch->source == fixture::live::Source::synthetic_d3d11;
     // The window choice changes presentation only. Both received modes
     // require the authenticated receiver's pipe through the final EOF.
     const bool received_window = argc == 3 && std::string_view(argv[1]) == "--show-received-window60" &&
@@ -899,12 +899,15 @@ int main(int argc, char** argv) {
                    "--show-reference-bgra60 <index> <milliseconds> < pinned-synthetic60-regular-file\n",
                    stderr);
 #endif
+#ifndef STREAM_IO_SYNTHETIC_KIT
+        std::fputs("Display modes only: append --mbps 120 or --mbps 240 to override the default.\n", stderr);
+#endif
         return static_cast<int>(Exit::usage);
     }
     try {
         std::optional<fixture::live::Playback> live;
         if (live_mode) {
-            live.emplace(*source);
+            live.emplace(launch->source, launch->target_bitrate);
             if (!live->next()) {
                 throw fixture::ReceivedMismatch{"live-empty"};
             }

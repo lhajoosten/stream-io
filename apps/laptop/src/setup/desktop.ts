@@ -9,13 +9,21 @@ export const profiles = {
 } as const;
 export type Profile = keyof typeof profiles;
 export type FrameRate = (typeof profiles)[Profile]["fps"];
+export const bitrateLabels = { default: "Profile default", "120": "120 Mbps", "240": "240 Mbps" };
+export type Bitrate = keyof typeof bitrateLabels;
+const bitratePrefixes = { default: "", "120": "b120_", "240": "b240_" } as const;
+
+export function effectiveMbps(profile: Profile, bitrate: Bitrate) {
+  return bitrate === "default" ? profiles[profile].mbps : Number(bitrate);
+}
+
 export type Duration = "trial" | "session";
 export const durationLabels = { trial: "15 seconds", session: "Up to 65 minutes" };
 export type DesktopAction =
   | "desktop_list"
   | "desktop_status"
   | "desktop_stop"
-  | `desktop_${(typeof profiles)[Profile]["prefix"]}${Duration}_${number}`;
+  | `desktop_${(typeof bitratePrefixes)[Bitrate]}${(typeof profiles)[Profile]["prefix"]}${Duration}_${number}`;
 
 export type Display = { number: number; width: number; height: number };
 export const displayName = ({ number, width, height }: Display) => `Display ${number} · ${width} × ${height}`;
@@ -33,18 +41,19 @@ export function desktopStart(
   source: Source | undefined,
   profile: Profile,
   duration: Duration,
+  bitrate: Bitrate = "default",
 ): DesktopAction | undefined {
   if (profile !== "1080p" && !supports1440(role, source)) return;
   const index = role === "host" ? source?.index : 0;
   if (!counter(index, 15)) return;
-  return `desktop_${profiles[profile].prefix}${duration}_${index}`;
+  return `desktop_${bitratePrefixes[bitrate]}${profiles[profile].prefix}${duration}_${index}`;
 }
 
 export const advice = {
   approval: "Check pairing and local permission on both devices. A prompt may have expired or been declined.",
   setup: "Check the installed hardware kit and selected adapter on this device.",
   connection:
-    "Check pairing and your private network. For a new attempt, choose the same resolution, frame rate and duration on both devices. Start on the gaming PC first.",
+    "Check pairing and your private network. For a new attempt, choose the same resolution, frame rate, bitrate and duration on both devices. Start on the gaming PC first.",
   encode: "Check the gaming PC’s adapter and display. Keep the approved display connected and visible.",
   transfer: "Check the private network and both devices. An interruption alone cannot identify its cause.",
   decode: "Check the laptop’s adapter and decoder. Keep the player visible.",

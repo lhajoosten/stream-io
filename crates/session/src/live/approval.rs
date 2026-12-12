@@ -1,5 +1,7 @@
 use super::{
-    Endpoint, Presenter, Profile, Result, Role, ShareLength, gameplay::Session, share::Surface,
+    Endpoint, Presenter, Profile, Result, Role, ShareLength,
+    gameplay::Session,
+    share::{Bitrate, Panel, Surface},
 };
 pub use crate::Preset;
 use crate::{local, playback, policy};
@@ -221,38 +223,32 @@ impl Approved {
         }
     }
 
-    pub fn high_rate(&self) -> Option<super::share::HighRate> {
+    pub fn window(&self) -> Option<(Panel, Bitrate)> {
         match self.mode {
-            Mode::Display(_, _, Surface::Window120(output)) => Some(output),
+            Mode::Display(_, _, Surface::Window(panel, rate)) => Some((panel, rate)),
             _ => None,
         }
     }
 
-    pub fn opening(&self) -> &'static [u8; 4] {
+    pub fn opening(&self) -> [u8; 4] {
         match self.mode {
             // Fail closed against a stop-and-wait peer before either codec starts.
             Mode::Synthetic(_) => match self.preset {
-                Preset::LowLatency => b"L205",
-                Preset::Balanced => b"L208",
-                Preset::HighQuality => b"L212",
+                Preset::LowLatency => *b"L205",
+                Preset::Balanced => *b"L208",
+                Preset::HighQuality => *b"L212",
             },
-            Mode::Display(_, ShareLength::Trial, Surface::Console | Surface::Window) => b"DSP1",
-            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Console | Surface::Window) => {
-                b"DSP2"
-            }
-            Mode::Display(_, ShareLength::Trial, Surface::Window1440) => b"DQP1",
-            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Window1440) => b"DQP2",
-            Mode::Display(_, length, Surface::Window120(output)) => output.tags(length).0,
-            Mode::Display(_, ShareLength::Trial, Surface::Gameplay(_)) => b"PLY1",
-            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Gameplay(_)) => b"PLY2",
+            Mode::Display(_, ShareLength::Trial, Surface::Console) => *b"DSP1",
+            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Console) => *b"DSP2",
+            Mode::Display(_, length, Surface::Window(panel, rate)) => panel.tags(length, rate).0,
+            Mode::Display(_, ShareLength::Trial, Surface::Gameplay(_)) => *b"PLY1",
+            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Gameplay(_)) => *b"PLY2",
         }
     }
 
     pub fn greeting(&self) -> &'static str {
         match self.mode {
-            Mode::Display(_, ShareLength::Trial, Surface::Window1440) => "QHD15",
-            Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Window1440) => "QHD65",
-            Mode::Display(_, length, Surface::Window120(output)) => output.tags(length).1,
+            Mode::Display(_, length, Surface::Window(panel, rate)) => panel.tags(length, rate).1,
             _ => self.length().greeting(),
         }
     }
@@ -262,9 +258,9 @@ impl Approved {
     pub fn command(&self) -> Result<(Command, File)> {
         let host = self.request.role == Role::Host;
         let codec = if host { "share" } else { "decode" };
-        let name = if let Some(output) = self.high_rate() {
-            format!("video-{codec}-{}-120.exe", output.height())
-        } else if matches!(self.mode, Mode::Display(_, _, Surface::Window1440)) {
+        let name = if let Some(height) = self.window().and_then(|(panel, _)| panel.fast_height()) {
+            format!("video-{codec}-{height}-120.exe")
+        } else if matches!(self.window(), Some((Panel::P1440, _))) {
             format!("video-{codec}-1440.exe")
         } else if host && !self.display() {
             "video-encode.exe".to_owned()
@@ -293,7 +289,14 @@ impl Approved {
                     command.stdin(Stdio::piped());
                 }
             }
-            Mode::Display(endpoint, length, _) => endpoint.configure(&mut command, *length),
+            Mode::Display(endpoint, length, surface) => {
+                endpoint.configure(&mut command, *length);
+                if let Surface::Window(_, rate) = surface
+                    && let Some(mbps) = rate.mbps()
+                {
+                    command.arg("--mbps").arg(mbps.to_string());
+                }
+            }
         }
         #[cfg(windows)]
         {
@@ -432,30 +435,21 @@ fn home_motion_requires_the_installed_sibling_and_reviewed_codec_pin() {
 
 #[test]
 fn display_opening_and_local_greeting_bind_both_dimensions_and_duration() {
-    use super::share::HighRate::{H1440, H1600, H1800};
+    use Panel::{H1440, H1600, H1800, P1080, P1440};
     use ShareLength::{Trial, UpTo65Minutes};
-    use Surface::Window120;
+    let mut openings = std::collections::HashSet::new();
+    let default = |panel| Surface::Window(panel, Bitrate::Default);
     for (surface, length, opening, greeting) in [
-        (Window120(H1440), Trial, b"H141", "H1415"),
-        (Window120(H1440), UpTo65Minutes, b"H142", "H1465"),
-        (Window120(H1600), Trial, b"H161", "H1615"),
-        (Window120(H1600), UpTo65Minutes, b"H162", "H1665"),
-        (Window120(H1800), Trial, b"H181", "H1815"),
-        (Window120(H1800), UpTo65Minutes, b"H182", "H1865"),
-        (Surface::Window, ShareLength::Trial, b"DSP1", "VIEW1"),
-        (
-            Surface::Window,
-            ShareLength::UpTo65Minutes,
-            b"DSP2",
-            "PLAY1",
-        ),
-        (Surface::Window1440, ShareLength::Trial, b"DQP1", "QHD15"),
-        (
-            Surface::Window1440,
-            ShareLength::UpTo65Minutes,
-            b"DQP2",
-            "QHD65",
-        ),
+        (default(H1440), Trial, b"H141", "H1415"),
+        (default(H1440), UpTo65Minutes, b"H142", "H1465"),
+        (default(H1600), Trial, b"H161", "H1615"),
+        (default(H1600), UpTo65Minutes, b"H162", "H1665"),
+        (default(H1800), Trial, b"H181", "H1815"),
+        (default(H1800), UpTo65Minutes, b"H182", "H1865"),
+        (default(P1080), ShareLength::Trial, b"DSP1", "VIEW1"),
+        (default(P1080), ShareLength::UpTo65Minutes, b"DSP2", "PLAY1"),
+        (default(P1440), ShareLength::Trial, b"DQP1", "QHD15"),
+        (default(P1440), ShareLength::UpTo65Minutes, b"DQP2", "QHD65"),
     ] {
         let approved = Approved {
             mode: Mode::Display(Endpoint::Laptop(0), length, surface),
@@ -474,7 +468,14 @@ fn display_opening_and_local_greeting_bind_both_dimensions_and_duration() {
             dir: PathBuf::new(),
             binding: [0; 32],
         };
-        assert_eq!(approved.opening(), opening);
+        assert!(openings.insert(approved.opening()));
+        let (panel, _) = approved.window().unwrap();
+        for rate in [Bitrate::Mbps120, Bitrate::Mbps240] {
+            let (tag, local) = panel.tags(length, rate);
+            assert_eq!(local, greeting);
+            assert!(openings.insert(tag));
+        }
+        assert_eq!(&approved.opening(), opening);
         assert_eq!(approved.greeting(), greeting);
         assert!(approved.channels().is_none());
     }

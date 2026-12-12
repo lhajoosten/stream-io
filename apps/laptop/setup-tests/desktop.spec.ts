@@ -282,12 +282,14 @@ test("desktop controls fit narrow forced-color and large text layouts", async ({
   await button(page, "Find displays").click();
   await display(page).selectOption("1");
   await highRate(page, "2880 × 1800").check();
+  await page.getByRole("radio", { name: "240 Mbps", exact: true }).check();
   await page.screenshot({ path: info.outputPath("desktop-compact.png"), fullPage: true });
   const chromium = await page.context().newCDPSession(page);
   await chromium.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
   await expect(page.locator("html")).toHaveCSS("font-size", "24px");
   await expect(page.locator("#source-size")).toBeVisible();
   await expect(display(page)).toHaveAccessibleDescription("2560 × 1440");
+  await display(page).focus();
   await display(page).scrollIntoViewIfNeeded();
   await expect(page.locator("#source-size")).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: info.outputPath("desktop-compact-large.png") });
@@ -412,7 +414,7 @@ for (const role of ["host", "laptop"]) {
     }
     await expect(main).toContainText("GDI player · 120 fps target · 60 Mbps");
     await expect(main).toContainText("scales from 2560 × 1440 with black bars");
-    await expect(main).toContainText("Actual fps may vary");
+    await expect(main).toContainText("Actual rates vary");
     await expect(start).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("contentinfo")).toBeInViewport({ ratio: 1 });
     await page.screenshot({ path: info.outputPath(`desktop-${role}-120.png`), fullPage: true });
@@ -433,6 +435,59 @@ for (const role of ["host", "laptop"]) {
       ...(host ? [["desktop_list"]] : []),
       [host ? "desktop_1600_120_trial_1" : "desktop_1800_120_session_0"],
       ["desktop_status"],
+      ["home_status"],
+    ]);
+  });
+}
+
+for (const role of ["host", "laptop"]) {
+  test(`${role} · bitrate selection follows profile changes until the attempt ends`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 860, height: 720 });
+    const host = role === "host";
+    await page.emulateMedia({ colorScheme: host ? "light" : "dark" });
+    const calls = await home(page, role, [
+      "paired",
+      ...(host ? [listed] : []),
+      ["failed", "connection"],
+      "paired",
+    ]);
+    if (host) {
+      await button(page, "Find displays").click();
+      await display(page).selectOption("1");
+    }
+    const group = page.getByRole("radiogroup", { name: "Bitrate" });
+    const defaults = group.getByRole("radio", { name: "Profile default" });
+    await expect(group).toHaveAccessibleDescription("120 and 240 Mbps are experimental");
+    await expect(defaults).toBeChecked();
+    await highRate(page, "2880 × 1800").check();
+    await defaults.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(group.getByRole("radio", { name: "120 Mbps" })).toBeChecked();
+    await expect(page.getByRole("main")).toContainText("120 fps target · 120 Mbps target");
+    await standard(page).check();
+    await expect(page.getByRole("main")).toContainText("60 fps target · 120 Mbps target");
+    if (host) {
+      await group.getByRole("radio", { name: "240 Mbps" }).check();
+      await page.getByRole("radio", { name: /2880 × 1600 · 120 fps · 240 Mbps/ }).check();
+      await long(page).check();
+    }
+    await expect(page.getByRole("main")).toContainText("Match all settings on both PCs");
+    const target = host ? "120 fps target · 240 Mbps target" : "60 fps target · 120 Mbps target";
+    await expect(page.getByRole("main")).toContainText(`GDI player · ${target}`);
+    await expect(page.getByRole("contentinfo")).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath(`bitrate-${role}.png`), fullPage: true });
+    await button(page, host ? "Share desktop" : "Watch desktop").click();
+    await expect(page.getByRole("main")).toContainText(`stream (experimental) · ${target}`);
+    await expect(page.getByRole("main")).toContainText("frame rate, bitrate and duration");
+    await button(page, "Back to home").click();
+    await expect(defaults).toBeChecked();
+    await expect(page.getByRole("main")).toContainText("60 fps target · 8 Mbps target");
+    expect(calls).toEqual([
+      ["home_status"],
+      ...(host ? [["desktop_list"]] : []),
+      [host ? "desktop_b240_1600_120_session_1" : "desktop_b120_trial_0"],
       ["home_status"],
     ]);
   });
@@ -481,7 +536,9 @@ test("choosing a smaller display cannot silently downgrade the stream", async ({
   await page.screenshot({ path: info.outputPath("desktop-incompatible.png"), fullPage: true });
   await display(page).selectOption("1");
   await button(page, "Share desktop").click();
-  await expect(page.getByRole("main")).toContainText("choose the same resolution, frame rate and duration");
+  await expect(page.getByRole("main")).toContainText(
+    "choose the same resolution, frame rate, bitrate and duration",
+  );
   await expect(page.getByRole("main")).toContainText("Up to 65 minutes · 1440p stream");
   await button(page, "Back to home").click();
   await expect(standard(page)).toBeChecked();

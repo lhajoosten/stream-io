@@ -85,8 +85,9 @@ public:
         if (registered_) UnregisterClassW(class_name, instance_);
     }
 
-    void run(const Selection& selection, FrameSize size, std::string_view hint,
+    void run(const Request& request, FrameSize size, std::string_view hint,
              const std::atomic<bool>& closing, const std::atomic<bool>& duplicating) {
+        const auto& selection = request.selection;
         require_interactive_desktop();
         MONITORINFOEXW info{};
         info.cbSize = sizeof(info);
@@ -101,17 +102,19 @@ public:
         const auto count = std::swprintf(prompt, ARRAYSIZE(prompt),
             L"Share this entire screen (%ls) for %ls?\r\n"
 #ifdef STREAM_IO_DESKTOP_120
-            L"Experimental sharing (target 120 fps, 60 Mbps)\r\n"
+            L"Experimental sharing\r\n"
 #elif defined(STREAM_IO_DESKTOP_1440)
             L"Experimental 1440p sharing\r\n"
 #endif
             L"%u x %u SDR desktop to %u x %u video\r\n"
+            L"Target %u fps, %u Mbps\r\n"
             L"Paired laptop certificate starts with %ls\r\n"
             L"NVIDIA adapter %u, output %u, PCI 0x%04X, LUID %08X:%08X\r\n"
             L"No audio or remote input. Close private windows first.\r\n"
             L"Check the laptop. This request expires in 30 seconds.",
             name.c_str(), duration_label(consent_.duration()), size.width, size.height,
-            encoded_size.width, encoded_size.height, peer.c_str(), selection.adapter, selection.output,
+            encoded_size.width, encoded_size.height, pattern_rate, request.preset.bitrate_bps / 1'000'000,
+            peer.c_str(), selection.adapter, selection.output,
             selection.expected.device, selection.expected.luid.high, selection.expected.luid.low);
         if (count <= 0 || static_cast<std::size_t>(count) >= ARRAYSIZE(prompt)) {
             throw Failure{"share-prompt", Exit::error};
@@ -289,15 +292,15 @@ private:
 
 struct Cancelled {};
 
-// No COM or D3D object crosses threads. The caller retains selection and
+// No COM or D3D object crosses threads. The caller retains the request and
 // supervisor through join. Only the encoder reads the control pipe.
 class Owner {
 public:
-    Owner(const Selection& selection, HMONITOR monitor, FrameSize size, const Supervisor& supervisor)
+    Owner(const Request& request, HMONITOR monitor, FrameSize size, const Supervisor& supervisor)
         : supervisor_(supervisor), consent_(GetTickCount64(), supervisor.duration()),
-          ui_([this, &selection, monitor, size, hint = supervisor.hint()] {
+          ui_([this, &request, monitor, size, hint = supervisor.hint()] {
               try {
-                  Window(consent_, monitor).run(selection, size, hint, closing_, duplicating_);
+                  Window(consent_, monitor).run(request, size, hint, closing_, duplicating_);
               } catch (...) {
                   consent_.fail();
               }

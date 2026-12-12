@@ -16,6 +16,10 @@ enum class EncodeMode { invalid, list, probe, smoke, paced, live };
 struct EncodePreset {
     const char* name;
     std::uint32_t bitrate_bps;
+
+    constexpr bool overrides_display_bitrate() const {
+        return bitrate_bps != pattern_bitrate && valid_display_bitrate(bitrate_bps);
+    }
 };
 
 inline constexpr EncodePreset balanced{"Balanced", 8'000'000};

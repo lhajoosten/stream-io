@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { desktopStart, readDesktop } from "../src/setup/desktop";
+import { desktopStart, effectiveMbps, readDesktop } from "../src/setup/desktop";
 
 const hostList = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", true, "1080p");
 const host = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", false, "1080p");
@@ -105,6 +105,26 @@ describe("explicit desktop starts", () => {
   const full = { index: 0, display: { number: 3, width: 1920, height: 1080 } };
   const high = { index: 15, display: { number: 1, width: 2560, height: 1440 } };
   for (const duration of ["trial", "session"] as const) {
+    for (const [profile, prefix, mbps] of [
+      ["1080p", "", 8],
+      ["1440p", "1440_", 8],
+      ["1440p120", "1440_120_", 60],
+      ["1600p120", "1600_120_", 60],
+      ["1800p120", "1800_120_", 60],
+    ] as const) {
+      it(`${profile} ${duration} uses the selected bitrate and retains the original action by default`, () => {
+        for (const bitrate of ["default", "120", "240"] as const) {
+          const override = bitrate === "default" ? "" : `b${bitrate}_`;
+          expect(effectiveMbps(profile, bitrate)).toBe(bitrate === "default" ? mbps : Number(bitrate));
+          const stem = `desktop_${override}${prefix}${duration}_`;
+          expect(desktopStart("host", high, profile, duration, bitrate)).toBe(`${stem}15`);
+          expect(desktopStart("laptop", undefined, profile, duration, bitrate)).toBe(`${stem}0`);
+          expect(desktopStart("host", full, profile, duration, bitrate)).toBe(
+            profile === "1080p" ? `${stem}0` : undefined,
+          );
+        }
+      });
+    }
     for (const height of [1440, 1600, 1800] as const) {
       it(`${duration} at ${height}p120 requires the full source and preserves ordinals on both devices`, () => {
         const profile = `${height}p120` as const;

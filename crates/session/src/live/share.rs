@@ -118,30 +118,75 @@ pub struct Share {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum HighRate {
+pub(super) enum Panel {
+    P1080,
+    P1440,
     H1440,
     H1600,
     H1800,
 }
 
-impl HighRate {
-    pub(super) fn height(self) -> u32 {
+#[derive(Clone, Copy)]
+pub(super) enum Bitrate {
+    Default,
+    Mbps120,
+    Mbps240,
+}
+
+impl Bitrate {
+    pub(super) fn mbps(self) -> Option<u32> {
         match self {
-            Self::H1440 => 1440,
-            Self::H1600 => 1600,
-            Self::H1800 => 1800,
+            Self::Default => None,
+            Self::Mbps120 => Some(120),
+            Self::Mbps240 => Some(240),
+        }
+    }
+}
+
+impl Panel {
+    fn select(height: u32, fps: u32) -> std::result::Result<Self, Failure> {
+        match (height, fps) {
+            (1080, 60) => Ok(Self::P1080),
+            (1440, 60) => Ok(Self::P1440),
+            (1440, 120) => Ok(Self::H1440),
+            (1600, 120) => Ok(Self::H1600),
+            (1800, 120) => Ok(Self::H1800),
+            _ => Err(Failure::At(Stage::Approval)),
         }
     }
 
-    pub(super) fn tags(self, length: ShareLength) -> (&'static [u8; 4], &'static str) {
-        match (self, length) {
-            (Self::H1440, ShareLength::Trial) => (b"H141", "H1415"),
-            (Self::H1440, ShareLength::UpTo65Minutes) => (b"H142", "H1465"),
-            (Self::H1600, ShareLength::Trial) => (b"H161", "H1615"),
-            (Self::H1600, ShareLength::UpTo65Minutes) => (b"H162", "H1665"),
-            (Self::H1800, ShareLength::Trial) => (b"H181", "H1815"),
-            (Self::H1800, ShareLength::UpTo65Minutes) => (b"H182", "H1865"),
+    pub(super) fn fast_height(self) -> Option<u32> {
+        match self {
+            Self::P1080 | Self::P1440 => None,
+            Self::H1440 => Some(1440),
+            Self::H1600 => Some(1600),
+            Self::H1800 => Some(1800),
         }
+    }
+
+    pub(super) fn mbps(self, rate: Bitrate) -> u32 {
+        rate.mbps()
+            .unwrap_or(if self.fast_height().is_some() { 60 } else { 8 })
+    }
+
+    pub(super) fn tags(self, length: ShareLength, rate: Bitrate) -> ([u8; 4], &'static str) {
+        let (prefix, code, short, long) = match self {
+            Self::P1080 => (b"DSP", b'A', "VIEW1", "PLAY1"),
+            Self::P1440 => (b"DQP", b'B', "QHD15", "QHD65"),
+            Self::H1440 => (b"H14", b'C', "H1415", "H1465"),
+            Self::H1600 => (b"H16", b'D', "H1615", "H1665"),
+            Self::H1800 => (b"H18", b'E', "H1815", "H1865"),
+        };
+        let (duration, greeting) = match length {
+            ShareLength::Trial => (b'1', short),
+            ShareLength::UpTo65Minutes => (b'2', long),
+        };
+        let opening = match rate {
+            Bitrate::Default => [prefix[0], prefix[1], prefix[2], duration],
+            Bitrate::Mbps120 => [b'B', b'1', code, duration],
+            Bitrate::Mbps240 => [b'B', b'2', code, duration],
+        };
+        (opening, greeting)
     }
 }
 
@@ -149,9 +194,7 @@ impl HighRate {
 /// executable pin and child greeting. Gameplay never uses the 1440 path.
 pub(super) enum Surface {
     Console,
-    Window,
-    Window1440,
-    Window120(HighRate),
+    Window(Panel, Bitrate),
     Gameplay(Session),
 }
 
@@ -238,7 +281,7 @@ impl Endpoint {
         surface: &Surface,
     ) -> String {
         let duration = match length {
-            ShareLength::Trial if matches!(surface, Surface::Window120(_)) => {
+            ShareLength::Trial if matches!(surface, Surface::Window(panel, _) if panel.fast_height().is_some()) => {
                 "up to 1800 ticks (15 seconds)"
             }
             ShareLength::Trial => "up to 900 ticks (15 seconds)",
@@ -263,20 +306,26 @@ impl Endpoint {
             format!(
                 "1080p60 · 8 Mbps · {duration}. Starts view only. Both owners must separately approve sharing ALL playback on one selected host output or controlling the built-in test pad. No microphone or system input. Stop in the controls window."
             )
-        } else if let Surface::Window120(output) = surface {
-            let height = output.height();
-            let width = if height == 1440 { 2560 } else { 2880 };
-            format!(
-                "View only · GDI · Experimental {width} × {height} · 120 fps target (60 Mbps) · {duration}. Requires a 2560 × 1440 source. Fits with black padding as needed. No fallback, audio or remote input. Select Stop in the app to end this attempt."
-            )
-        } else if matches!(surface, Surface::Window1440) {
-            format!(
-                "View only · GDI · Experimental 2560 × 1440 at 60 Hz · Balanced (8 Mbps) · {duration}. Exact source size only. No fallback, audio or remote input. Select Stop in the app to end this attempt."
-            )
-        } else if matches!(surface, Surface::Window) {
-            format!(
-                "View only · GDI · 1080p60 · Balanced (8 Mbps) · {duration}. No audio or remote input. Select Stop in the app to end this attempt."
-            )
+        } else if let Surface::Window(panel, rate) = surface {
+            let mbps = panel.mbps(*rate);
+            let quality = match rate {
+                Bitrate::Default => "Balanced (8 Mbps)".to_owned(),
+                _ => format!("{mbps} Mbps"),
+            };
+            if let Some(height) = panel.fast_height() {
+                let width = if height == 1440 { 2560 } else { 2880 };
+                format!(
+                    "View only · GDI · Experimental {width} × {height} · 120 fps target ({mbps} Mbps) · {duration}. Requires a 2560 × 1440 source. Fits with black padding as needed. No fallback, audio or remote input. Select Stop in the app to end this attempt."
+                )
+            } else if matches!(panel, Panel::P1440) {
+                format!(
+                    "View only · GDI · Experimental 2560 × 1440 at 60 Hz · {quality} · {duration}. Exact source size only. No fallback, audio or remote input. Select Stop in the app to end this attempt."
+                )
+            } else {
+                format!(
+                    "View only · GDI · 1080p60 · {quality} · {duration}. No audio or remote input. Select Stop in the app to end this attempt."
+                )
+            }
         } else {
             format!(
                 "View only · 1080p60 · 8 Mbps · {duration}. No audio or remote input. Stop with Ctrl+C in this console."
@@ -375,7 +424,11 @@ impl Share {
         length: ShareLength,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
-        self.execute(length, Surface::Window, cancel)
+        self.execute(
+            length,
+            Surface::Window(Panel::P1080, Bitrate::Default),
+            cancel,
+        )
     }
 
     /// One experimental view-only 2560 × 1440 attempt. The caller must
@@ -386,7 +439,11 @@ impl Share {
         length: ShareLength,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
-        self.execute(length, Surface::Window1440, cancel)
+        self.execute(
+            length,
+            Surface::Window(Panel::P1440, Bitrate::Default),
+            cancel,
+        )
     }
 
     /// One view-only attempt from a 2560 × 1440 source. The chosen output
@@ -397,13 +454,27 @@ impl Share {
         height: u32,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
-        let output = match height {
-            1440 => HighRate::H1440,
-            1600 => HighRate::H1600,
-            1800 => HighRate::H1800,
+        let panel = Panel::select(height, 120)?;
+        self.execute(length, Surface::Window(panel, Bitrate::Default), cancel)
+    }
+
+    /// One installed, view-only attempt with a non-default bitrate.
+    /// Both owners must explicitly choose the same profile, duration and rate.
+    pub fn run_window_bitrate(
+        self,
+        length: ShareLength,
+        height: u32,
+        fps: u32,
+        mbps: u32,
+        cancel: impl Fn() -> bool,
+    ) -> std::result::Result<Report, Failure> {
+        let panel = Panel::select(height, fps)?;
+        let rate = match mbps {
+            120 => Bitrate::Mbps120,
+            240 => Bitrate::Mbps240,
             _ => return Err(Failure::At(Stage::Approval)),
         };
-        self.execute(length, Surface::Window120(output), cancel)
+        self.execute(length, Surface::Window(panel, rate), cancel)
     }
 
     /// The caller owns a local, attended control surface throughout this
@@ -530,8 +601,18 @@ mod tests {
         let pin = std::array::from_fn(|i| i as u8);
         let short = ShareLength::Trial;
         let long = ShareLength::UpTo65Minutes;
-        let share = host.review_text(&profile, &pin, long, &Surface::Window);
-        let view = laptop.review_text(&profile, &pin, short, &Surface::Window);
+        let share = host.review_text(
+            &profile,
+            &pin,
+            long,
+            &Surface::Window(Panel::P1080, Bitrate::Default),
+        );
+        let view = laptop.review_text(
+            &profile,
+            &pin,
+            short,
+            &Surface::Window(Panel::P1080, Bitrate::Default),
+        );
         for prompt in [&share, &view] {
             for detail in [
                 "View only · GDI · 1080p60 · Balanced (8 Mbps)",
@@ -552,19 +633,47 @@ mod tests {
         assert!(view.contains("decoder adapter 7"));
         assert!(view.contains("15 seconds") && !view.contains("65 minutes"));
         for (endpoint, length) in [(&host, long), (&laptop, short)] {
-            for output in [HighRate::H1440, HighRate::H1600, HighRate::H1800] {
-                let text =
-                    endpoint.review_text(&profile, &pin, length, &Surface::Window120(output));
-                assert!(
-                    text.contains(&format!("× {} · 120 fps target (60 Mbps)", output.height()))
+            for panel in [
+                Panel::P1080,
+                Panel::P1440,
+                Panel::H1440,
+                Panel::H1600,
+                Panel::H1800,
+            ] {
+                for (rate, expected) in [
+                    (Bitrate::Mbps120, "120 Mbps"),
+                    (Bitrate::Mbps240, "240 Mbps"),
+                ] {
+                    let text =
+                        endpoint.review_text(&profile, &pin, length, &Surface::Window(panel, rate));
+                    assert!(text.contains(expected));
+                    assert!(!text.contains("Balanced") && !text.contains("60 Mbps"));
+                    assert!(text.contains("View only"));
+                }
+            }
+            for output in [Panel::H1440, Panel::H1600, Panel::H1800] {
+                let text = endpoint.review_text(
+                    &profile,
+                    &pin,
+                    length,
+                    &Surface::Window(output, Bitrate::Default),
                 );
+                assert!(text.contains(&format!(
+                    "× {} · 120 fps target (60 Mbps)",
+                    output.fast_height().unwrap()
+                )));
                 assert!(text.contains("Requires a 2560 × 1440 source"));
                 assert!(text.contains("No fallback, audio or remote input"));
                 assert_eq!(text.contains("1800 ticks (15 seconds)"), length == short);
                 assert_eq!(text.contains("65 minutes"), length == long);
                 assert!(!text.contains("Balanced"));
             }
-            let high = endpoint.review_text(&profile, &pin, length, &Surface::Window1440);
+            let high = endpoint.review_text(
+                &profile,
+                &pin,
+                length,
+                &Surface::Window(Panel::P1440, Bitrate::Default),
+            );
             assert!(high.contains("Experimental 2560 × 1440 at 60 Hz"));
             assert!(high.contains("Balanced (8 Mbps)"));
             assert!(high.contains("No fallback, audio or remote input"));

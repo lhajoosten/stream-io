@@ -8,7 +8,8 @@ and notifications. The default is **15 seconds** (900 source ticks at
 attended session. Neither choice can extend an existing connection.
 The default is progressive 1920 × 1080 H.264 at 8,000,000 bps.
 The installed app also offers experimental 2560 × 1440 at the same rate
-and three experimental 120 fps targets at 60,000,000 bps.
+and three experimental 120 fps targets at 60,000,000 bps by default.
+All five installed profiles also offer 120 Mbps and 240 Mbps overrides.
 No audio, input, saving, replay, automatic retries or fallback displays.
 The [generated trial](LIVE-TEST.md) and [local display check](../../prototypes/windows-video/encode/LOCAL-DISPLAY.md)
 remain independent. Their approvals never authorize sharing.
@@ -24,9 +25,9 @@ when two displays have the same size. Leave Windows display settings
 unchanged. Use a clean moving scene and keep private content off the
 selected display.
 
-Choose the same resolution, target frame rate and duration on both
-machines. All display paths use the GDI reference viewer. Both 60 fps
-options use the Balanced preset.
+Choose the same resolution, target frame rate, bitrate and duration on both
+machines. All display paths use the GDI reference viewer. **Profile default**
+uses Balanced at 8 Mbps for 60 fps and 60 Mbps for 120 fps.
 
 - **1080p** calls `live::Share::run_window(length, cancel)`. The host
   sends a 1920 × 1080 stream from a 1920 × 1080 source or scales down a
@@ -49,9 +50,17 @@ options use the Balanced preset.
   fail without fallback. A 120 fps target does not establish capture,
   decode, paint or physical refresh cadence.
 
+With **120 Mbps** or **240 Mbps** selected, the installed app calls
+`run_window_bitrate(length, height, fps, mbps, cancel)` for that same
+profile. The two owners must agree on the exact rate for each attempt.
+These rates can overload a link or exceed codec capabilities. They are
+requests, with no automatic downgrade. The 1080p60 overrides require
+H.264 Main level 5.1. Neither the console, synthetic test nor gameplay
+can opt into an override.
+
 Each attempt opens a local
 **Review display share** dialog on each machine before listening or
-connecting. Check the peer, fingerprints, action and duration. Scroll
+connecting. Check the peer, fingerprints, bitrate, action and duration. Scroll
 if necessary. Initial Enter makes no decision. Choose **Approve once**
 within 60 seconds, or decline with **Cancel**, Esc or close. After the
 laptop connects and authenticates, the gaming PC still requires a separate
@@ -163,6 +172,8 @@ a fresh session ID. A synthetic opening cannot start a display codec.
 The laptop starts its viewer after the authenticated `PRE1` probe. Only
 after its acknowledgment may the host launch the sharing child.
 
+These openings and argument lists apply to profile defaults.
+
 | Owner choice | Opening | Host child | Local greeting | Viewer child | Allowed ticks |
 | --- | --- | --- | --- | --- | --- |
 | 1080p · 15 seconds | `DSP1` | `--share-display-once` | `VIEW1` | `--live-display` | 0–899 |
@@ -175,6 +186,18 @@ after its acknowledgment may the host launch the sharing child.
 | 1600p120 · up to 65 minutes | `H162` | `--share-display-session` | `H1665` | `--live-display-session` | 0–467999 |
 | 1800p120 · 15 seconds | `H181` | `--share-display-once` | `H1815` | `--live-display` | 0–1799 |
 | 1800p120 · up to 65 minutes | `H182` | `--share-display-session` | `H1865` | `--live-display-session` | 0–467999 |
+
+An override retains the pinned executable and five-byte local greeting.
+Both helpers receive exactly two additional trailing arguments,
+`--mbps 120` or `--mbps 240`. Before either helper launches, the
+authenticated four-byte opening uses `B1` for 120 Mbps or `B2` for
+240 Mbps, then a profile letter and duration digit. Letters `A` through
+`E` identify 1080p60, 1440p60, 1440p120, 1600p120 and 1800p120
+respectively. Digit `1` requests a trial and `2` the longer session.
+For example, `B2D1` requests 1600p120 at 240 Mbps for 15 seconds.
+Each side checks every SIO1 header against the agreed rate in bits per
+second (120,000,000 or 240,000,000 for an override). A rate change
+terminates the attempt.
 
 The local greeting is followed by a space, the leading 8 bytes of the
 authenticated laptop certificate's SHA-256 as 16 uppercase hex digits,
@@ -205,8 +228,8 @@ most 16 submitted pictures awaiting receipts and lets END bypass that
 limit for drain. Only adjacent picture probes may overlap. The host
 drains picture acknowledgments before END, and the laptop verifies the
 complete decoder receipt before acknowledging END. At 120 fps use
-`ShareLength::ticks_120()` and `Timing::ordered(true)`. The fixed 60 Mbps
-rate is independent of the report's synthetic preset field. Long runs
+`ShareLength::ticks_120()` and `Timing::ordered(true)`. The display
+bitrate is independent of the report's synthetic preset field. Long runs
 at this target allow at most 468,000 frames and receipts and 468,003 probes.
 
 All modes enforce the 1 MiB body cap, increasing tick IDs starting at
@@ -289,6 +312,8 @@ policy and TLS on 127.0.0.1 with disposable identities and stand-in codecs.
 They exercise matching duration, mismatch, interruption and near-end
 tick IDs. Disposable workers call all app profiles for both durations and verify
 refusal of mismatched resolutions, rates, lengths, codec names and pins.
+They exercise both bitrate overrides across all five profiles, check
+exact helper arguments, and simulate a rate change after picture zero.
 The 1080p cases also cover Stop during simulated host review and Stop
 after the first delivered frame.
 The loopback build bypasses the GUI. Windows-only hidden dialog tests

@@ -69,7 +69,7 @@ public:
     explicit Stream(EncodePreset preset, ShareDuration length = ShareDuration::trial)
         : bitrate_(preset.bitrate_bps), length_(length) {
         if ((length_ == ShareDuration::session || pattern_rate == 120) &&
-            bitrate_ != share_preset.bitrate_bps) {
+            !valid_display_bitrate(bitrate_)) {
             throw std::invalid_argument("display bitrate");
         }
     }

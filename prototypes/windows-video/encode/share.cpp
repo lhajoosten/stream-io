@@ -95,15 +95,15 @@ void list_displays(std::uint32_t index) {
 void trial(const share::Request& request) {
     const auto& selection = request.selection;
     const share::Supervisor supervisor(request.duration);
-    live::Pipe pipe(share_preset, request.duration);
+    live::Pipe pipe(request.preset, request.duration);
     const auto factory = local_factory();
     const Route route(*factory.Get(), selection, Purpose::share);
     route.verify();
-    const share::Owner owner(selection, route.monitor(), route.size(), supervisor);
+    const share::Owner owner(request, route.monitor(), route.size(), supervisor);
     owner.wait();
     route.verify();
     owner.verify();
-    run(route.selected(), true, share_preset, [&](auto& transform, auto& events, Streams streams,
+    run(route.selected(), true, request.preset, [&](auto& transform, auto& events, Streams streams,
                                                  const VideoDevice& graphics, auto& inputs) {
         owner.verify();
         route.verify();
@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
                    "       video-share --share-display-once|--share-display-session "
 #endif
                    "<adapter> <output> "
-                   "<0xDEVICE> <HIGH8:LOW8> <DISPLAYn> (approved supervisor only)\n", stderr);
+                   "<0xDEVICE> <HIGH8:LOW8> <DISPLAYn> [--mbps 120|240] (approved supervisor only)\n", stderr);
         return static_cast<int>(Exit::usage);
     }
     try {

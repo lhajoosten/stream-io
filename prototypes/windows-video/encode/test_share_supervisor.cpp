@@ -120,6 +120,14 @@ void check_desktop_descriptors() {
 
 void exercise() {
     check_desktop_descriptors();
+    const encoder::Streams original{0, 0, share_preset};
+    require(original.fixed_level() == experimental &&
+            original.verify_bitrate() == (pattern_rate == 120));
+    for (const auto bps : {120'000'000u, 240'000'000u}) {
+        const encoder::Streams streams{0, 0, {"Desktop override", bps}};
+        require(streams.verify_bitrate() && streams.fixed_level() &&
+                streams.level() == (pattern_height > 1440 ? 60u : pattern_rate == 120 ? 52u : 51u));
+    }
     constexpr auto trial = pattern_rate == 120
         ? (pattern_height == 1440 ? "H1415 " : pattern_height == 1600 ? "H1615 " : "H1815 ")
         : (experimental ? "QHD15 " : "VIEW1 ");

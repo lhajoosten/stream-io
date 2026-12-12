@@ -124,6 +124,22 @@ impl Owner {
     }
 }
 
+fn bitrate_case(case: &str, host: bool) -> (&str, Option<u32>) {
+    if let Some(base) = case.strip_prefix("b120-") {
+        (base, Some(120))
+    } else if let Some(base) = case.strip_prefix("b240-") {
+        (base, Some(240))
+    } else {
+        let rate = match case {
+            "window-mismatch-default" if host => Some(120),
+            "window-mismatch-bitrate" => Some(if host { 120 } else { 240 }),
+            "window-wrong-bitrate" => Some(240),
+            _ => None,
+        };
+        (case, rate)
+    }
+}
+
 fn target_120(case: &str, host: bool) -> Option<u32> {
     match case {
         "window-120-1440-trial" | "window-120-1440-long" => Some(1440),
@@ -132,6 +148,8 @@ fn target_120(case: &str, host: bool) -> Option<u32> {
         | "window-120-1800-long"
         | "window-120-stop"
         | "window-120-revoke"
+        | "window-mismatch-bitrate"
+        | "window-wrong-bitrate"
         | "window-mismatch-120-length" => Some(1800),
         "window-mismatch-120-size" => Some(if host { 1600 } else { 1800 }),
         "window-mismatch-120-rate" if host => Some(1440),
@@ -176,7 +194,7 @@ fn named_codec(mut request: Share, suffix: &str) -> Share {
 
 // Use the same isolated pair and codecs to cover the app's public API
 // without constructing a gameplay session or granting optional channels.
-fn window(request: Share, case: &str, host: bool, length: ShareLength) {
+fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Option<u32>) {
     use stream_io_native_session::live::{Presenter, Preset};
 
     let cancel_here = matches!(
@@ -199,16 +217,24 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength) {
         cancel_here && marker.exists()
     };
     let output = target_120(case, host);
-    let result = if let Some(height) = output {
-        named_codec(request, &format!("{height}-120")).run_window_120(length, height, stop)
+    let (request, height, fps) = if let Some(height) = output {
+        (named_codec(request, &format!("{height}-120")), height, 120)
     } else if high_resolution(case, host) {
-        high_codec(request).run_window_1440(length, stop)
+        (high_codec(request), 1440, 60)
     } else {
-        request.run_window(length, stop)
+        (request, 1080, 60)
+    };
+    let result = match mbps {
+        Some(rate) => request.run_window_bitrate(length, height, fps, rate, stop),
+        None if fps == 120 => request.run_window_120(length, height, stop),
+        None if height == 1440 => request.run_window_1440(length, stop),
+        None => request.run_window(length, stop),
     };
     assert_eq!(revoked.get(), revoke);
     if case.starts_with("window-mismatch-") {
         assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    } else if case == "window-wrong-bitrate" {
+        assert_ne!(result.unwrap_err(), Failure::Cleanup);
     } else if output.is_some() && !matches!(case, "window-120-stop" | "window-120-revoke") {
         let report = result.unwrap();
         assert_eq!(report.presenter, Presenter::Reference);
@@ -244,6 +270,7 @@ fn endpoint(case: &str, host: bool) {
     let role = if host { Role::Host } else { Role::Laptop };
     let suffix = if host { "server" } else { "client" };
     let dir = fixtures().join(format!("play-{case}-{suffix}"));
+    let (case, mbps) = bitrate_case(case, host);
     let length = if long_session(case, host) {
         ShareLength::UpTo65Minutes
     } else {
@@ -252,6 +279,7 @@ fn endpoint(case: &str, host: bool) {
     let adapter = match case {
         "pending" | "window-pending" if host => "13",
         "window-trial" | "window-1440-trial" => "0",
+        "window-wrong-bitrate" => "41",
         "window-long" | "window-1440-long" => "17",
         "window-stop" | "window-120-stop" | "window-120-revoke" => "16",
         _ if target_120(case, host).is_some() => "0",
@@ -260,7 +288,7 @@ fn endpoint(case: &str, host: bool) {
     };
     let request = request(&dir, role, adapter);
     if case.starts_with("window-") {
-        return window(request, case, host, length);
+        return window(request, case, host, length, mbps);
     }
     if case == "view-only" && host {
         assert!(request.run(|| false).is_err());
@@ -338,6 +366,10 @@ fn launch(case: &str, host: bool, dir: &Path) -> Command {
         .env("STREAM_IO_FIXTURE_HINT", hint)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let (case, mbps) = bitrate_case(case, host);
+    if let Some(rate) = mbps {
+        child.env("STREAM_IO_FIXTURE_MBPS", rate.to_string());
+    }
     if let Some(height) = target_120(case, host) {
         child.env("STREAM_IO_FIXTURE_120", height.to_string());
     }
@@ -373,6 +405,19 @@ fn one_authenticated_display_and_optional_channels() {
         "window-120-1600-long",
         "window-120-1800-trial",
         "window-120-1800-long",
+        "b120-window-trial",
+        "b240-window-long",
+        "b120-window-1440-long",
+        "b240-window-1440-trial",
+        "b120-window-120-1440-trial",
+        "b240-window-120-1440-long",
+        "b120-window-120-1600-long",
+        "b240-window-120-1600-trial",
+        "b120-window-120-1800-trial",
+        "b240-window-120-1800-long",
+        "window-mismatch-default",
+        "window-mismatch-bitrate",
+        "window-wrong-bitrate",
         "window-120-stop",
         "window-120-revoke",
         "window-mismatch-120-length",
@@ -405,6 +450,10 @@ fn one_authenticated_display_and_optional_channels() {
         let mut reported = String::new();
         errors.read_to_string(&mut reported).unwrap();
         assert!(status.success(), "{case}: {reported}");
+        if case == "window-wrong-bitrate" {
+            assert!(codecs().join("encoded").exists());
+            assert!(codecs().join("decoded").exists());
+        }
         if matches!(case, "wrong-length" | "view-only") || case.starts_with("window-mismatch-") {
             assert!(!codecs().join("encoded").exists());
             assert!(!codecs().join("decoded").exists());
@@ -473,6 +522,19 @@ fn window_rejects_cross_resolution_codec_names_and_wrong_hashes_before_connectin
         let mut bad = high();
         bad.expected_sha256[0] ^= 1;
         let trial = ShareLength::Trial;
+        for (height, fps, rate) in [
+            (1080, 120, 120),
+            (1800, 60, 240),
+            (1440, 90, 120),
+            (1080, 60, 0),
+            (1080, 60, 8),
+            (1440, 120, 60),
+            (1080, 60, 121),
+            (1440, 120, u32::MAX),
+        ] {
+            let failure = low().run_window_bitrate(trial, height, fps, rate, || false);
+            assert_eq!(failure.unwrap_err(), Failure::At(Stage::Approval));
+        }
         let fast = || named_codec(low(), "1440-120");
         let mut bad_fast = fast();
         bad_fast.expected_sha256[0] ^= 1;

@@ -3,12 +3,26 @@
 #include "../pattern/pattern.hpp"
 
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 namespace windows_video {
 
 // Bound at launch on both ends. Neither an AU nor continued traffic can
 // select the session budget or extend the original deadline.
 enum class ShareDuration { trial, session };
+
+// Explicit overrides use canonical decimal Mbps. Omitting the option is
+// the only way to request a profile's original bitrate.
+constexpr std::optional<std::uint32_t> display_bitrate(std::string_view token) {
+    if (token == "120") return 120'000'000;
+    if (token == "240") return 240'000'000;
+    return std::nullopt;
+}
+
+constexpr bool valid_display_bitrate(std::uint32_t bps) {
+    return bps == pattern_bitrate || bps == 120'000'000 || bps == 240'000'000;
+}
 
 inline constexpr std::uint32_t session_seconds = 65 * 60;
 inline constexpr std::uint32_t session_ticks = session_seconds * pattern_rate;

@@ -100,8 +100,8 @@ pub struct PresentationStats {
 
 #[derive(Debug)]
 pub struct Report {
-    /// Synthetic quality preference. View-only 120 fps uses a fixed
-    /// 60 Mbps stream independent of the default Balanced preference.
+    /// Synthetic quality preference. Installed display sharing uses the
+    /// independently approved profile and bitrate.
     pub preset: Preset,
     /// Interprets frame markers on the laptop. The host has no local markers
     /// and always uses Reference, independent of the laptop's selection.
@@ -175,7 +175,7 @@ fn tcp_summary_uses_only_the_final_rtt_and_checked_byte_deltas() {
 
 fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     let (command, _pin) = trial.command()?;
-    let opening = trial.opening();
+    let opening = &trial.opening();
     let display = trial.display();
     let sample = |socket: &crate::DeadlineSocket| {
         if display {
@@ -198,9 +198,15 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     } else {
         length.transfer()
     };
-    let high_rate = trial.high_rate().is_some();
+    let high_rate = trial
+        .window()
+        .is_some_and(|(panel, _)| panel.fast_height().is_some());
+    let bitrate = trial.window().map_or_else(
+        || trial.preset.bps(),
+        |(panel, rate)| panel.mbps(rate) * 1_000_000,
+    );
     let pipelined = !display || high_rate;
-    let mut stream = Stream::new(trial.preset, length, high_rate);
+    let mut stream = Stream::new(bitrate, length, high_rate);
     let mut timing = Timing::default();
     let mut control = Events::Window(watch.control.clone());
     let cancelled = || watch.control.io_phase().is_err();

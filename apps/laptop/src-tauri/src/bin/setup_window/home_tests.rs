@@ -256,6 +256,8 @@ fn desktop_requires_hardware_home_and_latest_pairing() {
                 "desktop_1440_120_session_0",
                 "desktop_1600_120_trial_0",
                 "desktop_1800_120_session_0",
+                "desktop_b120_trial_0",
+                "desktop_b240_1440_120_session_0",
                 "desktop_status",
                 "desktop_stop",
             ] {
@@ -314,6 +316,8 @@ fn desktop_stop_and_close_exclude_every_other_worker_until_join() {
         (false, "desktop_1440_session_0"),
         (true, "desktop_1600_120_trial_0"),
         (false, "desktop_1800_120_session_0"),
+        (true, "desktop_b120_1440_trial_0"),
+        (false, "desktop_b240_1600_120_session_0"),
     ] {
         let mut home = hardware(Role::Laptop);
         let (entered, worker) = mpsc::sync_channel(0);

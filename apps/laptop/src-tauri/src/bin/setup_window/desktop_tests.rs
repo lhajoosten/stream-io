@@ -147,6 +147,22 @@ fn desktop_only_accepts_canonical_commands_for_each_role() {
             "desktop_1800_120_session_+1",
             "desktop_1800_120_status",
             "desktop_1800_120_stop",
+            "desktop_b120_status",
+            "desktop_b240_list",
+            "desktop_b120_stop",
+            "desktop_b120_1440_120_trial_01",
+            "desktop_b240_1800_120_session_16",
+            "desktop_b120_1080_trial_0",
+            "desktop_b240_1800_session_0",
+            "desktop_b120_b240_trial_0",
+            "desktop_1440_b120_trial_0",
+            "desktop_b0120_trial_0",
+            "desktop_b+120_trial_0",
+            "desktop_b２４０_trial_0",
+            "desktop_b8_trial_0",
+            "desktop_b60_1440_120_trial_0",
+            "desktop_b241_1440_trial_0",
+            "desktop_b120_trial_0_d3d11",
             "desktop_saved",
             "desktop_retry",
             "desktop_trial_1_d3d11",
@@ -165,6 +181,8 @@ fn desktop_only_accepts_canonical_commands_for_each_role() {
                 "desktop_1440_120_trial_1",
                 "desktop_1600_120_session_15",
                 "desktop_1800_120_trial_2",
+                "desktop_b120_trial_1",
+                "desktop_b240_1800_120_session_15",
             ] {
                 assert!(Action::parse(bad, role).is_none(), "{bad}");
             }
@@ -258,7 +276,15 @@ fn inventory_exposes_only_dimensions_and_numbers_and_is_consumed_once() {
             &live.owner,
             |_| "paired",
             |job, _| {
-                let Job::Share(share, length, Profile::P1080) = job else {
+                let Job::Share(
+                    share,
+                    Selection {
+                        length,
+                        profile: Profile::P1080,
+                        override_mbps: None,
+                    },
+                ) = job
+                else {
                     panic!()
                 };
                 assert_eq!(length, ShareLength::UpTo65Minutes);
@@ -292,7 +318,14 @@ fn inventory_exposes_only_dimensions_and_numbers_and_is_consumed_once() {
 fn dedicated_profiles_require_the_exact_selected_source_and_never_reuse_it_for_fallback() {
     let live = live(Role::Host);
     let mut desktop = package(&live);
-    for name in ["1440", "1440_120", "1600_120", "1800_120"] {
+    for name in [
+        "1440",
+        "1440_120",
+        "1600_120",
+        "1800_120",
+        "b120_1440",
+        "b240_1800_120",
+    ] {
         let start = format!("desktop_{name}_trial_0");
         for (width, height) in [
             (1920, 1080),
@@ -326,75 +359,82 @@ fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
     for role in [Role::Host, Role::Laptop] {
         let live = live(role);
         let mut desktop = package(&live);
-        for (profile, suffix, host, laptop) in [
-            (Profile::P1080, "", 0xcd, 0xab),
-            (Profile::P1440, "-1440", 0xef, 0x89),
-            (Profile::P1440_120, "-1440-120", 0x10, 0x11),
-            (Profile::P1600_120, "-1600-120", 0x20, 0x21),
-            (Profile::P1800_120, "-1800-120", 0x30, 0x31),
+        for (profile, suffix, host, laptop, format) in [
+            (Profile::P1080, "", 0xcd, 0xab, (1080, 60)),
+            (Profile::P1440, "-1440", 0xef, 0x89, (1440, 60)),
+            (Profile::P1440_120, "-1440-120", 0x10, 0x11, (1440, 120)),
+            (Profile::P1600_120, "-1600-120", 0x20, 0x21, (1600, 120)),
+            (Profile::P1800_120, "-1800-120", 0x30, 0x31, (1800, 120)),
         ] {
-            for (mode, expected) in [
-                ("trial", ShareLength::Trial),
-                ("session", ShareLength::UpTo65Minutes),
-            ] {
-                let (index, program, pin) = match role {
-                    Role::Host => {
-                        let mut choices = inventory();
-                        choices[0].width = 1920;
-                        choices[0].height = 1080;
-                        desktop.phase = Phase::Ready(choices);
-                        (1, "video-share", host)
-                    }
-                    Role::Laptop => (0, "video-decode", laptop),
-                };
-                let command = format!("desktop{}_{mode}_{index}", suffix.replace('-', "_"));
-                let start = Action::parse(&command, role).unwrap();
-                desktop
-                    .start(
-                        start,
-                        &live.owner,
-                        |_| "paired",
-                        move |job, _| {
-                            let Job::Share(share, length, selected) = &job else {
-                                panic!()
-                            };
-                            assert_eq!(*length, expected);
-                            assert_eq!(*selected, profile);
-                            match role {
-                                Role::Host => assert!(matches!(share.endpoint, Endpoint::Host(_))),
-                                Role::Laptop => {
-                                    assert!(matches!(share.endpoint, Endpoint::Laptop(3)))
+            assert_eq!(profile.height_and_fps(), format);
+            for (prefix, mbps) in [("", None), ("_b120", Some(120)), ("_b240", Some(240))] {
+                for (mode, expected) in [
+                    ("trial", ShareLength::Trial),
+                    ("session", ShareLength::UpTo65Minutes),
+                ] {
+                    let (index, program, pin) = match role {
+                        Role::Host => {
+                            let mut choices = inventory();
+                            choices[0].width = 1920;
+                            choices[0].height = 1080;
+                            desktop.phase = Phase::Ready(choices);
+                            (1, "video-share", host)
+                        }
+                        Role::Laptop => (0, "video-decode", laptop),
+                    };
+                    let command =
+                        format!("desktop{prefix}{}_{mode}_{index}", suffix.replace('-', "_"));
+                    let start = Action::parse(&command, role).unwrap();
+                    desktop
+                        .start(
+                            start,
+                            &live.owner,
+                            |_| "paired",
+                            move |job, _| {
+                                let Job::Share(share, selected) = &job else {
+                                    panic!()
+                                };
+                                assert_eq!(selected.length, expected);
+                                assert_eq!(selected.profile, profile);
+                                assert_eq!(selected.override_mbps, mbps);
+                                match role {
+                                    Role::Host => {
+                                        assert!(matches!(share.endpoint, Endpoint::Host(_)))
+                                    }
+                                    Role::Laptop => {
+                                        assert!(matches!(share.endpoint, Endpoint::Laptop(3)))
+                                    }
                                 }
-                            }
-                            assert_eq!(
-                                share.executable,
-                                std::env::temp_dir().join(format!("{program}{suffix}.exe"))
-                            );
-                            assert_eq!(share.expected_sha256, [pin; 32]);
-                            // Exercise the real dispatch with Stop set before any approval.
-                            assert!(matches!(
-                                job.execute(&AtomicBool::new(true)),
-                                Err(Failure::Cancelled)
-                            ));
-                            Err(match role {
-                                Role::Host => Failure::At(Stage::Connection),
-                                Role::Laptop => Failure::ViewerClosed,
-                            })
-                        },
-                    )
-                    .unwrap();
-                if role == Role::Laptop {
-                    assert_eq!(finish(&mut desktop), DesktopReply::State("viewer"));
-                } else {
-                    assert_eq!(
-                        finish(&mut desktop),
-                        DesktopReply::Failed("failed", "connection")
-                    );
-                    assert!(
-                        desktop
-                            .command("desktop_session_1", &live, false, |_| panic!())
-                            .is_none()
-                    );
+                                assert_eq!(
+                                    share.executable,
+                                    std::env::temp_dir().join(format!("{program}{suffix}.exe"))
+                                );
+                                assert_eq!(share.expected_sha256, [pin; 32]);
+                                // Exercise the real dispatch with Stop set before any approval.
+                                assert!(matches!(
+                                    job.execute(&AtomicBool::new(true)),
+                                    Err(Failure::Cancelled)
+                                ));
+                                Err(match role {
+                                    Role::Host => Failure::At(Stage::Connection),
+                                    Role::Laptop => Failure::ViewerClosed,
+                                })
+                            },
+                        )
+                        .unwrap();
+                    if role == Role::Laptop {
+                        assert_eq!(finish(&mut desktop), DesktopReply::State("viewer"));
+                    } else {
+                        assert_eq!(
+                            finish(&mut desktop),
+                            DesktopReply::Failed("failed", "connection")
+                        );
+                        assert!(
+                            desktop
+                                .command("desktop_session_1", &live, false, |_| panic!())
+                                .is_none()
+                        );
+                    }
                 }
             }
         }

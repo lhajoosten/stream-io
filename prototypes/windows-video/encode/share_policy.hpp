@@ -49,14 +49,23 @@ inline std::string inventory_line(const Selection& selection, FrameSize size) {
 struct Request {
     Selection selection;
     ShareDuration duration;
+    EncodePreset preset;
 };
 
 inline std::optional<Request> parse(int argc, const char* const* argv) {
+    auto preset = share_preset;
+    if (argc == 9) {
+        if (std::string_view(argv[7]) != "--mbps") return std::nullopt;
+        const auto bitrate = display_bitrate(argv[8]);
+        if (!bitrate) return std::nullopt;
+        preset = {"Desktop override", *bitrate};
+        argc -= 2;
+    }
     if (const auto once = parse_selection(argc, argv, "--share-display-once")) {
-        return Request{*once, ShareDuration::trial};
+        return Request{*once, ShareDuration::trial, preset};
     }
     if (const auto session = parse_selection(argc, argv, "--share-display-session")) {
-        return Request{*session, ShareDuration::session};
+        return Request{*session, ShareDuration::session, preset};
     }
     return std::nullopt;
 }

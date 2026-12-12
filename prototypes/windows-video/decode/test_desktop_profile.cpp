@@ -67,6 +67,35 @@ void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+void check_launch() {
+    for (const auto* command : {"--live-display", "--live-display-session"}) {
+        const char* args[] = {"decode", command, "0", "--mbps", "120", "--mbps", "240"};
+        const auto plain = live::parse_launch(3, args);
+        require(plain && plain->target_bitrate == pattern_bitrate &&
+                plain->source == live::parse_source(command), "default display launch");
+        for (auto value : {"120", "240"}) {
+            args[4] = value;
+            const auto selected = live::parse_launch(5, args);
+            require(selected && selected->source == plain->source &&
+                    selected->target_bitrate == (value[0] == '1' ? 120'000'000u : 240'000'000u),
+                    "display override");
+        }
+        require(!live::parse_launch(4, args) && !live::parse_launch(6, args) &&
+                !live::parse_launch(7, args), "trailing arguments");
+        for (auto invalid : {"", "8", "60", "0120", "120 ", "+240", "240.0", "241"}) {
+            args[4] = invalid;
+            require(!live::parse_launch(5, args), "noncanonical bitrate");
+        }
+        args[4] = "120";
+        args[3] = "--Mbps";
+        require(!live::parse_launch(5, args), "invalid flag");
+    }
+    for (const auto* command : {"--live-synthetic", "--live-synthetic-d3d11", "--probe"}) {
+        const char* args[] = {"decode", command, "0", "--mbps", "120"};
+        require(!live::parse_launch(5, args), "override escaped display mode");
+    }
+}
+
 void check_access_units() {
     auto other = h == 1600 ? tall120 : h == 1800 ? wide120 : experimental ? hd : qhd;
     other[7] = active[7]; // Same level, wrong coded dimensions.
@@ -97,6 +126,14 @@ void check_access_units() {
             require(!valid(bad), "wrong crop amount");
         }
     }
+    static_assert(live::display_level(false) == live::h264_level);
+    static_assert(live::display_level(true) == (experimental ? live::h264_level : 51));
+    bad = active;
+    bad[7] = 42;
+    for (bool first : {true, false}) {
+        AnnexBMarkers markers;
+        require(!live::check_picture(bad, first, markers, true), "override accepted low level");
+    }
     // Additional I slices beginning at the final macroblock and one past.
     const auto prefix = active + "\0\0\1\x65"s;
     const auto final_slice = h == 1800 ? "\0\x02\x7b\xa3\xc0"s :
@@ -108,7 +145,8 @@ void check_access_units() {
 
 void check_pipe() {
     const auto accepts = [](const std::string& picture, live::Source mode,
-                            unsigned rate, std::uint32_t last_tick) {
+                            unsigned rate, std::uint32_t last_tick, unsigned selected = mbps,
+                            unsigned final_rate = 0) {
         std::string wire;
         const auto append = [&](std::uint64_t value, unsigned count) {
             while (count) wire += static_cast<char>(value >> (8 * --count));
@@ -119,7 +157,7 @@ void check_pipe() {
             wire += "SIO1";
             const auto id = tick == fps + 1 ? last_tick : tick;
             append(id, 4);
-            append(rate * 1'000'000, 4);
+            append((tick == fps + 1 && final_rate ? final_rate : rate) * 1'000'000, 4);
             append(stamp(id < fps ? 0 : id), 8);
             append(stamp(id) + 1, 8);
             append(picture.size(), 4);
@@ -134,7 +172,7 @@ void check_pipe() {
             remaining.remove_prefix(n);
             return n;
         };
-        live::Stream stream(mode);
+        live::Stream stream(mode, selected * 1'000'000);
         try {
             live::Progress progress;
             live::Picture visible;
@@ -166,7 +204,26 @@ void check_pipe() {
                 !accepts(active, mode, fps == 120 ? 8 : 60, fps + 1) &&
                 !accepts(active, mode, 12, fps + 1) && !accepts(active, mode, 5, fps + 1),
                 "desktop pipe profile");
+
+        auto high = active;
+        if constexpr (h == 1080) high[7] = 51;
+        for (unsigned selected : {120u, 240u}) {
+            const unsigned other = selected == 120 ? 240 : 120;
+            require(accepts(high, mode, selected, limit - 1, selected) &&
+                    !accepts(active, mode, mbps, fps + 1, selected) &&
+                    !accepts(high, mode, selected, fps + 1) &&
+                    !accepts(high, mode, other, fps + 1, selected) &&
+                    !accepts(high, mode, selected, fps + 1, selected, other),
+                    "override must match launch on every frame");
+            if constexpr (h == 1080) {
+                require(!accepts(active, mode, selected, fps + 1, selected),
+                        "1080p override must signal level 5.1");
+            }
+        }
+        require(!accepts(high, mode, 119, fps + 1, 119), "unsupported override");
     }
+    require(!accepts(active, live::Source::synthetic, 120, fps + 1),
+            "synthetic accepted display override");
 }
 
 void check_surface() {
@@ -213,8 +270,18 @@ void check_view() {
     require(panel.format(stream, {}, false, true, exact.sizing) && has(L"View: 1:1") &&
             has(h == 1800 ? L"2880 × 1800" : h == 1600 ? L"2880 × 1600" :
                 experimental ? L"2560 × 1440" : L"1920 × 1080"), "display status");
+    for (unsigned rate : {120u, 240u}) {
+        live::Stream selected(live::Source::display, rate * 1'000'000);
+        selected.bitrate = selected.target_bitrate;
+        require(panel.format(selected, {}, false, true) &&
+                has(rate == 120 ? L"120 Mbps requested" : L"240 Mbps requested") &&
+                has(fps == 120 ? L"120 fps requested" : L"60 fps requested") &&
+                !has(L"Balanced"), "override display status");
+        selected.bitrate = pattern_bitrate;
+        require(!panel.format(selected, {}, false, true), "panel ignored mismatch");
+    }
     if constexpr (fps == 120) {
-        require(has(L"120 fps requested") && has(L"60 Mbps requested") &&
+        require(panel.format(stream, {}, false, true) && has(L"120 fps requested") && has(L"60 Mbps requested") &&
                 panel.format(stream, {}, true, true, exact.sizing, 75) &&
                 has(L"Windows display mode 75 Hz") && has(L"Display FPS unknown") &&
                 panel.format(stream, {}, true, true) && has(L"Windows display mode unknown") &&
@@ -226,6 +293,7 @@ void check_view() {
 } // namespace
 
 int main() {
+    check_launch();
     check_access_units();
     check_pipe();
     check_surface();

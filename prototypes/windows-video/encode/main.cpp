@@ -67,7 +67,7 @@ std::vector<BYTE> encode(IMFTransform& transform, IMFMediaEventGenerator& events
                 if (received >= submitted) {
                     throw Failure{"unmatched-output", Exit::mismatch};
                 }
-                if (read_output(transform, device, streams.output, received, received == 0,
+                if (read_output(transform, device, streams, received, received == 0,
                                 renegotiated, &fixture)) {
                     ++received;
                 }

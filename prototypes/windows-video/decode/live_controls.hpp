@@ -66,7 +66,7 @@ struct Panel {
                 bool picture, player::Sizing sizing = player::Sizing::fit,
                 unsigned monitor_hz = 0) noexcept {
         constexpr auto size = sizeof(text) / sizeof(*text);
-        const auto name = preset(stream.bitrate);
+        const auto name = stream.accepted_preset(stream.bitrate);
         if (!name) {
             return false;
         }

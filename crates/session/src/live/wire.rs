@@ -1,5 +1,5 @@
 //! Single-pass pipe framing. Validate independently at both ends of TLS.
-use super::{Preset, Result, ShareLength};
+use super::{Result, ShareLength};
 use std::io::Read;
 
 const HEADER: usize = 32;
@@ -27,11 +27,11 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    pub fn new(preset: Preset, length: ShareLength, high_rate: bool) -> Self {
+    pub fn new(bitrate: u32, length: ShareLength, high_rate: bool) -> Self {
         Self {
             frames: Vec::new(),
             packet: Vec::with_capacity(MAX_BODY + HEADER),
-            bitrate: if high_rate { 60_000_000 } else { preset.bps() },
+            bitrate,
             ticks: if high_rate {
                 length.ticks_120()
             } else {
@@ -154,7 +154,11 @@ mod tests {
     fn full_session(high_rate: bool, fps: u64, ticks: u32) {
         use std::fmt::Write;
         let length = ShareLength::UpTo65Minutes;
-        let mut stream = Stream::new(Preset::Balanced, length, high_rate);
+        let mut stream = Stream::new(
+            if high_rate { 60_000_000 } else { 8_000_000 },
+            length,
+            high_rate,
+        );
         assert_eq!(stream.ticks, ticks);
         let capacity = stream.packet.capacity();
         let mut frame = packet(0);
@@ -190,17 +194,37 @@ mod tests {
     }
 
     #[test]
+    fn overrides_reject_midstream_rate_changes_before_reading_the_body() {
+        for fast in [false, true] {
+            for rate in [120_000_000u32, 240_000_000] {
+                let mut stream = Stream::new(rate, ShareLength::Trial, fast);
+                let mut first = packet(0);
+                first[8..12].copy_from_slice(&rate.to_be_bytes());
+                assert!(!stream.next(&mut first.as_slice()).unwrap());
+                for other in [8_000_000u32, 60_000_000, 360_000_000 - rate] {
+                    let mut second = packet(1);
+                    second[8..12].copy_from_slice(&other.to_be_bytes());
+                    let mut input = second.as_slice();
+                    assert!(stream.next(&mut input).is_err());
+                    assert_eq!(input.len(), second.len() - HEADER);
+                    assert_eq!(stream.frames.len(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn fast_display_rejects_wrong_bitrate_oversize_and_duration_overruns() {
         for (length, ticks) in [
             (ShareLength::Trial, 1800),
             (ShareLength::UpTo65Minutes, 468_000),
         ] {
-            let mut stream = Stream::new(Preset::Balanced, length, true);
+            let mut stream = Stream::new(60_000_000, length, true);
             assert_eq!(stream.ticks, ticks);
             let mut first = packet(0);
             assert!(stream.next(&mut first.as_slice()).is_err());
             first[8..12].copy_from_slice(&60_000_000u32.to_be_bytes());
-            let mut normal = Stream::new(Preset::Balanced, length, false);
+            let mut normal = Stream::new(8_000_000, length, false);
             assert!(normal.next(&mut first.as_slice()).is_err());
             let mut huge = first.clone();
             huge[28..32].copy_from_slice(&1_048_577u32.to_be_bytes());
@@ -230,7 +254,7 @@ mod tests {
 
     #[test]
     fn delayed_acquisition_cannot_consume_the_drain_allowance() {
-        let mut stream = Stream::new(Preset::Balanced, ShareLength::UpTo65Minutes, false);
+        let mut stream = Stream::new(8_000_000, ShareLength::UpTo65Minutes, false);
         assert!(!stream.next(&mut packet(0).as_slice()).unwrap());
         let mut late = packet(233_999);
         late[12..20].copy_from_slice(&3_900_000_002u64.to_be_bytes());
@@ -241,7 +265,7 @@ mod tests {
 
     #[test]
     fn exact_header_body_sequence_and_end() {
-        let fresh = || Stream::new(Preset::Balanced, ShareLength::Trial, false);
+        let fresh = || Stream::new(8_000_000, ShareLength::Trial, false);
         let first = packet(0);
         for i in 0..first.len() {
             assert!(fresh().next(&mut &first[..i]).is_err());

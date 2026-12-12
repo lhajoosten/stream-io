@@ -34,9 +34,27 @@ enum Profile {
     P1800_120,
 }
 
+impl Profile {
+    fn height_and_fps(self) -> (u32, u32) {
+        match self {
+            Self::P1080 => (1080, 60),
+            Self::P1440 => (1440, 60),
+            Self::P1440_120 => (1440, 120),
+            Self::P1600_120 => (1600, 120),
+            Self::P1800_120 => (1800, 120),
+        }
+    }
+}
+
+struct Selection {
+    profile: Profile,
+    length: ShareLength,
+    override_mbps: Option<u32>,
+}
+
 enum Action {
     List,
-    Start(Profile, ShareLength, u32),
+    Start(Selection, u32),
     Poll,
     Stop,
 }
@@ -48,7 +66,13 @@ impl Action {
             "desktop_stop" => Some(Self::Stop),
             "desktop_list" if role == Role::Host => Some(Self::List),
             _ => {
-                let (start, digits) = name.strip_prefix("desktop_")?.rsplit_once('_')?;
+                let command = name.strip_prefix("desktop_")?;
+                let (override_mbps, start) = match command.split_once('_') {
+                    Some(("b120", start)) => (Some(120), start),
+                    Some(("b240", start)) => (Some(240), start),
+                    _ => (None, command),
+                };
+                let (start, digits) = start.rsplit_once('_')?;
                 let (profile, mode) = match start.rsplit_once('_') {
                     None => (Profile::P1080, start),
                     Some(("1440", mode)) => (Profile::P1440, mode),
@@ -63,7 +87,12 @@ impl Action {
                     _ => return None,
                 };
                 let n = ordinal(digits)?;
-                (role == Role::Host || n == 0).then_some(Self::Start(profile, length, n))
+                let selection = Selection {
+                    profile,
+                    length,
+                    override_mbps,
+                };
+                (role == Role::Host || n == 0).then_some(Self::Start(selection, n))
             }
         }
     }
@@ -71,7 +100,7 @@ impl Action {
 
 enum Job {
     List(PathBuf, [u8; 32], u32),
-    Share(Share, ShareLength, Profile),
+    Share(Share, Selection),
 }
 
 enum Output {
@@ -85,16 +114,25 @@ impl Job {
             Self::List(path, pin, adapter) => {
                 list_displays(&path, pin, adapter).map(Output::Inventory)
             }
-            Self::Share(share, length, profile) => {
+            Self::Share(share, selection) => {
+                let Selection {
+                    profile,
+                    length,
+                    override_mbps,
+                } = selection;
                 let role = share.endpoint.role();
                 let start = Instant::now();
                 let cancelled = || stop.load(Ordering::Acquire);
-                let report = match profile {
-                    Profile::P1080 => share.run_window(length, cancelled),
-                    Profile::P1440 => share.run_window_1440(length, cancelled),
-                    Profile::P1440_120 => share.run_window_120(length, 1440, cancelled),
-                    Profile::P1600_120 => share.run_window_120(length, 1600, cancelled),
-                    Profile::P1800_120 => share.run_window_120(length, 1800, cancelled),
+                let (height, fps) = profile.height_and_fps();
+                let report = match (override_mbps, profile) {
+                    (Some(mbps), _) => {
+                        share.run_window_bitrate(length, height, fps, mbps, cancelled)
+                    }
+                    (None, Profile::P1080) => share.run_window(length, cancelled),
+                    (None, Profile::P1440) => share.run_window_1440(length, cancelled),
+                    (None, Profile::P1440_120 | Profile::P1600_120 | Profile::P1800_120) => {
+                        share.run_window_120(length, height, cancelled)
+                    }
                 }?;
                 let counts = counts(role, profile, length, report, start.elapsed());
                 Ok(Output::Result(DesktopReply::Complete(counts)))
@@ -359,7 +397,8 @@ impl Desktop {
         let role = owner.role;
         let job = match action {
             Action::List => Job::List(self.p1080.executable.clone(), self.p1080.pin, owner.adapter),
-            Action::Start(profile, length, index) => {
+            Action::Start(selection, index) => {
+                let profile = selection.profile;
                 let endpoint = match role {
                     Role::Host => {
                         // Keep the original inventory order across profiles.
@@ -387,8 +426,7 @@ impl Desktop {
                         executable: codec.executable.clone(),
                         expected_sha256: codec.pin,
                     },
-                    length,
-                    profile,
+                    selection,
                 )
             }
             _ => return None,

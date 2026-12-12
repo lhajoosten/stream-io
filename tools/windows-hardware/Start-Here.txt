@@ -54,21 +54,23 @@ LAN. Each test needs fresh approval on both PCs.
    Gaming PC   Choose Find displays. Match the intended Display number
                and size. Use one eligible NVIDIA output in 8-bit SDR,
                1920 x 1080 or 2560 x 1440. Stop if unsure.
-   Both        Choose the same resolution, frame rate and 15 seconds.
-               Keep 1080p for the first trial. Other choices require
-               a 2560 x 1440 desktop. Check each native approval for
-               paired device, addresses, codec hash, profile and time.
+   Both        Start with 1080p, Profile default and 15 seconds.
+               Match resolution, fps, Bitrate and duration on both PCs.
+               Other resolutions require a 2560 x 1440 desktop. Check
+               paired device, addresses, codec hash, resolution, fps,
+               Mbps and duration in each native approval.
    Gaming PC   Choose Share desktop, then Approve once.
    Laptop      Within 60 seconds choose Watch desktop, then Approve once.
    Gaming PC   Within 30 seconds check the monitor, dimensions and laptop
                fingerprint prefix again. Choose Share display once.
 
-   View-only GDI video has no audio or remote control. The original
-   1080p and 1440p modes request 60 fps at 8 Mbps. The experimental
-   120 fps row requests 60 Mbps. Read step 5 for H.264 requirements
-   before trying it. Actual frame rates can be lower. There is no
-   automatic fallback. Use F8 for Fit or 1:1 in the viewer. Leave
-   Windows scaling and resolution unchanged.
+   View-only GDI video has no audio or remote control. Profile default
+   requests 8 Mbps at 60 fps or 60 Mbps at 120 fps. To try 120 Mbps or
+   240 Mbps with any desktop profile, select the same Bitrate on both
+   PCs for a fresh trial. Check H.264 and LAN requirements in step 5
+   first. Actual rates vary. Unsupported settings can fail without
+   fallback. Use F8 for Fit or 1:1 in the viewer. Leave Windows scaling
+   and resolution unchanged.
 
    Use Stop in either app, Stop sharing on the PC or Disconnect in the
    viewer. Check both machines have stopped. Compare the results. For

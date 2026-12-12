@@ -11,7 +11,12 @@ use std::{
 
 fn packet(tick: u32, rate: u32) -> Vec<u8> {
     let offset = if tick >= 900 {
-        u64::from(tick) * 1_000_000 / if rate == 60_000_000 { 120 } else { 60 }
+        u64::from(tick) * 1_000_000
+            / if env::var_os("STREAM_IO_FIXTURE_120").is_some() {
+                120
+            } else {
+                60
+            }
     } else {
         u64::from(tick)
     };
@@ -175,7 +180,7 @@ fn gameplay(encoder: bool, long: bool, case: &str) {
 }
 
 fn main() {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
     let exe = env::current_exe().unwrap();
     let high = exe.ends_with("video-share-1440.exe") || exe.ends_with("video-decode-1440.exe");
     assert_eq!(high, env::var_os("STREAM_IO_FIXTURE_1440").is_some());
@@ -187,7 +192,12 @@ fn main() {
     } else {
         exe.ends_with("video-share.exe") || exe.ends_with("video-share-1440.exe")
     };
-    let display_rate = if output.is_some() {
+    let display_rate = if let Ok(rate) = env::var("STREAM_IO_FIXTURE_MBPS") {
+        assert!(matches!(rate.as_str(), "120" | "240"));
+        assert_eq!(args.pop().unwrap(), rate.as_str());
+        assert_eq!(args.pop().unwrap(), "--mbps");
+        rate.parse::<u32>().unwrap() * 1_000_000
+    } else if output.is_some() {
         60_000_000
     } else {
         8_000_000
@@ -332,8 +342,12 @@ fn main() {
         if case == "9" {
             return;
         }
-        out.write_all(&second(if case == "1" { rate + 1 } else { rate }))
-            .unwrap();
+        let next_rate = match case {
+            "1" => rate + 1,
+            "41" => 120_000_000, // negotiated 240 Mbps, then switched mid-stream
+            _ => rate,
+        };
+        out.write_all(&second(next_rate)).unwrap();
         out.write_all(end).unwrap();
         if case == "2" {
             out.write_all(&[0]).unwrap();
@@ -363,11 +377,25 @@ fn main() {
             fs::File::create("active").unwrap();
         }
         io::stdin().take(200).read_to_end(&mut bytes).unwrap();
-        assert!(
-            [5_000_000, display_rate, 12_000_000]
-                .into_iter()
-                .any(|rate| bytes == [packet(0, rate), second(rate), end.to_vec()].concat())
-        );
+        let expected = |rate| [packet(0, rate), second(rate), end.to_vec()].concat();
+        // A permissive stand-in cannot hide a missing transport check.
+        if case == "41" {
+            if bytes == packet(0, display_rate) {
+                return;
+            }
+            assert_eq!(
+                bytes,
+                [packet(0, display_rate), second(120_000_000), end.to_vec()].concat()
+            );
+        } else if env::var_os("STREAM_IO_FIXTURE_HINT").is_some() {
+            assert_eq!(bytes, expected(display_rate));
+        } else {
+            assert!(
+                [5_000_000, 8_000_000, 12_000_000]
+                    .into_iter()
+                    .any(|rate| bytes == expected(rate))
+            );
+        }
         if case == "6" {
             thread::sleep(Duration::from_secs(30));
         }

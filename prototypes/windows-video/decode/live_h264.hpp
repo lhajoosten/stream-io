@@ -14,6 +14,12 @@ constexpr std::uint32_t h264_level = pattern_height > 1440 ? 60 :
 constexpr std::uint32_t mb_columns = pattern_width / 16;
 constexpr std::uint32_t mb_rows = (pattern_height + 15) / 16;
 
+// Main level 4.2 cannot carry either high bitrate override. Require
+// level 5.1 on 1080p overrides on both sides, including later SPS units.
+constexpr std::uint32_t display_level(bool override_bitrate) {
+    return override_bitrate && pattern_height == 1080 ? 51 : h264_level;
+}
+
 // A bounded prefix reader for the expected Main-profile encoder. The Windows
 // MFT still owns full syntax/codec validation. Never allocate from an RBSP field.
 class Bits {
@@ -62,12 +68,13 @@ private:
     unsigned zeros_ = 0;
 };
 
-inline void check_sps(Bits bits) {
+inline void check_sps(Bits bits, bool override_bitrate) {
     Bits::require(bits.take(8) == 77); // Main, 8-bit 4:2:0
     Bits::require((bits.take(8) & 3u) == 0); // reserved_zero_2bits
     const auto level = bits.take(8);
-    // The existing 1080p encoder leaves level selection to the MFT.
-    Bits::require(pattern_height == 1080 || level == h264_level);
+    // Only the default 1080p encoder leaves level selection to the MFT.
+    Bits::require((pattern_height == 1080 && !override_bitrate) ||
+                  level == display_level(override_bitrate));
     Bits::require(bits.ue() <= 31 && bits.ue() <= 12); // SPS id and log2_max_frame_num_minus4
     const auto poc = bits.ue();
     Bits::require(poc <= 2);
@@ -130,7 +137,8 @@ inline void check_sps(Bits bits) {
 
 // One picture per AU. Check each VCL prefix, including subsequent slices.
 // Require raster order and a single start of picture, no B/SP/SI pictures.
-inline bool check_picture(std::string_view bytes, bool first, AnnexBMarkers& markers) {
+inline bool check_picture(std::string_view bytes, bool first, AnnexBMarkers& markers,
+                          bool override_bitrate = false) {
     if (!check_annex_b_sample(bytes, first, markers)) {
         return false;
     }
@@ -147,7 +155,7 @@ inline bool check_picture(std::string_view bytes, bool first, AnnexBMarkers& mar
             Bits bits(bytes.substr(begin, pos - begin));
             if (type == 7) {
                 Bits::require(!started);
-                check_sps(bits);
+                check_sps(bits, override_bitrate);
             } else if (type == 8) {
                 Bits::require(!started && bits.ue() <= 255 && bits.ue() <= 31);
                 bits.take(2);

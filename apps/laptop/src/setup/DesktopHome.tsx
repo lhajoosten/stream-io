@@ -12,6 +12,8 @@ import {
   type DesktopSession,
   type Source,
   profiles,
+  effectiveMbps,
+  type Bitrate,
   type Profile,
   type FrameRate,
   type Duration,
@@ -48,7 +50,17 @@ const endings = {
   idle: ["No desktop result available", "Check the other device and verify that sharing has stopped."],
 } as const;
 
-function DesktopResult({ result, fps, back }: { result: Result; fps: FrameRate; back: () => void }) {
+function DesktopResult({
+  result,
+  fps,
+  experimental,
+  back,
+}: {
+  result: Result;
+  fps: FrameRate;
+  experimental: boolean;
+  back: () => void;
+}) {
   let summary;
   if (result.reason === "complete") {
     const rows: [string, string][] = [
@@ -79,12 +91,12 @@ function DesktopResult({ result, fps, back }: { result: Result; fps: FrameRate; 
       <>
         <Heading>{title}</Heading>
         <p>{detail}</p>
-        {fps === 120 &&
+        {experimental &&
           result.reason === "failed" &&
           ["setup", "encode", "decode"].includes(result.stage) && (
             <Note>
-              Check that both devices support this experimental H.264 profile. To try 60 fps, select it on
-              both devices and approve a new session.
+              Check that both devices support this experimental H.264 profile. To change settings, match both
+              devices and approve a new session.
             </Note>
           )}
       </>
@@ -108,8 +120,11 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
   const [duration, setDuration] = useState<Duration>("trial");
   const [source, setSource] = useState<Source>();
   const [profile, setProfile] = useState<Profile>("1080p");
-  const { label, fps, mbps } = profiles[profile];
-  const start = desktopStart(role, source, profile, duration);
+  const [bitrate, setBitrate] = useState<Bitrate>("default");
+  const { label, fps } = profiles[profile];
+  const mbps = effectiveMbps(profile, bitrate);
+  const experimental = profile !== "1080p" || bitrate !== "default";
+  const start = desktopStart(role, source, profile, duration, bitrate);
   const listing = host && !source;
   const read = useCallback(
     (reply: unknown, action: DesktopAction) =>
@@ -140,8 +155,8 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
 
   if (session.kind === "idle" || session.kind === "listed") {
     return (
-      <Screen ref={main} compact>
-        <DesktopHero host={host} profile={profile} />
+      <Screen ref={main} compact="desktop">
+        <DesktopHero host={host} fps={fps} mbps={mbps} />
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
           {controls}
           <fieldset className="min-w-0 space-y-2 px-4 py-2 sm:px-5" disabled={changing}>
@@ -156,6 +171,8 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
             )}
             <StreamOptions
               profile={profile}
+              bitrate={bitrate}
+              changeBitrate={setBitrate}
               duration={duration}
               highResolution={supports1440(role, source)}
               changeProfile={setProfile}
@@ -214,10 +231,10 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
         Adapter {adapter}
         {source && ` · ${displayName(source.display)}`}
         {!listing &&
-          ` · ${durationLabels[duration]} · ${label} stream${profile === "1080p" ? "" : " (experimental)"} · ${fps} fps target · ${mbps} Mbps`}
+          ` · ${durationLabels[duration]} · ${label} stream${experimental ? " (experimental)" : ""} · ${fps} fps target · ${mbps} Mbps target`}
       </p>
       {session.kind === "ended" ? (
-        <DesktopResult result={session.result} fps={fps} back={back} />
+        <DesktopResult result={session.result} fps={fps} experimental={experimental} back={back} />
       ) : (
         <>
           <div role={unknown ? "alert" : "status"}>
@@ -255,8 +272,8 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
           ) : (
             <>
               <p>
-                Check the separate Windows prompt. Verify the paired device, program, resolution, frame rate
-                and duration before approving.
+                Check the separate Windows prompt. Verify the paired device, program, resolution, frame rate,
+                bitrate and duration before approving.
                 {host
                   ? " Start on the laptop within 60 seconds of approval here. Then confirm the exact display in the capture window within 30 seconds."
                   : " Wait for the PC owner to confirm the display. Video opens in a separate player."}

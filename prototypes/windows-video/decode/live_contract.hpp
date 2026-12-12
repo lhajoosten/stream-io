@@ -35,6 +35,24 @@ constexpr bool is_display(Source source) {
 #endif
 }
 
+struct Launch {
+    Source source;
+    std::uint32_t target_bitrate;
+};
+
+// Adapter parsing is shared with the other decoder commands in main.
+// Extra arguments are permitted only on the two explicit display commands.
+inline std::optional<Launch> parse_launch(int argc, const char* const* argv) {
+    if (argc != 3 && argc != 5) return std::nullopt;
+    const auto source = parse_source(argv[1]);
+    if (!source) return std::nullopt;
+    if (argc == 3) return Launch{*source, pattern_bitrate};
+    if (!is_display(*source) || std::string_view(argv[3]) != "--mbps") return std::nullopt;
+    const auto rate = display_bitrate(argv[4]);
+    if (!rate) return std::nullopt;
+    return Launch{*source, *rate};
+}
+
 constexpr ShareDuration duration(Source source) {
     return is_display(source) && source == Source::display_session
         ? ShareDuration::session : ShareDuration::trial;
@@ -83,8 +101,24 @@ constexpr const wchar_t* preset(std::uint32_t rate) {
 // One reusable compressed AU. Nothing in this layer accepts a file name or
 // network address. The supervisor owns authentication and session lifetime.
 struct Stream {
-    explicit Stream(Source mode = Source::synthetic) : source_kind(mode) {}
+    explicit Stream(Source mode = Source::synthetic, std::uint32_t target = pattern_bitrate)
+        : source_kind(mode), target_bitrate(target) {}
     const Source source_kind;
+    const std::uint32_t target_bitrate;
+
+    bool override_bitrate() const {
+        return is_display(source_kind) && target_bitrate != pattern_bitrate;
+    }
+
+    const wchar_t* accepted_preset(std::uint32_t rate) const {
+        if (is_display(source_kind)) {
+            if (!valid_display_bitrate(rate) || rate != target_bitrate) return nullptr;
+            if (override_bitrate()) {
+                return pattern_rate == 120 ? L"120 fps requested" : L"60 fps requested";
+            }
+        }
+        return preset(rate);
+    }
 
     std::vector<std::uint8_t> bytes;
     std::uint32_t tick = 0;
@@ -122,7 +156,7 @@ struct Stream {
         const auto start = received_be(header.data() + 12, 8);
         const auto finish = received_be(header.data() + 20, 8);
         const auto size = received_be(header.data() + 28, 4);
-        if (!preset(rate) || (is_display(source_kind) && rate != pattern_bitrate) ||
+        if (!accepted_preset(rate) ||
             finish < start || !size || size > byte_limit ||
             (count && duration(source_kind) == ShareDuration::session &&
              !within_session_span(first_source, start)) ||
@@ -133,7 +167,7 @@ struct Stream {
         received_exact(read, bytes.data(), bytes.size());
         AnnexBMarkers markers;
         if (!check_picture({reinterpret_cast<const char*>(bytes.data()), bytes.size()},
-                           !count, markers)) {
+                           !count, markers, override_bitrate())) {
             throw ReceivedMismatch{"live-h264"};
         }
         idr = markers.idr;

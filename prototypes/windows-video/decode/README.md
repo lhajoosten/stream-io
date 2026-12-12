@@ -345,7 +345,7 @@ target run.
 
 The [supervised display trial](../encode/SHARE-DISPLAY.md) launches
 `video-decode.exe --live-display <adapter>` on the paired laptop. Only this
-explicit launch selects display content. It accepts Balanced (8 Mb/s), allows
+explicit launch selects display content. It defaults to Balanced (8 Mb/s), allows
 45 seconds for initial data during host confirmation, then applies the same
 30-second playback and five-second pipe inactivity budgets. It checks H.264
 prefixes, frame identities, DXGI surfaces and output order. Desktop content
@@ -376,7 +376,7 @@ Build the experimental helper in a **separate new** directory using
 `/DSTREAM_IO_DESKTOP_1440=1` to every translation unit and rejects the
 synthetic-only kit setting. The default build command stays unchanged.
 
-Three additional **experimental 120 fps** helpers request 60 Mb/s for
+Three additional **experimental 120 fps** helpers default to 60 Mb/s for
 view-only GDI playback from a 2560 × 1440 host desktop. Both PCs must
 select the same profile. The host fits the full source into the encoded
 picture with black padding where needed. Neither PC changes display mode.
@@ -397,7 +397,17 @@ progressive SPS dimensions, level, square pixels and timing when supplied.
 Only the 1800-line profile requires the bottom eight coded rows cropped
 at 120 fps. Unsupported profiles and mismatches fail without fallback.
 
-The bar shows requested fps and bitrate. Diagnostics shows the integer
+For any of these five display profiles, select **Profile default**,
+**120 Mbps** or **240 Mbps** on both PCs before the trial or session.
+The default requests 8 Mbps at 60 fps and 60 Mbps at 120 fps. For an
+override, the supervisor appends exactly `--mbps 120` or `--mbps 240`
+after the adapter index. The decoder compares the requested bitrate on
+every SIO1 record with the local selection. Mismatches fail the share.
+Both overrides require H.264 Main level 5.1 at 1080p60. The other four
+profiles retain their original levels. A higher bitrate can increase
+network and decoder load. Access units above 1 MiB still fail the run.
+
+For 120 fps profiles the bar shows requested fps and bitrate. Diagnostics shows the integer
 refresh setting reported by Windows for the monitor containing most of
 the player window, or unknown if unavailable. Reopen Diagnostics to
 refresh the reading. This setting and the GDI paint count cannot establish
@@ -698,8 +708,9 @@ sequence, saturation, hidden-paint accounting, geometry and navigation tests.
 Portable tests also simulate losing a 150% display during fullscreen,
 returning to 100%, repeated transitions, larger text, a stalled pipe and
 late output crossing minimize and restore. `test_desktop_profile.cpp`
-runs for all five profiles and checks cross-profile rejection, SPS crop
-and timing, slice bounds, display framing, pitched NV12 conversion,
+runs for all five profiles and checks command syntax, bitrate selection,
+midstream changes, cross-profile rejection, SPS level, crop and timing,
+slice bounds, display framing, pitched NV12 conversion,
 monitor mode labels and physical sizing.
 For Windows checks follow the [physical handoff](../../../docs/operations/physical-test-handoff.md)
 and use the approved synthetic supervisor only. Check both aspect ratios,

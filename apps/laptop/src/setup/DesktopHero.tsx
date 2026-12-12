@@ -1,4 +1,4 @@
-import { profiles, type Profile } from "./desktop";
+import { type FrameRate } from "./desktop";
 import { SetupIcon } from "./SetupIcon";
 
 // One static illustration shared by both screens. No preview or frame data.
@@ -128,8 +128,7 @@ function DeviceArt() {
   );
 }
 
-export function DesktopHero({ host, profile }: { host: boolean; profile: Profile }) {
-  const { fps, mbps } = profiles[profile];
+export function DesktopHero({ host, fps, mbps }: { host: boolean; fps: FrameRate; mbps: number }) {
   return (
     <div className="relative overflow-hidden rounded-2xl bg-linear-to-br from-[#08162e] via-[#0c2747] to-[#06465e] px-5 py-3 text-white shadow-sm sm:px-6 dark:ring-1 dark:ring-inset dark:ring-sky-300/20 forced-colors:border">
       <DeviceArt />
@@ -142,7 +141,7 @@ export function DesktopHero({ host, profile }: { host: boolean; profile: Profile
         </h1>
         <p className="mt-1 text-sm leading-5 text-slate-200">No audio or remote input</p>
         <p className="mt-1 text-sm font-medium text-teal-100">
-          GDI player · {fps} fps target · {mbps} Mbps
+          GDI player · {fps} fps target · {mbps} Mbps target
         </p>
       </div>
     </div>

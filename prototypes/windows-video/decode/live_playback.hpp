@@ -65,9 +65,9 @@ inline std::uint64_t qpc_us() {
 template<class Presenter>
 struct PlaybackFor {
     using Clock = std::chrono::steady_clock;
-    explicit PlaybackFor(Source source = Source::synthetic)
+    explicit PlaybackFor(Source source = Source::synthetic, std::uint32_t target = pattern_bitrate)
         : deadline(Clock::now() + std::chrono::seconds(is_display(source) ? 45 : 30)),
-          pipe(duration(source)), stream(source) {
+          pipe(duration(source)), stream(source, target) {
         if (source == Source::synthetic_d3d11) gpu.emplace();
     }
 

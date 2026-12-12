@@ -509,6 +509,49 @@ void check_share_policy() {
           !display::parse(static_cast<int>(extended.size()), extended.begin()) &&
           parse_encode_options(static_cast<int>(extended.size()), extended.begin()).mode ==
               EncodeMode::invalid, "explicit session selection");
+    check(request->preset.bitrate_bps == pattern_bitrate &&
+          session->preset.bitrate_bps == pattern_bitrate &&
+          !request->preset.overrides_display_bitrate() &&
+          !session->preset.overrides_display_bitrate(), "changed default display bitrate");
+    for (const auto* command : {flag, session_flag}) {
+        const auto duration = std::string_view(command) == flag
+            ? ShareDuration::trial : ShareDuration::session;
+        for (const auto* rate : {"120", "240"}) {
+            using namespace std::string_view_literals;
+            const auto chosen = select({"exe", command, "2", "0", device, luid, output, "--mbps", rate});
+            const bool lower = rate == "120"sv;
+            check(chosen && chosen->selection.display == output &&
+                  chosen->duration == duration &&
+                  chosen->preset.overrides_display_bitrate() &&
+                  chosen->preset.bitrate_bps == (lower ? 120'000'000u : 240'000'000u),
+                  "wrong bitrate override");
+            live::Stream wire(chosen->preset, chosen->duration);
+            std::string bytes;
+            const auto write = [&](std::string_view data) { bytes += data; };
+            wire.frame(0, 100, 101, "x", write);
+            wire.frame(1, 200, 201, "y", write);
+            const auto expected = lower ? "\x07\x27\x0e\x00"sv : "\x0e\x4e\x1c\x00"sv;
+            check(bytes.size() == 66 && bytes.substr(8, 4) == expected &&
+                  bytes.substr(41, 4) == expected, "SIO1 override changed");
+            rejects([&] { wire.frame(2, 300, 301, std::string(live::max_payload + 1, 'x'), write); });
+            check(bytes.size() == 66, "oversize override AU escaped");
+        }
+        for (const auto* rate : {"", "0", "8", "60", "119", "121", "241", "0120", "240 ",
+                                 "+120", "120.0", "120000000", "4294967296"}) {
+            check(!select({"exe", command, "2", "0", device, luid, output, "--mbps", rate}),
+                  "accepted invalid bitrate");
+        }
+        check(!select({"exe", command, "2", "0", device, luid, output, "--mbps"}) &&
+              !select({"exe", command, "--mbps", "120", "2", "0", device, luid, output}) &&
+              !select({"exe", command, "2", "0", device, luid, output, "--mbps", "120", "--mbps", "240"}) &&
+              !select({"exe", command, "2", "0", device, luid, output, "--mbps", "240", "x"}),
+              "accepted misplaced or repeated override");
+    }
+    check(!select({"exe", "--local-display-once", "2", "0", device, luid, output, "--mbps", "120"}) &&
+          !select({"exe", "--list-share-displays", "0", "--mbps", "240"}) &&
+          ::parse({"exe", "--live-synthetic", "2", "--mbps", "120"}).mode == EncodeMode::invalid &&
+          ::parse({"exe", "--sustained", "2", "--mbps", "240"}).mode == EncodeMode::invalid,
+          "desktop bitrate exposed to unrelated commands");
     constexpr std::string_view trials[] = {"VIEW1 ", "QHD15 ", "H1415 ", "H1615 ", "H1815 "};
     constexpr std::string_view sessions[] = {"PLAY1 ", "QHD65 ", "H1465 ", "H1665 ", "H1865 "};
     constexpr auto profile = pattern_rate == 120

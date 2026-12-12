@@ -56,14 +56,20 @@ notifications before sharing. Stay present throughout.
    The larger streams preserve the full desktop and its proportions.
    Scaling adds no desktop detail. Both devices must support the selected
    H.264 profile. Try the short session first.
-3. On both devices choose **15 seconds** (default) or explicitly opt into
+3. Match **Bitrate** on both devices. **Profile default** uses the target
+   in the table. The experimental **120 Mbps** and **240 Mbps** options
+   override that target for any desktop profile, even if you switch
+   resolution or frame rate before starting. Actual bitrate can vary.
+   Use a LAN with headroom above the selected rate. Returning home
+   resets the choice to **Profile default**.
+4. On both devices choose **15 seconds** (default) or explicitly opt into
    **Up to 65 minutes** for this session. Choose **Share desktop** on
    the PC and verify the separate approval prompt. After approval, choose
    **Watch desktop** on the laptop and approve within 60 seconds.
-4. On the PC verify the exact display and paired laptop in the capture
+5. On the PC verify the exact display and paired laptop in the capture
    prompt within 30 seconds. Decline any mismatch. Keep the Stop control
    visible. The laptop viewer opens separately.
-5. **Stop** requests cancellation. Closing the app also requests Stop.
+6. **Stop** requests cancellation. Closing the app also requests Stop.
    Check both devices and verify that capture, playback and listening
    have ended before another attempt. Compare exchanged pictures and
    skipped source ticks. Local elapsed time includes approval. Distinct
