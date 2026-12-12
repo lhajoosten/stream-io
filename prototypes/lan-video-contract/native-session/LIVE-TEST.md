@@ -53,7 +53,7 @@ The laptop uses **GDI (reference)** by default. To compare experimental D3D11 pr
 
 Only the synthetic laptop trial accepts `--d3d11`. It changes local presentation only. The host cannot select or detect the presenter through the protocol. `--save-working` still saves only the quality preset. Even with `Saved`, D3D11 requires a new explicit selection. Display sharing, gameplay and replay have no such option.
 
-Each launch asks the local owner before networking. The PC waits up to 60 seconds for one connection. Both endpoints must match the current enrollment and selected preset in a full pinned TLS 1.3 session. A changed binding blocks codec launch. The decoder starts after the initial authenticated probe arrives. The encoder starts only after the laptop acknowledges that probe. Each trial starts new native processes and rechecks adapter and codec support. No setup result authorizes a later run.
+Each launch asks the local owner before networking. Check the preset, adapter and both lines of the codec SHA-256. Choose **Send test once** on the gaming PC, then **View test once** on the laptop. The PC waits up to 60 seconds for one connection. Both endpoints must match the current enrollment and selected preset in a full pinned TLS 1.3 session. A changed binding blocks codec launch. The decoder starts after the initial authenticated probe arrives. The encoder starts only after the laptop acknowledges that probe. Each trial starts new native processes and rechecks adapter and codec support. No setup result authorizes a later run.
 
 | Exact choice | Requested average bitrate | Tradeoff |
 | --- | ---: | --- |
@@ -79,6 +79,14 @@ For interrupted transfers the console can report `step`, `last` and `limit`. Rea
 
 ## Optional setup window
 
+Installed and private kits open these controls through the
+[verified launcher](FIRST-RUN.md#run-one-motion-test). Home shows the
+installed role, checks local pairing and lets you select an adapter
+(default 0) before reviewing a motion test. Opening home starts no
+listener or trial. Use **Review pairing** to check fingerprints privately
+or revoke local approval. These controls are absent from the direct
+`--live` commands below.
+
 Use the same physical handoff, Windows enrollment, approved builds, adapter
 indices and independent codec pins as for the console trial. Close other
 sessions. On either or both approved devices, build and review the extra
@@ -103,8 +111,9 @@ one window on each participating device.
    Keep **GDI (reference)** or opt in to **D3D11 (experimental)** on the
    laptop. Confirm this choice in both the review and the native prompt.
 2. Select **Review test**. For a new laptop preset, optionally check the
-   box to save only on success. Confirm permission. Select **Start live
-   test** and approve the separate local prompt on the gaming PC first.
+   box to save only on success. Choosing **Start live test** or **Start
+   retry** confirms that you completed the checks and have permission.
+   Approve the separate local prompt on the gaming PC first.
    Start on the laptop during the 60-second listening window and approve
    there too. No permission carries over. Watch for colored bars and a moving
    counter in the separate laptop player.
@@ -137,8 +146,13 @@ nearest-rank p95 measurements from `Report::network_metrics()`. They exclude
 the opening, drain and closing probes.
 
 - Picture exchange covers the host's send through reading the acknowledgment
-  for that picture. It includes transfer, decoder pipe delivery and possible
-  scheduling delays from overlapping sends. It cannot isolate LAN round-trip time.
+  for that picture. It includes transfer, decoder pipe delivery and any
+  host delay before reading the reply. It cannot isolate LAN round-trip time.
+- Decoder handoff covers laptop receipt after framing through the start of
+  the acknowledgment. It includes capacity waits and the decoder pipe write.
+- Send and arrival gaps use consecutive host send starts and consecutive
+  laptop read completions respectively. A delayed handoff can stall the
+  next read. A single picture has no gap sample.
 - Jitter measures how much the spacing of consecutive pictures changed
   between sending and receiving. For each adjacent pair, convert the host
   send interval and laptop receive interval to microseconds using their own
@@ -146,24 +160,28 @@ the opening, drain and closing probes.
   sample.
 
 Each device separately samples its own TCP socket before the opening probe
-and after the final probe completes. `Report::retransmitted_bytes` gives the
+and after the final probe completes. `Report::tcp_rtt_us` uses only the
+final Windows TCP round-trip estimate. A missing or zero estimate leaves
+it unknown. `Report::retransmitted_bytes` gives the
 increase in outgoing retransmitted bytes. Missing samples or a decreasing
 counter leave this result unavailable. TCP does not provide a packet loss
 percentage here. Zero retransmitted bytes cannot prove that no packets were lost.
 
-Only native code handles paths, pins, adapter selection, pairing and consent.
-The isolated WebView can send fixed, empty-body actions for this launch mode.
-It receives no raw probes, pictures or credentials. The original replay
+Only native code handles paths, pins, pairing credentials and final consent.
+The isolated WebView can send fixed, empty-body actions. It receives
+no raw probes, pictures or credentials. Only home mode adds local pairing
+status, pairing management and adapter choices (0–15). Native code rechecks
+current approval before the test. The original replay
 command remains separate. See the [headless checks](../../laptop-client-ui/README.md#test-an-approved-windows-pair).
 
 ## Protocol and limits
 
 - Synthetic v2 opening records `L205`, `L208` and `L212` bind the requested preset to the new random session ID. Update both peers together. Earlier trial versions fail before codec launch. The existing saved preference format stays valid. The ordinary session, pinned replay and other presets cannot acknowledge a different opening. Only the reviewed `video-encode.exe --live-synthetic <index> --preset <name>` and `video-decode.exe --live-synthetic <index>` (or explicitly selected `video-decode.exe --live-synthetic-d3d11 <index>`) commands can run. No shell is involved. The supervisor hashes a regular executable of at most 128 MiB and retains its deny-write, deny-delete handle on Windows.
 - Each `FRM2` request carries one binary pipe record, with unsigned big-endian fields. `SIO1` precedes tick (u32), requested bps (u32), absolute host source and encoded QPC microseconds (two u64), length (u32) and 1–1,048,576 bytes of Annex B H.264. The first tick is zero, later ticks strictly increase through at most 899. PTS in 100 ns units is `floor(tick * 10000000 / 60)`. Both endpoints screen the envelope and require SPS/PPS before the first IDR. Codec validation, picture identity and rendering remain native responsibilities. `END1` and the matching nonzero u32 count require pipe EOF and encoder success.
-- The host can have two synthetic pictures awaiting acknowledgment. The Rust endpoints retain one bounded payload each plus numeric rows. The laptop acknowledges each decoder pipe write in order. With two outstanding the host must read and validate the oldest acknowledgment before sending again. It drains the last picture reply before sending END. Display sharing and gameplay retain their one-picture limit.
+- The host can have two synthetic pictures awaiting acknowledgment. The Rust endpoints retain one bounded payload each plus numeric rows. The laptop acknowledges each decoder pipe write in order. The host checks for replies while waiting for the next encoded picture. With two outstanding it must read and validate the oldest acknowledgment before sending again. It consumes the last picture reply before encoder EOF and sends END only after the drain. Display sharing and gameplay retain their one-picture limit.
 - The laptop allows up to 16 synthetic pictures submitted to the decoder without matching decoder receipts, including pictures buffered in the OS pipe. Each ordered receipt with valid fields and the expected tick releases one slot, even for a zero presentation marker. The laptop forwards END without waiting for a slot so the decoder can drain its final pictures. The encoder can skip obsolete source ticks under backpressure. Discarding an arbitrary dependent access unit could break later pictures, so broken framing or stalled delivery ends the trial. A permit check covers each send and local delivery. Stop and revocation cannot recall in-flight work.
 - The supervisor owns one reviewed leaf child. A separate I/O worker and concurrent bounded decoder receipt reader let the supervisor monitor cancellation and stalls. After consent the startup budget is 20 seconds plus the host listen allowance. Transfer and close share 30 seconds. Each blocking transfer stage has up to five seconds. Cleanup polls for confirmed process exit and worker completion for up to two seconds. Local dialogs, OS process creation, storage operations and final console output depend on the trusted machine. A lost peer during a blocking pipe operation can take until the stage deadline to detect.
-- Decoder stdout must have one ordered receipt per delivered tick and an exact `DONE count` with EOF. The reference decoder emits `FRAME tick decoded_us present_us`. Only the synthetic D3D11 decoder emits `GPU tick decoded_us present_us reason`. A positive `present_us` requires `accepted`. Zero requires one of the six miss reasons below. Use the matching decoder build on the laptop. A wrong receipt type, missing reason or inconsistent marker ends the test. The receipts stay local and leave the LAN protocol unchanged. The supervisor requires at least one nonzero marker and exit 0 before acknowledging the end. `POST`, `LAST`, the native `CLOS`/`DONE` exchange, TLS close alerts and TCP EOF complete the trial. A successful pipe write alone never completes it.
+- Decoder stdout must have one ordered receipt per delivered tick and an exact `DONE count` with EOF. The reference decoder emits `FRAME tick decoded_us present_us`. Only the synthetic D3D11 decoder emits `GPU tick decoded_us present_us reason`. A positive `present_us` requires `accepted`. Zero requires one of the six miss reasons below. The D3D11 decoder alone must send one [STATS line](../../windows-video/decode/README.md#pipe-contract) after the last picture and before `DONE`. Use the matching decoder build on the laptop. A wrong receipt type, missing reason or inconsistent marker ends the test. The receipts stay local and leave the LAN protocol unchanged. The supervisor requires at least one nonzero marker and exit 0 before acknowledging the end. `POST`, `LAST`, the native `CLOS`/`DONE` exchange, TLS close alerts and TCP EOF complete the trial. A successful pipe write alone never completes it.
 
 ## Read the timing report
 
@@ -178,7 +196,26 @@ Each `frame` row carries probe number, original tick, payload bytes, source, enc
 Read the laptop's `presenter` and `marker` fields before comparing runs. The Rust fields `Frame::paint_us` and `Report::source_to_paint_us` follow the same distinction using `Report::presenter`.
 
 - `presenter=gdi marker=software_paint` credits a successful reference paint. The count is `local_software_paints`.
-- `presenter=d3d11 marker=dxgi_accept` credits a new picture only after DXGI accepts the submission. `local_dxgi_accepts` excludes redraws and uncredited pictures. `withheld_dxgi_accepts` counts decoded pictures without a marker. `dxgi_accepts_per_s`, `dxgi_accept_gap_p95_us`, `stage=decoded_to_dxgi_accept` and `source_to_dxgi_accept` all end at acceptance. Neither marker confirms scanout. The supervisor suppresses child stderr and does not report GPU queue depth or hardware attribution.
+- `presenter=d3d11 marker=dxgi_accept` credits a new picture only after DXGI accepts the submission. `local_dxgi_accepts` excludes redraws and uncredited pictures. `withheld_dxgi_accepts` counts decoded pictures without a marker. `dxgi_accepts_per_s`, `dxgi_accept_gap_p95_us`, `stage=decoded_to_dxgi_accept` and `source_to_dxgi_accept` all end at acceptance. Neither marker confirms scanout. The supervisor suppresses child stderr. Actual GPU queue depth and per-picture hardware attribution remain unknown.
+
+For a completed synthetic run, compare these [diagnostics](../../../docs/measurement/d3d11-player.md#check-the-connection).
+A dash means unavailable.
+
+- Both PCs report `picture_samples`, `exchange_p95_us`, `handoff_p95_us`,
+  `send_gap_p95_us`, `arrival_gap_p95_us` and `jitter_p95_us` from the
+  same probes. `local_tcp_rtt_us` and `local_retransmitted_bytes` are
+  local to each socket.
+- `Report::engine_activity` uses Windows GPU Engine counters for the
+  spawned codec process. `local_engine` is VideoEncode on the gaming PC
+  and VideoDecode on the laptop. `engine_active` counts intervals with
+  positive activity among `engine_samples` valid intervals. Missing
+  observations are distinct from zero active intervals.
+- Only D3D11 laptop runs provide `Report::presentation_stats`.
+  `gpu_wait_p95_us` includes immediate polls. `gpu_expired` and
+  `gpu_wake_limit` are subsets of readiness misses. Compare
+  `dxgi_observed` with `local_dxgi_accepts` for video present matches.
+  `dxgi_gap_p95_refreshes` covers `dxgi_intervals` valid refresh counter
+  gaps. Zero intervals leave the percentile unavailable.
 
 Only a successful D3D11 test on the laptop includes `Report::gpu_misses`. The console prints these counts even when all are zero. Their sum equals `withheld_dxgi_accepts`. Skipped source ticks and redraws never contribute.
 

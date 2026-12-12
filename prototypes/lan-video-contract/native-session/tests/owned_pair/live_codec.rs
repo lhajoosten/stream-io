@@ -200,7 +200,12 @@ fn main() {
                 "--live-display"
             }
         );
-    } else if !encoder && matches!(case, "27" | "28" | "29" | "31" | "32" | "33" | "34" | "35") {
+    } else if !encoder
+        && matches!(
+            case,
+            "27" | "28" | "29" | "31" | "32" | "33" | "34" | "35" | "36" | "37"
+        )
+    {
         assert_eq!(args[0], "--live-synthetic-d3d11");
     } else {
         assert_eq!(args[0], "--live-synthetic");
@@ -269,7 +274,7 @@ fn main() {
         if case == "3" {
             thread::sleep(Duration::from_secs(30));
         }
-        if matches!(case, "7" | "16") {
+        if matches!(case, "7" | "16" | "38") {
             thread::sleep(Duration::from_millis(650));
         }
         if case == "9" {
@@ -282,6 +287,10 @@ fn main() {
             out.write_all(&[0]).unwrap();
         }
         out.flush().unwrap();
+        if case == "38" {
+            // END is ready but closing stdout and exiting are delayed.
+            thread::sleep(Duration::from_millis(650));
+        }
         if case == "8" {
             process::exit(5);
         }
@@ -320,6 +329,12 @@ fn main() {
                 _ => println!("GPU 0 2000 2100 accepted"),
             }
             println!("GPU {last} 3000 0 readiness");
+            match case {
+                "33" => println!("STATS 1200 1 0 0 0 0"),
+                "36" => (), // previous decoder without statistics
+                "37" => println!("STATS 1200 1 0 2 1 1"), // only one acceptance
+                _ => println!("STATS 1200 1 0 1 0 0"),
+            }
         } else {
             // Case 34 simulates an outdated D3D11 decoder.
             println!("FRAME 0 2000 2100");

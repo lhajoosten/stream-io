@@ -15,9 +15,24 @@ def check(binary, mode, outcomes):
         [binary, mode], input=data, stdout=subprocess.PIPE, timeout=15, check=True
     )
     lines = child.stdout.splitlines(keepends=True)
+    gpu = mode.startswith("gpu-")
+    if complete:
+        if not lines or lines.pop() != f"DONE {len(outcomes)}\n".encode("ascii"):
+            raise AssertionError(f"{mode}: missing DONE")
+        if gpu:
+            stats = lines.pop() if lines else b""
+            number = rb"(0|[1-9][0-9]*)"
+            match = re.fullmatch(b"STATS " + b" ".join([number] * 6) + b"\n", stats)
+            if not match or len(stats) >= 96:
+                raise AssertionError(f"{mode}: invalid STATS")
+            wait, expired, limit, observed, intervals, gap = map(int, match.groups())
+            misses = int(mode == "gpu-drop")
+            if (expired, limit, observed) != (misses, misses, outcomes.count("accepted")):
+                raise AssertionError(f"{mode}: wrong slot or observation counts")
+            if intervals >= observed or gap != (2 if intervals else 0) or wait != misses * 16000:
+                raise AssertionError(f"{mode}: wrong wait or refresh samples")
     if len(lines) != len(outcomes):
         raise AssertionError(f"{mode}: expected {len(outcomes)} records, got {len(lines)}")
-    gpu = mode.startswith("gpu-")
     for tick, (line, outcome) in enumerate(zip(lines, outcomes)):
         marker = "GPU" if gpu else "FRAME"
         suffix = f" {outcome}" if gpu else ""
@@ -40,7 +55,7 @@ if __name__ == "__main__":
         check(executable, case, ["accepted", "hidden", "hidden", "accepted", "accepted", "accepted"])
     check(executable, "gpu-drop", [
         "accepted", "busy", "accepted", "superseded", "accepted",
-        "readiness", "occluded", "other", "accepted", "hidden",
+        "readiness", "occluded", "other", "accepted", "hidden", "readiness",
     ])
     check(executable, "gpu-loss", ["accepted"])
     check(executable, "gpu-pace-close", ["accepted"])

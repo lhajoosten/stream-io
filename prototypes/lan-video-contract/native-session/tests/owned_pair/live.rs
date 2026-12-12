@@ -238,6 +238,8 @@ fn only_confirmed_gpu_errors_get_gpu_diagnostics_and_neither_saves_nor_falls_bac
         (33, 1),
         (34, 1),
         (35, 1),
+        (36, 1),
+        (37, 1),
     ] {
         let server = start(&host, "Balanced", 0);
         let mut client = command("laptop", &laptop, "Balanced", case);
@@ -526,12 +528,8 @@ fn obsolete_trial_opening_is_rejected_before_encoder_launch() {
     assert!(!codecs().join("encoded").exists());
 }
 
-#[test]
-#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
-fn second_picture_arrives_before_first_ack_but_cannot_be_acked_first() {
-    let (host, laptop) = pair("live-delayed-ack");
-    let mut server = start(&host, "Balanced", 0);
-    let mut tls = host::paused_client(&laptop);
+fn synthetic_peer(laptop: &Path) -> (impl Read + Write, [u8; 52]) {
+    let mut tls = host::paused_client(laptop);
     let mut request = [0; 52];
     request[..4].copy_from_slice(b"L208");
     tls.write_all(&request[..20]).unwrap();
@@ -546,13 +544,27 @@ fn second_picture_arrives_before_first_ack_but_cannot_be_acked_first() {
     request[28..36].copy_from_slice(&1_000_000u64.to_be_bytes());
     tls.write_all(&request).unwrap();
     tls.flush().unwrap();
+    (tls, request)
+}
+
+fn read_picture(tls: &mut impl Read, n: u64) -> u64 {
+    let mut data = [0; 52 + 48];
+    tls.read_exact(&mut data).unwrap();
+    assert_eq!(&data[..4], b"FRM2");
+    assert_eq!(&data[20..28], &n.to_be_bytes());
+    assert_eq!(&data[52..56], b"SIO1");
+    u64::from_be_bytes(data[36..44].try_into().unwrap())
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn second_picture_arrives_before_first_ack_but_cannot_be_acked_first() {
+    let (host, laptop) = pair("live-delayed-ack");
+    let mut server = start(&host, "Balanced", 0);
+    let (mut tls, mut request) = synthetic_peer(&laptop);
     // Withhold picture ACKs. A stop-and-wait sender would block here.
     for n in [1u64, 2] {
-        let mut data = [0; 52 + 48];
-        tls.read_exact(&mut data).unwrap();
-        assert_eq!(&data[..4], b"FRM2");
-        assert_eq!(&data[20..28], &n.to_be_bytes());
-        assert_eq!(&data[52..56], b"SIO1");
+        read_picture(&mut tls, n);
     }
     request[20..28].copy_from_slice(&2u64.to_be_bytes());
     tls.write_all(&request).unwrap();
@@ -565,6 +577,105 @@ fn second_picture_arrives_before_first_ack_but_cannot_be_acked_first() {
         message.contains("step=ack last=send limit=none"),
         "{message}"
     );
+    released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn fragmented_ack_keeps_window_open_and_buffered_reply_is_not_lost() {
+    let (host, laptop) = pair("live-partial-ack");
+    let server = start(&host, "Balanced", 7);
+    let (mut tls, mut ack) = synthetic_peer(&laptop);
+    read_picture(&mut tls, 1);
+    ack[20..28].copy_from_slice(&1u64.to_be_bytes());
+    tls.write_all(&ack[..51]).unwrap();
+    tls.flush().unwrap();
+    // Neither a partial reply nor a delayed second picture closes the
+    // two-picture window. Deliver the missing byte and next ACK together.
+    let second = read_picture(&mut tls, 2);
+    ack[20..28].copy_from_slice(&2u64.to_be_bytes());
+    tls.write_all(&[&ack[51..], &ack].concat()).unwrap();
+    tls.flush().unwrap();
+    let mut end = [0; 52 + 8 + 8];
+    tls.read_exact(&mut end).unwrap();
+    assert_eq!(&end[..4], b"FRM2");
+    assert_eq!(&end[52..60], b"END1\0\0\0\x02");
+    let sent = u64::from_be_bytes(end[36..44].try_into().unwrap());
+    let first_ack = u64::from_be_bytes(end[44..52].try_into().unwrap());
+    let last_ack = u64::from_be_bytes(end[60..].try_into().unwrap());
+    assert!(second <= first_ack && first_ack <= last_ack && last_ack <= sent);
+    drop(tls); // stop before acknowledging END
+    server.finish(false);
+    released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn bad_ack_releases_a_blocked_encoder_before_the_inactivity_limit() {
+    let (host, laptop) = pair("live-early-bad-ack");
+    let mut server = start(&host, "Balanced", 3);
+    let (mut tls, mut ack) = synthetic_peer(&laptop);
+    read_picture(&mut tls, 1);
+    ack[20..28].copy_from_slice(&2u64.to_be_bytes());
+    tls.write_all(&ack).unwrap();
+    tls.flush().unwrap();
+    let mut errors = server.0.stderr.take().unwrap();
+    server.finish(false); // bounded at four seconds vs five seconds idle
+    let mut message = String::new();
+    errors.read_to_string(&mut message).unwrap();
+    assert!(message.contains("limit=none"), "{message}");
+    released();
+}
+
+#[test]
+#[ignore = "uses disposable approved loopback pair and codec stand-ins"]
+fn prompt_acks_precede_delayed_encoder_output_and_exit() {
+    let (host, laptop) = pair("live-prompt-ack");
+    let mut server = start(&host, "Balanced", 38);
+    let output = command("laptop", &laptop, "Balanced", 38).output().unwrap();
+    assert!(output.status.success());
+    let mut sent = String::new();
+    server
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut sent)
+        .unwrap();
+    server.finish(true);
+    let received = String::from_utf8(output.stdout).unwrap();
+    assert!(sent.lines().take(6).eq(received.lines().take(6)));
+    let hz: u64 = sent
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .strip_prefix("host_hz=")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let probes: Vec<_> = sent
+        .lines()
+        .filter(|s| s.starts_with("probe "))
+        .map(|line| {
+            let mut fields = line.split_whitespace().skip(2);
+            let h1 = fields.next().unwrap().parse::<u64>().unwrap();
+            let h4 = fields.nth(2).unwrap().parse::<u64>().unwrap();
+            (h1, h4)
+        })
+        .collect();
+    assert_eq!(probes.len(), 5);
+    // Both 650 ms holds are outside the picture exchange. Check on the
+    // host's own clock with generous scheduling slack on shared runners.
+    for i in [1, 2] {
+        let (h1, h4) = probes[i];
+        let next = probes[i + 1].0;
+        println!(
+            "picture {i} exchange {} us, next send {} us after start",
+            (h4 - h1) * 1_000_000 / hz,
+            (next - h1) * 1_000_000 / hz
+        );
+        assert!(h4 + hz / 4 < next);
+    }
     released();
 }
 
@@ -760,7 +871,20 @@ fn gpu_retries_pin_the_presenter_and_device_failures_end_review() {
     assert_eq!(report.presenter, Presenter::D3d11);
     assert_eq!(report.network_metrics().unwrap().samples, 2);
     #[cfg(not(windows))]
-    assert_eq!(report.retransmitted_bytes, None);
+    {
+        assert_eq!(report.retransmitted_bytes, None);
+        assert_eq!(report.tcp_rtt_us, None);
+        assert_eq!(report.engine_activity, None);
+    }
+    assert_eq!(
+        report.presentation_stats,
+        Some(stream_io_native_session::live::PresentationStats {
+            wait_p95_us: 1200,
+            expired: 1,
+            observed: 1,
+            ..Default::default()
+        })
+    );
     assert_eq!(
         report.gpu_misses,
         Some(stream_io_native_session::live::GpuMisses {
@@ -794,6 +918,7 @@ fn one_reviewed_retry_authenticates_again_without_carrying_save_permission() {
     let report = result.unwrap();
     assert_eq!(report.preset, Preset::Balanced);
     assert_eq!(report.gpu_misses, None);
+    assert_eq!(report.presentation_stats, None);
     assert_eq!(report.network_metrics().unwrap().samples, 2);
     assert!(!report.saved && !laptop.join("live.quality").exists());
     assert!(matches!(recovery, Recovery::None));

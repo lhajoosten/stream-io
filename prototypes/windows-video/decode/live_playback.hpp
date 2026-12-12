@@ -148,6 +148,16 @@ struct PlaybackFor {
         }
     }
 
+    void report_done() {
+        if (gpu) {
+            auto& stats = gpu->statistics;
+            report.send("STATS %" PRIu64 " %zu %zu %zu %zu %" PRIu32 "\n",
+                        stats.waits.p95(), stats.expired, stats.wake_limit, stats.observed,
+                        stats.refresh_gaps.count, stats.refresh_gaps.p95());
+        }
+        report.send("DONE %zu\n", progress.decoded);
+    }
+
     void interrupt() {
         if (window) {
             window->interrupt(); // clear and check closure before slow MFT cleanup

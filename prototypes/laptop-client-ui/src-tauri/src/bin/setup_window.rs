@@ -71,11 +71,11 @@ impl Assets<Wry> for SetupPage {
 }
 
 #[cfg(windows)]
-fn context() -> Context<Wry> {
+fn context(title: &str) -> Context<Wry> {
     let mut context = generate_context!(assets = SetupPage);
     let config = context.config_mut();
     config.identifier = "nl.lucjoosten.stream-io.setup-window".into();
-    config.app.windows[0].title = "Stream I/O · Setup test".into();
+    config.app.windows[0].title = title.into();
     config.app.windows[0].width = 860.0;
     // The pinned WebView2 bridge maps the in-process IPC protocol to this
     // exact origin. No remote endpoints or Tauri plugin permissions.
@@ -97,6 +97,7 @@ fn main() {
     use control::{Controller, Reply};
     let controller = Controller::new(std::env::args_os().skip(1));
     let script = controller.initialization();
+    let title = controller.title();
     let state = Arc::new(Mutex::new(controller));
     let handler = Arc::clone(&state);
     tauri::Builder::default()
@@ -118,6 +119,7 @@ fn main() {
             match reply {
                 Some(Reply::Replay(reply)) => invoke.resolver.resolve(reply),
                 Some(Reply::Live(reply)) => invoke.resolver.resolve(*reply),
+                Some(Reply::Home(reply)) => invoke.resolver.resolve(reply),
                 None => invoke.resolver.reject("Setup action unavailable"),
             }
             true
@@ -143,7 +145,7 @@ fn main() {
             });
             Ok(())
         })
-        .run(context())
+        .run(context(title))
         .expect("could not run the setup window");
 }
 
@@ -176,9 +178,18 @@ mod tests {
 
     #[test]
     fn setup_only_context() {
-        let context = context();
+        let context = context("Stream I/O");
         let config = context.config();
         let window = &config.app.windows[0];
+        assert_eq!(window.title, "Stream I/O");
+        // The native dialogs load this same embedded group icon by ID.
+        assert!(context.default_window_icon().is_some());
+        let icon = tauri::image::Image::from_icon_resource(32512u16, 32, 32).unwrap();
+        assert!(
+            icon.rgba()
+                .chunks_exact(4)
+                .any(|pixel| pixel == [86, 217, 198, 255])
+        );
         assert_eq!(config.app.windows.len(), 1);
         assert!(window.use_https_scheme && !window.create && !window.drag_drop_enabled);
         assert_eq!(window.label, "main");
@@ -200,7 +211,7 @@ mod tests {
         assert_eq!(assets.iter().count(), 3);
         let html = assets.get(&AssetKey::from("/index.html")).unwrap();
         let html = std::str::from_utf8(&html).unwrap();
-        assert!(html.contains("Setup test"));
+        assert!(html.contains("<title>Stream I/O · Setup test</title>"));
         for name in ["/setup.js", "/setup.css"] {
             assert!(html.contains(name) && assets.get(&AssetKey::from(name)).is_some());
         }

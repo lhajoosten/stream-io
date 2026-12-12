@@ -1,6 +1,6 @@
 Stream I/O  |  Windows x64 hardware preview
 
-Start with generated motion. It shows moving bars on the laptop without
+Start with generated motion. It shows a moving box on the laptop without
 sharing your desktop. Only the owners operate these tests, in person, on
 a private LAN. Each test is optional and needs fresh approval on both PCs.
 
@@ -16,16 +16,21 @@ a private LAN. Each test is optional and needs fresh approval on both PCs.
    the inventory and installer SHA-256 hashes against independent build
    records. Stop on any mismatch or warning. Never disable a safeguard.
 
-   After installation, paste your path in File Explorer. Open
-   Hardware-Test-Guide.txt for the PowerShell commands. Verify the files
-   against the approved INVENTORY.txt before launching First Run.
+   At Finish, leave Open Stream I/O unchecked until you verify the files.
+   Paste the installation path above in File Explorer. Follow the checks
+   in Hardware-Test-Guide.txt against the approved INVENTORY.txt. Open
+   the app from Finish if offered, or from the Start menu at any time.
+
+   Gaming PC   Stream-IO Host
+   Laptop      Stream-IO Laptop
 
    Both machines need Evergreen WebView2, Media Foundation and supported
    graphics for streaming. Installation sets up no pairing or firewall
    rule, starts no listener or capture and provides no automatic updates.
 
-2. On the same private network, open First Run from each Start menu.
-   Choose your role. No file exchange or OpenSSL is needed.
+2. Check the role on each PC. If both are already paired, go to step 3.
+   Otherwise choose Pair devices on the gaming PC, then on the laptop.
+   No file exchange or OpenSSL is needed.
 
    By default the gaming PC announces an invitation on your network.
    For Bluetooth discovery, choose Bluetooth on both PCs first. Nearby
@@ -37,13 +42,16 @@ a private LAN. Each test is optional and needs fresh approval on both PCs.
 
    Check the addresses and compare all eight digits of the separate
    safety number in person. Cancel on any mismatch. Choose Approve
-   pairing on each PC and confirm "Paired here" on both. Pairing alone
-   does not start a stream. See the guide if only one PC reports success.
+   pairing on each PC. Check both apps show Paired here. Pairing
+   alone does not start a stream. See the guide for one-sided approvals.
 
-3. Use the guide to identify each graphics adapter. Choose Motion test,
-   enter the local adapter index and choose Verify files. Stop if the
-   check fails. Select Balanced on both. Approve on the gaming PC first,
-   then on the laptop within 60 seconds. Compare both results.
+3. Identify each graphics adapter using the guide. Check Adapter on each
+   PC, changing 0 if necessary. Select Balanced and Review test on both.
+   Verify the settings and local codec hash at each approval prompt.
+
+   Gaming PC   Choose Start live test, then Send test once.
+   Laptop      Within 60 seconds choose Start live test, then View test
+               once. Compare results on both PCs.
 
    Stop test ends motion. Read the separate display and gameplay steps
    before sharing anything real. Sharing covers the whole chosen desktop.

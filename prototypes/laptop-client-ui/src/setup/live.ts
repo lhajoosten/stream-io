@@ -130,7 +130,7 @@ function readObservation(value: unknown, role: Role, stage: Stage, timeout: bool
 
 // Order matches the aggregate counters in setup_window/control.rs.
 export const gpuMissLabels = [
-  "Readiness timeout",
+  "Slot not ready",
   "DXGI busy",
   "Occluded",
   "Hidden",
@@ -138,14 +138,34 @@ export const gpuMissLabels = [
   "Other",
 ] as const;
 
+type Dxgi = {
+  waitUs: number;
+  expired: number;
+  wakeLimit: number;
+  observed: number;
+  intervals: number;
+  refreshP95: number;
+};
+
 type Presentation = {
   presenter: Presenter;
   count: number;
   activeUs: number | null;
   misses: number[] | null;
+  gapUs: number | null;
+  dxgi: Dxgi | null;
 };
 
-type Network = { exchangeUs: number; jitterUs: number | null; samples: number };
+type Network = {
+  exchangeUs: number;
+  jitterUs: number | null;
+  samples: number;
+  handoffUs: number;
+  sendGapUs: number | null;
+  arrivalGapUs: number | null;
+};
+
+type Engine = { samples: number; active: number };
 
 export type LiveResult =
   | {
@@ -158,6 +178,8 @@ export type LiveResult =
       elapsedUs: number | null;
       network: Network | null;
       retransmittedBytes: number | null;
+      tcpRttUs: number | null;
+      engine: Engine | null;
     }
   | { reason: "failed" | "timeout"; stage: Stage; recovery: Recovery; observation: Observation | null }
   | {
@@ -180,24 +202,62 @@ function count(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max;
 }
 
+function counter(value: unknown, max: number): value is number {
+  return value === 0 || count(value, max);
+}
+
+function readEngine(value: unknown): Engine | null {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length !== 2) throw new Error();
+  const [samples, active] = value;
+  if (!count(samples, 0xffff_ffff) || !counter(active, samples)) throw new Error();
+  return { samples, active };
+}
+
+const maxIntervalUs = 120_000_000;
+
 function readNetwork(value: unknown, frames: number): Network | null {
   if (value === null) return null;
-  if (!Array.isArray(value) || value.length !== 3) throw new Error();
-  const [exchangeUs, jitterUs, samples] = value;
+  if (!Array.isArray(value) || value.length !== 6) throw new Error();
+  const [exchangeUs, jitterUs, samples, handoffUs, sendGapUs, arrivalGapUs] = value;
   if (
     samples !== frames ||
-    (exchangeUs !== 0 && !count(exchangeUs, 120_000_000)) ||
-    (samples === 1 ? jitterUs !== null : jitterUs !== 0 && !count(jitterUs, 120_000_000))
+    !counter(exchangeUs, maxIntervalUs) ||
+    !counter(handoffUs, maxIntervalUs) ||
+    ![jitterUs, sendGapUs, arrivalGapUs].every((us) =>
+      frames === 1 ? us === null : counter(us, maxIntervalUs),
+    )
   ) {
     throw new Error();
   }
-  return { exchangeUs, jitterUs, samples };
+  return { exchangeUs, jitterUs, samples, handoffUs, sendGapUs, arrivalGapUs };
+}
+
+function readDxgi(value: unknown, accepted: number, readiness: number | undefined): Dxgi | null {
+  if (value === null) return null;
+  if (readiness === undefined || !Array.isArray(value) || value.length !== 6) throw new Error();
+  const [waitUs, expired, wakeLimit, observed, intervals, refreshP95] = value;
+  if (
+    !counter(waitUs, 30_000_000) ||
+    !counter(expired, readiness) ||
+    !counter(wakeLimit, readiness - expired) ||
+    !counter(observed, accepted) ||
+    !counter(intervals, Math.max(observed - 1, 0)) ||
+    (intervals === 0 ? refreshP95 !== 0 : !count(refreshP95, 0xffff_ffff))
+  ) {
+    throw new Error();
+  }
+  return { waitUs, expired, wakeLimit, observed, intervals, refreshP95 };
 }
 
 function readPresentation(value: unknown, presenter: Presenter, frames: number): Presentation {
-  if (!Array.isArray(value) || value.length !== 4 || value[0] !== presenter) throw new Error();
-  const [, successes, activeUs, misses] = value;
-  if (!count(successes, frames) || (activeUs !== null && (successes < 2 || !count(activeUs, 120_000_000)))) {
+  if (!Array.isArray(value) || value.length !== 6 || value[0] !== presenter) throw new Error();
+  const [, successes, activeUs, misses, gapUs, stats] = value;
+  if (
+    !count(successes, frames) ||
+    (activeUs !== null && (successes < 2 || !count(activeUs, maxIntervalUs))) ||
+    (gapUs === null ? activeUs !== null : successes < 2 || !counter(gapUs, activeUs ?? 0))
+  ) {
     throw new Error();
   }
   if (misses !== null) {
@@ -206,12 +266,13 @@ function readPresentation(value: unknown, presenter: Presenter, frames: number):
     }
     let remaining = frames - successes;
     for (const missed of misses) {
-      if (missed !== 0 && !count(missed, remaining)) throw new Error();
+      if (!counter(missed, remaining)) throw new Error();
       remaining -= missed;
     }
     if (remaining !== 0) throw new Error();
   }
-  return { presenter, count: successes, activeUs, misses };
+  const dxgi = readDxgi(stats, successes, misses?.[0]);
+  return { presenter, count: successes, activeUs, misses, gapUs, dxgi };
 }
 
 // Match only the fixed tuples in setup_window/control.rs. Reject extra
@@ -284,8 +345,9 @@ export function readLive(
       return { kind: "ended", result: { reason, stage: stage as Stage, recovery, observation } };
     }
   }
-  if (reason === "complete" && detail === null && Array.isArray(data) && data.length === 8) {
-    const [preset, saved, frames, bytes, local, elapsedUs, metrics, retransmittedBytes] = data;
+  if (reason === "complete" && detail === null && Array.isArray(data) && data.length === 10) {
+    const [preset, saved, frames, bytes, local, elapsedUs, metrics, retransmittedBytes, tcpRttUs, engine] =
+      data;
     if (
       typeof preset === "string" &&
       Object.hasOwn(profiles, preset) &&
@@ -295,8 +357,9 @@ export function readLive(
       count(frames, 900) &&
       count(bytes, frames * 1_048_576) &&
       bytes >= frames &&
-      (elapsedUs === null || count(elapsedUs, 120_000_000)) &&
-      (retransmittedBytes === null || retransmittedBytes === 0 || count(retransmittedBytes, 0xffff_ffff))
+      (elapsedUs === null || count(elapsedUs, maxIntervalUs)) &&
+      (retransmittedBytes === null || counter(retransmittedBytes, 0xffff_ffff)) &&
+      (tcpRttUs === null || count(tcpRttUs, 0xffff_ffff))
     ) {
       let presentation = null;
       if (role === "laptop") {
@@ -317,6 +380,8 @@ export function readLive(
           elapsedUs,
           network: readNetwork(metrics, frames),
           retransmittedBytes,
+          tcpRttUs,
+          engine: readEngine(engine),
         },
       };
     }

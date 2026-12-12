@@ -56,6 +56,49 @@ fn directory(_request: &Request) -> Result<PathBuf> {
 }
 
 impl Request {
+    #[cfg(any(test, all(windows, not(feature = "loopback-fixture"))))]
+    fn trial_prompt(&self, preset: Preset) -> (&'static str, String) {
+        let (action, task) = match (self.role, self.presenter) {
+            (Role::Host, _) => (
+                "&Send test once",
+                "Gaming PC · Listen for up to 60 seconds, then generate, encode and send moving test pictures to the paired laptop.",
+            ),
+            (Role::Laptop, Presenter::D3d11) => (
+                "&View test once",
+                "Laptop · Connect to the paired PC, decode and show moving test pictures with experimental D3D11. No automatic fallback.",
+            ),
+            (Role::Laptop, Presenter::Reference) => (
+                "&View test once",
+                "Laptop · Connect to the paired PC, decode and show moving test pictures with the GDI reference player.",
+            ),
+        };
+        let tradeoff = match preset {
+            Preset::Balanced => "Medium bandwidth.",
+            Preset::LowLatency => "Less bandwidth. Fine detail may suffer. Delay is unverified.",
+            Preset::HighQuality => "More bandwidth for detail. May congest this link.",
+        };
+        let save = if self.save_working {
+            " Save only the quality preset locally on success."
+        } else {
+            ""
+        };
+        // Wrap explicitly so all 64 hexadecimal digits remain visible.
+        let digest: String = self
+            .expected_sha256
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let prompt = format!(
+            "{task}\r\n\r\nRequest 1080p60 · {} · {} bps · adapter {}\r\n{tradeoff}{save}\r\n\r\nUp to 900 synthetic ticks. No desktop, audio or remote input.\r\nStop in the app or press Ctrl+C in the console.\r\n\r\nVerify the reviewed local codec’s SHA-256 before approving.\r\n{}\r\n{}",
+            preset.name(),
+            preset.bps(),
+            self.adapter,
+            &digest[..32],
+            &digest[32..]
+        );
+        (action, prompt)
+    }
+
     pub(super) fn approve(self) -> Result<Approved> {
         self.approve_mode(Mode::Synthetic, &|| false)
     }
@@ -95,37 +138,8 @@ impl Request {
                 _stopped,
             )?;
         } else {
-            let action = if self.role == Role::Host {
-                "Listen for up to 60 seconds, then generate, encode and send moving test pictures to the paired laptop"
-            } else if self.presenter == Presenter::D3d11 {
-                "Connect to the paired PC, decode and show moving test pictures with experimental D3D11 presentation (no automatic fallback)"
-            } else {
-                "Connect to the paired PC, decode and show moving test pictures with the GDI reference player"
-            };
-            let tradeoff = match preset {
-                Preset::Balanced => "Medium bandwidth.",
-                Preset::LowLatency => {
-                    "Less bandwidth. Fine detail may suffer. Delay is unverified."
-                }
-                Preset::HighQuality => "More bandwidth for detail. May congest this link.",
-            };
-            let save = if self.save_working {
-                " Save only the quality preset locally on success."
-            } else {
-                ""
-            };
-            let digest: String = self
-                .expected_sha256
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            let prompt = format!(
-                "{action} once?\n\nRequest 1080p60 · {} · {} bps · adapter {}. {tradeoff}{save}\n\nUp to 900 synthetic ticks. No desktop, audio or remote input. Use Stop in the setup window or Ctrl+C in the console.\n\nOnly approve the reviewed local executable with SHA-256\n{digest}",
-                preset.name(),
-                preset.bps(),
-                self.adapter
-            );
-            if !crate::desktop::confirm(&prompt) {
+            let (action, prompt) = self.trial_prompt(preset);
+            if !crate::first_run::approve_trial(&prompt, action) {
                 return Err("declined".into());
             }
         }
@@ -241,4 +255,46 @@ impl Approved {
         }
         Ok((command, file))
     }
+}
+
+#[test]
+fn trial_consent_shows_the_resolved_request_and_full_codec_pin() {
+    let mut request = Request {
+        role: Role::Laptop,
+        presenter: Presenter::D3d11,
+        adapter: 9,
+        preset: None,
+        executable: "video-decode.exe".into(),
+        expected_sha256: std::array::from_fn(|i| i as u8),
+        save_working: true,
+        #[cfg(feature = "loopback-fixture")]
+        fixture: PathBuf::new(),
+    };
+    let (action, prompt) = request.trial_prompt(Preset::HighQuality);
+    assert_eq!(action, "&View test once");
+    for detail in [
+        "experimental D3D11",
+        "No automatic fallback",
+        "adapter 9",
+        Preset::HighQuality.name(),
+        "12000000 bps",
+        "locally on success",
+        "No desktop, audio or remote input",
+        "000102030405060708090a0b0c0d0e0f\r\n101112131415161718191a1b1c1d1e1f",
+    ] {
+        assert!(prompt.contains(detail), "{detail}");
+    }
+    request.presenter = Presenter::Reference;
+    assert!(
+        request
+            .trial_prompt(Preset::Balanced)
+            .1
+            .contains("GDI reference")
+    );
+    request.role = Role::Host;
+    request.save_working = false;
+    let (action, prompt) = request.trial_prompt(Preset::LowLatency);
+    assert_eq!(action, "&Send test once");
+    assert!(prompt.contains("60 seconds") && prompt.contains("Delay is unverified"));
+    assert!(!prompt.contains("on success"));
 }

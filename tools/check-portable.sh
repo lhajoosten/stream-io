@@ -44,6 +44,8 @@ printf '\n== Pre-EOS fixture and phase accounting ==\n'
 printf '\n== Synthetic GPU presentation pacing ==\n'
 "$cxx" "${flags[@]}" "$video/decode/test_gpu_pacing.cpp" -o "$build/gpu-pacing-test"
 "$build/gpu-pacing-test"
+"$cxx" "${flags[@]}" "$video/decode/test_gpu_statistics.cpp" -o "$build/gpu-statistics-test"
+"$build/gpu-statistics-test"
 
 printf '\n== Latency scoring CLI ==\n'
 python3 -B "$root/tools/latency-score/test_score.py"

@@ -121,11 +121,8 @@ pub(super) fn handshake(host: &Path, laptop: &Path) {
 }
 
 #[test]
-fn setup_only_opens_pinned_local_controls_for_the_reviewed_pair() {
+fn setup_only_opens_pinned_home_without_trial_or_profile_arguments() {
     let lab = Lab::new();
-    let host = lab.begin(Role::Host);
-    let laptop = lab.begin(Role::Laptop);
-    let (server, client) = candidates(&host, &laptop);
     let controls = b"mocked controls";
     let media = b"mocked synthetic codec";
     let digest = |bytes| fingerprint(bytes).replace(' ', "");
@@ -133,49 +130,69 @@ fn setup_only_opens_pinned_local_controls_for_the_reviewed_pair() {
     fs::write(&window, controls).unwrap();
     assert!(Pinned::open(window.clone(), WINDOW, &digest(controls)[..63]).is_err());
     assert!(Pinned::open(window, "other.exe", &digest(controls)).is_err());
-    for (device, profile) in [(&host, &server), (&laptop, &client)] {
-        let dir = &device.dir;
-        let role = device.role;
+    assert!(installed_role(&lab.base).is_err());
+    for (role, name) in [(Role::Host, "host"), (Role::Laptop, "laptop")] {
         let program = lab.base.join(codec(role));
         fs::write(&program, media).unwrap();
-        let fields = ["0".to_owned(), digest(controls), digest(media)];
-        let setup = || Setup::new(&lab.base, role, fields.clone()).unwrap();
-        let peer = SavedPc::for_role(dir, role);
-        assert!(
-            setup()
-                .dispatch::<()>(dir, role, &peer, |_| panic!())
-                .is_err()
-        );
+        assert!(installed_role(&lab.base).unwrap() == Some(role));
+        let setup = Setup::new(&lab.base, role, &digest(controls), &digest(media)).unwrap();
+        let cmd = &setup.command;
+        assert_eq!(cmd.get_program(), lab.base.join(WINDOW));
+        assert_eq!(cmd.get_current_dir(), Some(lab.base.as_path()));
+        let args = cmd.get_args().collect::<Vec<_>>();
+        assert_eq!(args.len(), 5);
+        assert_eq!(args[0], "--home");
+        assert_eq!(args[1], name);
+        assert_eq!(args[2], "0");
+        assert_eq!(args[3], program);
+        assert_eq!(args[4], digest(media).as_str());
+        assert!(Setup::new(&lab.base, role, &digest(media), &digest(media)).is_err());
+        assert!(Setup::new(&lab.base, role, &digest(controls), &digest(controls)).is_err());
+        drop(setup);
+        fs::remove_file(program).unwrap();
+    }
+    let invalid = lab.base.join(codec(Role::Host));
+    fs::create_dir(&invalid).unwrap();
+    fs::write(lab.base.join(codec(Role::Laptop)), media).unwrap();
+    assert!(installed_role(&lab.base).is_err());
+    fs::remove_dir(invalid).unwrap();
+    fs::write(lab.base.join("stream-io-host.exe"), b"host").unwrap();
+    assert!(installed_role(&lab.base).is_err());
+    fs::write(lab.base.join(codec(Role::Host)), media).unwrap();
+    assert!(installed_role(&lab.base).unwrap().is_none());
+}
+
+#[test]
+fn home_status_requires_live_approval_and_matching_credentials() {
+    let lab = Lab::new();
+    let host = lab.begin(Role::Host);
+    let laptop = lab.begin(Role::Laptop);
+    let (server, client) = candidates(&host, &laptop);
+    for (device, profile, other) in [
+        (&host, &server, Role::Laptop),
+        (&laptop, &client, Role::Host),
+    ] {
+        let dir = &device.dir;
+        let role = device.role;
+        assert_eq!(pairing_status(dir, role), "unpaired");
         identity::install(device, profile).unwrap();
-        let approved = SavedPc::for_role(dir, role);
-        setup()
-            .dispatch(dir, role, &approved, |cmd| {
-                assert_eq!(cmd.get_program(), lab.base.join(WINDOW));
-                let args = cmd.get_args().collect::<Vec<_>>();
-                assert_eq!(args.len(), 5);
-                assert_eq!(args[0], "--live");
-                assert_eq!(args[1], if role == Role::Host { "host" } else { "laptop" });
-                assert_eq!(args[2], "0");
-                assert_eq!(args[3], program);
-                assert_eq!(args[4], digest(media).as_str());
-                Ok(())
-            })
-            .unwrap();
-        let pending = setup();
-        review(dir, role, |_| true).unwrap();
-        assert!(
-            pending
-                .dispatch::<()>(dir, role, &approved, |_| panic!())
-                .is_err()
-        );
-        for index in 0..3 {
-            let mut bad = fields.clone();
-            bad[index] = if index == 0 {
-                "-1".to_owned()
-            } else {
-                "f".repeat(64)
-            };
-            assert!(Setup::new(&lab.base, role, bad).is_err());
+        assert_eq!(pairing_status(dir, role), "paired");
+        assert_eq!(pairing_status(dir, other), "unavailable");
+        if role == Role::Host {
+            let busy = File::options()
+                .read(true)
+                .write(true)
+                .open(dir.join("pair.lock"))
+                .unwrap();
+            busy.try_lock().unwrap();
+            assert_eq!(pairing_status(dir, role), "unavailable");
+            drop(busy);
+            review(dir, role, |_| true).unwrap();
+            assert_eq!(pairing_status(dir, role), "unpaired");
+            assert!(profile.try_authorized(|| Ok(())).is_err());
+        } else {
+            save(dir, KEY, b"damaged").unwrap();
+            assert_eq!(pairing_status(dir, role), "review");
         }
     }
 }

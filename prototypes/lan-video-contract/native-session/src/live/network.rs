@@ -7,6 +7,14 @@ pub struct NetworkMetrics {
     /// Host send to acknowledgment, including payload, decoder pipe and
     /// any wait before reading an overlapping reply. Not a pure network RTT.
     pub exchange_p95_us: u64,
+    /// Laptop packet read complete to start of the reply. Includes waiting
+    /// for decoder capacity, writing its pipe and local authorization checks.
+    pub handoff_p95_us: u64,
+    /// Spacing of consecutive host send starts (before the TLS writes).
+    pub send_gap_p95_us: Option<u64>,
+    /// Spacing of consecutive laptop packet read completions. A slow
+    /// handoff can delay the next read even if data is already available.
+    pub arrival_gap_p95_us: Option<u64>,
     /// Absolute change in spacing from send to receive, over samples - 1
     /// consecutive pairs. A single picture has no spacing measurement.
     pub jitter_p95_us: Option<u64>,
@@ -39,27 +47,39 @@ impl Report {
         }
 
         let mut exchanges = Vec::with_capacity(samples);
-        let mut jitter = Vec::with_capacity(samples - 1);
+        let mut handoffs = Vec::with_capacity(samples);
         for p in pictures {
             exchanges.push(us(p.h4 - p.h1, t.host_hz)?);
+            handoffs.push(us(p.c3 - p.c2, t.laptop_hz)?);
         }
+        let exchange_p95_us = p95(exchanges)?;
+        let handoff_p95_us = p95(handoffs)?;
+
+        let mut send_gaps = Vec::with_capacity(samples - 1);
+        let mut arrival_gaps = Vec::with_capacity(samples - 1);
+        let mut jitter = Vec::with_capacity(samples - 1);
         for pair in pictures.windows(2) {
             let sent = us(pair[1].h1 - pair[0].h1, t.host_hz)?;
             let received = us(pair[1].c2 - pair[0].c2, t.laptop_hz)?;
+            send_gaps.push(sent);
+            arrival_gaps.push(received);
             jitter.push(received.abs_diff(sent));
         }
         Some(NetworkMetrics {
-            exchange_p95_us: p95(exchanges)?,
+            exchange_p95_us,
+            handoff_p95_us,
+            send_gap_p95_us: p95(send_gaps),
+            arrival_gap_p95_us: p95(arrival_gaps),
             jitter_p95_us: p95(jitter),
             samples,
         })
     }
 }
 
-/// Best-effort cumulative outgoing bytes retransmitted on this socket.
-/// An unsupported provider or incomplete reply is distinct from zero.
+/// Cumulative outgoing bytes retransmitted and the local TCP RTT estimate
+/// from one socket snapshot. A missing RTT does not invalidate the counter.
 #[cfg(windows)]
-pub(super) fn retransmitted_bytes(stream: &TcpStream) -> Option<u32> {
+pub(super) fn tcp_sample(stream: &TcpStream) -> Option<(u32, Option<u32>)> {
     use std::{os::windows::io::AsRawSocket, ptr};
     use windows_sys::Win32::Networking::WinSock::{SIO_TCP_INFO, SOCKET, TCP_INFO_v0, WSAIoctl};
 
@@ -84,16 +104,22 @@ pub(super) fn retransmitted_bytes(stream: &TcpStream) -> Option<u32> {
             None,
         )
     };
-    tcp_info_bytes(status, returned, size, info.BytesRetrans)
+    tcp_info(status, returned, size, info.BytesRetrans, info.RttUs)
 }
 
 #[cfg(any(windows, test))]
-fn tcp_info_bytes(status: i32, returned: u32, size: u32, bytes: u32) -> Option<u32> {
-    (status == 0 && returned == size).then_some(bytes)
+fn tcp_info(
+    status: i32,
+    returned: u32,
+    size: u32,
+    bytes: u32,
+    rtt_us: u32,
+) -> Option<(u32, Option<u32>)> {
+    (status == 0 && returned == size).then_some((bytes, (rtt_us != 0).then_some(rtt_us)))
 }
 
 #[cfg(not(windows))]
-pub(super) fn retransmitted_bytes(_: &TcpStream) -> Option<u32> {
+pub(super) fn tcp_sample(_: &TcpStream) -> Option<(u32, Option<u32>)> {
     None
 }
 
@@ -112,12 +138,15 @@ mod tests {
         };
         let mut probes = vec![probe(&(0, 1000, 0))];
         probes.extend(pictures.iter().map(probe));
-        probes.push(probe(&(5000, 6000, 8000)));
-        probes.push(probe(&(6000, 7000, 9000)));
+        probes.push(probe(&(200_000, 201_000, 202_000)));
+        probes.push(probe(&(201_000, 202_000, 203_000)));
         Report {
             presenter: Presenter::Reference,
             preset: Preset::Balanced,
             gpu_misses: None,
+            presentation_stats: None,
+            engine_activity: None,
+            tcp_rtt_us: None,
             retransmitted_bytes: None,
             saved: false,
             frames: (0..pictures.len() as u32)
@@ -147,8 +176,60 @@ mod tests {
             Some(NetworkMetrics {
                 samples: 3,
                 exchange_p95_us: 150,
+                handoff_p95_us: 0,
+                send_gap_p95_us: Some(100),
+                arrival_gap_p95_us: Some(120),
                 jitter_p95_us: Some(40),
             })
+        );
+    }
+
+    #[test]
+    fn late_ack_reads_burst_arrivals_and_slow_handoffs_have_distinct_signals() {
+        // Model the two-picture window in ms. The host reads a reply only
+        // after sending the next picture. A ready reply can sit unread.
+        let run = |first_ack: u64, second_arrival: u64, first_handoff: u64| {
+            let mut report = trial(&[
+                (10_000, first_ack * 1000, 11_000),
+                (24_000, 164_000, second_arrival * 1000),
+                (162_000, 166_000, 163_000),
+            ]);
+            for (p, ms) in report.timing.probes[1..4]
+                .iter_mut()
+                .zip([first_handoff, 1, 1])
+            {
+                p.c3 = p.c2 + ms * 3000;
+            }
+            report.network_metrics().unwrap()
+        };
+        let baseline = NetworkMetrics {
+            samples: 3,
+            exchange_p95_us: 140_000,
+            handoff_p95_us: 1000,
+            send_gap_p95_us: Some(138_000),
+            arrival_gap_p95_us: Some(138_000),
+            jitter_p95_us: Some(0),
+        };
+        assert_eq!(run(25, 25, 1), baseline);
+        let delayed = NetworkMetrics {
+            exchange_p95_us: 150_000,
+            ..baseline
+        };
+        assert_eq!(run(160, 25, 1), delayed);
+        // Send gaps 14/138 ms vs full-packet read gaps 150/2 ms. Neither
+        // exchange nor spacing alone identifies decoder backpressure.
+        let burst = NetworkMetrics {
+            arrival_gap_p95_us: Some(150_000),
+            jitter_p95_us: Some(136_000),
+            ..delayed
+        };
+        assert_eq!(run(160, 161, 1), burst);
+        assert_eq!(
+            run(160, 161, 148),
+            NetworkMetrics {
+                handoff_p95_us: 148_000,
+                ..burst
+            }
         );
     }
 
@@ -162,8 +243,15 @@ mod tests {
                 (sent, sent + i, received)
             })
             .collect();
-        let metrics = trial(&pictures).network_metrics().unwrap();
+        let mut report = trial(&pictures);
+        for (i, p) in report.timing.probes[1..=21].iter_mut().enumerate() {
+            p.c3 = p.c2 + i as u64 * 3;
+        }
+        let metrics = report.network_metrics().unwrap();
         assert_eq!(metrics.exchange_p95_us, 19); // rank 20 of 0..=20
+        assert_eq!(metrics.handoff_p95_us, 19);
+        assert_eq!(metrics.send_gap_p95_us, Some(100));
+        assert_eq!(metrics.arrival_gap_p95_us, Some(119));
         assert_eq!(metrics.jitter_p95_us, Some(19)); // rank 19 of 1..=20
     }
 
@@ -172,6 +260,9 @@ mod tests {
         let mut report = trial(&[(1000, 1000, 1000)]);
         let one = report.network_metrics().unwrap();
         assert_eq!(one.exchange_p95_us, 0);
+        assert_eq!(one.handoff_p95_us, 0);
+        assert_eq!(one.send_gap_p95_us, None);
+        assert_eq!(one.arrival_gap_p95_us, None);
         assert_eq!(one.jitter_p95_us, None);
         report = trial(&[(1000, 1000, 1000), (1050, 1050, 1050)]);
         assert_eq!(report.network_metrics().unwrap().jitter_p95_us, Some(0));
@@ -188,6 +279,9 @@ mod tests {
         report.timing.probes[2].h4 = 1;
         assert_eq!(report.network_metrics(), None);
         report = sample();
+        report.timing.probes[2].c3 = 1;
+        assert_eq!(report.network_metrics(), None);
+        report = sample();
         report.timing.host_hz = 0;
         assert_eq!(report.network_metrics(), None);
         report = sample();
@@ -199,6 +293,10 @@ mod tests {
             p.c2 = u64::MAX;
             p.c3 = u64::MAX;
         }
+        assert!(report.timing.ordered(true));
+        assert_eq!(report.network_metrics(), None);
+        // The last handoff can overflow even with representable gaps.
+        report.timing.probes[2].c2 = 100_000;
         assert!(report.timing.ordered(true));
         assert_eq!(report.network_metrics(), None);
     }
@@ -220,8 +318,12 @@ mod tests {
         client.set_write_timeout(Some(timeout))?;
         server.set_read_timeout(Some(timeout))?;
 
-        let availability = match retransmitted_bytes(&client) {
-            Some(_) => "available",
+        let availability = match tcp_sample(&client) {
+            Some((_, Some(rtt))) => {
+                assert_ne!(rtt, 0);
+                "available with RTT"
+            }
+            Some((_, None)) => "available without RTT",
             None => "unavailable",
         };
         // Surface provider support even when the CI harness captures println!.
@@ -235,9 +337,10 @@ mod tests {
 
     #[test]
     fn socket_stat_requires_success_and_complete_output() {
-        assert_eq!(tcp_info_bytes(-1, 88, 88, 0), None);
-        assert_eq!(tcp_info_bytes(0, 80, 88, 123), None);
-        assert_eq!(tcp_info_bytes(0, 88, 88, 0), Some(0));
-        assert_eq!(tcp_info_bytes(0, 88, 88, 123), Some(123));
+        assert_eq!(tcp_info(-1, 88, 88, 0, 100), None);
+        assert_eq!(tcp_info(0, 80, 88, 123, 100), None);
+        assert_eq!(tcp_info(0, 88, 88, 0, 0), Some((0, None)));
+        assert_eq!(tcp_info(0, 88, 88, 123, 0), Some((123, None)));
+        assert_eq!(tcp_info(0, 88, 88, 0, 100), Some((0, Some(100))));
     }
 }

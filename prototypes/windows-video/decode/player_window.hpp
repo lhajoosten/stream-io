@@ -132,14 +132,16 @@ public:
                 return Clock::now() >= expires || live::obsolete(tick, stream_->tick);
             };
             if (stale()) return PresentOutcome::superseded;
-            const auto ready = wait_for_gpu(std::min(deadline_, expires),
+            const auto until = slots_.deadline(tick, decoded, std::min(deadline_, expires));
+            const auto attempt = wait_for_gpu(until,
                 [&](auto timeout) { return gpu_->wait_for_slot(timeout); },
                 [&] { pump(); return !hidden() && !stale(); },
-                [] { return Clock::now(); });
+                [&] { return gpu_->slot_time(); });
             check();
             if (hidden()) return PresentOutcome::hidden;
             if (stale()) return PresentOutcome::superseded;
-            if (!ready) {
+            gpu_->statistics.slot(attempt);
+            if (attempt.result != SlotResult::ready) {
                 frame_.blitted = false;
                 gpu_retry_ = !picture_.visible;
                 return PresentOutcome::readiness;
@@ -162,13 +164,16 @@ public:
             if (!GetClientRect(window_.handle, &client)) {
                 throw Failure{"player-client", Exit::error};
             }
-            const auto outcome = draw_gpu(window_.handle, client);
+            std::uint32_t video_id = 0;
+            const auto outcome = draw_gpu(window_.handle, client, &video_id);
             check();
             if (hidden()) {
+                gpu_->statistics.discontinuity();
                 return PresentOutcome::hidden;
             }
             expire_picture(window_.handle);
             if (!picture_.visible) {
+                gpu_->statistics.discontinuity();
                 return PresentOutcome::superseded;
             }
             if (outcome != PresentOutcome::accepted) {
@@ -181,6 +186,7 @@ public:
                 expire_picture(window_.handle);
                 return outcome;
             }
+            gpu_->statistics.accepted_video(video_id);
             gpu_current_ = true;
             return PresentOutcome::accepted;
         }
@@ -536,7 +542,7 @@ private:
                                 : draw_notice(dc, client, L"Waiting for video");
     }
 
-    PresentOutcome draw_gpu(HWND hwnd, RECT client) noexcept {
+    PresentOutcome draw_gpu(HWND hwnd, RECT client, std::uint32_t* video_id = nullptr) noexcept {
         frame_.blitted = false;
         if (minimized() || !IsWindowVisible(hwnd)) return PresentOutcome::hidden;
         if (IsRectEmpty(&client)) return PresentOutcome::other;
@@ -556,7 +562,7 @@ private:
         };
         const auto fit = player::fit_picture(client.right, client.bottom);
         const auto outcome = gpu_->draw(hwnd, client, fit, video, overlay,
-                                        !video || controls, current);
+                                        !video || controls, current, video_id);
         const bool accepted = outcome == PresentOutcome::accepted;
         gpu_retry_ = !accepted;
         frame_.blitted = accepted && video;
@@ -731,12 +737,14 @@ private:
                 break;
             case WM_SHOWWINDOW:
                 if (self->gpu_started_) {
+                    self->gpu_->statistics.discontinuity();
                     self->picture_.restore(Clock::now());
                     self->overlay_.layout_changed();
                     if (wp) InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 break;
             case WM_SIZE: {
+                if (self->gpu_) self->gpu_->statistics.discontinuity();
                 const bool hidden = wp == SIZE_MINIMIZED ||
                     (self->stream_ && (!LOWORD(lp) || !HIWORD(lp)));
                 if (!hidden && self->stream_ && self->state_.minimized) {
@@ -772,6 +780,7 @@ private:
                 [[fallthrough]];
             case WM_DISPLAYCHANGE:
             case WM_SETTINGCHANGE:
+                if (self->gpu_) self->gpu_->statistics.discontinuity();
                 self->overlay_.layout_changed();
                 self->state_.display_changed = true;
                 return 0;
@@ -790,6 +799,7 @@ private:
     const live::Stream* stream_;
     const live::Progress* progress_;
     Presenter* gpu_;
+    SlotSchedule slots_;
     bool gpu_started_ = false;
     bool gpu_current_ = false;
     bool gpu_retry_ = false;

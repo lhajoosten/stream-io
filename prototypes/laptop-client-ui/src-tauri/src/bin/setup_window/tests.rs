@@ -3,9 +3,11 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use stream_io_native_session::live::{Frame, GpuMisses, Probe, Timing};
+use stream_io_native_session::live::{
+    EngineActivity, Frame, GpuMisses, PresentationStats, Probe, Timing,
+};
 
-fn args(role: Role) -> Vec<OsString> {
+pub(super) fn args(role: Role) -> Vec<OsString> {
     let (role, file) = if role == Role::Host {
         ("host", "video-encode.exe")
     } else {
@@ -231,6 +233,19 @@ fn reports_local_active_span_and_gpu_misses_separately_from_the_laptop_interval(
     let report = |hz, presenter| Report {
         presenter,
         retransmitted_bytes: Some(0),
+        tcp_rtt_us: Some(714),
+        engine_activity: Some(EngineActivity {
+            samples: 2,
+            active: 1,
+        }),
+        presentation_stats: (presenter == Presenter::D3d11).then_some(PresentationStats {
+            wait_p95_us: 321,
+            expired: 1,
+            wake_limit: 0,
+            observed: 2,
+            intervals: 1,
+            refresh_p95: 96,
+        }),
         gpu_misses: (presenter == Presenter::D3d11).then_some(GpuMisses {
             readiness: 1,
             busy: 2,
@@ -265,9 +280,17 @@ fn reports_local_active_span_and_gpu_misses_separately_from_the_laptop_interval(
         },
     };
     use Presenter::*;
-    let gdi = Some(("gdi", 2, Some(1_600_000), None));
-    let gpu = Some(("d3d11", 2, Some(1_600_000), Some([1, 2, 3, 4, 5, 6])));
-    let network = Some((4_000, Some(0), 23));
+    let gap = Some(1_600_000);
+    let gdi = Some(("gdi", 2, gap, None, gap, None));
+    let gpu = Some((
+        "d3d11",
+        2,
+        gap,
+        Some([1, 2, 3, 4, 5, 6]),
+        gap,
+        Some((321, 1, 0, 2, 1, 96)),
+    ));
+    let network = Some((4_000, Some(0), 23, 1_000, Some(80_000), Some(80_000)));
     let duration = Some(2_000_000);
     let clock = 1_000_000;
     for (role, hz, presenter, presentation, elapsed, exchanges, bytes) in [
@@ -305,23 +328,28 @@ fn reports_local_active_span_and_gpu_misses_separately_from_the_laptop_interval(
             elapsed,
             exchanges,
             bytes,
+            Some(714),
+            Some((2, 1)),
         );
         assert_eq!(snapshot(role, Ok(sample)), ("complete", None, Some(counts)));
     }
     for (stamps, misses, expected) in [
-        (vec![8], None, ("d3d11", 1, None, None)),
+        (vec![8], None, ("d3d11", 1, None, None, None, None)),
         (
             vec![8, 8],
             Some(GpuMisses::default()),
-            ("d3d11", 2, None, Some([0; 6])),
+            ("d3d11", 2, None, Some([0; 6]), Some(0), None),
         ),
         (
             vec![8, 9, 18],
             Some(GpuMisses::default()),
-            ("d3d11", 3, Some(10), Some([0; 6])),
+            ("d3d11", 3, Some(10), Some([0; 6]), Some(9), None),
         ),
     ] {
         let mut sample = report(clock, D3d11);
+        sample.presentation_stats = None;
+        sample.tcp_rtt_us = None;
+        sample.engine_activity = None;
         sample.gpu_misses = misses;
         sample.frames.truncate(stamps.len());
         for (frame, stamp) in sample.frames.iter_mut().zip(stamps) {
@@ -329,7 +357,19 @@ fn reports_local_active_span_and_gpu_misses_separately_from_the_laptop_interval(
         }
         let (_, _, counts) = snapshot(Role::Laptop, Ok(sample));
         assert_eq!(counts.unwrap().4, Some(expected));
+        assert_eq!(counts.unwrap().8, None);
+        assert_eq!(counts.unwrap().9, None);
     }
+    // At 20 gaps nearest rank discards only the largest gap.
+    let mut sample = report(clock, Reference);
+    sample.frames.truncate(21);
+    for (i, frame) in sample.frames.iter_mut().enumerate() {
+        frame.paint_us = Some((1 + i * (i + 1) / 2) as u64);
+    }
+    assert_eq!(
+        presentation(&sample),
+        ("gdi", 21, Some(210), None, Some(19), None)
+    );
 }
 
 #[test]

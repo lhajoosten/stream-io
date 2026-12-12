@@ -17,6 +17,8 @@ mod bluetooth;
 mod code;
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
 mod form;
+#[cfg(all(windows, not(feature = "loopback-fixture")))]
+pub(crate) use form::approve_trial;
 mod identity;
 #[cfg(all(test, not(windows)))]
 #[path = "first_run/wizard/invitation.rs"]
@@ -25,7 +27,7 @@ mod pinned;
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
 mod wizard;
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
-pub use wizard::start;
+pub use wizard::{home_manage, home_status, start};
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +140,28 @@ impl Preparation {
     }
 }
 
+// Advisory status for the home screen. Do not send profile data, peer
+// identities, fingerprints or paths to the WebView. Opening the app never
+// grants permission. The native trial reloads and authorizes independently.
+fn pairing_status(dir: &Path, role: Role) -> &'static str {
+    let peer = SavedPc::for_role(dir, role);
+    match peer.status() {
+        LaptopPairing::Missing | LaptopPairing::Revoked => "unpaired",
+        LaptopPairing::Approved if peer.checked_here(dir) => "paired",
+        LaptopPairing::Approved => "review",
+        LaptopPairing::Unreadable => {
+            if check_storage(dir).is_ok()
+                && policy::snapshot_with(dir, role, policy::LockMode::Try)
+                    .is_ok_and(|record| record.is_some_and(|p| p.active))
+            {
+                "review"
+            } else {
+                "unavailable"
+            }
+        }
+    }
+}
+
 const WINDOW: &str = "stream-io-setup-window.exe";
 
 fn codec(role: Role) -> &'static str {
@@ -147,8 +171,24 @@ fn codec(role: Role) -> &'static str {
     }
 }
 
-// Transfer only the fixed --live launch contract to the existing native
-// controls. No executable selection, profile argument, permission or preset.
+// The two kits contain the same launcher and different codecs. Treat
+// unreadable or malformed entries as errors, never as an absent codec.
+fn installed_role(folder: &Path) -> Result<Option<Role>> {
+    let present = |name| match folder.join(name).symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        _ => Err("invalid installation"),
+    };
+    match (present(codec(Role::Host))?, present(codec(Role::Laptop))?) {
+        (true, false) if !present("stream-io-laptop-shell.exe")? => Ok(Some(Role::Host)),
+        (false, true) if !present("stream-io-host.exe")? => Ok(Some(Role::Laptop)),
+        (true, true) => Ok(None),
+        _ => Err("missing or inconsistent installation".into()),
+    }
+}
+
+// Pin both local files through process creation. The home contract has
+// no profile, preset, permission, executable selection or start command.
 struct Setup {
     command: std::process::Command,
     _window: Pinned,
@@ -156,23 +196,14 @@ struct Setup {
 }
 
 impl Setup {
-    fn new(
-        folder: &Path,
-        role: Role,
-        [adapter, window_pin, codec_pin]: [String; 3],
-    ) -> Result<Self> {
-        if adapter.len() > 10 || !adapter.bytes().all(|b| b.is_ascii_digit()) {
-            return Err("invalid adapter".into());
-        }
-        let adapter: u32 = adapter.parse()?;
-        let window = Pinned::open(folder.join(WINDOW), WINDOW, &window_pin)?;
-        let codec = Pinned::open(folder.join(codec(role)), codec(role), &codec_pin)?;
+    fn new(folder: &Path, role: Role, window_pin: &str, codec_pin: &str) -> Result<Self> {
+        let window = Pinned::open(folder.join(WINDOW), WINDOW, window_pin)?;
+        let codec = Pinned::open(folder.join(codec(role)), codec(role), codec_pin)?;
         let mut command = std::process::Command::new(&window.path);
         let role = if role == Role::Host { "host" } else { "laptop" };
         command
             .current_dir(folder)
-            .args(["--live", role])
-            .arg(adapter.to_string())
+            .args(["--home", role, "0"])
             .arg(&codec.path)
             .arg(codec_pin);
         Ok(Self {
@@ -180,19 +211,5 @@ impl Setup {
             _window: window,
             _codec: codec,
         })
-    }
-
-    fn dispatch<T>(
-        mut self,
-        dir: &Path,
-        role: Role,
-        peer: &SavedPc,
-        open: impl FnOnce(&mut std::process::Command) -> Result<T>,
-    ) -> Result<T> {
-        let profile = Profile::load(dir, role)?;
-        if !peer.checked_here(dir) {
-            return Err("approval changed".into());
-        }
-        profile.try_authorized(|| open(&mut self.command))
     }
 }

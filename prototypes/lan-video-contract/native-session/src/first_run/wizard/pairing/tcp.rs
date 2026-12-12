@@ -11,7 +11,7 @@ use std::{
 };
 use windows_sys::Win32::Networking::WinSock::*;
 
-const STARTUP: &str = "Could not start Windows networking. Restart First run and check that the network is available.";
+const STARTUP: &str = "Could not start Windows networking. Restart Stream I/O and check that the network is available.";
 const REFUSED: &str = "Found the gaming PC, but TCP 49018 was refused. Check that the PC still shows Ready with the same address. Cancel on both and show a fresh code. A test connection can use up the invitation.";
 const DENIED: &str = "Windows denied the laptop’s connection on TCP 49018. Check the laptop’s network policy for stream-io-first-run.exe on your private network. Keep the firewall on.";
 pub(super) const ROUTE: &str = "Found a PC invitation, but there is no usable route on the selected network. Choose addresses on the same private subnet on both devices. Avoid guest Wi-Fi and check VPN routing.";

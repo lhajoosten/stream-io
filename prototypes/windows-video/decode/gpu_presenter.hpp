@@ -2,7 +2,7 @@
 
 #include "../conversion/synthetic_nv12.hpp"
 #include "../present/nv12_reference.hpp"
-#include "gpu_pacing.hpp"
+#include "gpu_statistics.hpp"
 #include "player_contract.hpp"
 
 #include <dxgi1_3.h>
@@ -42,6 +42,8 @@ public:
     GpuPresenter& operator=(const GpuPresenter&) = delete;
     ~GpuPresenter() { close(); }
 
+    GpuStatistics statistics;
+
     bool failed() const noexcept { return error_.has_value(); }
     // The first failure is terminal. Call only when failed() is true.
     const GpuError& failure() const noexcept { return *error_; }
@@ -79,6 +81,10 @@ public:
         throw;
     }
 
+    static std::chrono::steady_clock::time_point slot_time() noexcept {
+        return std::chrono::steady_clock::now();
+    }
+
     // A chain is opened by the first draw. Until then there is no prior
     // submission to pace against. prepare() always checks the permit again
     // because a message dispatched by the caller may consume it on a redraw.
@@ -88,12 +94,10 @@ public:
             : MsgWaitForMultipleObjectsEx(1, &ready_, static_cast<DWORD>(timeout.count()),
                                           QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (state == WAIT_TIMEOUT) {
-            // A lost device may stop signalling entirely. The paced path
-            // can skip prepare(), which normally checks for removal.
-            if (timeout.count() > 0) {
-                if (device_) check_hr(device_->GetDeviceRemovedReason(), "gpu-device");
-                ++busy_;
-            }
+            // A lost device may stop signalling entirely. Even a failed
+            // poll can now be the last check for an overdue picture.
+            if (device_) check_hr(device_->GetDeviceRemovedReason(), "gpu-device");
+            if (timeout.count() > 0) ++busy_;
             return GpuSlot::timeout;
         }
         if (state == WAIT_OBJECT_0 + 1) return GpuSlot::messages;
@@ -111,18 +115,27 @@ public:
     template<class Overlay, class Current = bool(*)() noexcept>
     PresentOutcome draw(HWND hwnd, RECT client, player::Bounds fit, bool video,
                         Overlay&& overlay, bool needs_overlay = true,
-                        Current current = []() noexcept { return true; }) noexcept {
+                        Current current = []() noexcept { return true; },
+                        std::uint32_t* video_id = nullptr) noexcept {
         if (closed_ || failed() || drawing_) return PresentOutcome::other;
         if (!visible(hwnd)) return PresentOutcome::hidden;
         drawing_ = true;
         auto result = PresentOutcome::other;
         try {
+            sample_display();
             if (prepare(hwnd, client, fit, video)) {
                 if (needs_overlay) draw_overlay(overlay);
                 // Preparing a new target or obtaining the DC can take time
                 // and dispatch messages. Recheck the player's lease last.
                 if (!closed_ && !failed() && visible(hwnd) && current()) {
                     result = submit(chain_->Present(0, DXGI_PRESENT_DO_NOT_WAIT));
+                    if (result == PresentOutcome::accepted) {
+                        UINT count = 0;
+                        const auto status = chain_->GetLastPresentCount(&count);
+                        const auto id = statistics.submitted(status == S_OK ? count : 0);
+                        if (video_id && video) *video_id = id;
+                        else statistics.discontinuity(); // UI or incidental video redraw
+                    }
                 }
             } else {
                 result = PresentOutcome::readiness;
@@ -169,6 +182,19 @@ private:
         error_ = error;
         std::fprintf(stderr, "stage=%s hr=0x%08x removed_reason=0x%08x\n", error.stage,
                      static_cast<unsigned>(error.result), static_cast<unsigned>(error.removed_reason));
+    }
+
+    void sample_display() noexcept {
+        if (!chain_ || !statistics.pending()) return;
+        DXGI_FRAME_STATISTICS frame{};
+        if (chain_->GetFrameStatistics(&frame) == S_OK) {
+            // SyncQPCTime is a refresh reference, not this picture's timestamp.
+            statistics.observe(frame.PresentCount, frame.PresentRefreshCount);
+        } else {
+            // Includes DXGI_ERROR_FRAME_STATISTICS_DISJOINT. Timing evidence
+            // is optional. Device health is checked on the normal draw path.
+            statistics.discontinuity();
+        }
     }
 
     void open(HWND hwnd, UINT width, UINT height) {
@@ -222,6 +248,7 @@ private:
             return false;
         }
         if (width != width_ || height != height_) {
+            statistics.discontinuity();
             release_views();
             check_hr(chain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, flags), "gpu-resize");
             width_ = width;
@@ -343,6 +370,9 @@ private:
     }
 
     void release() noexcept {
+        // One final non-blocking query. Never wait for more observations.
+        sample_display();
+        statistics.discontinuity();
         release_views();
         if (ready_) CloseHandle(ready_);
         ready_ = nullptr;

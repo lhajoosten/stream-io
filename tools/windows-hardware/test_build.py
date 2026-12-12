@@ -175,7 +175,7 @@ class HardwareTests(unittest.TestCase):
 
     def test_motion_candidate_builds_and_verifies_both_roles(self):
         sha = self.checkout()
-        tag = "v0.4.0-rc.5"
+        tag = "v0.4.0-rc.6"
         self.package(tag)
         release = import_module("windows-hardware.release")
         assets = release.verify(self.destination, tag, sha)
@@ -187,7 +187,7 @@ class HardwareTests(unittest.TestCase):
     def test_reject_bad_tags_dirty_source_and_existing_output(self):
         self.checkout()
         for tag in ("v1.0", "v1.0.0-rc", "v01.0.0", "v1.2.3\n", "hardware-preview-xxxxxxxxxxxx",
-                    "v0.4.0-rc", "v0.4.0-rc.4", "v0.4.0-rc.50", "v0.4.0-RC.5", "v0.4.0-rc.5\n",
+                    "v0.4.0-rc", "v0.4.0-rc.5", "v0.4.0-rc.60", "v0.4.0-RC.6", "v0.4.0-rc.6\n",
                     "../unsafe", "v1.0.0/dir"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "tag"):
                 hardware.package(self.destination, tag)
@@ -319,10 +319,10 @@ class HardwareTests(unittest.TestCase):
                          {"/Fevideo-encode.exe", "/Fevideo-share.exe", "/Fewindows_preflight.exe",
                           "/Fedxgi-routing.exe", "/Feuninstall.exe"})
 
-    def test_passive_installer_template(self):
+    def test_per_user_installer_and_scoped_shortcut_upgrade(self):
         sections = re.findall(rb"(?m)^\[([^\]]+)\]", SCRIPT)
         self.assertEqual([s for s in sections if s not in (b"LangOptions", b"Messages")],
-                         [b"Setup", b"Files", b"InstallDelete", b"Icons"])
+                         [b"Setup", b"Files", b"InstallDelete", b"Icons", b"Run"])
         for setting in (b"AppId=StreamIOHardware{#KitRole}", b"UsePreviousAppDir=no",
                         rb"DefaultDirName={localappdata}\Programs\Stream IO {#KitRole}",
                         b"PrivilegesRequired=lowest", b"ArchitecturesAllowed=x64os",
@@ -333,12 +333,25 @@ class HardwareTests(unittest.TestCase):
         self.assertNotIn(b"PrivilegesRequiredOverridesAllowed", SCRIPT)
         self.assertNotIn(b"*", SCRIPT)
         cleanup, icons = SCRIPT.split(b"[InstallDelete]", 1)[1].split(b"[Icons]", 1)
-        self.assertEqual(cleanup.strip(),
-                         rb'Type: files; Name: "{userprograms}\Stream IO {#KitRole}\Uninstall Stream IO {#KitRole}.lnk"')
+        self.assertEqual(cleanup.strip().splitlines(), [
+            rb'Type: files; Name: "{userprograms}\Stream IO {#KitRole}\First Run.lnk"',
+            rb'Type: files; Name: "{userprograms}\Stream IO {#KitRole}\Uninstall Stream IO {#KitRole}.lnk"',
+        ])
         self.assertEqual(icons.count(b"{userprograms}"), 3)
-        self.assertIn(b"{app}\\stream-io-first-run.exe", SCRIPT)
-        self.assertIn(b"{app}\\Start-Here.txt", SCRIPT)
-        self.assertIn(b'Stream-IO Uninstaller"; Filename: "{app}\\Stream-IO Uninstaller.exe"', SCRIPT)
+        self.assertIn(rb'Name: "{userprograms}\Stream IO {#KitRole}\Stream-IO {#KitRole}"; '
+                      rb'Filename: "{app}\stream-io-first-run.exe"; WorkingDir: "{app}"; '
+                      rb'IconFilename: "{app}\stream-io-setup-window.exe"; IconIndex: 0', icons.splitlines())
+        self.assertIn(rb'{app}\Start-Here.txt', icons)
+        self.assertIn(rb'Stream-IO Uninstaller"; Filename: "{app}\Stream-IO Uninstaller.exe"', icons)
+
+    def test_only_explicit_non_elevated_interactive_finish_can_launch(self):
+        # The launcher must determine the role and verify its own local helper pins.
+        # No shell, external command, untrusted arguments or silent/elevated fallback.
+        self.assertEqual(SCRIPT.split(b"[Run]", 1)[1].strip(),
+                         rb'Filename: "{app}\stream-io-first-run.exe"; WorkingDir: "{app}"; '
+                         rb'Description: "Open Stream I/O {#KitRole}"; '
+                         b'Flags: postinstall unchecked skipifsilent nowait runasoriginaluser; '
+                         b'Check: not IsAdminLoggedOn')
 
     def test_lifecycle_rejects_non_disposable_runner(self):
         lifecycle = import_module("windows-hardware.installer_lifecycle")
@@ -368,6 +381,8 @@ class HardwareTests(unittest.TestCase):
                         self.assertEqual(setup.name, name)
                         self.assertEqual(script, SCRIPT)
                         self.assertIn(UNINSTALL, entries)
+                        self.assertIn(lifecycle.WINDOW, entries)
+                        self.assertFalse((setup.parent / lifecycle.WINDOW).read_bytes().startswith(b"MZ"))
                         self.assertEqual((setup.parent / UNINSTALL).read_bytes(), image(UNINSTALL))
 
     def test_compiler_version_comes_from_inno_setup(self):
@@ -420,7 +435,7 @@ class HardwareTests(unittest.TestCase):
                     installed.add(key)
                     menu.mkdir(parents=True)
                     app.mkdir(parents=True)
-                    for link in ("First Run", "Start Here", "Stream-IO Uninstaller"):
+                    for link in (f"Stream-IO {title}", "Start Here", "Stream-IO Uninstaller"):
                         (menu / f"{link}.lnk").touch()
                     for file, data in files.items():
                         (app / file).write_bytes(data)
@@ -490,7 +505,8 @@ def check_installers(folder, tag, sha, payload, winreg):
             require(winreg.QueryValueEx(entry, "UninstallString") ==
                     (f'"{app / "unins000.exe"}"', winreg.REG_SZ), "Unexpected registered uninstaller")
         require({p.name for p in menu.iterdir()} ==
-                {"First Run.lnk", "Start Here.lnk", "Stream-IO Uninstaller.lnk"}, "Unexpected shortcuts")
+                {f"Stream-IO {role.title()}.lnk", "Start Here.lnk", "Stream-IO Uninstaller.lnk"},
+                "Unexpected shortcuts")
         require({p.name for p in app.iterdir()} == {*files, hardware.INVENTORY, "unins000.dat", "unins000.exe"},
                 "Unexpected installed files")
         require(hardware.read(app / hardware.INVENTORY) == manifest, "Wrong installed inventory")

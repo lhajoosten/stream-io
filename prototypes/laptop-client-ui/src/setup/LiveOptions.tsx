@@ -1,5 +1,5 @@
 import { Heading, Note, Steps, Actions, Button, Check, inputClasses } from "./Controls";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { presenters, profiles, requestLabel, type Choice, type Profile, type Role } from "./live";
 
 type PresetName = Choice["preset"];
@@ -15,7 +15,7 @@ function Preset({
 }) {
   const profile = name === "Saved" ? undefined : profiles[name];
   return (
-    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-300 bg-white px-4 py-2.5 hover:border-teal-700 has-checked:border-teal-700 has-checked:bg-teal-50 has-checked:inset-ring has-checked:inset-ring-teal-700 sm:items-center sm:gap-4 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-teal-300 dark:has-checked:border-teal-300 dark:has-checked:bg-teal-950 dark:has-checked:inset-ring-teal-300">
+    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-300 bg-white px-4 py-2 hover:border-teal-700 has-checked:border-teal-700 has-checked:bg-teal-50 has-checked:inset-ring has-checked:inset-ring-teal-700 sm:items-center sm:gap-4 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-teal-300 dark:has-checked:border-teal-300 dark:has-checked:bg-teal-950 dark:has-checked:inset-ring-teal-300">
       <input
         className={inputClasses}
         type="radio"
@@ -42,10 +42,12 @@ export function Presets({
   role,
   choose,
   initial,
+  device,
 }: {
   role: Role;
   choose: (choice: Choice) => void;
   initial?: Choice;
+  device?: { controls: ReactNode; changing: boolean };
 }) {
   const [picked, setPicked] = useState(initial?.preset);
   const laptop = role === "laptop";
@@ -53,30 +55,36 @@ export function Presets({
     <>
       <Heading>Test your setup</Heading>
       <p>
-        Send a moving test pattern from the gaming PC to the laptop over your private LAN. Desktop capture,
-        audio and remote input stay off.
+        {device
+          ? "Test motion over your private LAN. Desktop capture, audio and input stay off."
+          : "Send a moving test pattern from the gaming PC to the laptop over your private LAN. Desktop capture, audio and remote input stay off."}
       </p>
-      <fieldset className="min-w-0 space-y-2">
+      {device?.controls}
+      <fieldset className="min-w-0 space-y-2" disabled={device?.changing}>
         <legend className="mb-3 font-semibold text-teal-700 dark:text-teal-300">
-          1 of 2 · Choose a preset
+          1 of 2 · Choose a preset{device && " · 1080p60 requested"}
         </legend>
         {(Object.keys(profiles) as Profile[]).map((name) => (
           <Preset key={name} name={name} picked={picked} pick={setPicked} />
         ))}
         {laptop && <Preset name="Saved" picked={picked} pick={setPicked} />}
       </fieldset>
-      <Note>
-        Every preset requests 1080p at 60 fps with low-latency encoding. Actual quality and delay depend on
-        your setup.
-      </Note>
-      <Actions>
+      {!device && (
+        <Note>
+          Every preset requests 1080p at 60 fps with low-latency encoding. Actual quality and delay depend on
+          your setup.
+        </Note>
+      )}
+      <Actions align="end">
+        <span className="sm:mr-auto">
+          {laptop ? "Start on the gaming PC first." : "Choose the same preset on the laptop."}
+        </span>
         <Button
-          disabled={!picked}
+          disabled={!picked || device?.changing}
           onClick={() => picked && choose({ preset: picked, save: false, presenter: "gdi" })}
         >
           Review test
         </Button>
-        <span>{laptop ? "Start on the gaming PC first." : "Choose the same preset on the laptop."}</span>
       </Actions>
     </>
   );
@@ -84,6 +92,7 @@ export function Presets({
 
 export function Review({
   role,
+  adapter,
   choice,
   retry,
   back,
@@ -91,14 +100,15 @@ export function Review({
   change,
 }: {
   role: Role;
+  adapter?: number;
   choice: Choice;
   retry: boolean;
   back: () => void;
   start: () => void;
   change: (choice: Choice) => void;
 }) {
-  const [ready, setReady] = useState(false);
   const laptop = role === "laptop";
+  const action = retry ? "Start retry" : "Start live test";
   return (
     <>
       <p className="font-semibold text-teal-700 dark:text-teal-300">
@@ -111,6 +121,7 @@ export function Review({
           {choice.preset === "Saved" && " · check the local prompt"}
         </strong>{" "}
         · 1920 × 1080 at 60 pictures/s requested
+        {adapter !== undefined && ` · Adapter ${adapter}`}
         {laptop && retry && ` · ${presenters[choice.presenter]}`}
       </p>
       {laptop && !retry && (
@@ -129,10 +140,7 @@ export function Review({
                   name="presenter"
                   className={inputClasses}
                   checked={choice.presenter === presenter}
-                  onChange={() => {
-                    setReady(false);
-                    change({ ...choice, presenter });
-                  }}
+                  onChange={() => change({ ...choice, presenter })}
                 />
                 {presenters[presenter]}
               </label>
@@ -162,15 +170,22 @@ export function Review({
         </Check>
       )}
       {retry && <Note>Both devices must authenticate again. This test won’t replace a saved preset.</Note>}
-      <Check checked={ready} change={setReady}>
-        I have permission for this synthetic test and completed the checks.
-      </Check>
-      <Actions>
-        <Button disabled={!ready} onClick={start}>
-          {retry ? "Start retry" : "Start live test"}
-        </Button>
+      <p id="start-confirmation" className="text-sm leading-6">
+        By choosing <strong>{action}</strong>, you confirm you have permission for this test and completed the
+        checks.
+      </p>
+      <Actions align="end">
         <Button variant="secondary" onClick={back}>
           {retry ? "Cancel retry" : "Change preset"}
+        </Button>
+        <Button
+          aria-describedby="start-confirmation"
+          onClick={(event) => {
+            // A second click on Review can land on Start after navigation.
+            if (event.detail <= 1) start();
+          }}
+        >
+          {action}
         </Button>
       </Actions>
     </>

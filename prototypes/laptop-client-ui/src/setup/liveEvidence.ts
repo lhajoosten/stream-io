@@ -143,7 +143,8 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
     save: "Save preset",
   } as const;
   const seconds = report?.elapsedUs ? report.elapsedUs / 1_000_000 : 0;
-  const { count, activeUs } = report?.presentation ?? {};
+  const { count, activeUs, gapUs } = report?.presentation ?? {};
+  const engine = report?.engine;
   const gpu = (report?.presentation?.presenter ?? choice.presenter) === "d3d11";
   const rate = (pictures: number, span: number) =>
     `${(pictures / span).toFixed(2)} ${gpu ? "submissions" : "paints"}/s`;
@@ -182,6 +183,7 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
             gpu ? "Active submission rate" : "Active paint rate",
             count && activeUs ? rate(count - 1, activeUs / 1_000_000) : "Unavailable",
           ] as const,
+          [gpu ? "Submission gap p95" : "Paint gap p95", ms(gapUs)] as const,
         ]
       : []),
     [
@@ -189,18 +191,46 @@ export function liveMeasurements(role: Role, choice: Choice, result: LiveResult)
       report && seconds ? `${((report.bytes * 8) / seconds / 1_000_000).toFixed(3)} Mbps` : unknown,
     ],
     ["Laptop test interval", seconds ? `${seconds} s` : unknown],
-    ["Hardware, screen FPS and display latency", "Unverified"],
+    ...(report
+      ? [
+          [
+            laptop ? "GPU video decode" : "GPU video encode",
+            engine ? `${engine.active} of ${engine.samples} samples active` : "Unavailable",
+          ] as const,
+        ]
+      : []),
+    ["Screen FPS and display latency", "Unverified"],
   ] as const;
 }
 
-export function connectionMeasurements({
-  network,
-  retransmittedBytes,
-}: Extract<LiveResult, { reason: "complete" }>) {
-  const ms = (us: number | null | undefined) => (us == null ? "Unavailable" : `${(us / 1000).toFixed(3)} ms`);
+function ms(us: number | null | undefined) {
+  return us == null ? "Unavailable" : `${(us / 1000).toFixed(3)} ms`;
+}
+
+type Complete = Extract<LiveResult, { reason: "complete" }>;
+
+export function dxgiMeasurements({ count, dxgi }: NonNullable<Complete["presentation"]>) {
+  return [
+    ["Matched video presents", dxgi ? `${dxgi.observed} of ${count} accepted` : "Unavailable"],
+    ["Valid gaps", dxgi?.intervals.toString() ?? "Unavailable"],
+    [
+      "Refresh gap p95",
+      dxgi?.intervals
+        ? `${dxgi.refreshP95} refresh ${dxgi.refreshP95 === 1 ? "period" : "periods"}`
+        : "Unavailable",
+    ],
+    ["Slot wait p95", ms(dxgi?.waitUs)],
+  ] as const;
+}
+
+export function connectionMeasurements({ network, retransmittedBytes, tcpRttUs }: Complete) {
   return [
     ["Picture exchange latency p95", ms(network?.exchangeUs)],
+    ["Decoder handoff p95", ms(network?.handoffUs)],
+    ["Send gap p95", ms(network?.sendGapUs)],
+    ["Arrival gap p95", ms(network?.arrivalGapUs)],
     ["Arrival jitter p95", ms(network?.jitterUs)],
+    ["Local TCP RTT snapshot", ms(tcpRttUs)],
     ["Local TCP bytes retransmitted", retransmittedBytes?.toString() ?? "Unavailable"],
     ["Packet loss (%)", "Unavailable"],
   ] as const;

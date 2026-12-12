@@ -13,7 +13,20 @@ colors, spacing, responsive behavior, and conventions for new controls.
 
 ## Test an approved Windows pair
 
-The separate setup window runs either the
+The Windows [hardware test kit](../../docs/release/hardware-test-guide.md)
+opens **Stream I/O** for the installed role. The app checks local pairing
+status first. On an unpaired device choose **Pair devices** and follow
+the Windows steps on both machines. Start on the gaming PC. Compare
+the safety numbers before approving. **Review pairing** opens the local
+pairing controls. After they close, the app checks status again.
+
+**Paired here** means the local device has a valid pairing. Test presets
+are available immediately. Use **Adapter** to choose the approved local
+index (0–15, initially 0) before review. The index applies to this
+window only. Pairing and adapter changes never start a test. If the
+app cannot confirm an adapter change, close and reopen it.
+
+The same setup window also supports direct launches for the
 [pinned laptop replay](../lan-video-contract/setup-test/README.md#optional-laptop-setup-window)
 or the [live synthetic test](../lan-video-contract/native-session/LIVE-TEST.md#optional-setup-window)
 on a gaming PC or laptop. Only the native launch selects the mode and trusted
@@ -29,7 +42,9 @@ both devices. The player runs separately from the controls.
 
 On the laptop, **Review test** offers **GDI (reference)** by default. Choose
 **D3D11 (experimental)** to try GPU presentation for generated motion.
-Changing the player clears consent. A retry keeps the reviewed player.
+Choosing a player never starts a test. **Start live test** or **Start
+retry** confirms permission and completion of the checks. Review and
+approve the separate Windows prompt each time. A retry keeps the reviewed player.
 Saving a preset never saves the player. If D3D11 is unavailable or the
 device is lost, check the laptop adapter and driver. After cleanup, choose
 **Back to presets** for a new GDI test with fresh approval on both devices.
@@ -38,23 +53,43 @@ The laptop counts at most one GDI paint or accepted DXGI submission per
 verified picture. The full test rate includes waits from the opening to
 the final probe. The active rate uses the number of intervals between
 successes (count minus one) divided by the time from the first to the last
-success. It is unavailable without two successes separated in time. Neither
-rate confirms what reached the display.
+success. It is unavailable without two successes separated in time.
+**Submission gap p95** or **Paint gap p95** gives the 95th percentile of
+the intervals between consecutive successes, including time lost to
+misses. These markers cannot confirm what reached the display.
 
 On a completed D3D11 test, **D3D11 misses** breaks down verified pictures
 without an accepted submission by reason. Zero means no misses were
-recorded. **Unavailable** means the breakdown is missing. The gaming PC
-cannot report the laptop’s presentation method, counts or active rate.
+recorded. **Unavailable** means the breakdown is missing. Expired deadlines
+and wake limits account for subsets of the slot readiness misses.
+**Slot wait p95** includes immediate polls. **DXGI observations** reports
+how many accepted video submissions matched frame statistics. **Refresh
+gap p95** uses only valid gaps within continuous statistics, measured in
+refresh periods. It stays unavailable without a valid gap. Redraws do
+not count. The gaming PC cannot report the laptop’s presentation method,
+counts or active rate.
 
-On both devices, **Connection** shows the 95th percentile (p95) of two
-measurements from the completed picture exchanges. **Picture exchange
-latency** runs from the gaming PC sending a picture to reading its
+On each device, the local codec process can show **GPU video encode**
+(gaming PC) or **GPU video decode** (laptop) activity. The result counts
+valid sampling intervals with nonzero activity on the corresponding engine.
+Zero active samples can miss short work. Missing counters or no valid
+intervals show **Unavailable**. Samples cannot establish per-picture
+acceleration, exact adapter use or physical display timing.
+
+On both devices, **Connection** shows timings from completed picture
+exchanges. **Picture exchange latency** runs from the gaming PC sending
+a picture to reading its
 acknowledgement. It includes decoder handoff and any wait to read an
-overlapping reply. Screen latency remains unverified. **Arrival jitter**
-measures how much the spacing of consecutive pictures changed between
-send and receipt. One picture alone cannot establish jitter.
+overlapping reply. **Decoder handoff** spans receipt of the full picture
+to the start of the laptop reply, including authorization and decoder
+pipe waits. Compare **Send gap** and **Arrival gap** for picture spacing
+on each side. **Arrival jitter** measures the absolute change in spacing
+for each picture pair, which can include app delays. A single picture
+cannot establish spacing or jitter.
 
-**Local TCP bytes retransmitted** counts bytes resent by this device on
+**Local TCP RTT snapshot** is the local TCP stack’s round-trip estimate
+at completion. **Local TCP bytes retransmitted** counts bytes resent
+by this device on
 the test connection when its TCP stack provides the counter. Zero and
 **Unavailable** are distinct. These bytes cannot establish a packet loss
 percentage. All results stay local.

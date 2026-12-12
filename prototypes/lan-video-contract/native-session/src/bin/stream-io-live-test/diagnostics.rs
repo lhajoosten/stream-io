@@ -287,6 +287,50 @@ fn compact(out: &mut impl Write, role: Role, report: &Report) -> io::Result<()> 
     Ok(())
 }
 
+// Local counters and the two-clock picture probes are independent of
+// decoder markers. The host can report them without a laptop paint window.
+fn synthetic(out: &mut impl Write, role: Role, report: &Report) -> io::Result<()> {
+    let engine = match role {
+        Role::Host => "VideoEncode",
+        Role::Laptop => "VideoDecode",
+    };
+    writeln!(
+        out,
+        "local_tcp_rtt_us={} local_retransmitted_bytes={} local_engine={engine} engine_samples={} engine_active={}",
+        metric(report.tcp_rtt_us),
+        metric(report.retransmitted_bytes),
+        metric(report.engine_activity.map(|a| a.samples)),
+        metric(report.engine_activity.map(|a| a.active)),
+    )?;
+    if let Some(m) = report.network_metrics() {
+        writeln!(
+            out,
+            "picture_samples={} exchange_p95_us={} handoff_p95_us={} send_gap_p95_us={} arrival_gap_p95_us={} jitter_p95_us={}",
+            m.samples,
+            m.exchange_p95_us,
+            m.handoff_p95_us,
+            metric(m.send_gap_p95_us),
+            metric(m.arrival_gap_p95_us),
+            metric(m.jitter_p95_us),
+        )?;
+    }
+    if role == Role::Laptop
+        && let Some(s) = report.presentation_stats
+    {
+        writeln!(
+            out,
+            "gpu_wait_p95_us={} gpu_expired={} gpu_wake_limit={} dxgi_observed={} dxgi_intervals={} dxgi_gap_p95_refreshes={}",
+            s.wait_p95_us,
+            s.expired,
+            s.wake_limit,
+            s.observed,
+            s.intervals,
+            metric((s.intervals > 0).then_some(s.refresh_p95)),
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn write_report(out: &mut impl Write, role: Role, report: &Report) -> io::Result<()> {
     write_for(out, role, report, ShareLength::Trial)
 }
@@ -344,6 +388,9 @@ pub(super) fn write_for(
                 misses.other
             )?;
         }
+    }
+    if label == "live_synthetic" && !cfg!(feature = "loopback-fixture") {
+        synthetic(out, role, report)?;
     }
     let paints: Vec<_> = report.frames.iter().filter_map(|f| f.paint_us).collect();
     let window = window(role, report, &paints);

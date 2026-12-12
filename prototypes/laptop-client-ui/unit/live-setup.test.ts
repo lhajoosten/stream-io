@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readLive, startAction, requestLabel, type Choice, type Role } from "../src/setup/live";
 import {
   connectionMeasurements,
+  dxgiMeasurements,
   interruptedSteps,
   liveMeasurements,
   liveOutcome,
@@ -9,15 +10,28 @@ import {
 
 const balanced: Choice = { preset: "Balanced", save: false, presenter: "gdi" };
 const gpu: Choice = { ...balanced, presenter: "d3d11" };
-const network = [17_325, 891, 880];
-const counts = ["Balanced", false, 880, 15_000_000, ["gdi", 810, 14_000_000, null], 15_000_000, network, 0];
+const network = [17_325, 891, 880, 721, 17_201, 17_699];
+const counts = [
+  "Balanced",
+  false,
+  880,
+  15_000_000,
+  ["gdi", 810, 14_000_000, null, 18_888, null],
+  15_000_000,
+  network,
+  0,
+  567,
+  [10, 4],
+];
 function reply(
   local: unknown,
   time: number | null = 15_000_000,
   metrics: unknown = network,
   bytes: unknown = 0,
+  rtt: unknown = null,
+  engine: unknown = null,
 ) {
-  return ["complete", null, [...counts.slice(0, 4), local, time, metrics, bytes]];
+  return ["complete", null, [...counts.slice(0, 4), local, time, metrics, bytes, rtt, engine]];
 }
 
 function result(reply: unknown, role: Role = "laptop", choice: Choice = balanced) {
@@ -44,13 +58,14 @@ describe("live setup", () => {
   });
 
   it("only credits the presenter that the laptop chose and the native result confirmed", () => {
-    const submission = ["d3d11", 810, 14_000_000, [35, 18, 12, 4, 1, 0]];
+    const submission = ["d3d11", 810, 14_000_000, [35, 18, 12, 4, 1, 0], 24_123, [832, 21, 12, 785, 764, 3]];
     const dxgi = reply(submission);
     const rows = liveMeasurements("laptop", gpu, result(dxgi, "laptop", gpu));
     expect(rows).toContainEqual(["DXGI submissions", "810 of 880 accepted"]);
     expect(rows).toContainEqual(["Submission rate · full test", "54.00 submissions/s"]);
     expect(rows).toContainEqual(["Active submission rate", "57.79 submissions/s"]);
-    expect(rows).toContainEqual(["Hardware, screen FPS and display latency", "Unverified"]);
+    expect(rows).toContainEqual(["Submission gap p95", "24.123 ms"]);
+    expect(rows).toContainEqual(["Screen FPS and display latency", "Unverified"]);
     expect(JSON.stringify(rows)).not.toContain("paint");
     const untimed = result(reply(submission, null), "laptop", gpu);
     expect(liveMeasurements("laptop", gpu, untimed)).toContainEqual([
@@ -66,18 +81,55 @@ describe("live setup", () => {
     for (const local of [
       810,
       null,
-      ["gdi", 810, 14_000_000, null],
-      ["d3d11", 0, null, null],
-      ["d3d11", 881, null, null],
+      ["gdi", 810, 14_000_000, null, 18_888, null],
+      ["d3d11", 0, null, null, null, null],
+      ["d3d11", 881, null, null, null, null],
       ["d3d11", 1, "private"],
     ]) {
       expect(() => result(reply(local), "laptop", gpu)).toThrow();
     }
   });
 
+  it("keeps matched DXGI refresh gaps distinct from submission gaps and readiness counts", () => {
+    const misses = [35, 18, 12, 4, 1, 0];
+    const read = (stats: unknown, gap: unknown = 19_444) =>
+      result(reply(["d3d11", 810, 14_000_000, misses, gap, stats]), "laptop", gpu);
+    for (const [observed, intervals, refresh, label] of [
+      [0, 0, 0, "Unavailable"],
+      [2, 0, 0, "Unavailable"],
+      [2, 1, 1, "1 refresh period"],
+      [810, 809, 3, "3 refresh periods"],
+    ] as const) {
+      const report = read([0, 0, 35, observed, intervals, refresh]);
+      if (report.reason !== "complete" || !report.presentation) throw new Error();
+      expect(dxgiMeasurements(report.presentation)).toEqual([
+        ["Matched video presents", `${observed} of 810 accepted`],
+        ["Valid gaps", String(intervals)],
+        ["Refresh gap p95", label],
+        ["Slot wait p95", "0.000 ms"],
+      ]);
+    }
+    for (const bad of [
+      [0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, "private"],
+      [-1, 0, 0, 0, 0, 0],
+      [30_000_001, 0, 0, 0, 0, 0],
+      [0, 30, 6, 2, 1, 1],
+      [0, 0, 0, 811, 1, 1],
+      [0, 0, 0, 2, 2, 1],
+      [0, 0, 0, 2, 1, 0],
+      [0, 0, 0, 1, 0, 1],
+      [0, 0, 0, 2, 1, 4294967296],
+    ])
+      expect(() => read(bad)).toThrow();
+    for (const gap of [null, 14_000_001, -1, 0.1, "private"]) expect(() => read(null, gap)).toThrow();
+    expect(() => result(reply(["gdi", 1, null, null, 0, null]))).toThrow();
+    expect(() => result(reply(["gdi", 1, null, null, null, [0, 0, 0, 0, 0, 0]]))).toThrow();
+  });
+
   it("requires six whole GPU miss counts that account for every unaccepted picture", () => {
     const misses = [35, 18, 12, 4, 1, 0];
-    expect(() => result(reply(["gdi", 810, null, misses]))).toThrow();
+    expect(() => result(reply(["gdi", 810, null, misses, null, null]))).toThrow();
     for (const bad of [
       "private",
       misses.slice(1),
@@ -89,18 +141,18 @@ describe("live setup", () => {
       ["70", 0, 0, 0, 0, 0],
       [70, 0, 0, 0, 0, null],
     ]) {
-      expect(() => result(reply(["d3d11", 810, null, bad]), "laptop", gpu)).toThrow();
+      expect(() => result(reply(["d3d11", 810, null, bad, null, null]), "laptop", gpu)).toThrow();
     }
   });
 
   it("requires a positive active span within the measured test and at least two successes", () => {
     for (const span of [0, -1, 1.5, NaN, 15_000_001, "private"]) {
-      expect(() => result(reply(["gdi", 810, span, null]))).toThrow();
+      expect(() => result(reply(["gdi", 810, span, null, 0, null]))).toThrow();
     }
-    expect(() => result(reply(["gdi", 810, 120_000_001, null], null))).toThrow();
-    expect(() => result(reply(["gdi", 1, 1, null]))).toThrow();
+    expect(() => result(reply(["gdi", 810, 120_000_001, null, 0, null], null))).toThrow();
+    expect(() => result(reply(["gdi", 1, 1, null, 0, null]))).toThrow();
     for (const paints of [1, 810]) {
-      const report = result(reply(["gdi", paints, null, null]));
+      const report = result(reply(["gdi", paints, null, null, null, null]));
       expect(liveMeasurements("laptop", balanced, report)).toContainEqual([
         "Active paint rate",
         "Unavailable",
@@ -130,8 +182,38 @@ describe("live setup", () => {
     expect(rows).toContainEqual(["Software presentation", "810 of 880 painted"]);
     expect(rows).toContainEqual(["Paint rate · full test", "54.00 paints/s"]);
     expect(rows).toContainEqual(["Active paint rate", "57.79 paints/s"]);
+    expect(rows).toContainEqual(["Paint gap p95", "18.888 ms"]);
+    expect(rows).toContainEqual(["GPU video decode", "4 of 10 samples active"]);
     expect(rows).toContainEqual(["Measured payload rate", "8.000 Mbps"]);
-    expect(rows).toContainEqual(["Hardware, screen FPS and display latency", "Unverified"]);
+    expect(rows).toContainEqual(["Screen FPS and display latency", "Unverified"]);
+  });
+
+  it("shows app timing separately from the local TCP estimate and engine evidence", () => {
+    const measured = result(["complete", null, counts]);
+    if (measured.reason !== "complete") throw new Error();
+    expect(connectionMeasurements(measured)).toEqual([
+      ["Picture exchange latency p95", "17.325 ms"],
+      ["Decoder handoff p95", "0.721 ms"],
+      ["Send gap p95", "17.201 ms"],
+      ["Arrival gap p95", "17.699 ms"],
+      ["Arrival jitter p95", "0.891 ms"],
+      ["Local TCP RTT snapshot", "0.567 ms"],
+      ["Local TCP bytes retransmitted", "0"],
+      ["Packet loss (%)", "Unavailable"],
+    ]);
+    const host = result(reply(null, null, null, null, 900, [5, 0]), "host");
+    if (host.reason !== "complete") throw new Error();
+    expect(connectionMeasurements(host)).toContainEqual(["Local TCP RTT snapshot", "0.900 ms"]);
+    expect(liveMeasurements("host", balanced, host)).toContainEqual([
+      "GPU video encode",
+      "0 of 5 samples active",
+    ]);
+    for (const rtt of [0, -1, 4294967296, 1.5, "private"]) {
+      expect(() => result(reply(null, null, null, null, rtt), "host")).toThrow();
+    }
+    for (const samples of [[0, 0], [1, 2], [4, -1], [4, 2.5], [4, 2, "private"], "private"]) {
+      expect(() => result(reply(null, null, null, null, null, samples), "host")).toThrow();
+    }
   });
 
   it("never substitutes a target or a host inference for missing metrics", () => {
@@ -146,17 +228,17 @@ describe("live setup", () => {
   it("reports local TCP counters independently of picture timing and never estimates packet loss", () => {
     for (const [metrics, bytes, exchange, jitter, resent] of [
       [network, 0, "17.325 ms", "0.891 ms", "0"],
-      [[0, 0, 880], null, "0.000 ms", "0.000 ms", "Unavailable"],
+      [[0, 0, 880, 0, 0, 0], null, "0.000 ms", "0.000 ms", "Unavailable"],
       [null, 4294967295, "Unavailable", "Unavailable", "4294967295"],
     ] as const) {
       const report = result(reply(null, null, metrics, bytes), "host");
       if (report.reason !== "complete") throw new Error();
-      expect(connectionMeasurements(report)).toEqual([
-        ["Picture exchange latency p95", exchange],
-        ["Arrival jitter p95", jitter],
-        ["Local TCP bytes retransmitted", resent],
-        ["Packet loss (%)", "Unavailable"],
-      ]);
+      const rows = Object.fromEntries(connectionMeasurements(report));
+      expect(rows["Picture exchange latency p95"]).toBe(exchange);
+      expect(rows["Arrival jitter p95"]).toBe(jitter);
+      expect(rows["Local TCP bytes retransmitted"]).toBe(resent);
+      expect(rows["Packet loss (%)"]).toBe("Unavailable");
+      expect(rows["Local TCP RTT snapshot"]).toBe("Unavailable");
     }
   });
 
@@ -164,19 +246,23 @@ describe("live setup", () => {
     for (const bad of [
       [],
       [...network, "private"],
-      [0, 0, 879],
-      [0, null, 880],
-      [-1, 0, 880],
-      [0, "private", 880],
-      [0, 0.1, 880],
-      [NaN, 0, 880],
-      [120_000_001, 0, 880],
+      [0, 0, 880, null, 0, 0],
+      [0, 0, 880, 0, -1, 0],
+      [0, 0, 880, 0, 0, "private"],
+      [0, 0, 880, 0, 0, null],
+      [0, 0, 879, 0, 0, 0],
+      [0, null, 880, 0, 0, 0],
+      [-1, 0, 880, 0, 0, 0],
+      [0, "private", 880, 0, 0, 0],
+      [0, 0.1, 880, 0, 0, 0],
+      [NaN, 0, 880, 0, 0, 0],
+      [120_000_001, 0, 880, 0, 0, 0],
     ])
       expect(() => result(reply(null, null, bad), "host")).toThrow();
     for (const bytes of [-1, 4294967296, 1.5, Infinity, "private"]) {
       expect(() => result(reply(null, null, network, bytes), "host")).toThrow();
     }
-    const single = ["Balanced", false, 1, 123, null, null, [0, 0, 1], 0];
+    const single = ["Balanced", false, 1, 123, null, null, [0, 0, 1, 0, null, null], 0, null, null];
     expect(() => result(["complete", null, single], "host")).toThrow();
   });
 
@@ -204,20 +290,22 @@ describe("live setup", () => {
         ["High Quality", ...counts.slice(1)],
         ["__proto__", ...counts.slice(1)],
         ["Balanced", true, ...counts.slice(2)],
-        ["Balanced", false, 901, 10_000, ["gdi", 1, null, null], 1, null, null],
-        ["Balanced", false, 1, 1_048_577, ["gdi", 1, null, null], 1, null, null],
-        ["Balanced", false, 1, 1, ["gdi", 2, null, null], 1, null, null],
+        ["Balanced", false, 901, 10_000, ["gdi", 1, null, null, null, null], 1, null, null, null, null],
+        ["Balanced", false, 1, 1_048_577, ["gdi", 1, null, null, null, null], 1, null, null, null, null],
+        ["Balanced", false, 1, 1, ["gdi", 2, null, null, null, null], 1, null, null, null, null],
         ...[null, 0, 1.5, Infinity].map((paint) => [
           "Balanced",
           false,
           2,
           2,
-          ["gdi", paint, null, null],
+          ["gdi", paint, null, null, null, null],
           1,
           null,
           null,
+          null,
+          null,
         ]),
-        ...[0, 120_000_001, NaN, ""].map((time) => [...counts.slice(0, 5), time, null, null]),
+        ...[0, 120_000_001, NaN, ""].map((time) => [...counts.slice(0, 5), time, null, null, null, null]),
       ].map((value) => ["complete", null, value]),
     ];
     for (const reply of bad) expect(() => result(reply)).toThrow();
@@ -266,7 +354,7 @@ describe("live setup", () => {
         role === "host" ? "Presentation rate" : "Paint rate · full test",
         "Measured payload rate",
         "Laptop test interval",
-        "Hardware, screen FPS and display latency",
+        "Screen FPS and display latency",
       ])
         expect(rows[label]).toBe("Unverified");
     }
