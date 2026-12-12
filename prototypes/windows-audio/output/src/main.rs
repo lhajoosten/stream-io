@@ -1,6 +1,8 @@
 use std::process::ExitCode;
 
 #[cfg(any(windows, test))]
+mod paired;
+#[cfg(any(windows, test))]
 mod trial;
 #[cfg(windows)]
 mod wasapi;
@@ -14,11 +16,8 @@ fn main() -> ExitCode {
 #[cfg(windows)]
 fn main() -> ExitCode {
     use std::io::IsTerminal;
+    use trial::Error;
 
-    let Some(mode) = trial::mode(std::env::args_os().skip(1)) else {
-        eprintln!("Use --owner-approved, optionally followed by --allow-reselection.");
-        return ExitCode::FAILURE;
-    };
     if std::env::var_os("CI").is_some()
         || !std::io::stdin().is_terminal()
         || !std::io::stdout().is_terminal()
@@ -26,14 +25,35 @@ fn main() -> ExitCode {
         eprintln!("Requires local owner permission, an interactive console and --owner-approved.");
         return ExitCode::FAILURE;
     }
-
-    match wasapi::run(mode) {
-        Ok(()) => {
-            println!("Shared render stream drained and closed.");
+    let args = || std::env::args_os().skip(1);
+    let result = if let Some(mode) = trial::mode(args()) {
+        wasapi::run(mode).map(|()| "Shared render stream drained and closed.")
+    } else if let Some(mode) = paired::mode(args()) {
+        wasapi::paired(mode).map(|()| "Audio trial complete. Session closed.")
+    } else {
+        eprintln!("Use --owner-approved with a documented audio mode and profile if paired.");
+        return ExitCode::FAILURE;
+    };
+    match result {
+        Ok(message) => {
+            println!("{message}");
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("Output trial stopped ({error:?}). No automatic retry or fallback.");
+            eprintln!(
+                "{}",
+                match error {
+                    Error::Session =>
+                        "Audio unavailable. Check enrollment and start a fresh matching host trial.",
+                    Error::OutputLost | Error::NoOutput =>
+                        "Output missing or lost. Reconnect it and select an output in a fresh trial.",
+                    Error::Capture =>
+                        "System playback unavailable. Check the selected render endpoint.",
+                    Error::Cancelled | Error::InvalidChoice =>
+                        "Audio cancelled. Start again for a new selection.",
+                    _ => "Playback failed. Check output format and driver before a new trial.",
+                }
+            );
             ExitCode::FAILURE
         }
     }

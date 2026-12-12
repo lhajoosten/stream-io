@@ -32,7 +32,15 @@ unsafe extern "system" fn cancel(event: u32) -> BOOL {
     handled.into()
 }
 
+mod channel;
+mod loopback;
+pub use channel::paired;
+
 pub fn run(mode: Mode) -> Result {
+    apartment(|| trial::run(&mut LocalConsole, mode))
+}
+
+fn apartment(run: impl FnOnce() -> Result) -> Result {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -45,7 +53,7 @@ pub fn run(mode: Mode) -> Result {
     // SAFETY: first COM use on the main thread, reserved pointer is null.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let _apartment = Apartment;
-    trial::run(&mut LocalConsole, mode)
+    run()
 }
 
 struct LocalConsole;
@@ -63,7 +71,10 @@ impl Console for LocalConsole {
         };
         // SAFETY: live collection in the same apartment.
         let count = unsafe { endpoints.GetCount()? };
-        if !(1..=64).contains(&count) {
+        if count == 0 {
+            return Err(Error::NoOutput);
+        }
+        if count > 64 {
             return Err(Error::Device);
         }
 
@@ -108,16 +119,7 @@ impl Console for LocalConsole {
                 "Enter {code} N level {gain} to approve a new audible tone on this list, or q to exit."
             ),
         }
-        let mut line = String::new();
-        io::stdin()
-            .lock()
-            .take(64)
-            .read_line(&mut line)
-            .map_err(|_| Error::InvalidChoice)?;
-        if !line.ends_with('\n') {
-            return Err(Error::InvalidChoice);
-        }
-        Ok(line)
+        read_line()
     }
 
     fn check_cancelled(&self) -> Result {
@@ -129,28 +131,16 @@ impl Console for LocalConsole {
     }
 
     fn render(&mut self, device: IMMDevice, choice: Choice) -> Result<Finished> {
-        // SAFETY: static, ABI-matched callback with no borrowed state. Remove
-        // this same callback once the stream has been released, even on error.
-        unsafe { SetConsoleCtrlHandler(Some(cancel), true)? };
-        let start = Instant::now();
-        let result = self
-            .check_cancelled()
-            .and_then(|()| Stream::open(&device))
-            .map(|stream| {
-                trial::play(
-                    stream,
-                    choice,
-                    || self.check_cancelled().map(|()| start.elapsed()),
-                    || std::thread::sleep(Duration::from_millis(3)),
-                )
-            });
-        // SAFETY: registration above succeeded. Callback state remains valid
-        // through process exit even if a notification is already in flight.
-        let removed = unsafe { SetConsoleCtrlHandler(Some(cancel), false) };
-        let finished = result?;
-        removed?;
-        self.check_cancelled()?;
-        Ok(finished)
+        cancellable(|| {
+            let start = Instant::now();
+            let stream = Stream::open(&device)?;
+            Ok(trial::play(
+                stream,
+                choice,
+                || self.check_cancelled().map(|()| start.elapsed()),
+                || std::thread::sleep(Duration::from_millis(3)),
+            ))
+        })
     }
 }
 
@@ -158,20 +148,13 @@ impl Console for LocalConsole {
 struct Stream {
     render: IAudioRenderClient,
     client: IAudioClient,
+    started: bool,
 }
 
 impl Stream {
     fn open(device: &IMMDevice) -> Result<Self> {
         const _: () = assert!(size_of::<Packet>() == SAMPLES * 4);
-        let format = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_PCM as u16,
-            nChannels: 2,
-            nSamplesPerSec: SAMPLE_RATE as u32,
-            nAvgBytesPerSec: SAMPLE_RATE as u32 * 4,
-            nBlockAlign: 4,
-            wBitsPerSample: 16,
-            cbSize: 0,
-        };
+        let format = stereo_pcm();
         // SAFETY: only the chosen render interface from the retained snapshot.
         // No activation parameters. The fixed stereo PCM descriptor is live
         // for Initialize. Request 50 ms in 100 ns units, default periodicity.
@@ -199,12 +182,21 @@ impl Stream {
             }
             client.GetService()?
         };
-        Ok(Self { render, client })
+        Ok(Self {
+            render,
+            client,
+            started: false,
+        })
     }
 }
 
 impl Output for Stream {
     fn write(&mut self, packet: &Packet) -> Result {
+        // A network pull may outlive the padding observed by the render loop.
+        // Never restart an empty device queue with a late packet.
+        if self.started && self.pending()? == 0 {
+            return Err(Error::Starved);
+        }
         // SAFETY: GetBuffer grants SAMPLES stereo frames (4 bytes each) for
         // exclusive use until ReleaseBuffer on this thread. Copy bytes from
         // the disjoint contiguous Rust array, with no alignment requirement
@@ -224,6 +216,7 @@ impl Output for Stream {
     fn start(&mut self) -> Result {
         // SAFETY: sole owner, initialized and primed on this thread.
         unsafe { self.client.Start()? };
+        self.started = true;
         Ok(())
     }
 
@@ -243,5 +236,55 @@ impl Output for Stream {
         // or invalidated client can reject Reset and is then released.
         unsafe { self.client.Reset()? };
         Ok(())
+    }
+}
+
+fn read_line() -> Result<String> {
+    let mut line = String::new();
+    io::stdin()
+        .lock()
+        .take(64)
+        .read_line(&mut line)
+        .map_err(|_| Error::InvalidChoice)?;
+    if !line.ends_with('\n') {
+        return Err(Error::InvalidChoice);
+    }
+    Ok(line)
+}
+
+struct Handler;
+
+impl Handler {
+    fn install() -> Result<Self> {
+        // SAFETY: static, ABI-matched callback. No borrowed data. The sole
+        // main thread installs one handler per trial, never concurrently.
+        unsafe { SetConsoleCtrlHandler(Some(cancel), true)? };
+        Ok(Self)
+    }
+
+    fn remove(self) -> Result {
+        // SAFETY: registration succeeded. Callback state lives to process exit
+        // even if an asynchronous console notification is still in flight.
+        unsafe { SetConsoleCtrlHandler(Some(cancel), false)? };
+        LocalConsole.check_cancelled()
+    }
+}
+
+fn cancellable<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
+    let handler = Handler::install()?;
+    let result = LocalConsole.check_cancelled().and_then(|()| run());
+    handler.remove()?;
+    result
+}
+
+fn stereo_pcm() -> WAVEFORMATEX {
+    WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: 2,
+        nSamplesPerSec: SAMPLE_RATE as u32,
+        nAvgBytesPerSec: SAMPLE_RATE as u32 * 4,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
     }
 }

@@ -3,17 +3,21 @@
 use std::ffi::OsString;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
-use stream_io_audio_clock::{Block, Playout, SAMPLE_RATE, SAMPLES};
+use stream_io_audio_clock::{Block, Playout, SAMPLES};
+
+use stream_io_native_session::audio_trial::{BLOCKS, CONTENT, Mono, tone};
 
 pub type Packet = [[i16; 2]; SAMPLES];
 pub const QUEUE_FRAMES: u32 = 5 * SAMPLES as u32;
-const BLOCKS: usize = 80;
-const TONE: std::ops::Range<usize> = 10..70;
 const LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidChoice,
+    #[cfg(windows)]
+    NoOutput,
+    Session,
+    Capture,
     Cancelled,
     OutputLost,
     CleanupUnconfirmed,
@@ -110,17 +114,11 @@ pub fn run(console: &mut impl Console, mode: Mode) -> Result {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Choice {
-    index: usize,
-    gain: u8,
+    pub index: usize,
+    pub gain: u8,
 }
 
-fn select(line: &str, names: &[String]) -> Result<Choice> {
-    let mut fields = line.split_ascii_whitespace();
-    let number = match fields.next() {
-        Some("q") => return Err(Error::Cancelled),
-        Some(number) => number,
-        None => return Err(Error::InvalidChoice),
-    };
+pub fn output_index(number: &str, names: &[String]) -> Result<usize> {
     let index = number
         .parse::<usize>()
         .ok()
@@ -130,6 +128,17 @@ fn select(line: &str, names: &[String]) -> Result<Choice> {
     if name.trim().is_empty() || names.iter().filter(|other| *other == name).count() != 1 {
         return Err(Error::InvalidChoice);
     }
+    Ok(index)
+}
+
+fn select(line: &str, names: &[String]) -> Result<Choice> {
+    let mut fields = line.split_ascii_whitespace();
+    let number = match fields.next() {
+        Some("q") => return Err(Error::Cancelled),
+        Some(number) => number,
+        None => return Err(Error::InvalidChoice),
+    };
+    let index = output_index(number, names)?;
     let gain = match (fields.next(), fields.next()) {
         (Some("mute"), None) => 0,
         (Some("level"), Some(value)) => match value.parse::<u8>() {
@@ -153,20 +162,10 @@ pub trait Output {
     fn reset(&mut self) -> Result;
 }
 
-fn packet(audio: &mut Playout, block: usize, gain: u8) -> Result<Packet> {
+fn packet(audio: &mut Playout, block: usize, gain: u8, pcm: Mono) -> Result<Packet> {
     let pts = (block * SAMPLES) as u64;
-    let pcm = std::array::from_fn(|i| {
-        // 500 Hz. Fade each edge over one block and leave gain to Playout.
-        let phase = std::f32::consts::TAU * 500.0 * i as f32 / SAMPLE_RATE as f32;
-        let fade = match block {
-            b if b == TONE.start => i,
-            b if b == TONE.end - 1 => SAMPLES - 1 - i,
-            _ => SAMPLES,
-        };
-        (phase.sin() * 10_000.0 * fade as f32 / SAMPLES as f32) as i16
-    });
     audio.push(Block { pts, pcm }).map_err(|_| Error::Playout)?;
-    audio.set_muted(gain == 0 || !TONE.contains(&block));
+    audio.set_muted(gain == 0 || !CONTENT.contains(&block));
     let mono = audio.render().map_err(|_| Error::Playout)?;
     Ok(mono.pcm.map(|s| [s, s]))
 }
@@ -179,16 +178,26 @@ pub struct Finished {
 }
 
 impl Finished {
-    fn result(self) -> Result {
+    pub fn result(self) -> Result {
         self.playback.and(self.cleanup)
     }
 }
 
 pub fn play(
+    output: impl Output,
+    choice: Choice,
+    elapsed: impl FnMut() -> Result<Duration>,
+    wait: impl FnMut(),
+) -> Finished {
+    play_from(output, choice, elapsed, wait, |index| Ok(tone(index)))
+}
+
+pub fn play_from(
     mut output: impl Output,
     choice: Choice,
     mut elapsed: impl FnMut() -> Result<Duration>,
     mut wait: impl FnMut(),
+    mut pull: impl FnMut(usize) -> Result<Mono>,
 ) -> Finished {
     let mut audio = Playout::default();
     let mut check = || {
@@ -207,7 +216,8 @@ pub fn play(
         let mut submitted = 0;
         while submitted < QUEUE_FRAMES as usize / SAMPLES {
             check()?;
-            output.write(&packet(&mut audio, submitted, choice.gain)?)?;
+            let pcm = pull(submitted)?;
+            output.write(&packet(&mut audio, submitted, choice.gain, pcm)?)?;
             submitted += 1;
         }
         check()?;
@@ -230,7 +240,8 @@ pub fn play(
                 wait();
                 continue;
             }
-            output.write(&packet(&mut audio, submitted, choice.gain)?)?;
+            let pcm = pull(submitted)?;
+            output.write(&packet(&mut audio, submitted, choice.gain, pcm)?)?;
             submitted += 1;
         }
     })();
