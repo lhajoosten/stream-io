@@ -1,0 +1,9 @@
+[package]
+name = "stream-io-commit-title-check"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+
+[dependencies]
+serde_json = "=1.0.154"

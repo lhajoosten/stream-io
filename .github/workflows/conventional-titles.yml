@@ -29,9 +29,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24.22.3'
-          package-manager-cache: false
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Fetch locked commit checker dependencies
+        run: cargo +1.100.1 fetch --locked --manifest-path tools/commit-title-check/Cargo.toml
       - name: Validate new commit subjects
-        run: node .github/scripts/conventional-titles.mjs
+        run: cargo +1.100.1 run --frozen --quiet --manifest-path tools/commit-title-check/Cargo.toml
