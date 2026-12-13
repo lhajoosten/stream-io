@@ -16,7 +16,7 @@ export function SetupWindow({
   children,
 }: Content & { title: string; footer: string; device?: "host" | "laptop" }) {
   return (
-    <>
+    <div className="has-data-centered:grid has-data-centered:min-h-screen has-data-centered:content-center has-data-[centered=compact]:[&>:is(header,footer)]:py-2">
       <header
         className={`flex flex-col gap-2 border-b border-slate-300 py-3 font-semibold sm:flex-row sm:items-center sm:justify-between dark:border-slate-700 ${emphasis}`}
       >
@@ -46,7 +46,7 @@ export function SetupWindow({
       <footer className="border-t border-slate-300 py-3 text-sm leading-6 dark:border-slate-700">
         {footer}
       </footer>
-    </>
+    </div>
   );
 }
 
@@ -54,14 +54,16 @@ export function Screen({
   ref,
   children,
   compact,
-}: Content & { ref?: Ref<HTMLElement>; compact?: boolean | "desktop" }) {
+  centered,
+}: Content & { ref?: Ref<HTMLElement>; compact?: boolean | "desktop"; centered?: boolean }) {
   return (
     <main
       ref={ref}
       tabIndex={-1}
+      data-centered={centered ? (compact === "desktop" ? "compact" : "") : undefined}
       className={
         compact === "desktop"
-          ? "space-y-1 py-1 outline-none"
+          ? "space-y-[calc(0.5rem+var(--desktop-spacing))] py-[calc(0.375rem+var(--desktop-spacing))] outline-none [--desktop-spacing:clamp(0px,5vh-2.25rem,0.5rem)]"
           : compact
             ? "space-y-3 py-4 outline-none"
             : "space-y-4 py-6 outline-none"

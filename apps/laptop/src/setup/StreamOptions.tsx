@@ -12,7 +12,7 @@ import {
   type Source,
 } from "./desktop";
 
-const row = "grid min-w-0 items-center gap-2 sm:grid-cols-[12rem_minmax(0,1fr)]";
+const row = "grid min-w-0 items-center gap-2 sm:grid-cols-[clamp(8rem,27%,12rem)_minmax(0,1fr)]";
 const caption = "flex items-center gap-2.5 font-semibold text-slate-800 dark:text-slate-100";
 const refreshButton =
   "inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 px-3 text-sm font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 dark:border-slate-600 dark:text-white dark:hover:bg-slate-800";
@@ -103,18 +103,16 @@ function Segments<T extends string>({
   disabled,
   change,
 }: Options<T>) {
+  const columns =
+    name === "duration"
+      ? "min-[24rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]"
+      : name === "bitrate"
+        ? "min-[24rem]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]"
+        : values.length === 3
+          ? "min-[24rem]:grid-cols-3"
+          : "min-[24rem]:grid-cols-2";
   return (
-    <div
-      className={
-        name === "duration"
-          ? "grid gap-1 rounded-xl bg-slate-100 p-1 sm:grid-cols-[1fr_1.25fr] dark:bg-slate-950/75"
-          : name === "bitrate"
-            ? "grid gap-1 rounded-xl bg-slate-100 p-1 sm:grid-cols-[1.4fr_1fr_1fr] dark:bg-slate-950/75"
-            : values.length === 3
-              ? "grid gap-1 rounded-xl bg-slate-100 p-1 sm:grid-cols-3 dark:bg-slate-950/75"
-              : "grid gap-1 rounded-xl bg-slate-100 p-1 sm:grid-cols-2 dark:bg-slate-950/75"
-      }
-    >
+    <div className={`grid min-w-0 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-950/75 ${columns}`}>
       {values.map((choice) => (
         <label
           key={choice}
@@ -170,7 +168,7 @@ export function StreamOptions({
         role="radiogroup"
         aria-labelledby="resolution"
         aria-describedby="profile-note"
-        className="space-y-1"
+        className="space-y-[calc(0.25rem+var(--desktop-spacing)/2)]"
       >
         <div className={row}>
           <div>
@@ -206,7 +204,7 @@ export function StreamOptions({
           />
         </div>
       </div>
-      <div className="grid gap-3 md:grid-cols-[1fr_1.2fr]">
+      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <div className="min-w-0 space-y-1" role="radiogroup" aria-labelledby="duration">
           <span className={caption} id="duration">
             <SetupIcon name="duration" />
