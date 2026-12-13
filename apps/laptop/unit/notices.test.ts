@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { build } from "vite";
 import { expect, test } from "vitest";
 
@@ -8,8 +10,15 @@ const builds = [
   { entry: "native", names: [/^index\.html$/, /^session\.css$/] },
 ];
 
+const appRequire = createRequire(import.meta.url);
+const reactDomRequire = createRequire(appRequire.resolve("react-dom/package.json"));
+
 function license(name: string) {
-  return readFileSync(`node_modules/${name}/LICENSE`, "utf8").trim();
+  const directory =
+    name === "scheduler"
+      ? dirname(reactDomRequire.resolve("scheduler/package.json"))
+      : join("node_modules", name);
+  return readFileSync(join(directory, "LICENSE"), "utf8").trim();
 }
 
 test.each(builds)(

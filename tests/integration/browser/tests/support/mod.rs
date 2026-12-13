@@ -2,10 +2,16 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-pub const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
+pub const PNPM: &str = "pnpm";
 
 pub fn command(directory: &Path, program: &str, args: &[&str]) -> Command {
-    let mut command = Command::new(program);
+    let mut command = if cfg!(windows) && program == PNPM {
+        let mut shell = Command::new("cmd.exe");
+        shell.args(["/d", "/c", PNPM]);
+        shell
+    } else {
+        Command::new(program)
+    };
     command
         .current_dir(directory)
         .args(args)
@@ -48,14 +54,14 @@ pub fn check_toolchain() {
             read_output(&laptop, "node", &["--version"]).trim(),
             format!("v{}", node_version.trim())
         );
-        let npm_version = read_output(
+        let pnpm_version = read_output(
             &laptop,
             "node",
-            &["-p", "require('./package.json').engines.npm"],
+            &["-p", "require('./package.json').engines.pnpm"],
         );
         assert_eq!(
-            read_output(&laptop, NPM, &["--version"]).trim(),
-            npm_version.trim()
+            read_output(&laptop, PNPM, &["--version"]).trim(),
+            pnpm_version.trim()
         );
     });
 }

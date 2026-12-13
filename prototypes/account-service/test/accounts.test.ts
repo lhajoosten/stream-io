@@ -2,9 +2,9 @@ import { strict as assert } from 'node:assert'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { applySetCookies } from 'better-auth/cookies'
+import { afterEach, test, vi, type TestContext } from 'vitest'
 import type { MailKind } from '../mail.ts'
 import { configuration } from '../server.ts'
 import { currentCode, startFixture } from './fixture.ts'
@@ -20,7 +20,7 @@ type Fixture = Awaited<ReturnType<typeof startFixture>>
 
 async function fixture(t: TestContext, options?: Parameters<typeof startFixture>[0]) {
   const instance = await startFixture({ assets, ...options })
-  t.after(instance.close)
+  t.onTestFinished(instance.close)
   return instance
 }
 
@@ -58,6 +58,11 @@ async function token(mail: Fixture, kind: MailKind) {
   return new URLSearchParams(link.hash.slice(1)).get(kind)
 }
 
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
 test('owner configuration requires HTTPS, private database path and authenticated TLS mail', () => {
   const options = {
     ACCOUNT_ORIGIN: 'https://account.example.invalid',
@@ -77,10 +82,10 @@ test('owner configuration requires HTTPS, private database path and authenticate
 test('expired mail and incomplete enrollment require restarting the corresponding flow', async t => {
   const service = await fixture(t)
   const { send, login, code, session } = client(service)
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  vi.useFakeTimers({ toFake: ['Date'] })
   await send('/sign-up/email', { ...credentials, name })
   const expired = await token(service, 'verify')
-  t.mock.timers.tick(3601000)
+  vi.setSystemTime(Date.now() + 3601000)
   await code('/verify-email', { token: expired }, 401, 'TOKEN_EXPIRED')
   await send('/send-verification-email', { email })
   await send('/verify-email', { token: await token(service, 'verify') })
@@ -88,11 +93,11 @@ test('expired mail and incomplete enrollment require restarting the correspondin
   const setup = await send(factor + 'enable', { userId, password })
   await send('/request-password-reset', { email })
   const reset = await token(service, 'reset')
-  t.mock.timers.tick(901000)
+  vi.setSystemTime(Date.now() + 901000)
   await code(factor + 'verify-totp', { userId, code: await currentCode(setup.totpURI) }, 401, 'ENROLLMENT_EXPIRED')
   assert.equal((await session()).user.twoFactorEnabled, false)
   await code('/reset-password', { token: reset, newPassword: randomUUID() }, 400, 'INVALID_TOKEN')
-  t.mock.timers.tick(86400000)
+  vi.setSystemTime(Date.now() + 86400000)
   assert.equal(await session(), null)
 })
 
@@ -100,7 +105,7 @@ test('mail failure closes delivery routes temporarily without logging recipient 
   const service = await fixture(t, { rejectMail: true })
   const { send, code, session } = client(service)
   const warning = Promise.withResolvers<unknown[]>()
-  t.mock.method(console, 'warn', (...args: unknown[]) => warning.resolve(args))
+  vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => warning.resolve(args))
   await send('/sign-up/email', { ...credentials, name })
   const args = await warning.promise
   assert.ok(args.length === 1 && args[0] === 'Account email delivery failed. Check SMTP configuration and availability.')

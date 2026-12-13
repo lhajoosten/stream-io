@@ -24,8 +24,8 @@ created on a pull request merge ref to that pull request.
 
 ## Where a cache adds little
 
-The account and laptop browser jobs already cache npm downloads and run `npm ci`.
-They install only the pinned Chromium headless shell. [Playwright advises against browser
+The TypeScript quality job installs both packages from their frozen pnpm lockfiles.
+The local browser suite uses the pinned Chromium headless shell. [Playwright advises against browser
 caching](https://playwright.dev/docs/ci#caching-browsers) because restoring the archive
 can take as long as downloading the browser. The hosted MSVC fixtures, standalone
 Rust policy test, runner smoke, title checks and portable checks have no substantial

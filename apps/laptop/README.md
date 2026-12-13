@@ -157,9 +157,9 @@ alone cannot tell you whether the other owner stopped or withdrew permission.
 Stop, an unverified pairing or unconfirmed cleanup prevents retry. If cleanup
 is unconfirmed, close the window and verify both devices before any new test.
 
-To verify the setup UI without devices, use the pinned Node and npm versions.
-Run `npm ci --ignore-scripts --no-audit --no-fund`, `npm run test:unit`,
-`npm run build:setup` and `npm run test:setup` with Playwright Chromium
+To verify the setup UI without devices, use the pinned Node and pnpm versions.
+Run `pnpm install --frozen-lockfile --ignore-scripts`, `pnpm run test:unit`,
+`pnpm run build:setup` and `pnpm run test:setup` with Playwright Chromium
 installed. The last command serves only the setup bundle at
 `127.0.0.1:4191` with a mocked bridge. With the locked Rust dependencies
 available, run `cargo test --frozen --features setup-window --bin stream-io-setup-window`
@@ -169,27 +169,27 @@ boundary. Hardware and playback checks use the separate Windows procedures above
 
 ## Run and test locally
 
-Use the Node and npm versions pinned in `.nvmrc` and `package.json`.
+Use the Node and pnpm versions pinned in `.nvmrc` and `package.json`.
 From this directory run these checks.
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run lint
-npm run fmt:check
-npm run test:unit
-npm run build
-npx --no-install playwright install --only-shell chromium
-npm run test:setup
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run lint
+pnpm run fmt:check
+pnpm run test:unit
+pnpm run build
+pnpm exec playwright install --only-shell chromium
+pnpm run test:setup
 ```
 
-`npm run build` generates `dist-native/` for the connection shell and
+`pnpm run build` generates `dist-native/` for the connection shell and
 `dist-setup/` for the setup window. The Playwright setup suite uses a
 mocked native bridge with the built setup assets. To use a local Chromium
 build, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its absolute path.
 
 ## Windows shell checks
 
-Build the native page from this directory with `npm run build:native`.
+Build the native page from this directory with `pnpm run build:native`.
 Use an x64 Visual Studio developer prompt with MSVC 14.44,
 SDK 10.0.26100.0 and the Rust version pinned in
 `src-tauri/rust-toolchain.toml`.
@@ -276,7 +276,7 @@ It opts into the pinned Tauri split-window API and links the same pinned
 local software decoder ABI as the fixture. Use a separate target directory
 for this private build and keep its executable out of installer packages.
 
-Use the Node and npm versions pinned in `apps/laptop` and run `npm run build:native`
+Use the Node and pnpm versions pinned in `apps/laptop` and run `pnpm run build:native`
 there to rebuild the embedded assets. Fetch the locked dependencies from
 `src-tauri/` for `x86_64-pc-windows-msvc`. Open an x64 MSVC 14.44 developer
 prompt with Windows SDK 10.0.26100.0 and Rust 1.100.1. From the repository root,

@@ -52,7 +52,7 @@ separately from software counters. Physical acceptance remains open.
 
 ## Windows builds
 
-Device work requires [separate authorization and preflight](../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above, plus the Node and npm versions in the [laptop manifest](../../apps/laptop/package.json). Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
+Device work requires [separate authorization and preflight](../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above, plus the Node and pnpm versions in the [laptop manifest](../../apps/laptop/package.json). Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
 
 ```powershell
 git rev-parse HEAD
@@ -66,10 +66,10 @@ $pairExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-pair.ex
 Pop-Location
 Push-Location apps/laptop
 if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
-if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
-npm ci --ignore-scripts --no-audit --no-fund
+if ((pnpm --version) -ne (node -p 'require("./package.json").engines.pnpm')) { throw 'Unexpected pnpm version' }
+pnpm install --frozen-lockfile --ignore-scripts
 if ($LASTEXITCODE -ne 0) { throw 'Dependency install failed' }
-npm run build:native
+pnpm run build:native
 if ($LASTEXITCODE -ne 0) { throw 'Native page build failed' }
 Set-Location src-tauri
 cargo test --release --locked --target-dir target --target x86_64-pc-windows-msvc
@@ -84,7 +84,7 @@ foreach ($image in $pairExe, $hostExe, $clientExe) {
 }
 ```
 
-The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `npm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. See the [laptop guide](../../apps/laptop/README.md#private-normal-app-fixed-preview-build) for the separate private preview build.
+The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `pnpm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. See the [laptop guide](../../apps/laptop/README.md#private-normal-app-fixed-preview-build) for the separate private preview build.
 
 The session library pins rustls and webpki with the ring provider. They supply TLS, certificate checks, randomness and SHA-256 without system roots. The existing locked windows-sys release supplies Windows owner dialogs, access checks and certificate Key Usage inspection. The application adds no new protocol downgrade or system trust path. A build does not sign the binaries. Follow existing execution policy, including any required signing and verification. Record the final revision, binary hashes, signing status, Windows version and authorized environment separately from connection outcomes.
 

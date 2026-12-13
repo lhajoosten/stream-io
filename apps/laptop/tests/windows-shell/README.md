@@ -14,7 +14,7 @@ UI Automation. The shell uses temporary pairing and WebView2 directories.
 
 Use an x64 Visual Studio 2022 developer prompt with MSVC 14.44 and SDK
 10.0.26100.0, Rust 1.100.1 with the `x86_64-pc-windows-msvc` target, and the Node
-and npm versions pinned by the laptop app. Start from the checkout root and use
+and pnpm versions pinned by the laptop app. Start from the checkout root and use
 a fresh output directory for each candidate.
 
 ```bat
@@ -32,9 +32,9 @@ lib /nologo /OUT:verified_clip.lib main.obj pattern.obj
 
 cd /d "%checkout%\apps\laptop"
 node --version
-npm --version
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build:native
+pnpm --version
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run build:native
 node tests/windows-shell/build-assets.ts verify-metadata
 cd src-tauri
 set "TAURI_CONFIG="
@@ -50,7 +50,7 @@ cargo rustc --frozen --release --target x86_64-pc-windows-msvc --no-default-feat
 set "CARGO_TARGET_DIR=%proof%\private-preview"
 cargo rustc --frozen --release --target x86_64-pc-windows-msvc --no-default-features --features private-fixed-preview --bin stream-io-laptop-shell -- -L "native=%proof%\media-abi" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib
 node ..\tests\windows-shell\build-assets.ts build-audit "%proof%\status"
-node --test ..\tests\windows-shell\audit.test.ts
+pnpm --dir .. run test:audit
 git diff --exit-code -- Cargo.lock
 ```
 

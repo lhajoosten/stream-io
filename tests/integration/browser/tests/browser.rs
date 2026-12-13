@@ -2,10 +2,10 @@ mod support;
 
 use std::path::Path;
 use std::{fs, io};
-use support::{NPM, check_toolchain, root, run};
+use support::{PNPM, check_toolchain, root, run};
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies, Playwright Chromium and disposable loopback ports"]
+#[ignore = "requires pinned Node/pnpm dependencies, Playwright Chromium and disposable loopback ports"]
 fn browser_and_smtp() {
     check_toolchain();
     let laptop = root().join("apps/laptop");
@@ -13,7 +13,7 @@ fn browser_and_smtp() {
     let account_before = optional_file(&account_page);
     let account_dist_existed = laptop.join("dist-accounts").try_exists().unwrap();
     for script in ["lint", "fmt:check", "test:unit", "build"] {
-        run(&laptop, NPM, &["run", script]);
+        run(&laptop, PNPM, &["run", script]);
     }
     for page in ["dist-native/index.html", "dist-setup/index.html"] {
         assert!(
@@ -34,9 +34,9 @@ fn browser_and_smtp() {
         account_before,
         "The laptop build changed the account page"
     );
-    run(&laptop, NPM, &["run", "test:setup"]);
-    run(&laptop, NPM, &["run", "build:accounts"]);
-    run(&laptop, NPM, &["run", "test:accounts"]);
+    run(&laptop, PNPM, &["run", "test:setup"]);
+    run(&laptop, PNPM, &["run", "build:accounts"]);
+    run(&laptop, PNPM, &["run", "test:accounts"]);
     run(&laptop, "node", &["account-tests/journey.ts"]);
 }
 

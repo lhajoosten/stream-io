@@ -1,16 +1,16 @@
 # Optional account checks
 
-Run from `apps/laptop` with the Node version in `.nvmrc` and npm
+Run from `apps/laptop` with the Node version in `.nvmrc` and pnpm
 version in `package.json`. These checks need loopback sockets and headless
 Chromium. No service configuration, mail account or external delivery is needed.
 For the Rust HTTP service suite, follow the [account service test guide](../../../prototypes/account-service/README.md#test-without-sending-mail).
 
 ```sh
-(cd ../../prototypes/account-service && npm ci --ignore-scripts --no-audit --no-fund)
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build:accounts
-npx --no-install playwright install --with-deps --only-shell chromium
-PLAYWRIGHT_NO_COPY_PROMPT=1 npm run test:accounts
+(cd ../../prototypes/account-service && pnpm install --frozen-lockfile --ignore-scripts)
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run build:accounts
+pnpm exec playwright install --with-deps --only-shell chromium
+PLAYWRIGHT_NO_COPY_PROMPT=1 pnpm run test:accounts
 node account-tests/journey.ts
 ```
 

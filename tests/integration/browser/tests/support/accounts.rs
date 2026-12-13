@@ -67,7 +67,7 @@ impl Fixture {
         let input = self.input.as_mut().expect("fixture stdin");
         writeln!(input, "{data}").expect("write fixture command");
         let reply = self.replies.recv_timeout(TIMEOUT).unwrap_or_else(|_| {
-            panic!("No response to fixture {operation}. Check npm ci in the service directory.")
+            panic!("No response to fixture {operation}. Check pnpm install --frozen-lockfile --ignore-scripts in the service directory.")
         });
         serde_json::from_str(&reply).expect("decode private fixture response")
     }

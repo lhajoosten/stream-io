@@ -1,0 +1,1 @@
+pnpm --dir apps/laptop run check:style

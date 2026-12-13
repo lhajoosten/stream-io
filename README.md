@@ -115,11 +115,11 @@ and [`package.json`](apps/laptop/package.json).
 ```bash
 cd apps/laptop
 node ../../.github/scripts/verify-package-node.ts
-npm ci --ignore-scripts --no-audit --no-fund
-npm exec --no -- tsc --noEmit
-npm run lint
-npm run fmt:check
-npm run test:unit
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm exec tsc --noEmit
+pnpm run lint
+pnpm run fmt:check
+pnpm run test:unit
 ```
 
 ## License

@@ -1,8 +1,8 @@
 import { deepEqual, equal } from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
 import { runInNewContext } from "node:vm";
+import { test } from "vitest";
 
 const assets = new URL("../../hosted-status-assets/", import.meta.url);
 const script = readFileSync(new URL("dist/audit.js", assets), "utf8");

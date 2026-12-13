@@ -18,7 +18,7 @@ Check correctness, maintainability, security, regression risk, coverage and perf
 
 Run the applicable [local test suites](CONTRIBUTING.md#verify-the-change) before proposing a change. Use the [Quality workflow](.github/workflows/quality.yml) for fast portable tests, type checks, formatting and lint. Run browser and Windows validation through their dedicated local test entry points. Check commit subjects and pull request titles locally. GitHub Actions also handles release operations and scheduled or manually dispatched upkeep.
 
-Use static Tailwind utilities and React component slots or variants. Do not write CSS, inline styles or CSS-in-JS. Run `npm run lint` in `apps/laptop`.
+Use static Tailwind utilities and React component slots or variants. Do not write CSS, inline styles or CSS-in-JS. Run `pnpm run lint` in `apps/laptop`.
 
 Require authentication and authorization for media, control and input. Validate external inputs and protect credentials, pairing material and sensitive session data. Keep suspected vulnerability details private and follow the [security policy](SECURITY.md).
 

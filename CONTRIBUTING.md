@@ -77,7 +77,7 @@ cargo test --manifest-path tests/Cargo.toml --workspace --frozen
 
 ### Laptop UI and accounts
 
-Use the Node and npm versions pinned in `apps/laptop/.nvmrc` and
+Use the Node and pnpm versions pinned in `apps/laptop/.nvmrc` and
 `apps/laptop/package.json`. From the worktree root on Linux or WSL, install
 dependencies and Playwright's pinned Chromium headless shell. If Chromium's
 system libraries are missing, use Playwright's `install --with-deps` on a
@@ -85,9 +85,9 @@ disposable test environment, or supply an installed Chromium binary through
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` as described in the account test guide.
 
 ```bash
-(cd apps/laptop && npm ci --ignore-scripts --no-audit --no-fund)
-(cd prototypes/account-service && npm ci --ignore-scripts --no-audit --no-fund)
-(cd apps/laptop && npx --no-install playwright install --only-shell chromium)
+(cd apps/laptop && pnpm install --frozen-lockfile --ignore-scripts)
+(cd prototypes/account-service && pnpm install --frozen-lockfile --ignore-scripts)
+(cd apps/laptop && pnpm exec playwright install --only-shell chromium)
 cargo +1.100.1 fetch --locked --manifest-path tests/Cargo.toml
 cargo +1.100.1 test --frozen --manifest-path tests/Cargo.toml -p stream-io-browser-tests --test accounts --test browser -- --ignored --nocapture
 ```
@@ -99,6 +99,14 @@ lint, format, unit tests and the normal build, then uses headless Chromium for
 setup, mocked account controls and a real account journey over loopback SMTP.
 See the [account test guide](apps/laptop/account-tests/README.md) for precise
 fixtures and individual commands.
+
+To opt in to Husky’s pre-commit hook in a Git clone, run the following
+command from the worktree root after installing laptop dependencies. Each
+commit runs the laptop’s Oxlint and Oxfmt checks.
+
+```bash
+pnpm --dir apps/laptop run hooks:install
+```
 
 ### Audio, input, pairing and replay
 
@@ -146,8 +154,8 @@ owned-pair revocation checks exercise loopback boundaries.
   lifecycle guide](tools/windows-hardware/installer-lifecycle.md) lists the
   cancel, upgrade, decline and removal checks for both roles and the real
   per-user state they exercise.
-- Build the laptop production and setup variants with the pinned Node/npm,
-  `npm run build:native` and `npm run build:setup` from `apps/laptop`.
+- Build the laptop production and setup variants with the pinned Node/pnpm,
+  `pnpm run build:native` and `pnpm run build:setup` from `apps/laptop`.
   Run `cargo +1.100.1 test --frozen --release --target x86_64-pc-windows-msvc
   --manifest-path apps/laptop/src-tauri/Cargo.toml --features native-session`.
   Repeat with `--features setup-window --bin stream-io-setup-window` instead
@@ -180,10 +188,10 @@ cargo +1.100.1 run --frozen --manifest-path tools/production-workspace/Cargo.tom
 cargo +1.100.1 fetch --locked --manifest-path .swarm/build/production/Cargo.toml
 ```
 
-On Windows, use the Node and npm versions pinned in `apps/laptop`. Run
-`npm ci --ignore-scripts` and `npm run build:native` in the snapshot's
-`apps/laptop` directory. Then build from the worktree root in an x64 MSVC
-developer shell.
+On Windows, use the Node and pnpm versions pinned in `apps/laptop`. Run
+`pnpm install --frozen-lockfile --ignore-scripts` and `pnpm run build:native`
+in the snapshot's `apps/laptop` directory. Then build from the worktree root
+in an x64 MSVC developer shell.
 
 ```bash
 cargo +1.100.1 build --frozen --release --workspace --target x86_64-pc-windows-msvc --manifest-path .swarm/build/production/Cargo.toml

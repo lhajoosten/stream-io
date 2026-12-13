@@ -3,11 +3,11 @@
     "lib": ["ES2022", "DOM"],
     "types": [],
     "target": "ES2022",
-    "module": "none",
+    "module": "ESNext",
     "strict": true,
     "noEmitOnError": true,
     "newLine": "lf",
-    "outFile": "dist/audit.js"
+    "outDir": "dist"
   },
   "files": ["audit.ts"]
 }

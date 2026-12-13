@@ -4,12 +4,12 @@ The standalone browser build offers a personal profile and two-factor
 sign-in on an owner-operated server. Windows device pairing and sharing
 approval happen in the Windows app.
 
-Use Node and npm versions from `package.json`. From this directory run:
+Use Node and pnpm versions from `package.json`. From this directory run:
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build:accounts
-npm run test:accounts
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run build:accounts
+pnpm run test:accounts
 ```
 
 The account build writes `dist-accounts/`. The Playwright suite uses

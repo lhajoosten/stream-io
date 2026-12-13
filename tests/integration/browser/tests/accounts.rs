@@ -14,7 +14,7 @@ use serde_json::json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies and disposable loopback ports"]
+#[ignore = "requires pinned Node/pnpm dependencies and disposable loopback ports"]
 fn registration_resend_profile_and_sign_out() {
     let mut fixture = Fixture::spawn(None);
     let mut client = fixture.start();
@@ -96,7 +96,7 @@ fn registration_resend_profile_and_sign_out() {
 }
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies and disposable loopback ports"]
+#[ignore = "requires pinned Node/pnpm dependencies and disposable loopback ports"]
 fn authenticator_enrollment_recovery_replacement_and_disable() {
     let mut fixture = Fixture::spawn(None);
     let mut client = fixture.start();
@@ -198,7 +198,7 @@ fn authenticator_enrollment_recovery_replacement_and_disable() {
 }
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies and disposable loopback ports"]
+#[ignore = "requires pinned Node/pnpm dependencies and disposable loopback ports"]
 fn reset_revokes_sessions_challenges_and_links_and_preserves_second_factor() {
     let mut fixture = Fixture::spawn(None);
     let mut client = fixture.start();
@@ -259,7 +259,7 @@ fn reset_revokes_sessions_challenges_and_links_and_preserves_second_factor() {
 }
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies and disposable loopback ports"]
+#[ignore = "requires pinned Node/pnpm dependencies and disposable loopback ports"]
 fn restart_persists_verified_accounts_and_closes_both_listeners() {
     let directory = tempfile::tempdir().expect("create disposable database directory");
     let database = directory.path().join("accounts.sqlite");
@@ -282,7 +282,7 @@ fn restart_persists_verified_accounts_and_closes_both_listeners() {
 }
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies and disposable loopback ports"]
+#[ignore = "requires pinned Node/pnpm dependencies and disposable loopback ports"]
 fn static_entry_same_origin_explicit_api_and_bounded_mail() {
     let mut fixture = Fixture::spawn(None);
     let mut client = fixture.start();
@@ -317,7 +317,7 @@ fn static_entry_same_origin_explicit_api_and_bounded_mail() {
 }
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies and disposable loopback ports"]
+#[ignore = "requires pinned Node/pnpm dependencies and disposable loopback ports"]
 fn concurrent_redemption_of_one_reset_link_succeeds_once() {
     let mut fixture = Fixture::spawn(None);
     let mut client = fixture.start();
@@ -342,7 +342,7 @@ fn concurrent_redemption_of_one_reset_link_succeeds_once() {
 }
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies"]
+#[ignore = "requires pinned Node/pnpm dependencies"]
 fn normal_entry_fails_closed_without_owner_configuration() {
     support::check_toolchain();
     let executable = support::read_output(&directory(), "node", &["-p", "process.execPath"]);
@@ -363,7 +363,7 @@ fn normal_entry_fails_closed_without_owner_configuration() {
 }
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies and disposable loopback ports"]
+#[ignore = "requires pinned Node/pnpm dependencies and disposable loopback ports"]
 fn request_limits_preserve_availability_after_oversized_and_malformed_json() {
     let mut fixture = Fixture::spawn(None);
     let mut client = fixture.start();
@@ -377,8 +377,8 @@ fn request_limits_preserve_availability_after_oversized_and_malformed_json() {
 }
 
 #[test]
-#[ignore = "requires pinned Node/npm dependencies and disposable loopback ports"]
+#[ignore = "requires pinned Node/pnpm dependencies and disposable loopback ports"]
 fn owner_configuration_and_in_process_clock_and_warning_checks() {
     support::check_toolchain();
-    support::run(&directory(), support::NPM, &["test"]);
+    support::run(&directory(), support::PNPM, &["test"]);
 }

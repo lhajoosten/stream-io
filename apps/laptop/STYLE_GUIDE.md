@@ -38,17 +38,17 @@ with slots or variants for the browser and setup pages.
 
 ## Verify
 
-Use the pinned Node and npm versions. From this directory run these checks,
+Use the pinned Node and pnpm versions. From this directory run these checks,
 with Playwright Chromium installed for the browser suites.
 
 ```sh
-npm run lint
-npm run fmt:check
-npm run test:unit
-npm run build
-npm run test:setup
-npm run build:accounts
-npm run test:accounts
+pnpm run lint
+pnpm run fmt:check
+pnpm run test:unit
+pnpm run build
+pnpm run test:setup
+pnpm run build:accounts
+pnpm run test:accounts
 ```
 
 See the [Windows shell checks](README.md#windows-shell-checks) and

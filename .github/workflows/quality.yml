@@ -58,15 +58,28 @@ jobs:
         with:
           node-version-file: apps/laptop/.nvmrc
           package-manager-cache: false
-      - name: Verify the pinned Node and npm versions and install dependencies
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/laptop/package.json
+      - name: Verify the pinned Node and pnpm versions and install laptop dependencies
         run: |
           node ../../.github/scripts/verify-package-node.ts
-          npm ci --ignore-scripts --no-audit --no-fund
+          pnpm install --frozen-lockfile --ignore-scripts
       - name: Type-check the laptop
-        run: npm exec --no -- tsc --noEmit
+        run: pnpm exec tsc --noEmit
       - name: Lint the laptop
-        run: npm run lint
+        run: pnpm run lint
       - name: Check laptop formatting
-        run: npm run fmt:check
+        run: pnpm run fmt:check
       - name: Run laptop unit tests
-        run: npm run test:unit
+        run: pnpm run test:unit
+      - name: Build and verify the Windows status audit fixture
+        run: |
+          node tests/windows-shell/build-assets.ts prepare-audit
+          pnpm run test:audit
+      - name: Install account service dependencies and run Vitest
+        working-directory: prototypes/account-service
+        run: |
+          node ../../.github/scripts/verify-package-node.ts
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm test
