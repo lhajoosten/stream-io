@@ -113,7 +113,7 @@ fn video(host: PathBuf, laptop: PathBuf, frames: mpsc::Sender<u32>) {
 }
 
 #[test]
-#[ignore = "run tests/paired_output.py with the pinned synthetic bundle"]
+#[ignore = "run through the disposable fixture runner with --paired-output and the pinned synthetic bundle"]
 fn loss_and_muted_reselection_leave_video_running() {
     let (video_host, video_laptop) = pair("video");
     let (tx, rx) = mpsc::channel();
@@ -189,7 +189,7 @@ fn loss_and_muted_reselection_leave_video_running() {
 }
 
 #[test]
-#[ignore = "run tests/paired_output.py with disposable profiles"]
+#[ignore = "run through the disposable fixture runner with --paired-output and the pinned synthetic bundle"]
 fn revoked_laptop_cannot_resume_on_a_replacement_output() {
     let (host, laptop) = pair("revoked");
     let app = Laptop::enrolled(&laptop).unwrap();

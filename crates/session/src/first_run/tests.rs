@@ -198,10 +198,10 @@ fn home_status_requires_live_approval_and_matching_credentials() {
 }
 
 // Hand only this disposable loopback pair to the existing supervised live
-// test harness. The Python owner removes its entire temporary tree on exit.
+// test harness. The fixture runner removes its entire temporary tree on exit.
 #[cfg(feature = "loopback-fixture")]
 #[test]
-#[ignore = "run only via tests/run_owned_pair.py --first-run"]
+#[ignore = "run through the disposable fixture runner with --first-run"]
 fn guided_live_fixture() {
     #[cfg(unix)]
     let _guard = isolate_forks();

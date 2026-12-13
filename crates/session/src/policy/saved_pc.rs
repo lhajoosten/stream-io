@@ -403,7 +403,7 @@ mod tests {
 
 #[cfg(all(test, feature = "loopback-fixture"))]
 #[test]
-#[ignore = "requires a fresh disposable root from tests/run_owned_pair.py prepare()"]
+#[ignore = "run through the disposable fixture runner with --setup-handoff"]
 fn setup_handoff_rechecks_only_the_current_local_pair() {
     use crate::{Change, ReviewError, guided_review};
     let root = PathBuf::from(std::env::var_os("STREAM_IO_FIXTURE_ROOT").unwrap());

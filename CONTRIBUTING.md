@@ -125,8 +125,8 @@ WASAPI linkage and hidden User32 controls. Run `cargo +1.100.1 run --frozen
 for mock audio endpoints, grants, device-loss handling and timing.
 
 Use `-- --first-run` and `-- --live-test` with the session runner for the
-disposable first-run and native synthetic session modes. Select a Windows
-environment with the native compiler for the generated codec binaries. The
+disposable first-run and synthetic session modes with mock codec binaries.
+Use the native Windows toolchain separately to check Windows linkage. The
 [Windows lab guide](crates/session/WINDOWS-LAB.md) covers release/no-window
 builds, feature combinations and local pairing. The [replay guide](prototypes/lan-video-contract/README.md)
 covers pinned optional media cases. Replay with disposable identities and

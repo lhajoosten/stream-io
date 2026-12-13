@@ -1,4 +1,4 @@
-//! Run only via tests/control_trial.py, with disposable keys and exact loopback.
+//! Use the fixture runner's `--control` mode for disposable keys and exact loopback.
 use super::{Action::*, PadEvent::*, Phase::*, *};
 use crate::{Change, ClientStream, connect, open_client, review};
 use std::{

@@ -29,15 +29,14 @@ cargo fetch --locked --manifest-path prototypes/lan-video-contract/rust/Cargo.to
 cargo test --frozen --manifest-path prototypes/lan-video-contract/rust/Cargo.toml
 ```
 
-The Python baseline remains available for the existing workflow and native
-test helper callers. It uses Python 3.10+ with TLS 1.3 and the [native test
-certificate generator](../../crates/session/tests/certificates.rs).
+The production enrollment and revocation tests use the separate native
+session runner with temporary role directories and disposable credentials.
+Run the following from the worktree root after fetching the locked dependencies
+for both `crates/session/Cargo.toml` and `crates/session/tests/runner/Cargo.toml`.
 
 ```sh
-cargo fetch --locked --manifest-path crates/session/Cargo.toml \
-  --target "$(rustc -vV | sed -n 's/^host: //p')"
-python3 -B prototypes/lan-video-contract/test_replay_contract.py
-python3 -B prototypes/lan-video-contract/test_enrollment_policy.py
+cargo +1.100.1 test --frozen --manifest-path crates/session/Cargo.toml --lib --features loopback-fixture
+cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml
 ```
 
 The positive test pauses the sender after its first unit, and confirms the
@@ -156,8 +155,7 @@ STREAM_IO_TEST_SYNTHETIC_1440P60_DIR="$build/qhd-first" \
 ```
 
 Set both fixture-directory variables and use the filter `opt_` to run all
-optional Rust cases. Use the same variables with the Python baseline command
-to run its matching cases. QHD uses
+optional cases. QHD uses
 the same staged proof with a distinct subscription and an exact
 42,738-byte `synthetic-1440p60.h264` SHA-256 pin
 `eeb04817eb98fcf91474746f2c96630a06c83723ad6e59cbde9d97f85f3b2371`.

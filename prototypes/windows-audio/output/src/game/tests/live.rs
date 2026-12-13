@@ -139,7 +139,7 @@ fn owner(role: Role, handle: Handle, audio: &Audio, devices: &DevicesForTest) {
 }
 
 #[test]
-#[ignore = "run tests/gameplay.py with temporary paired profiles and generated codecs"]
+#[ignore = "run through the disposable fixture runner with --gameplay"]
 fn simultaneous_video_audio_device_replacement_and_held_input() {
     let root = PathBuf::from(std::env::var_os("STREAM_IO_FIXTURE_ROOT").unwrap());
     let role = std::env::var("STREAM_IO_FIXTURE_ROLE").unwrap();
