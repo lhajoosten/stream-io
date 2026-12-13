@@ -304,7 +304,12 @@ public:
         require(SUCCEEDED(CoCreateGuid(&guid)) &&
                 StringFromGUID2(guid, text.data(), static_cast<int>(text.size())) != 0,
                 "Could not name the temporary hosted profile.");
-        directory_ = runner / (L"stream-io-shell-smoke-" + std::wstring(text.data() + 1, 36));
+        std::wstring suffix;
+        for (const auto digit : std::wstring_view(text.data() + 1, 36)) {
+            if (digit != L'-') suffix += digit;
+        }
+        require(suffix.size() == 32, "Unexpected hosted profile identifier length.");
+        directory_ = runner / (L"stream-io-shell-smoke-" + suffix);
         require(fs::create_directory(directory_), "Could not create a fresh hosted smoke directory.");
     }
 
