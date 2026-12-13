@@ -64,43 +64,6 @@ pub fn select(
         get("GITHUB_REPOSITORY")? == REPOSITORY && repo["full_name"] == REPOSITORY,
         "Unexpected repository"
     );
-    if kind == "pull_request" {
-        let pr = &event["pull_request"];
-        let head = &pr["head"];
-        ensure!(
-            !publishing && head["repo"]["full_name"] == REPOSITORY,
-            "Unexpected rehearsal"
-        );
-        let revision = head["sha"]
-            .as_str()
-            .context("Missing pull request revision")?;
-        check_revision(revision)?;
-        let tag = match (head["ref"].as_str(), pr["base"]["ref"].as_str()) {
-            (Some("o001/panel120"), Some("main")) => DESKTOP_RC.to_owned(),
-            (Some("o001/windows-hardware"), Some("main" | "o001/game-audio"))
-            | (
-                Some(
-                    "refactor/move-laptop-app"
-                    | "refactor/session-layout"
-                    | "refactor/retire-offline-demo"
-                    | "refactor/finish-language-consolidation",
-                ),
-                Some("main"),
-            ) => {
-                format!("hardware-preview-{}", &revision[..12])
-            }
-            _ => bail!("Unexpected rehearsal"),
-        };
-        ensure!(
-            git(root, &["rev-parse", "HEAD"])?.trim_ascii() == revision.as_bytes(),
-            "Expected exact PR head"
-        );
-        return Ok(Some(Selection {
-            tag,
-            revision: revision.to_owned(),
-        }));
-    }
-
     ensure!(
         repo["default_branch"] == "main"
             && get("GITHUB_REF")? == "refs/heads/main"
@@ -297,25 +260,20 @@ pub fn run(root: &Path, publish_folder: Option<&Path>) -> Result<()> {
         .parent()
         .and_then(Path::to_str)
         .context("Missing laptop directory")?;
-    let id = if get("GITHUB_EVENT_NAME")? == "pull_request" {
-        String::new()
-    } else {
-        let id = release_id(
-            &mut github(get("GH_TOKEN")?),
-            &tag,
-            &revision,
-            true,
-            Some(AUTHORS),
-        )?;
-        println!("Validated GitHub release {id}");
-        id.to_string()
-    };
+    let id = release_id(
+        &mut github(get("GH_TOKEN")?),
+        &tag,
+        &revision,
+        true,
+        Some(AUTHORS),
+    )?;
+    println!("Validated GitHub release {id}");
     windows_packages::build::write_output(&[
         ("tag", &tag),
         ("source", &revision),
         ("host", &crates.host),
         ("laptop", laptop),
-        ("release_id", &id),
+        ("release_id", &id.to_string()),
     ])
 }
 

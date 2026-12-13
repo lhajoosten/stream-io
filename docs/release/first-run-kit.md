@@ -34,14 +34,13 @@ destination with a fresh folder name for every attempt.
 
 ```bat
 git rev-parse HEAD
-call .github\scripts\stream-io-msvc.cmd
-cargo +1.100.1-x86_64-pc-windows-msvc run --frozen --manifest-path tools\first-run-kit\Cargo.toml -- C:\Private\trial01
+node .github\actions\msvc\setup.ts cargo.exe +1.100.1-x86_64-pc-windows-msvc run --frozen --manifest-path tools\first-run-kit\Cargo.toml -- C:\Private\trial01
 ```
 
 The [builder](../../tools/first-run-kit/src/stage.rs) extracts tracked source at
 that commit into temporary storage. It builds the native and setup pages,
 uses frozen Cargo builds with explicit binaries and features, and builds the
-synthetic encoder and decoder with the [native video toolchain](../../.github/workflows/hosted-msvc-synthetic-video.yml).
+synthetic encoder and decoder with the pinned MSVC toolchain.
 The builder embeds the setup window, encoder and decoder SHA-256 values
 in First Run so motion checks need no hash entry.
 It requests `STREAM_IO_SYNTHETIC_KIT=1` to omit display modes from decoders
@@ -117,8 +116,5 @@ revoke pairing.
 
 For offline tests with disposable Git commits, synthetic headers and mocked Windows tools, run
 `cargo test --frozen --manifest-path tools/first-run-kit/Cargo.toml` from the
-repository root with Rust 1.100.1. Run `actionlint .github/workflows/first-run-kit.yml` to check
-the [PR rehearsal](../../.github/workflows/first-run-kit.yml). It seeds the
-runner’s caches, stages the selected PR revision on Windows and checks executable
-hashes. It uses the merge commit for ordinary PRs and the exact head for the
-same-repository `refactor/finish-language-consolidation` PR. It retains no kit. Neither check establishes a physical run.
+repository root with Rust 1.100.1. Use the staging procedure above to build and verify
+the executable inventory on Windows.

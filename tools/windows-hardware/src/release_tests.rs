@@ -83,39 +83,24 @@ impl History {
 }
 
 #[test]
-fn rehearsal_requires_same_repository_exact_head_and_main_base() -> Result<()> {
+fn release_selection_rejects_pull_request_events() -> Result<()> {
     let mut history = History::new()?;
-    let head = &history.env["GITHUB_SHA"];
     history.event["pull_request"] = json!({
-        "head": {"repo": {"full_name": REPOSITORY}, "sha": head,
+        "head": {"repo": {"full_name": REPOSITORY}, "sha": history.env["GITHUB_SHA"],
             "ref": "refactor/finish-language-consolidation"},
         "base": {"ref": "main"},
     });
-    let head = head.clone();
     history
         .env
         .insert("GITHUB_EVENT_NAME", "pull_request".into());
-    let selected = history.select(false)?.context("missing rehearsal")?;
-    assert_eq!(selected.revision, head);
-    assert_eq!(selected.tag, format!("hardware-preview-{}", &head[..12]));
-    assert!(history.select(true).is_err());
-    let event = history.event.clone();
-    for (field, value) in [
-        ("/pull_request/head/ref", json!("unlisted")),
-        (
-            "/pull_request/head/repo/full_name",
-            json!("other/stream-io"),
-        ),
-        ("/pull_request/base/ref", json!("o001/game-audio")),
-        ("/pull_request/head/sha", json!(history.revision)),
-    ] {
-        history.event = event.clone();
-        *history.event.pointer_mut(field).unwrap() = value;
-        assert!(history.select(false).is_err(), "{field}");
-    }
-    history.event = event;
-    history.event["pull_request"]["head"]["ref"] = json!("o001/panel120");
-    assert_eq!(history.select(false)?.unwrap().tag, DESKTOP_RC);
+    assert_eq!(
+        history.select(false).unwrap_err().to_string(),
+        "Unexpected trigger"
+    );
+    assert_eq!(
+        history.select(true).unwrap_err().to_string(),
+        "Unexpected trigger"
+    );
     Ok(())
 }
 

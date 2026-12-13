@@ -1,8 +1,6 @@
 name: Windows hardware installers
 
 on:
-  pull_request:
-    branches: [main, o001/game-audio]
   workflow_run:
     workflows: [Rolling Release]
     branches: [main]
@@ -27,28 +25,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-hardware-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || inputs.revision }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: windows-hardware-${{ github.event.workflow_run.head_sha || inputs.revision }}
 
 jobs:
   check:
     if: >-
       github.repository == 'lhajoosten/stream-io' &&
-      ((github.event_name == 'pull_request' &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        (github.head_ref == 'o001/windows-hardware' ||
-         ((github.head_ref == 'o001/panel120' ||
-           github.head_ref == 'refactor/move-laptop-app' ||
-           github.head_ref == 'refactor/session-layout' ||
-           github.head_ref == 'refactor/retire-offline-demo' ||
-           github.head_ref == 'refactor/finish-language-consolidation') && github.base_ref == 'main'))) ||
-       (github.ref == 'refs/heads/main' && github.ref_protected &&
-        github.event.repository.default_branch == 'main' &&
-        (github.event_name == 'workflow_dispatch' ||
-         (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.head_branch == 'main' &&
-          github.event.workflow_run.conclusion == 'success'))))
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.repository.default_branch == 'main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -63,7 +52,7 @@ jobs:
       # For workflow_run and dispatch, use trusted main tools before considering any source SHA.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Prepare the locked packaging tools
@@ -71,10 +60,10 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo fetch --locked --manifest-path tools/windows-hardware/Cargo.toml
           cargo build --frozen --manifest-path tools/windows-hardware/Cargo.toml --target-dir "$RUNNER_TEMP/windows-hardware-tools"
-      - name: Select exact PR preview or published Rolling Release landing
+      - name: Select the exact published Rolling Release landing
         id: select
         env:
-          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          GH_TOKEN: ${{ github.token }}
         run: '"$RUNNER_TEMP/windows-hardware-tools/debug/windows-hardware" check'
       - name: Run offline packaging and publisher tests
         if: steps.select.outputs.source != ''
@@ -92,7 +81,7 @@ jobs:
     env:
       TAG: ${{ needs.check.outputs.tag }}
       SOURCE_SHA: ${{ needs.check.outputs.source }}
-      TOOLS_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      TOOLS_SHA: ${{ github.sha }}
       HOST_DIR: ${{ needs.check.outputs.host }}
       LAPTOP_DIR: ${{ needs.check.outputs.laptop }}
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
@@ -105,7 +94,7 @@ jobs:
       # Old releases carry product inputs but may predate the current Rust packaging tools.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ env.TOOLS_SHA }}
           path: tools-revision
           persist-credentials: false
       - name: Verify source and hosted compiler path
@@ -132,16 +121,13 @@ jobs:
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path "source/%LAPTOP_DIR%/src-tauri/Cargo.toml" || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path source\prototypes\windows-audio\output\Cargo.toml || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path source\prototypes\windows-input\Cargo.toml || exit /b 1
+      - uses: ./tools-revision/.github/actions/msvc
       - name: Test staging with synthetic inputs
         shell: cmd
-        run: |
-          call source\.github\scripts\stream-io-msvc.cmd || exit /b 1
-          cargo test --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml
+        run: cargo test --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml
       - name: Build both installers offline
         shell: cmd
-        run: |
-          call source\.github\scripts\stream-io-msvc.cmd || exit /b 1
-          cargo run --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml -- build source "%RUNNER_TEMP%\windows-hardware" "%TAG%" || exit /b 1
+        run: cargo run --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml -- build source "%RUNNER_TEMP%\windows-hardware" "%TAG%" || exit /b 1
       - name: Require unsigned preview installers
         shell: pwsh
         run: |
@@ -159,13 +145,7 @@ jobs:
         shell: cmd
         run: cargo run --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml -- inspect "%RUNNER_TEMP%\windows-hardware"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: >-
-          (github.event_name != 'workflow_dispatch' || inputs.publish) &&
-          !(github.event_name == 'pull_request' &&
-            (github.head_ref == 'refactor/move-laptop-app' ||
-             github.head_ref == 'refactor/session-layout' ||
-             github.head_ref == 'refactor/retire-offline-demo' ||
-             github.head_ref == 'refactor/finish-language-consolidation'))
+        if: github.event_name == 'workflow_run' || inputs.publish
         with:
           name: windows-hardware-${{ needs.check.outputs.source }}
           path: ${{ runner.temp }}/windows-hardware/

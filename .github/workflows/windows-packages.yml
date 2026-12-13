@@ -1,30 +1,6 @@
 name: Windows connection preview
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/windows-packages.yml'
-      - '.github/scripts/stream-io-msvc.cmd'
-      - 'tools/windows-packages/**'
-      - 'docs/release/windows-packaging.md'
-      - 'crates/session/Cargo.toml'
-      - 'crates/session/Cargo.lock'
-      - 'crates/windows/**'
-      - 'apps/host/src/bin/stream-io-pair.rs'
-      - 'apps/host/src/bin/stream-io-host.rs'
-      - 'apps/host/src/bin/stream-io-host/window.rs'
-      - 'apps/host/src/bin/stream-io-host/window/displays.rs'
-      - 'apps/laptop/.nvmrc'
-      - 'apps/laptop/package*.json'
-      - 'apps/laptop/vite.native.config.ts'
-      - 'apps/laptop/src-tauri/src/native/**'
-      - 'apps/laptop/src-tauri/src/native_page.rs'
-      - 'apps/laptop/src-tauri/Cargo.toml'
-      - 'apps/laptop/src-tauri/Cargo.lock'
-      - 'apps/laptop/src-tauri/rust-toolchain.toml'
-      - 'apps/laptop/src-tauri/tauri.conf.json'
-      - 'LICENSE.md'
   workflow_dispatch:
     inputs:
       tag:
@@ -42,24 +18,15 @@ on:
         default: false
 
 concurrency:
-  group: windows-packages-${{ github.event.pull_request.number || inputs.tag }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: windows-packages-${{ inputs.tag }}
 
 permissions:
   contents: read
 
 env:
-  TAG: ${{ inputs.tag || 'rehearsal' }}
-  SOURCE_SHA: >-
-    ${{ github.event_name == 'pull_request' &&
-      ((github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.pull_request.head.ref == 'refactor/finish-language-consolidation' &&
-        github.event.pull_request.head.sha) || github.sha) || inputs.revision }}
-  PACKAGING_TOOLS_SHA: >-
-    ${{ github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'refactor/finish-language-consolidation' &&
-      github.event.pull_request.head.sha || github.sha }}
+  TAG: ${{ inputs.tag }}
+  SOURCE_SHA: ${{ inputs.revision }}
+  PACKAGING_TOOLS_SHA: ${{ github.sha }}
   PUBLISH: ${{ inputs.publish && 'yes' || 'no' }}
   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
   OPT_IN: ${{ vars.WINDOWS_PREVIEW_UPLOAD_ENABLED }}
@@ -67,9 +34,8 @@ env:
 jobs:
   check:
     if: >-
-      github.event_name == 'pull_request' ||
-      (github.ref == 'refs/heads/main' && github.ref_protected &&
-       github.event.repository.default_branch == 'main')
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.repository.default_branch == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -89,12 +55,10 @@ jobs:
           cargo clippy --frozen --all-targets -- -D warnings
           cargo test --frozen
       - name: Compile the release checker
-        if: github.event_name == 'workflow_dispatch'
         working-directory: tools/windows-packages
         run: cargo build --frozen
       - name: Require a matching release on protected main
         id: validate
-        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/windows-packages/target/debug/windows-packages check
@@ -121,12 +85,12 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           path: source
           persist-credentials: false
+      - uses: ./tools-revision/.github/actions/msvc
       - name: Compile the pinned packaging tool from the workflow revision
         shell: cmd
         run: |
           @echo off
           setlocal
-          call "%GITHUB_WORKSPACE%\tools-revision\.github\scripts\stream-io-msvc.cmd" || exit /b 1
           rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
           rustc -vV || exit /b 1
           cargo --version || exit /b 1
@@ -159,7 +123,6 @@ jobs:
           @echo off
           setlocal
           set "TAURI_CONFIG="
-          call "%GITHUB_WORKSPACE%\tools-revision\.github\scripts\stream-io-msvc.cmd" || exit /b 1
           "%RUNNER_TEMP%\windows-package-tool\release\windows-packages.exe" build || exit /b 1
       - name: Require unsigned preview status
         shell: pwsh
