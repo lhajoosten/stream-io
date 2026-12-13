@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 
-use windows_packages::{HOST, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP};
+use windows_packages::{HOST, HOST_PAIR_SOURCE, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP};
 
 use super::*;
 
@@ -16,15 +16,28 @@ fn write_file(path: &Path, data: &[u8]) -> Result<()> {
 
 #[test]
 fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
-    for (host, laptop) in [(HOST, LAPTOP), (LEGACY_HOST, LEGACY_LAPTOP)] {
+    for (host, laptop, relocated) in [
+        (HOST, LAPTOP, true),
+        (HOST, LAPTOP, false),
+        (LEGACY_HOST, LAPTOP, false),
+        (LEGACY_HOST, LEGACY_LAPTOP, false),
+    ] {
         let root = tempfile::tempdir()?;
         let root = root.path();
         git(root, &["init", "-q"])?;
         git(root, &["config", "core.autocrlf", "true"])?;
         let client = format!("{laptop}/src-tauri");
+        let pair_source = if relocated {
+            HOST_PAIR_SOURCE.to_owned()
+        } else {
+            format!("{host}/src/bin/stream-io-pair.rs")
+        };
+        let neighbor = "apps/host/src/bin/unrelated.rs";
         let files = [
             (format!("{host}/Cargo.toml"), "host"),
             (format!("{host}/Cargo.lock"), "host lock\n"),
+            (pair_source.clone(), "pair"),
+            (neighbor.to_owned(), "exclude"),
             (format!("{client}/Cargo.toml"), "client"),
             (format!("{client}/Cargo.lock"), "client lock\n"),
             (format!("{VIDEO}/tracked"), "video"),
@@ -58,6 +71,9 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
         for (path, value) in files {
             write_file(&root.join(path), value.as_bytes())?;
         }
+        if host == LEGACY_HOST {
+            write_file(&root.join(HOST_PAIR_SOURCE).join("unrelated"), b"exclude")?;
+        }
         write_file(&root.join("unrelated"), b"exclude")?;
         write_file(&root.join(".gitignore"), b"ignored\n")?;
         write_file(&root.join(laptop).join("ignored"), b"exclude")?;
@@ -82,6 +98,10 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
         assert_eq!(selected.host, host);
         assert_eq!(selected.client, client);
         write_file(&root.join(host).join("Cargo.lock"), b"stale working tree")?;
+        write_file(&root.join(&pair_source), b"stale working tree")?;
+        if host == HOST && !relocated {
+            write_file(&root.join(HOST_PAIR_SOURCE), b"untracked working tree")?;
+        }
         let archive = tempfile::tempdir()?;
         let mut log = Vec::new();
         archive_source(root, revision, &selected, archive.path(), &mut log)?;
@@ -93,6 +113,9 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
             fs::read(archive.path().join(&client).join("Cargo.lock"))?,
             b"client lock\n"
         );
+        assert_eq!(fs::read(archive.path().join(pair_source))?, b"pair");
+        assert!(!archive.path().join(neighbor).exists());
+        assert_eq!(archive.path().join(HOST_PAIR_SOURCE).exists(), relocated);
         assert!(
             archive
                 .path()

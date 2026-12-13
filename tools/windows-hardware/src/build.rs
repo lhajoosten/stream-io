@@ -11,7 +11,7 @@ use first_run_kit::{
     build_programs, extract_sources, program_path, publish, read_program, require_new_destination,
 };
 use windows_packages::{
-    CHECKSUMS, SourceCrates, TARGET, check_executable, checksums, digest, git, git_archive,
+    CHECKSUMS, SourceCrates, TARGET, check_executable, checksums, digest, git, source_archive,
     source_crates,
 };
 
@@ -455,7 +455,7 @@ fn archive_source(
         .collect();
     paths.extend(DOCS.iter().map(|(_, source)| *source));
     paths.extend(setup.iter().map(String::as_str));
-    extract_sources(git_archive(root, revision, &paths)?, work)?;
+    extract_sources(source_archive(root, revision, &paths)?, work)?;
     for (role, directory) in [(Role::Host, &crates.host), (Role::Laptop, &crates.client)] {
         let lock = format!("{directory}/Cargo.lock");
         let blob = git(root, &["show", &format!("{revision}:{lock}")])?;

@@ -10,6 +10,7 @@ on:
       - 'docs/release/windows-packaging.md'
       - 'crates/session/Cargo.toml'
       - 'crates/session/Cargo.lock'
+      - 'apps/host/src/bin/stream-io-pair.rs'
       - 'apps/laptop/.nvmrc'
       - 'apps/laptop/package*.json'
       - 'apps/laptop/vite.native.config.ts'

@@ -8,6 +8,7 @@ on:
       - '.github/workflows/windows-authenticated-loopback.yml'
       - 'prototypes/lan-video-contract/**'
       - 'crates/session/**'
+      - 'apps/host/src/bin/stream-io-pair.rs'
   push:
     branches: [main]
     paths:
@@ -15,6 +16,7 @@ on:
       - '.github/workflows/windows-authenticated-loopback.yml'
       - 'prototypes/lan-video-contract/**'
       - 'crates/session/**'
+      - 'apps/host/src/bin/stream-io-pair.rs'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}

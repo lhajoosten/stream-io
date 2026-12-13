@@ -17,6 +17,7 @@ on:
       - 'apps/laptop/vite.native.config.ts'
       - 'apps/laptop/.nvmrc'
       - 'apps/laptop/package*.json'
+      - 'apps/host/src/bin/stream-io-pair.rs'
       - 'crates/session/src/bin/stream-io-first-run.rs'
       - 'crates/session/src/first_run.rs'
       - 'crates/session/src/first_run/**'

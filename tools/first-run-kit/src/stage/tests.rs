@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
-use windows_packages::SourceCrates;
+use windows_packages::{HOST_PAIR_SOURCE, SourceCrates};
 
 use super::*;
 
@@ -147,6 +147,10 @@ struct Checkout {
 
 impl Checkout {
     fn new(host: &str, app: &str) -> Self {
+        Self::with_pair_source(host, app, &format!("{host}/src/bin/stream-io-pair.rs"))
+    }
+
+    fn with_pair_source(host: &str, app: &str, pair_source: &str) -> Self {
         let source = tempfile::tempdir().unwrap();
         let root = source.path();
         git(root, &["init", "-q"]).unwrap();
@@ -155,12 +159,16 @@ impl Checkout {
             format!("{app}/src-tauri/Cargo.toml"),
             format!("{app}/package.json"),
             format!("{VIDEO}/tracked"),
+            pair_source.to_owned(),
         ]);
         for source in &sources {
             let path = root.join(source);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"fixture").unwrap();
         }
+        let neighbor = root.join("apps/host/src/bin/unrelated.rs");
+        fs::create_dir_all(neighbor.parent().unwrap()).unwrap();
+        fs::write(neighbor, b"exclude").unwrap();
         write_package(root, app);
         fs::write(root.join(".gitignore"), b"ignored\n").unwrap();
         fs::write(root.join(app).join("ignored"), b"stale").unwrap();
@@ -239,7 +247,7 @@ fn error_contains<T: std::fmt::Debug>(result: Result<T>, expected: &str) {
 
 #[test]
 fn exact_roles_and_independent_digest_inventory() {
-    let checkout = Checkout::new(HOST, LAPTOP);
+    let checkout = Checkout::with_pair_source(HOST, LAPTOP, HOST_PAIR_SOURCE);
     let log = checkout.stage(fixture_files, HEADERS).unwrap();
     let destination = &checkout.destination;
     assert_eq!(
@@ -284,8 +292,12 @@ fn exact_roles_and_independent_digest_inventory() {
 
 #[test]
 fn archive_uses_the_historical_layouts() {
-    for app in [LEGACY_LAPTOP, LAPTOP] {
-        let checkout = Checkout::new(LEGACY_HOST, app);
+    for (host, app) in [
+        (HOST, LAPTOP),
+        (LEGACY_HOST, LAPTOP),
+        (LEGACY_HOST, LEGACY_LAPTOP),
+    ] {
+        let checkout = Checkout::new(host, app);
         checkout.stage(fixture_files, HEADERS).unwrap();
         let inventory = fs::read_to_string(checkout.destination.join("INVENTORY.txt")).unwrap();
         assert!(inventory.starts_with(&format!("Source {}\n", checkout.revision)));
@@ -635,7 +647,7 @@ fn desktop_pins_are_distinct_and_precede_motion_pins() {
 
 #[test]
 fn archive_preserves_tracked_lockfile_bytes_with_autocrlf() {
-    let mut checkout = Checkout::new(HOST, LAPTOP);
+    let mut checkout = Checkout::with_pair_source(HOST, LAPTOP, HOST_PAIR_SOURCE);
     let root = checkout.source.path();
     git(root, &["config", "core.autocrlf", "true"]).unwrap();
     let locks = [

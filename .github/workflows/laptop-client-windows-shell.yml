@@ -7,6 +7,7 @@ on:
       - ".github/actions/native-cache/**"
       - "apps/laptop/**"
       - "crates/session/**"
+      - "apps/host/src/bin/stream-io-pair.rs"
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"
@@ -18,6 +19,7 @@ on:
       - ".github/actions/native-cache/**"
       - "apps/laptop/**"
       - "crates/session/**"
+      - "apps/host/src/bin/stream-io-pair.rs"
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"

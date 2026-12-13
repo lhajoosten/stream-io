@@ -16,6 +16,7 @@ pub const LAPTOP: &str = "apps/laptop";
 pub const LEGACY_LAPTOP: &str = "prototypes/laptop-client-ui";
 pub const HOST: &str = "crates/session";
 pub const LEGACY_HOST: &str = "prototypes/lan-video-contract/native-session";
+pub const HOST_PAIR_SOURCE: &str = "apps/host/src/bin/stream-io-pair.rs";
 pub const CHECKSUMS: &str = "SHA256SUMS.txt";
 pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -72,6 +73,14 @@ pub fn tracked_files(root: &Path, revision: &str, paths: &[&str]) -> Result<BTre
             Ok(std::str::from_utf8(path)?.to_owned())
         })
         .collect()
+}
+
+pub fn source_archive(root: &Path, revision: &str, paths: &[&str]) -> Result<Vec<u8>> {
+    let mut paths = paths.to_vec();
+    if tracked_files(root, revision, &[HOST_PAIR_SOURCE])?.contains(HOST_PAIR_SOURCE) {
+        paths.push(HOST_PAIR_SOURCE);
+    }
+    git_archive(root, revision, &paths)
 }
 
 pub fn laptop_inputs(root: &Path, revision: &str) -> Result<(&'static str, bool)> {
