@@ -1,61 +1,14 @@
+mod support;
+
 use std::path::Path;
-use std::process::Command;
 use std::{fs, io};
-
-const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
-
-fn command(directory: &Path, program: &str, args: &[&str]) -> Command {
-    let mut command = Command::new(program);
-    command
-        .current_dir(directory)
-        .args(args)
-        .env_remove("DEBUG")
-        .env_remove("PWDEBUG")
-        .env("PLAYWRIGHT_NO_COPY_PROMPT", "1");
-    command
-}
-
-fn run(directory: &Path, program: &str, args: &[&str]) {
-    let status = command(directory, program, args)
-        .status()
-        .unwrap_or_else(|error| panic!("Could not start {program} {args:?}: {error}"));
-    assert!(status.success(), "{program} {args:?} failed with {status}");
-}
-
-fn read_output(directory: &Path, program: &str, args: &[&str]) -> String {
-    let output = command(directory, program, args)
-        .output()
-        .unwrap_or_else(|error| panic!("Could not start {program} {args:?}: {error}"));
-    assert!(
-        output.status.success(),
-        "{program} {args:?} failed with {}",
-        output.status
-    );
-    String::from_utf8(output.stdout).expect("tool version is UTF-8")
-}
+use support::{NPM, check_toolchain, root, run};
 
 #[test]
 #[ignore = "requires pinned Node/npm dependencies, Playwright Chromium and disposable loopback ports"]
 fn browser_and_smtp() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let laptop = root.join("apps/laptop");
-    let account = root.join("prototypes/account-service");
-    let node_version =
-        fs::read_to_string(laptop.join(".nvmrc")).expect("read the Node version pin");
-    assert_eq!(
-        read_output(&laptop, "node", &["--version"]).trim(),
-        format!("v{}", node_version.trim())
-    );
-    let npm_version = read_output(
-        &laptop,
-        "node",
-        &["-p", "require('./package.json').engines.npm"],
-    );
-    assert_eq!(
-        read_output(&laptop, NPM, &["--version"]).trim(),
-        npm_version.trim()
-    );
-
+    check_toolchain();
+    let laptop = root().join("apps/laptop");
     let account_page = laptop.join("dist-accounts/index.html");
     let account_before = optional_file(&account_page);
     let account_dist_existed = laptop.join("dist-accounts").try_exists().unwrap();
@@ -82,7 +35,6 @@ fn browser_and_smtp() {
         "The laptop build changed the account page"
     );
     run(&laptop, NPM, &["run", "test:setup"]);
-    run(&account, NPM, &["test"]);
     run(&laptop, NPM, &["run", "build:accounts"]);
     run(&laptop, NPM, &["run", "test:accounts"]);
     run(&laptop, "node", &["account-tests/journey.ts"]);

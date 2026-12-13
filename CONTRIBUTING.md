@@ -88,12 +88,15 @@ disposable test environment, or supply an installed Chromium binary through
 (cd apps/laptop && npm ci --ignore-scripts --no-audit --no-fund)
 (cd prototypes/account-service && npm ci --ignore-scripts --no-audit --no-fund)
 (cd apps/laptop && npx --no-install playwright install --only-shell chromium)
-cargo +1.100.1 test --frozen --manifest-path tests/Cargo.toml -p stream-io-browser-tests --test browser -- --ignored --nocapture
+cargo +1.100.1 fetch --locked --manifest-path tests/Cargo.toml
+cargo +1.100.1 test --frozen --manifest-path tests/Cargo.toml -p stream-io-browser-tests --test accounts --test browser -- --ignored --nocapture
 ```
 
-The opt-in test runs lint, format, unit tests and the normal build before using
-headless Chromium for setup and mocked account controls. The real account
-test starts the service with a disposable database and loopback SMTP receiver.
+The `accounts` target checks the real HTTP service from Rust with disposable
+SQLite databases and loopback SMTP. It also runs the service's in-process
+configuration, simulated clock and warning tests. The `browser` target runs
+lint, format, unit tests and the normal build, then uses headless Chromium for
+setup, mocked account controls and a real account journey over loopback SMTP.
 See the [account test guide](apps/laptop/account-tests/README.md) for precise
 fixtures and individual commands.
 

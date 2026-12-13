@@ -3,9 +3,10 @@
 Run from `apps/laptop` with the Node version in `.nvmrc` and npm
 version in `package.json`. These checks need loopback sockets and headless
 Chromium. No service configuration, mail account or external delivery is needed.
+For the Rust HTTP service suite, follow the [account service test guide](../../../prototypes/account-service/README.md#test-without-sending-mail).
 
 ```sh
-(cd ../../prototypes/account-service && npm ci --ignore-scripts --no-audit --no-fund && npm test)
+(cd ../../prototypes/account-service && npm ci --ignore-scripts --no-audit --no-fund)
 npm ci --ignore-scripts --no-audit --no-fund
 npm run build:accounts
 npx --no-install playwright install --with-deps --only-shell chromium

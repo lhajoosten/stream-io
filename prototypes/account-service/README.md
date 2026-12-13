@@ -8,14 +8,15 @@ View-only desktop sharing requires device pairing and approval in the installed 
 
 ## Test without sending mail
 
-Use Node 24.22.3 and npm 11.19.1 in this directory. The pinned Node runtime runs the TypeScript service and tests directly using built-in type stripping.
+Use Rust 1.100.1, Node 24.22.3 and npm 11.19.1 from the worktree root. Node runs the TypeScript service and fixture with built-in type stripping.
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm test
+(cd prototypes/account-service && npm ci --ignore-scripts --no-audit --no-fund)
+cargo +1.100.1 fetch --locked --manifest-path tests/Cargo.toml
+cargo +1.100.1 test --frozen --manifest-path tests/Cargo.toml -p stream-io-browser-tests --test accounts -- --ignored --nocapture
 ```
 
-The tests start HTTP and disposable SMTP listeners on random IPv4 loopback ports. No external SMTP host, credentials, real recipients or account build are required. Synthetic mail stays in memory. The tests use Node's test runner, a minimal HTML entry and real HTTP, Better Auth, SQLite and Nodemailer. A simulated clock covers expiration. The restart test removes its own temporary database.
+The Rust tests send HTTP requests to the real service with Better Auth, SQLite, Nodemailer and a disposable SMTP receiver on random IPv4 loopback ports. Synthetic mail stays in memory, and the restart test removes its temporary database. The Cargo target also runs `npm test` for direct configuration assertions and in-process clock and warning checks. No external SMTP host, credentials, real recipients, Chromium or account build are required.
 
 For a browser check, run the same install command and `npm run build:accounts` in `../../apps/laptop`. Import `startFixture` and `currentCode` from `test/fixture.ts` in the test process. Use a separate fixture per test.
 

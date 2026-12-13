@@ -68,6 +68,7 @@ export async function startFixture({
     let closing: Promise<void> | undefined
     return {
       origin,
+      smtpPort: address.port,
       async nextMail(kind: MailKind) {
         for (let i = 0; i < 200; i++) {
           const index = links.findIndex(link => link.startsWith(`${origin}/#${kind}=`))
