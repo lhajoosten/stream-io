@@ -534,6 +534,25 @@ fn high_rate_rechecks_pairing_before_either_role_can_launch() {
 }
 
 #[test]
+fn host_share_preserves_the_port_conflict_result() {
+    let live = live(Role::Host);
+    let mut desktop = package(&live);
+    desktop.phase = Phase::Ready(inventory());
+    desktop
+        .start(
+            Action::parse("desktop_1440_120_session_0", Role::Host).unwrap(),
+            &live.owner,
+            |_| "paired",
+            |_, _| Err(Failure::HostPortInUse),
+        )
+        .unwrap();
+    assert_eq!(
+        finish(&mut desktop),
+        DesktopReply::Failed("failed", "host_port_in_use")
+    );
+}
+
+#[test]
 fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately() {
     let report = || Report {
         preset: Preset::Balanced,

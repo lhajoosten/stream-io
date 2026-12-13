@@ -179,6 +179,7 @@ fn failed(reason: Failure, listing: bool) -> DesktopReply {
         Failure::At(Stage::Approval) => Failed("failed", "approval"),
         _ if listing => State("list_failed"),
         Failure::ViewerClosed => State("viewer"),
+        Failure::HostPortInUse => Failed("failed", "host_port_in_use"),
         Failure::At(at) => Failed("failed", stage(at)),
         Failure::Timeout(at) => Failed("timeout", stage(at)),
         Failure::Interrupted(obs) => Failed(

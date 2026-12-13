@@ -251,6 +251,21 @@ pub(super) enum Events<'a> {
     Window(Arc<Control>),
 }
 
+#[derive(Debug)]
+pub(super) struct ListenerAddressInUse(io::Error);
+
+impl std::fmt::Display for ListenerAddressInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for ListenerAddressInUse {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 impl Events<'_> {
     pub(super) fn bind(
         &self,
@@ -270,7 +285,12 @@ impl Events<'_> {
                     return Err(Box::new(ListenerExpired));
                 }
             }
-            let listener = std::net::TcpListener::bind(profile.host)?;
+            let listener = match std::net::TcpListener::bind(profile.host) {
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                    return Err(ListenerAddressInUse(error).into());
+                }
+                result => result?,
+            };
             let start = match self {
                 Self::Console(_) => Instant::now(),
                 Self::Window(control) => control.started,

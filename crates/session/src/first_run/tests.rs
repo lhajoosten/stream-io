@@ -197,6 +197,41 @@ fn home_status_requires_live_approval_and_matching_credentials() {
     }
 }
 
+#[cfg(feature = "loopback-fixture")]
+#[test]
+fn installed_host_share_reports_a_conflict_on_the_enrolled_port() {
+    use crate::live::{Display, Endpoint, Failure, Share, ShareLength};
+    use std::net::TcpListener;
+
+    let lab = Lab::new();
+    let host = lab.begin(Role::Host);
+    let blocker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let endpoints = Endpoints {
+        host: blocker.local_addr().unwrap(),
+        client: Ipv4Addr::LOCALHOST,
+    };
+    let laptop = identity::Laptop::new().unwrap();
+    let (profile, _) = identity::issue(&host.dir, endpoints, &laptop.request().unwrap()).unwrap();
+    identity::install(&host, &profile).unwrap();
+    let codec = b"pinned fixture, never executed";
+    let executable = lab.base.join("video-share-1440-120.exe");
+    fs::write(&executable, codec).unwrap();
+    let share = Share {
+        endpoint: Endpoint::Host(
+            Display::parse("0", "1", "0x2704", "00000000:0000ABCD", "DISPLAY2").unwrap(),
+        ),
+        executable,
+        expected_sha256: crate::policy::sha256(codec),
+        fixture: host.dir.clone(),
+    };
+
+    let result = share.run_window_120(ShareLength::UpTo65Minutes, 1440, || false);
+    assert_eq!(result.unwrap_err(), Failure::HostPortInUse);
+    assert!(!host.dir.join("share.active").exists());
+    assert_eq!(pairing_status(&host.dir, Role::Host), "paired");
+    drop(blocker);
+}
+
 // Hand only this disposable loopback pair to the existing supervised live
 // test harness. The fixture runner removes its entire temporary tree on exit.
 #[cfg(feature = "loopback-fixture")]

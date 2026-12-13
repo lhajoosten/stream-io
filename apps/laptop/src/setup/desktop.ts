@@ -54,6 +54,8 @@ export const advice = {
   setup: "Check the installed hardware kit and selected adapter on this device.",
   connection:
     "Check pairing and your private network. For a new attempt, choose the same resolution, frame rate, bitrate and duration on both devices. Start on the gaming PC first.",
+  host_port_in_use:
+    "Windows reports that the paired TCP port is in use. Close any other Stream I/O sessions on the gaming PC and wait briefly before starting again.",
   encode: "Check the gaming PC’s adapter and display. Keep the approved display connected and visible.",
   transfer: "Check the private network and both devices. An interruption alone cannot identify its cause.",
   decode: "Check the laptop’s adapter and decoder. Keep the player visible.",
@@ -127,7 +129,8 @@ export function readDesktop(
     typeof data === "string" &&
     Object.hasOwn(advice, data) &&
     (data !== "encode" || role === "host") &&
-    (data !== "decode" || role === "laptop")
+    (data !== "decode" || role === "laptop") &&
+    (data !== "host_port_in_use" || (reason === "failed" && role === "host" && !listing))
   ) {
     return { kind: "ended", result: { reason, stage: data as keyof typeof advice } };
   }

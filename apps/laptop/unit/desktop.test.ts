@@ -100,6 +100,17 @@ describe("paired desktop bridge", () => {
       expect(() => laptop(["complete", data])).toThrow();
     expect(() => host(["complete", [15, 900, 0, 900, 1]])).toThrow();
   });
+
+  it("accepts a port conflict only for a gaming PC sharing attempt", () => {
+    const reply = ["failed", "host_port_in_use"];
+    expect(host(reply)).toEqual({
+      kind: "ended",
+      result: { reason: "failed", stage: "host_port_in_use" },
+    });
+    expect(() => hostList(reply)).toThrow();
+    expect(() => laptop(reply)).toThrow();
+    expect(() => host(["timeout", "host_port_in_use"])).toThrow();
+  });
 });
 
 describe("explicit desktop starts", () => {

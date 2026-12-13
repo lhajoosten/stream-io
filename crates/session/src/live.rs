@@ -63,6 +63,8 @@ pub enum Failure {
     Interrupted(Interruption),
     Cancelled,
     ViewerClosed,
+    /// The installed gaming PC could not bind its enrolled listener address.
+    HostPortInUse,
     /// The local D3D11 test decoder explicitly reported a presenter failure.
     D3d11Unavailable,
     /// The local D3D11 test decoder confirmed device loss.
