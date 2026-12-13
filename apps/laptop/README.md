@@ -203,13 +203,12 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 The default `stream-io-laptop-shell.exe` opens the actual no-media
 connection controls. On approved Windows devices, follow the
 [connection and revocation guide](../../crates/session/WINDOWS-LAB.md).
-The [local verification guide](../../CONTRIBUTING.md#windows-kits-shells-and-probes)
-lists the native build and mock shell checks. The owned WebView2 startup smoke
-still requires the hosted harness environment.
+The [local Windows shell proof](tests/windows-shell/README.md) covers the
+native build, mock checks and owned WebView2 startup in a disposable Windows VM.
 
-## Hosted split-layout experiment
+## Split-layout experiment
 
-A separate hosted-only binary compares the pinned Tauri 2.13 split-window API
+A separate test binary compares the pinned Tauri 2.13 split-window API
 with the existing standalone Wry geometry fixture. It uses
 `Window::add_child` behind the explicit `hosted-layout-probe` Cargo feature;
 Tauri calls that API unstable, so the default laptop shell neither enables it
@@ -218,7 +217,7 @@ nor builds the probe. No choice of production composition API is made here.
 The probe creates a bounded initial split once in startup setup, never in a
 synchronous command or window/menu event. The embedded native connection page uses the same exact-origin navigation, no-download and no-new-window rules,
 config and CSP. A fixed Win32 black rectangle has no paint callback or media
-data. The hosted runner verifies Tauri-reported WebView bounds, obtains the
+data. The local Windows runner verifies Tauri-reported WebView bounds, obtains the
 sibling rectangle from Win32 in parent coordinates, sees the bundled controls
 by owned Window UI Automation, and checks regular exit and Job cleanup. This
 is geometry only: it scripts an owned resize, minimize, and restore in
@@ -227,7 +226,7 @@ remeasures both exact separated rectangles. It is not a test of a production
 window-event handler, playback, new permissions, or an end-user feature.
 Executables are not published.
 
-The same hosted probe also exposes two fixed native test intents. After
+The same probe also exposes two fixed native test intents. After
 owned accessibility verification, the Job runner resolves the two menu
 command IDs from exact item labels and sends a bounded command sequence
 only to its own window. A native-only receipt proves start, busy rejection,
@@ -235,7 +234,7 @@ stop, idle stop, fresh restart, and final stop. The probe owns no decoder,
 media, timer, WebView IPC, or production command. Test menu geometry and
 intent delivery do not imply actual video playback.
 
-## Hosted fixed-media experiment
+## Fixed-media experiment
 
 A second explicit feature, `hosted-media-probe`, builds a disposable binary
 using the existing fixed decoder ABI and native painter. It does not ship,
@@ -296,9 +295,9 @@ cargo +1.100.1 rustc --frozen --release --target x86_64-pc-windows-msvc --target
 ```
 
 On an approved disposable Windows desktop, launch the resulting
-`stream-io-laptop-shell.exe` manually. The automated WebView2 geometry,
-fixed-media, private preview and status checks still need the hosted harness
-environment.
+`stream-io-laptop-shell.exe` manually. For automated geometry, fixed-media,
+private preview and status checks, follow the
+[local Windows shell proof](tests/windows-shell/README.md).
 
 When selected at build time, the native **Fixed offline preview** menu has
 two no-argument Play/Stop actions alongside the static native page.
@@ -331,10 +330,10 @@ only. Play and Stop still work without opening Diagnostics.
 The deterministic continuous-source health test is separate. Run
 `cargo test --frozen --lib --test fixture_health_timeline` in `src-tauri/`
 on the pinned Windows build environment after building the assets.
-The hosted private-preview smoke checks the actual decoder and menu,
+The local private-preview proof checks the actual decoder and menu,
 including all four markers, Stop, restart and close with playback active.
 
-## Hosted one-way WebView status proof
+## One-way WebView status proof
 
 `hosted-status-proof` builds a separate disposable native binary and
 static audit page. It is not the normal app or the private preview feature.
@@ -348,4 +347,4 @@ The owned Windows AX check requires the audit heading, a static listener
 readiness marker, and both received states. Failures report only a fixed
 presence mask, not arbitrary AX content. Normal Job teardown is required.
 No default behavior, binary distribution, or product status integration
-is implied by a hosted proof.
+is implied by the local proof.

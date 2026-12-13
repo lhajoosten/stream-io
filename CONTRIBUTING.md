@@ -149,12 +149,10 @@ owned-pair revocation checks exercise loopback boundaries.
   --manifest-path apps/laptop/src-tauri/Cargo.toml --features native-session`.
   Repeat with `--features setup-window --bin stream-io-setup-window` instead
   of `--features native-session`. From `apps/laptop`, run
-  `node tests/windows-shell/ci.ts verify-metadata`,
-  `node tests/windows-shell/ci.ts prepare-audit`, and
-  `node --test tests/windows-shell/smoke.test.ts tests/windows-shell/audit.test.ts`.
-  The audit tests require the built hash-checked audit asset. See the [laptop
-  guide](apps/laptop/README.md) for the private preview build and its local
-  Windows test prerequisites.
+  `node tests/windows-shell/build-assets.ts verify-metadata` after the native
+  page build. Follow the [local Windows shell proof](apps/laptop/tests/windows-shell/README.md)
+  to build the hash-checked status audit asset, run `audit.test.ts` and
+  exercise the five native shell proof modes in a disposable Windows VM.
 - Use the [API preflight build and PE inspection](prototypes/windows-api-probe/README.md#clean-x64-build)
   and [DXGI routing probe](prototypes/windows-dxgi-capture/README.md#build-and-smoke)
   for compile, import and metadata-only checks. Build the [software inbox H.264
