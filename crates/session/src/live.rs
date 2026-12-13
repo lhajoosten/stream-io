@@ -16,8 +16,8 @@ mod wire;
 
 use self::{approval::Approved, decoder::Receipt, supervisor::Watch, wire::Stream};
 use super::{
-    Events, IO_TIMEOUT, Profile, Result, Role, SessionId, close_client_inner, close_host_inner,
-    open_client_while, open_host_while, receive, record,
+    Events, IO_TIMEOUT, Profile, Result, Role, Route, SessionId, close_client_inner,
+    close_host_inner, open_client_while, open_host_while, receive, record,
 };
 pub use approval::{Preset, Request};
 pub use diagnostics::{Interruption, Limit, Step};
@@ -63,8 +63,8 @@ pub enum Failure {
     Interrupted(Interruption),
     Cancelled,
     ViewerClosed,
-    /// The installed gaming PC could not bind its enrolled listener address.
-    HostPortInUse,
+    /// The installed gaming PC could not bind its UDP discovery port.
+    HostDiscoveryPortInUse,
     /// The local D3D11 test decoder explicitly reported a presenter failure.
     D3d11Unavailable,
     /// The local D3D11 test decoder confirmed device loss.
@@ -179,6 +179,12 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     let (command, _pin) = trial.command()?;
     let opening = &trial.opening();
     let display = trial.display();
+    let panel = trial.window();
+    let route = if panel.is_some() {
+        Route::Discovery
+    } else {
+        Route::Saved
+    };
     let sample = |socket: &crate::DeadlineSocket| {
         if display {
             None
@@ -200,10 +206,8 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     } else {
         length.transfer()
     };
-    let high_rate = trial
-        .window()
-        .is_some_and(|(panel, _)| panel.fast_height().is_some());
-    let bitrate = trial.window().map_or_else(
+    let high_rate = panel.is_some_and(|(panel, _)| panel.fast_height().is_some());
+    let bitrate = panel.map_or_else(
         || trial.preset.bps(),
         |(panel, rate)| panel.mbps(rate) * 1_000_000,
     );
@@ -212,8 +216,9 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     let mut timing = Timing::default();
     let mut control = Events::Window(watch.control.clone());
     let cancelled = || watch.control.io_phase().is_err();
+    let active = |profile: &Profile| !cancelled() && profile.binding() == trial.binding;
     let check = |profile: &Profile| -> Result<()> {
-        if cancelled() || profile.binding() != trial.binding {
+        if !active(profile) {
             return Err("approval changed".into());
         }
         profile.try_authorized(|| Ok(()))
@@ -225,9 +230,10 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 &trial.dir,
                 LISTEN,
                 opening,
+                route,
                 &mut control,
                 Some(&mut io::stderr()),
-                |profile| check(profile).is_ok(),
+                active,
             )?;
             check(&profile)?;
             watch.connected(&mut tls.sock, display)?;
@@ -327,7 +333,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             let profile = Profile::load(&trial.dir, Role::Laptop)?;
             check(&profile)?;
             let (profile, mut tls, id) =
-                open_client_while(profile, cancelled, opening, true, Some(&control))?;
+                open_client_while(profile, cancelled, opening, true, route, Some(&control))?;
             check(&profile)?;
             watch.connected(&mut tls.sock, display)?;
             tls.sock.phase(initial, IO_TIMEOUT);

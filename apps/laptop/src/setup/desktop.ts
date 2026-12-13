@@ -53,9 +53,9 @@ export const advice = {
   approval: "Check pairing and local permission on both devices. A prompt may have expired or been declined.",
   setup: "Check the installed hardware kit and selected adapter on this device.",
   connection:
-    "Check pairing and your private network. For a new attempt, choose the same resolution, frame rate, bitrate and duration on both devices. Start on the gaming PC first.",
-  host_port_in_use:
-    "Windows reports that the paired TCP port is in use. Close any other Stream I/O sessions on the gaming PC and wait briefly before starting again.",
+    "Check that both devices run the same updated build and still use the paired addresses on your private network. Ask the network owner to check the gaming PC’s scoped discovery and streaming rules. For a new attempt, choose the same resolution, frame rate, bitrate and duration on both devices. Start on the gaming PC first.",
+  host_discovery_port_in_use:
+    "The gaming PC’s desktop discovery port (UDP 49017) is in use. Close other Stream I/O pairing or sharing attempts on the gaming PC, then try again.",
   encode: "Check the gaming PC’s adapter and display. Keep the approved display connected and visible.",
   transfer: "Check the private network and both devices. An interruption alone cannot identify its cause.",
   decode: "Check the laptop’s adapter and decoder. Keep the player visible.",
@@ -130,7 +130,7 @@ export function readDesktop(
     Object.hasOwn(advice, data) &&
     (data !== "encode" || role === "host") &&
     (data !== "decode" || role === "laptop") &&
-    (data !== "host_port_in_use" || (reason === "failed" && role === "host" && !listing))
+    (data !== "host_discovery_port_in_use" || (reason === "failed" && role === "host" && !listing))
   ) {
     return { kind: "ended", result: { reason, stage: data as keyof typeof advice } };
   }

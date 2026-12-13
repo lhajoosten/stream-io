@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     DeadlineSocket,
-    host::{Control, ListenerAddressInUse},
+    host::{Control, DiscoveryAddressInUse},
 };
 use std::{
     net::{Shutdown, TcpStream},
@@ -101,7 +101,6 @@ pub(super) fn run(
     let save = trial.request.save_working;
     let host = trial.request.role == Role::Host;
     let display = trial.display();
-    let installed_host_share = host && trial.window().is_some();
     let d3d11 = trial.request.presenter == Presenter::D3d11;
     let channels = trial.channels().map(|session| session.handle());
     let started = Instant::now();
@@ -280,8 +279,8 @@ pub(super) fn run(
     if matches!(status, Ok(()) | Err(Failure::At(_)))
         && let Err(error) = &result
     {
-        if installed_host_share && error.is::<ListenerAddressInUse>() {
-            return Err(Failure::HostPortInUse);
+        if error.is::<DiscoveryAddressInUse>() {
+            return Err(Failure::HostDiscoveryPortInUse);
         }
         let socket_timeout = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
             matches!(

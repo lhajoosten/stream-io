@@ -3,6 +3,8 @@
 pub mod audio_trial;
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
 pub mod desktop;
+#[cfg(feature = "live-test")]
+mod discovery;
 mod enrollment;
 #[cfg(all(
     feature = "live-test",
@@ -302,6 +304,23 @@ type ClientStream = StreamOwned<ClientConnection, DeadlineSocket>;
 type HostStream = StreamOwned<ServerConnection, DeadlineSocket>;
 type SessionId = [u8; 16];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Saved,
+    #[cfg(feature = "live-test")]
+    Discovery,
+}
+
+impl Route {
+    fn listen_address(self, saved: SocketAddr) -> SocketAddr {
+        match self {
+            Self::Saved => saved,
+            #[cfg(feature = "live-test")]
+            Self::Discovery => SocketAddr::new(saved.ip(), 0),
+        }
+    }
+}
+
 fn open_client(
     dir: &Path,
     cancel: &AtomicBool,
@@ -321,6 +340,7 @@ fn open_client_inner(
         || cancel.load(Ordering::Acquire),
         opening,
         fail_on_contention,
+        Route::Saved,
         None,
     )
 }
@@ -330,6 +350,7 @@ fn open_client_while(
     cancelled: impl Fn() -> bool,
     opening: &[u8; 4],
     fail_on_contention: bool,
+    route: Route,
     control: Option<&Events<'_>>,
 ) -> Result<(Profile, ClientStream, SessionId)> {
     if profile.role != Role::Laptop {
@@ -346,8 +367,28 @@ fn open_client_while(
     if cancelled() {
         return Err("cancelled".into());
     }
-    let tcp = TcpStream::connect_timeout(&profile.host, IO_TIMEOUT)?;
-    if tcp.local_addr()?.ip() != IpAddr::V4(profile.client_ip) || tcp.peer_addr()? != profile.host {
+    let (endpoint, connect_timeout) = match route {
+        Route::Saved => (profile.host, IO_TIMEOUT),
+        #[cfg(feature = "live-test")]
+        Route::Discovery => {
+            let active = || {
+                if cancelled() {
+                    return Err("cancelled".into());
+                }
+                authorize(&mut || Ok(()))
+            };
+            let endpoint =
+                discovery::discover(&profile, opening, Instant::now() + IO_TIMEOUT, active)?;
+            active()?;
+            if endpoint.ip() != profile.host.ip() || endpoint.port() == 0 {
+                return Err("discovered socket address does not match enrolled host".into());
+            }
+            // Finish a single private LAN dial within the Stop cleanup budget.
+            (endpoint, Duration::from_secs(1))
+        }
+    };
+    let tcp = TcpStream::connect_timeout(&endpoint, connect_timeout)?;
+    if tcp.local_addr()?.ip() != IpAddr::V4(profile.client_ip) || tcp.peer_addr()? != endpoint {
         return Err("socket endpoint does not match enrolled pair".into());
     }
     let mut socket = DeadlineSocket::new(tcp);
@@ -485,13 +526,14 @@ fn open_host_inner(
     opening: &[u8; 4],
     status: &mut Events<'_>,
 ) -> Result<(Profile, HostStream, SessionId)> {
-    open_host_while(dir, window, opening, status, None, |_| true)
+    open_host_while(dir, window, opening, Route::Saved, status, None, |_| true)
 }
 
 fn open_host_while(
     dir: &Path,
     window: Duration,
     opening: &[u8; 4],
+    route: Route,
     status: &mut Events<'_>,
     mut log: Option<&mut dyn Write>,
     active: impl Fn(&Profile) -> bool,
@@ -503,8 +545,18 @@ fn open_host_while(
     if !active(&profile) {
         return Err("listener cancelled".into());
     }
-    let (listener, deadline) = status.bind(&profile, window)?;
+    let (listener, deadline) = status.bind(&profile, window, route.listen_address(profile.host))?;
     listener.set_nonblocking(true)?;
+    let local = listener.local_addr()?;
+    #[cfg(feature = "live-test")]
+    let mut discovery = match route {
+        Route::Saved => None,
+        Route::Discovery => Some(status.authorized(&profile, || {
+            host::bind_discovery(&profile, opening, local, deadline)
+        })?),
+    };
+    #[cfg(feature = "live-test")]
+    let mut offered = discovery.is_none();
     status.waiting(window)?;
     if let Some(out) = log.as_mut() {
         Events::Console(out).waiting(window)?;
@@ -513,8 +565,25 @@ fn open_host_while(
         if !active(&profile) || Instant::now() >= deadline {
             return Err(Box::new(ListenerExpired));
         }
-        status.authorized(&profile, || Ok(()))?;
+        status.authorized(&profile, || {
+            #[cfg(feature = "live-test")]
+            if let Some(discovery) = &mut discovery {
+                offered |= discovery.poll(&profile, deadline)?;
+            }
+            Ok(())
+        })?;
+        #[cfg(feature = "live-test")]
+        if !offered {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         match listener.accept() {
+            #[cfg(feature = "live-test")]
+            Ok((_, peer))
+                if route == Route::Discovery && peer.ip() != IpAddr::V4(profile.client_ip) =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             Ok(v) if Instant::now() < deadline => break v,
             Ok(_) => return Err(Box::new(ListenerExpired)),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -524,12 +593,14 @@ fn open_host_while(
         }
     };
     drop(listener);
+    #[cfg(feature = "live-test")]
+    drop(discovery);
     status.authenticating()?;
     if let Some(out) = log {
         Events::Console(out).authenticating()?;
     }
-    if peer.ip() != IpAddr::V4(profile.client_ip) {
-        return Err("source address does not match enrolled client".into());
+    if peer.ip() != IpAddr::V4(profile.client_ip) || socket.local_addr()? != local {
+        return Err("socket endpoint does not match enrolled pair".into());
     }
     let mut socket = DeadlineSocket::new(socket);
     status.prepare_io(&mut socket)?;

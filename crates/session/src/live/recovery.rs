@@ -82,7 +82,7 @@ impl Retry {
             }
             Failure::Cancelled
             | Failure::ViewerClosed
-            | Failure::HostPortInUse
+            | Failure::HostDiscoveryPortInUse
             | Failure::Cleanup => {
                 return Recovery::None;
             }

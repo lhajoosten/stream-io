@@ -279,7 +279,7 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
                 bitrate and duration before approving.
                 {host
                   ? " Start on the laptop within 60 seconds of approval here. Then confirm the exact display in the capture window within 30 seconds."
-                  : " Wait for the PC owner to confirm the display. Video opens in a separate player."}
+                  : " The app finds the paired gaming PC after you approve. Wait for the PC owner to confirm the display. Video opens in a separate player."}
               </p>
               <p>
                 Stay present. Stop if private content may appear.{" "}

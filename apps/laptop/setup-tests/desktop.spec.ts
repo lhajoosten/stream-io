@@ -126,6 +126,7 @@ test("laptop opens the GDI viewer only on request and separates local paints fro
   await page.keyboard.down("Enter");
   await page.keyboard.up("Enter");
   await expect(button(page, "Stop")).toBeFocused();
+  await expect(page.getByRole("main")).toContainText("The app finds the paired gaming PC after you approve");
   await expect(button(page, "Review pairing")).toHaveCount(0);
   await expect(button(page, "Motion test")).toHaveCount(0);
   await expect.poll(() => calls.length).toBe(3);
@@ -637,6 +638,16 @@ test("a 120 fps decoder failure keeps the requested mode visible and never retri
   expect(calls).toEqual([["home_status"], ["desktop_1440_120_trial_0"]]);
 });
 
+test("the gaming PC reports a busy UDP discovery port", async ({ page }) => {
+  const calls = await home(page, "host", ["paired", listed, ["failed", "host_discovery_port_in_use"]]);
+  await button(page, "Find displays").click();
+  await display(page).selectOption("0");
+  await button(page, "Share desktop").click();
+  await expect(page.getByRole("heading")).toHaveText("Desktop session interrupted");
+  await expect(page.getByRole("main")).toContainText("desktop discovery port (UDP 49017) is in use");
+  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_trial_0"]]);
+});
+
 test("choosing a smaller display cannot silently downgrade the stream", async ({ page }, info) => {
   await page.setViewportSize({ width: 860, height: 720 });
   const calls = await home(page, "host", [
@@ -667,6 +678,7 @@ test("choosing a smaller display cannot silently downgrade the stream", async ({
   await page.screenshot({ path: info.outputPath("desktop-incompatible.png"), fullPage: true });
   await display(page).selectOption("1");
   await button(page, "Share desktop").click();
+  await expect(page.getByRole("main")).toContainText("the paired addresses on your private network");
   await expect(page.getByRole("main")).toContainText(
     "choose the same resolution, frame rate, bitrate and duration",
   );

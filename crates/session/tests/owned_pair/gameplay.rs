@@ -209,12 +209,15 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
     let revoke = case == "window-120-revoke" && host;
     let revoked = std::cell::Cell::new(false);
     let dir = request.fixture.clone();
+    let mismatched = case.starts_with("window-mismatch-");
+    let stop_after_peer = mismatched && host;
+    let peer_finished = dir.join("mismatched-laptop-finished");
     let stop = || {
         if revoke && !revoked.get() && marker.exists() {
             assert_eq!(review(&dir, Role::Host, |_| true).unwrap(), Change::Revoked);
             revoked.set(true);
         }
-        cancel_here && marker.exists()
+        (cancel_here && marker.exists()) || (stop_after_peer && peer_finished.exists())
     };
     let output = target_120(case, host);
     let (request, height, fps) = if let Some(height) = output {
@@ -231,7 +234,9 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
         None => request.run_window(length, stop),
     };
     assert_eq!(revoked.get(), revoke);
-    if case.starts_with("window-mismatch-") {
+    if stop_after_peer {
+        assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    } else if mismatched {
         assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
     } else if case == "window-wrong-bitrate" {
         assert_ne!(result.unwrap_err(), Failure::Cleanup);
@@ -438,6 +443,12 @@ fn one_authenticated_display_and_optional_channels() {
     ] {
         clear();
         let (host, laptop) = pair(&format!("play-{case}"));
+        let occupied = matches!(case, "window-trial" | "window-mismatch-120-size").then(|| {
+            let saved = fs::read_to_string(host.join("host-address.txt")).unwrap();
+            let listener = TcpListener::bind(saved).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
         let mut server = listening(launch(case, true, &host));
         let client = launch(case, false, &laptop).output().unwrap();
         assert!(
@@ -445,11 +456,22 @@ fn one_authenticated_display_and_optional_channels() {
             "{case}: {}",
             String::from_utf8_lossy(&client.stderr)
         );
+        if case.starts_with("window-mismatch-") {
+            // An incompatible opening produces no authenticated offer.
+            // Cancel the still-waiting Host after the Laptop times out.
+            fs::write(host.join("mismatched-laptop-finished"), []).unwrap();
+        }
         let mut errors = server.0.stderr.take().unwrap();
         let status = server.0.wait().unwrap();
         let mut reported = String::new();
         errors.read_to_string(&mut reported).unwrap();
         assert!(status.success(), "{case}: {reported}");
+        if let Some(listener) = occupied {
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
         if case == "window-wrong-bitrate" {
             assert!(codecs().join("encoded").exists());
             assert!(codecs().join("decoded").exists());

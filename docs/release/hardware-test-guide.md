@@ -1,8 +1,8 @@
 # Try Stream I/O on two Windows x64 PCs
 
-Use **Host** on the gaming PC and **Laptop** on the viewer. With both
-devices already paired on the same verified build, check the adapters
-in step 3 and [share a clean desktop from the app](#share-your-desktop-from-the-app)
+Use **Host** on the gaming PC and **Laptop** on the viewer. If you have a
+valid pairing, install the same verified build on both PCs, check the
+adapters in step 3 and [share a clean desktop from the app](#share-your-desktop-from-the-app)
 in step 5. The optional **Motion test** in step 4 sends generated pictures
 and keeps the desktop private. This unsigned preview cannot control your
 game. Hardware support, sustained frame rate, physical latency and audio
@@ -189,18 +189,21 @@ The laptop panel may use a different GPU. Choose the approved decoder.
 On the host, verify the intended GPU model independently of vendor
 `0x10DE`. Keep its adapter and attached output rows handy for step 5.
 
-Before a video test, confirm the approved private route. Have the
-network owner limit any temporary inbound exception to the specific
-host program, Private profile, gaming PC address and port, and paired
-laptop address. Remove it when finished. Do not accept broad prompts or
-expose a public port. Use one test at a time with fresh approval.
+Before a video test, confirm the approved private route. Use one test at
+a time with fresh approval. Keep the firewall on and remove any temporary
+rules after the test. Decline broad firewall prompts and keep router port
+forwarding off for Stream I/O.
 
-For both desktop and generated motion in the app, the host program is
-`stream-io-setup-window.exe`. Use the host address and TCP port in the
-approved pairing. The separate console tests use their own executables.
-
-- To send the actual desktop, continue to **step 5**.
-- To try generated motion first, choose **Motion test** on both PCs.
+- For **desktop sharing** in the installed app, follow the
+  [desktop connection and firewall steps](#prepare-the-desktop-connection)
+  in **step 5**.
+- For **Motion test** in the installed app, the gaming PC's listener uses
+  the address and TCP port in the approved pairing. If an inbound rule is
+  needed, have the network owner scope it to the installed
+  `stream-io-setup-window.exe`, the Private profile, the paired gaming PC
+  address and TCP port, and the paired laptop address.
+- For **separate console tests**, follow their configured endpoint and
+  scope any exception to the console executable for that test.
 
 ## 4. Test generated motion
 
@@ -301,6 +304,34 @@ cannot handle. Even with the required level, a codec may reject a high
 bitrate. A single encoded picture over 1 MiB also stops the attempt.
 There is no automatic fallback.
 
+### Prepare the desktop connection
+
+Install both roles from the same verified build that supports desktop
+discovery. Keep the existing pairing if it is valid and both devices
+still use their enrolled LAN addresses. Use **Review pairing** on both
+devices if you need to check. A new TCP port for sharing needs no new
+pairing. If a device or paired address has changed or the pairing has
+expired, follow [the pairing recovery steps](#stop-recover-or-uninstall).
+
+After the gaming PC owner approves a share, Windows assigns a free TCP
+port on the paired gaming PC address for that attempt. After laptop
+approval, the app requests the port from that gaming PC on UDP 49017
+and verifies the signed reply using the saved pairing. Both apps still
+authenticate the TCP connection and require matching stream settings.
+There is no port to enter on either PC. The gaming PC owner must still
+confirm the monitor before capture starts.
+
+If the firewall blocks the connection, ask the network owner to review
+temporary custom inbound rules on the **gaming PC**. Scope both rules
+to the full path of the installed `stream-io-setup-window.exe`, the
+**Private** profile, the paired gaming PC IPv4 address as the local
+address, and the paired laptop IPv4 address as the remote address.
+Use UDP local port **49017** for discovery and a separate TCP rule for
+the Windows-assigned local port. The TCP port can change every attempt.
+If specifying the assigned port is impractical, keep the same program,
+profile and address restrictions and allow any local port for **TCP only**.
+Remove the temporary rules when finished. [Microsoft's custom Windows Firewall rules guide](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/configure).
+
 ### Share your desktop from the app
 
 1. If you just tested motion, choose **Back to desktop**. On both paired
@@ -324,7 +355,8 @@ There is no automatic fallback.
    **Cancel** or press Esc to decline.
 4. The gaming PC now waits up to 60 seconds. On the laptop choose
    **Watch desktop** and check its native prompt the same way. Approve
-   only the expected gaming PC. After authentication the host has a
+   only the expected gaming PC. The laptop then discovers the assigned
+   port through the approved pairing. After authentication the host has a
    separate 30-second confirmation. Verify the physical monitor, source
    and stream dimensions and laptop fingerprint prefix before choosing
    **Share display once**. Decline any unexpected or ambiguous prompt.
@@ -340,7 +372,8 @@ There is no automatic fallback.
    delivery, but each refresh uses the same desktop image. A stall or
    disconnect can end the session early. A resolution, frame rate,
    bitrate or duration mismatch prevents sharing. If either side fails,
-   check cleanup, route, display and pairing before trying again.
+   check cleanup, matching builds, the paired addresses, the private route,
+   scoped firewall rules and the display before trying again.
    To return to the original settings, choose **1080p** and **Profile
    default** on both PCs and start a fresh attempt.
 7. For a longer attended session, return **Back to home** and repeat

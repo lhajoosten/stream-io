@@ -292,6 +292,10 @@ impl Endpoint {
                 "Listen for up to 60 seconds for the paired laptop at {}?\n\nAfter authentication, review sharing the entire contents of {} (adapter {}, output {}, PCI {}, LUID {}) in a separate prompt. Keep sensitive windows and notifications off this display.",
                 profile.client_ip, d.label, d.adapter, d.output, d.device, d.luid
             ),
+            Self::Laptop(adapter) if matches!(surface, Surface::Window(..)) => format!(
+                "Find your paired PC at {} and view the entire display its owner approves?\n\nUse decoder adapter {adapter}. Keep the screen private.",
+                profile.host.ip()
+            ),
             Self::Laptop(adapter) => format!(
                 "Connect once to your paired PC at {} and view the entire display its owner approves?\n\nUse decoder adapter {adapter}. Keep the screen private.",
                 profile.host
@@ -629,7 +633,9 @@ mod tests {
         assert!(share.contains("paired laptop at 127.0.0.2"));
         assert!(share.contains("entire contents of DISPLAY3 (adapter 0, output 1, PCI 0x2704, LUID 00000000:0000ABCD) in a separate prompt"));
         assert!(share.contains("65 minutes") && !share.contains("15 seconds"));
-        assert!(view.contains("paired PC at 127.0.0.1:8000"));
+        assert!(view.contains("Find your paired PC at 127.0.0.1 and view"));
+        let cli_view = laptop.review_text(&profile, &pin, short, &Surface::Console);
+        assert!(cli_view.contains("Connect once to your paired PC at 127.0.0.1:8000"));
         assert!(view.contains("decoder adapter 7"));
         assert!(view.contains("15 seconds") && !view.contains("65 minutes"));
         for (endpoint, length) in [(&host, long), (&laptop, short)] {

@@ -7,6 +7,7 @@ use super::{
 };
 use std::{
     io::{self, Write},
+    net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread::{self, JoinHandle},
@@ -251,19 +252,46 @@ pub(super) enum Events<'a> {
     Window(Arc<Control>),
 }
 
+#[cfg(feature = "live-test")]
 #[derive(Debug)]
-pub(super) struct ListenerAddressInUse(io::Error);
+pub(super) struct DiscoveryAddressInUse(io::Error);
 
-impl std::fmt::Display for ListenerAddressInUse {
+#[cfg(feature = "live-test")]
+impl std::fmt::Display for DiscoveryAddressInUse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
 
-impl std::error::Error for ListenerAddressInUse {
+#[cfg(feature = "live-test")]
+impl std::error::Error for DiscoveryAddressInUse {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.0)
     }
+}
+
+#[cfg(feature = "live-test")]
+pub(super) fn bind_discovery(
+    profile: &Profile,
+    opening: &[u8; 4],
+    local: SocketAddr,
+    deadline: Instant,
+) -> Result<crate::discovery::HostDiscovery> {
+    if Instant::now() >= deadline {
+        return Err(Box::new(ListenerExpired));
+    }
+    if local.ip() != profile.host.ip() || local.port() == 0 {
+        return Err("listener endpoint does not match enrolled host".into());
+    }
+    crate::discovery::HostDiscovery::bind(profile, opening, local.port()).map_err(|error| {
+        match error.downcast::<io::Error>() {
+            Ok(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                DiscoveryAddressInUse(*error).into()
+            }
+            Ok(error) => error as Box<dyn std::error::Error + Send + Sync>,
+            Err(error) => error,
+        }
+    })
 }
 
 impl Events<'_> {
@@ -271,7 +299,8 @@ impl Events<'_> {
         &self,
         profile: &Profile,
         window: Duration,
-    ) -> Result<(std::net::TcpListener, Instant)> {
+        endpoint: SocketAddr,
+    ) -> Result<(TcpListener, Instant)> {
         self.authorized(profile, || {
             // Profile loading and thread startup consume the desktop grant.
             // Never open a listener for a grant that has already expired.
@@ -285,12 +314,7 @@ impl Events<'_> {
                     return Err(Box::new(ListenerExpired));
                 }
             }
-            let listener = match std::net::TcpListener::bind(profile.host) {
-                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
-                    return Err(ListenerAddressInUse(error).into());
-                }
-                result => result?,
-            };
+            let listener = TcpListener::bind(endpoint)?;
             let start = match self {
                 Self::Console(_) => Instant::now(),
                 Self::Window(control) => control.started,
