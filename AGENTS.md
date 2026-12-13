@@ -34,4 +34,6 @@ Use `<group>(scope): one-line descriptive summary` for commit subjects and pull 
 
 The Chief of Staff owns routine branch and pull request integration. Use the [PR template](.github/pull_request_template.md) and bind independent verification to the exact proposed head. Resolve blocking findings and reverify material changes. Before merging, confirm the applicable acceptance criteria, prerequisite integrations, CI, branch protection and required approvals. Verify the integrated revision and applicable checks before recording acceptance.
 
-Continue ready work within the authorized objective. Ask before crossing scope or performing destructive actions, force pushes, releases or deployments. Tool approval covers the reviewed operation within project authority.
+After verifying a PR merged into `main`, delete its ordinary remote topic branch as routine integration only if it belongs to this repository and no open PR or other work uses it. Use an atomic compare-and-delete against the exact PR head SHA at merge, including for squash merges. Preserve protected, shared, bot-managed, `release/*` (including `release/next`), unmerged and moved branches. Leave local work and unrelated worktrees untouched. Confirm the branch is absent, including after automatic GitHub deletion, or record why cleanup remains incomplete.
+
+Continue ready work within the authorized objective. Ask before crossing scope or performing other destructive actions, force pushes, releases or deployments. Tool approval covers the reviewed operation within project authority.
