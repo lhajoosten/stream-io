@@ -1,0 +1,28 @@
+[package]
+name = "stream-io-decoder-tools"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "tools/lib.rs"
+
+[[bin]]
+name = "stream-io-decoder-target"
+path = "tools/bin/target.rs"
+
+[[bin]]
+name = "stream-io-decoder-checks"
+path = "tools/bin/checks.rs"
+
+[[bin]]
+name = "stream-io-decoder-build"
+path = "tools/bin/build.rs"
+
+[[bin]]
+name = "stream-io-inbox-h264-check"
+path = "tools/bin/inbox.rs"
+
+[dependencies]
+sha2 = "0.10"
+tempfile = "3"

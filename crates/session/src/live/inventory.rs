@@ -64,11 +64,7 @@ mod probe {
             .arg("--list-share-displays")
             .arg(adapter.to_string());
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+        stream_io_windows::codec::hide_console(&mut command);
         Ok((command, pin))
     }
 

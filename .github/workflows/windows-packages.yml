@@ -1,25 +1,6 @@
 name: Windows connection preview
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/windows-packages.yml'
-      - '.github/scripts/stream-io-msvc.cmd'
-      - 'tools/windows-packages/**'
-      - 'docs/release/windows-packaging.md'
-      - 'crates/session/Cargo.toml'
-      - 'crates/session/Cargo.lock'
-      - 'apps/laptop/.nvmrc'
-      - 'apps/laptop/package*.json'
-      - 'apps/laptop/vite.native.config.ts'
-      - 'apps/laptop/src-tauri/src/native/**'
-      - 'apps/laptop/src-tauri/src/native_page.rs'
-      - 'apps/laptop/src-tauri/Cargo.toml'
-      - 'apps/laptop/src-tauri/Cargo.lock'
-      - 'apps/laptop/src-tauri/rust-toolchain.toml'
-      - 'apps/laptop/src-tauri/tauri.conf.json'
-      - 'LICENSE.md'
   workflow_dispatch:
     inputs:
       tag:
@@ -37,15 +18,15 @@ on:
         default: false
 
 concurrency:
-  group: windows-packages-${{ github.event.pull_request.number || inputs.tag }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: windows-packages-${{ inputs.tag }}
 
 permissions:
   contents: read
 
 env:
-  TAG: ${{ inputs.tag || 'rehearsal' }}
-  SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.sha || inputs.revision }}
+  TAG: ${{ inputs.tag }}
+  SOURCE_SHA: ${{ inputs.revision }}
+  PACKAGING_TOOLS_SHA: ${{ github.sha }}
   PUBLISH: ${{ inputs.publish && 'yes' || 'no' }}
   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
   OPT_IN: ${{ vars.WINDOWS_PREVIEW_UPLOAD_ENABLED }}
@@ -53,9 +34,8 @@ env:
 jobs:
   check:
     if: >-
-      github.event_name == 'pull_request' ||
-      (github.ref == 'refs/heads/main' && github.ref_protected &&
-       github.event.repository.default_branch == 'main')
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.repository.default_branch == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -63,15 +43,25 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ env.PACKAGING_TOOLS_SHA }}
           fetch-depth: 0
           persist-credentials: false
-      - run: python3 -B -m unittest discover -s tools/windows-packages -v -b
+      - name: Test the packaging tool
+        working-directory: tools/windows-packages
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          cargo fetch --locked
+          cargo fmt --check
+          cargo clippy --frozen --all-targets -- -D warnings
+          cargo test --frozen
+      - name: Compile the release checker
+        working-directory: tools/windows-packages
+        run: cargo build --frozen
       - name: Require a matching release on protected main
         id: validate
-        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B tools/windows-packages/release.py check
+        run: tools/windows-packages/target/debug/windows-packages check
 
   build:
     needs: check
@@ -86,6 +76,7 @@ jobs:
       - name: Check out packaging tools at the workflow revision
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ env.PACKAGING_TOOLS_SHA }}
           path: tools-revision
           persist-credentials: false
       - name: Check out only the validated source revision
@@ -94,25 +85,42 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           path: source
           persist-credentials: false
+      - uses: ./tools-revision/.github/actions/msvc
+      - name: Compile the pinned packaging tool from the workflow revision
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
+          rustc -vV || exit /b 1
+          cargo --version || exit /b 1
+          cargo fetch --manifest-path tools-revision\tools\windows-packages\Cargo.toml --locked --target x86_64-pc-windows-msvc || exit /b 1
+          cargo build --manifest-path tools-revision\tools\windows-packages\Cargo.toml --frozen --release --target-dir "%RUNNER_TEMP%\windows-package-tool" || exit /b 1
       - name: Resolve laptop inputs in the validated source revision
         id: source
-        run: python.exe -E -B tools-revision/tools/windows-packages/build.py source-inputs
+        shell: cmd
+        run: '"%RUNNER_TEMP%\windows-package-tool\release\windows-packages.exe" source-inputs'
       # Older release revisions embed their own static assets directly.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.source.outputs.generate_native == 'yes'
         with:
           node-version-file: source/${{ steps.source.outputs.laptop }}/.nvmrc
           package-manager-cache: false
-      - name: Generate the native page from the validated source revision
+      - name: Select the pinned frontend package manager
+        id: frontend
         if: steps.source.outputs.generate_native == 'yes'
         working-directory: source/${{ steps.source.outputs.laptop }}
-        shell: pwsh
-        run: |
-          if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
-          if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
-          npm ci --ignore-scripts --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build:native
+        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts" --select
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.frontend.outputs.manager == 'pnpm'
+        with:
+          package_json_file: source/${{ steps.source.outputs.laptop }}/package.json
+          version: ${{ steps.frontend.outputs.version }}
+          run_install: false
+      - name: Install locked dependencies and generate the native page
+        if: steps.source.outputs.generate_native == 'yes'
+        working-directory: source/${{ steps.source.outputs.laptop }}
+        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts" --install-native
       - name: Build, inspect and verify both portable previews
         id: pack
         shell: cmd
@@ -120,11 +128,7 @@ jobs:
           @echo off
           setlocal
           set "TAURI_CONFIG="
-          call "%GITHUB_WORKSPACE%\tools-revision\.github\scripts\stream-io-msvc.cmd" || exit /b 1
-          rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
-          rustc -vV || exit /b 1
-          cargo --version || exit /b 1
-          python.exe -E -B tools-revision\tools\windows-packages\build.py || exit /b 1
+          "%RUNNER_TEMP%\windows-package-tool\release\windows-packages.exe" build || exit /b 1
       - name: Require unsigned preview status
         shell: pwsh
         run: |
@@ -166,6 +170,12 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Compile the pinned publisher from the workflow revision
+        working-directory: tools/windows-packages
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo fetch --locked
+          cargo build --frozen
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build.outputs.artifact }}
@@ -175,4 +185,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.check.outputs.release_id }}
           CHECKSUM_SHA256: ${{ needs.build.outputs.checksum }}
-        run: python3 -B tools/windows-packages/release.py publish
+        run: tools/windows-packages/target/debug/windows-packages publish

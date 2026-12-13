@@ -57,7 +57,7 @@ impl Preset {
 
     pub(crate) fn restore(dir: &Path, binding: &[u8; 32]) -> Result<Self> {
         #[cfg(windows)]
-        if !crate::private_storage::owner_only(&dir.join(QUALITY)) {
+        if !stream_io_windows::private_storage::owner_only(&dir.join(QUALITY)) {
             return Err("private preference required".into());
         }
         let data = crate::read(dir, QUALITY)?;

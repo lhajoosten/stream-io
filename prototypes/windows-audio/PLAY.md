@@ -182,17 +182,18 @@ paths and raw logs out of the handoff. Hardware results remain unverified.
 
 ## Device-free reproduction
 
-On Linux with Python 3, cache the locked Rust dependencies for [output](output/)
-and [native session](../../crates/session/). From `output`, run
+On Linux, cache the locked Rust dependencies for [output](output/), the
+native session and the [fixture runner](../../crates/session/WINDOWS-LAB.md#disposable-verification).
+From `output`, run
 
 ```sh
 cargo fmt --check
 cargo clippy --frozen --all-targets -- -D warnings
 cargo test --frozen
-python3 -B tests/gameplay.py
+cargo run --frozen --manifest-path ../../../crates/session/tests/runner/Cargo.toml -- --gameplay
 ```
 
-The Python test creates disposable loopback profiles, builds the synthetic
+The Rust runner creates disposable loopback profiles, builds the synthetic
 codec stand-ins and exercises the parser, authenticated transport and
 endpoint workers on both sides. It replaces the UI and devices. It checks
 48 pictures, audio during refreshes over 120 ms after capture, motion

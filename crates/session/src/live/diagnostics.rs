@@ -1,7 +1,33 @@
-//! Bounded local evidence for interrupted synthetic tests. A step names
+//! Bounded local evidence for interrupted sessions. A step names
 //! work in progress, never a diagnosis of the other endpoint.
 use super::{Failure, IO_TIMEOUT, Stage};
 use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EncoderObservation {
+    ExitError,
+    ExitUsage,
+    ExitUnsupported,
+    ExitMismatch,
+    ExitOther,
+    Deadline(Limit),
+    /// No failed helper exit or supervisor deadline confirmed.
+    Interrupted,
+}
+
+impl EncoderObservation {
+    // video-share's Exit contract. The supervisor handles cancellation
+    // separately. Do not retain native stderr or arbitrary process codes.
+    pub(super) fn failed_exit(code: Option<i32>) -> Self {
+        match code {
+            Some(1) => Self::ExitError,
+            Some(2) => Self::ExitUsage,
+            Some(3) => Self::ExitUnsupported,
+            Some(4) => Self::ExitMismatch,
+            _ => Self::ExitOther,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
@@ -135,6 +161,22 @@ mod tests {
     use super::*;
     use crate::live::ShareLength;
     use std::time::Duration;
+
+    #[test]
+    fn encoder_exit_details_are_limited_to_known_share_categories() {
+        use EncoderObservation::*;
+        for (code, expected) in [
+            (Some(1), ExitError),
+            (Some(2), ExitUsage),
+            (Some(3), ExitUnsupported),
+            (Some(4), ExitMismatch),
+            (Some(42), ExitOther),
+            (Some(i32::MIN), ExitOther),
+            (None, ExitOther),
+        ] {
+            assert_eq!(EncoderObservation::failed_exit(code), expected);
+        }
+    }
 
     #[test]
     fn uninterrupted_progress_still_reaches_the_transfer_and_close_limit() {

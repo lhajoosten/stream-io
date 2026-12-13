@@ -74,16 +74,16 @@ and keep them in trusted locations throughout the attempt.
 ## Optional laptop setup window
 
 Use this separate build on the approved laptop with WebView2, Node.js
-24.22.3 and npm 11.19.1. Follow **Before either run** first. In the same
+26.15.0 and pnpm 12.14.0. Follow **Before either run** first. In the same
 developer PowerShell at the repository root, build the local controls and
 review the additional executable. Keep the receiver, decoder and fixtures
 in their approved locations.
 
 ```powershell
 Push-Location apps/laptop
-npm ci --ignore-scripts --no-audit --no-fund
+pnpm install --frozen-lockfile --ignore-scripts
 if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
-npm run build:setup
+pnpm run build:setup
 if ($LASTEXITCODE -ne 0) { throw 'UI build failed' }
 Set-Location src-tauri
 if ($env:TAURI_CONFIG) { throw "Use a clean developer PowerShell without TAURI_CONFIG" }
@@ -275,7 +275,7 @@ They exercise no network, certificates, display or native codecs.
 To check the controls with a deterministic bridge double, in
 `apps/laptop` use the pinned dependencies above and the
 [local Chromium setup](../../../apps/laptop/README.md). Run
-`npm run test:unit`, `npm run build:setup` and `npm run test:setup`.
+`pnpm run test:unit`, `pnpm run build:setup` and `pnpm run test:setup`.
 The last command serves only the setup build at `127.0.0.1:4191`. On Windows
 after the setup build, run
 `cargo test --frozen --features setup-window --bin stream-io-setup-window`

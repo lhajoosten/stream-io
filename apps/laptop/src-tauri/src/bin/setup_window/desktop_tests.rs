@@ -2,6 +2,32 @@ use super::super::{Presenter, Preset, tests::args};
 use super::*;
 use stream_io_native_session::live::{Display, Frame, Timing};
 
+#[test]
+fn desktop_encoder_observations_keep_the_original_result_kind() {
+    use stream_io_native_session::live::Limit;
+    let exit = Failure::DesktopEncode {
+        streaming: false,
+        observation: EncoderObservation::ExitError,
+    };
+    assert_eq!(
+        failed(exit, false),
+        DesktopReply::Encode("failed", false, "exit_error")
+    );
+    assert_eq!(failed(exit, true), DesktopReply::State("list_failed"));
+    let idle = Failure::DesktopEncode {
+        streaming: true,
+        observation: EncoderObservation::Deadline(Limit::Inactivity),
+    };
+    assert_eq!(
+        failed(idle, false),
+        DesktopReply::Encode("timeout", true, "inactivity")
+    );
+    assert_eq!(
+        failed(Failure::At(Stage::Encode), false),
+        DesktopReply::Failed("failed", "encode")
+    );
+}
+
 fn live(role: Role) -> Live {
     let owner = Owner::parse(args(role).into_iter().skip(1), false).unwrap();
     Live {
@@ -531,6 +557,25 @@ fn high_rate_rechecks_pairing_before_either_role_can_launch() {
             );
         }
     }
+}
+
+#[test]
+fn host_share_preserves_the_discovery_port_conflict_result() {
+    let live = live(Role::Host);
+    let mut desktop = package(&live);
+    desktop.phase = Phase::Ready(inventory());
+    desktop
+        .start(
+            Action::parse("desktop_1440_120_session_0", Role::Host).unwrap(),
+            &live.owner,
+            |_| "paired",
+            |_, _| Err(Failure::HostDiscoveryPortInUse),
+        )
+        .unwrap();
+    assert_eq!(
+        finish(&mut desktop),
+        DesktopReply::Failed("failed", "host_discovery_port_in_use")
+    );
 }
 
 #[test]

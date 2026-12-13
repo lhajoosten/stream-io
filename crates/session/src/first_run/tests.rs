@@ -197,11 +197,114 @@ fn home_status_requires_live_approval_and_matching_credentials() {
     }
 }
 
-// Hand only this disposable loopback pair to the existing supervised live
-// test harness. The Python owner removes its entire temporary tree on exit.
 #[cfg(feature = "loopback-fixture")]
 #[test]
-#[ignore = "run only via tests/run_owned_pair.py --first-run"]
+fn installed_window_share_authenticates_with_the_enrolled_tcp_port_occupied() {
+    use crate::live::{Display, Endpoint, Failure, Share, ShareLength};
+    use std::{
+        cell::Cell,
+        io::ErrorKind,
+        net::{TcpListener, UdpSocket},
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let lab = Lab::new();
+    let host = lab.begin(Role::Host);
+    let laptop = lab.begin(Role::Laptop);
+    let blocker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    blocker.set_nonblocking(true).unwrap();
+    let endpoints = Endpoints {
+        host: blocker.local_addr().unwrap(),
+        client: Ipv4Addr::LOCALHOST,
+    };
+    let identity = identity::Laptop::new().unwrap();
+    let (server, bundle) =
+        identity::issue(&host.dir, endpoints, &identity.request().unwrap()).unwrap();
+    let client = identity.finish(&laptop.dir, endpoints, &bundle).unwrap();
+    identity::install(&host, &server).unwrap();
+    identity::install(&laptop, &client).unwrap();
+    let codec = b"pinned fixture, never executed";
+    let encoder = lab.base.join("video-share-1440-120.exe");
+    let decoder = lab.base.join("video-decode-1440-120.exe");
+    for path in [&encoder, &decoder] {
+        fs::write(path, codec).unwrap();
+    }
+    let share = || Share {
+        endpoint: Endpoint::Host(
+            Display::parse("0", "1", "0x2704", "00000000:0000ABCD", "DISPLAY2").unwrap(),
+        ),
+        executable: encoder.clone(),
+        expected_sha256: crate::policy::sha256(codec),
+        fixture: host.dir.clone(),
+    };
+    let length = ShareLength::UpTo65Minutes;
+
+    // The fixture uses the saved port number for UDP only. A real UDP
+    // conflict is reported specifically and releases the Host attempt.
+    let rendezvous = UdpSocket::bind(endpoints.host).unwrap();
+    let result = share().run_window_120(length, 1440, || false);
+    assert_eq!(result.unwrap_err(), Failure::HostDiscoveryPortInUse);
+    assert!(!host.dir.join("share.active").exists());
+    rendezvous.set_nonblocking(true).unwrap();
+
+    // Observe the normal Laptop entry point reaching discovery, then Stop
+    // while no offer is available. The occupied saved TCP listener stays idle.
+    let view = Share {
+        endpoint: Endpoint::Laptop(0),
+        executable: decoder,
+        expected_sha256: crate::policy::sha256(codec),
+        fixture: laptop.dir.clone(),
+    };
+    let queried = Cell::new(false);
+    let limit = Instant::now() + Duration::from_secs(2);
+    let result = view.run_window_120(length, 1440, || {
+        if rendezvous.recv_from(&mut [0; 1024]).is_ok() {
+            queried.set(true);
+        }
+        queried.get() || Instant::now() >= limit
+    });
+    assert!(queried.get());
+    assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    assert!(!laptop.dir.join("share.active").exists());
+    assert_eq!(blocker.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    drop(rendezvous);
+
+    // Use the real Laptop transport to verify the exact connected socket and
+    // the authenticated opening, then stop before acknowledging PRE1.
+    let stopped = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let host = scope
+            .spawn(|| share().run_window_120(length, 1440, || stopped.load(Ordering::Acquire)));
+        let client = crate::open_client_while(
+            client,
+            || false,
+            b"H142",
+            true,
+            crate::Route::Discovery,
+            None,
+        );
+        stopped.store(true, Ordering::Release);
+        assert_eq!(host.join().unwrap().unwrap_err(), Failure::Cancelled);
+        let (profile, tls, _) = client.unwrap();
+        let connected = tls.sock.tcp.peer_addr().unwrap();
+        assert_eq!(connected.ip(), endpoints.host.ip());
+        assert_ne!(connected.port(), endpoints.host.port());
+        assert_eq!(profile.host, endpoints.host);
+    });
+    assert!(!host.dir.join("share.active").exists());
+    assert_eq!(pairing_status(&host.dir, Role::Host), "paired");
+    assert_eq!(pairing_status(&laptop.dir, Role::Laptop), "paired");
+    assert_eq!(blocker.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert!(UdpSocket::bind(endpoints.host).is_ok());
+}
+
+// Hand only this disposable loopback pair to the existing supervised live
+// test harness. The fixture runner removes its entire temporary tree on exit.
+#[cfg(feature = "loopback-fixture")]
+#[test]
+#[ignore = "run through the disposable fixture runner with --first-run"]
 fn guided_live_fixture() {
     #[cfg(unix)]
     let _guard = isolate_forks();

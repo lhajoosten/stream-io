@@ -302,8 +302,8 @@ rustfmt --check --edition 2024 tests/owned_pair/live_codec.rs
 cargo clippy --frozen --features live-test --all-targets -- -D warnings
 cargo clippy --frozen --all-features --all-targets -- -D warnings
 cargo test --frozen --features live-test
-python3 -B tests/run_owned_pair.py --live-test
-python3 -B tests/run_owned_pair.py
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --live-test
+cargo run --frozen --manifest-path tests/runner/Cargo.toml
 ```
 
 Only `loopback-fixture` replaces prompts with `--approve-once DIR` and

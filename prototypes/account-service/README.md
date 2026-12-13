@@ -8,18 +8,19 @@ View-only desktop sharing requires device pairing and approval in the installed 
 
 ## Test without sending mail
 
-Use Node 24.22.3 and npm 11.19.1 in this directory.
+Use Rust 1.100.1, Node 26.15.0 and pnpm 12.14.0 from the worktree root. Node runs the TypeScript service and fixture with built-in type stripping.
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm test
+(cd prototypes/account-service && pnpm install --frozen-lockfile --ignore-scripts)
+cargo +1.100.1 fetch --locked --manifest-path tests/Cargo.toml
+cargo +1.100.1 test --frozen --manifest-path tests/Cargo.toml -p stream-io-browser-tests --test accounts -- --ignored --nocapture
 ```
 
-The tests start HTTP and disposable SMTP listeners on random IPv4 loopback ports. No external SMTP host, credentials, real recipients or account build are required. Synthetic mail stays in memory. The tests use Node's test runner, a minimal HTML entry and real HTTP, Better Auth, SQLite and Nodemailer. A simulated clock covers expiration. The restart test removes its own temporary database.
+The Rust tests send HTTP requests to the real service with Better Auth, SQLite, Nodemailer and a disposable SMTP receiver on random IPv4 loopback ports. Synthetic mail stays in memory, and the restart test removes its temporary database. The Cargo target also runs `pnpm test` for direct configuration assertions and in-process clock and warning checks. No external SMTP host, credentials, real recipients, Chromium or account build are required.
 
-For a browser check, run the same install command and `npm run build:accounts` in `../../apps/laptop`. Import `startFixture` and `currentCode` from `test/fixture.js` in the test process. Use a separate fixture per test.
+For a browser check, run the same install command and `pnpm run build:accounts` in `../../apps/laptop`. Import `startFixture` and `currentCode` from `test/fixture.ts` in the test process. Use a separate fixture per test.
 
-```js
+```ts
 const service = await startFixture()
 try {
   await page.goto(service.origin)
@@ -36,7 +37,7 @@ try {
 
 ## Owner configuration
 
-`npm start` is the separate, persistent entry point. Use it only with an authorized private service and the built `dist-accounts` directory. It binds to `127.0.0.1` and expects a TLS reverse proxy on the same machine. Run one instance as a dedicated OS user. Use a fresh, private database directory outside the web root and repository. Supply settings through a service manager backed by a secret store. Never check them in or put them in the browser build.
+`pnpm start` is the separate, persistent entry point. Use it only with an authorized private service and the built `dist-accounts` directory. It binds to `127.0.0.1` and expects a TLS reverse proxy on the same machine. Run one instance as a dedicated OS user. Use a fresh, private database directory outside the web root and repository. Supply settings through a service manager backed by a secret store. Never check them in or put them in the browser build.
 
 | Environment variable | Owner supplies |
 | --- | --- |
@@ -50,7 +51,7 @@ try {
 
 1. Configure the open-source [Stalwart mail server](https://github.com/stalwartlabs/stalwart) separately using its [administration documentation](https://stalw.art/docs/). Add the sender domain, create a dedicated sender mailbox with submission permission, and enable authenticated SMTP submission over **implicit TLS on port 465**. Restrict relaying. The certificate must match `SMTP_HOST` and chain to a trusted CA. For a private CA configure Node's trust store at startup. Never disable certificate validation.
 2. Arrange routing to the intended mailboxes. For internet delivery, the owner manages DNS, DKIM signing, SPF, DMARC, deliverability and mail retention. For a private mail system, restrict delivery and access to its intended users. Nodemailer uses TLS 1.2 or newer. There is no plaintext fallback or third-party email API in the persistent entry point.
-3. Build the account UI, install this package, set the environment and run `npm start`. Startup applies the pinned Better Auth SQLite migrations. Back up the database and associated secret securely before upgrades.
+3. Build the account UI, install this package, set the environment and run `pnpm start`. Startup applies the pinned Better Auth SQLite migrations. Back up the database and associated secret securely before upgrades.
 4. Configure the reverse proxy to terminate trusted HTTPS for `ACCOUNT_ORIGIN`, forward the entire site to the loopback port and preserve the original Host and Origin. Restrict access to the intended household or private network. Apply per-client rate limits at the proxy. Do not cache responses or record bodies, cookies or mail links. All visitors allowed to reach this service can register.
 5. The owner uses the same player flow as everyone else. Visit `ACCOUNT_ORIGIN`, create a profile, open the email and confirm, then explicitly sign in. The account has no administrative privileges. Verify mail delivery using a controlled test domain before admitting users.
 

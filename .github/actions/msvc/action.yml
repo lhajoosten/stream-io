@@ -1,0 +1,5 @@
+name: Set up the pinned x64 MSVC toolchain
+description: Export the Visual Studio 2022 MSVC 14.44 and Windows SDK 10.0.26100.0 environment.
+runs:
+  using: node24
+  main: setup.ts

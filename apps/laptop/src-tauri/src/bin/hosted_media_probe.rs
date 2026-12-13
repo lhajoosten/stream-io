@@ -1,11 +1,11 @@
-//! Disposable hosted fixed-media probe. Never built by the default shell.
+//! Local disposable fixed-media probe. Never built by the default shell.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::{
     cell::RefCell,
     error::Error,
-    fs::{self, OpenOptions},
+    fs::OpenOptions,
     io::Write,
     path::PathBuf,
     sync::{
@@ -26,6 +26,7 @@ use tauri::{
     window::WindowBuilder,
 };
 
+mod hosted_shell_proof;
 #[path = "../offline_navigation.rs"]
 mod offline_navigation;
 // Preserve the existing shared reference byte-for-byte; the shell formatter
@@ -573,36 +574,6 @@ fn decode() -> DecodeResult {
     pane::materialize(&luma).map_err(|why| why.0)
 }
 
-/// Hosted process, no argument or arbitrary path. Reuse its exact scratch root.
-fn scratch() -> Trial<PathBuf> {
-    use std::{env, os::windows::fs::MetadataExt};
-    if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
-        || env::var("STREAM_IO_INTERACTIVE_CI").as_deref() != Ok("1")
-        || env::var("RUNNER_OS").as_deref() != Ok("Windows")
-        || env::args_os().count() != 1
-    {
-        return Err("only isolated interactive Windows fixed-media testing is allowed".into());
-    }
-    let root = env::current_dir()?;
-    let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing runner TEMP")?);
-    let name = root
-        .file_name()
-        .and_then(|part| part.to_str())
-        .unwrap_or("");
-    let suffix = name.strip_prefix("stream-io-shell-smoke-").unwrap_or("");
-    let meta = fs::symlink_metadata(&root)?;
-    if !meta.is_dir()
-        || meta.file_attributes() & 0x400 != 0
-        || root.canonicalize()?.parent() != Some(temp.canonicalize()?.as_path())
-        || suffix.len() != 32
-        || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err("invalid owned media scratch root".into());
-    }
-    Ok(root)
-}
-
 /// Existing Win32 message pump runs this fixed timer on the HWND owner.
 unsafe extern "system" fn tick(parent: isize, _message: u32, id: usize, _time: u32) {
     if id != TIMER_ID || !pane::owned(parent) {
@@ -636,7 +607,7 @@ unsafe extern "system" fn tick(parent: isize, _message: u32, id: usize, _time: u
 }
 
 fn main() -> Trial<()> {
-    let root = scratch()?;
+    let root = hosted_shell_proof::scratch()?;
     let _sta = pane::Sta::enter().map_err(|why| why.0)?;
     tauri::Builder::default()
         .setup(move |app| {

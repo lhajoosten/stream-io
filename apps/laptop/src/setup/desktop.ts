@@ -53,16 +53,32 @@ export const advice = {
   approval: "Check pairing and local permission on both devices. A prompt may have expired or been declined.",
   setup: "Check the installed hardware kit and selected adapter on this device.",
   connection:
-    "Check pairing and your private network. For a new attempt, choose the same resolution, frame rate, bitrate and duration on both devices. Start on the gaming PC first.",
+    "Check that both devices run the same updated build and still use the paired addresses on your private network. Ask the network owner to check the gaming PC’s scoped discovery and streaming rules. For a new attempt, choose the same resolution, frame rate, bitrate and duration on both devices. Start on the gaming PC first.",
+  host_discovery_port_in_use:
+    "Windows could not open any of the gaming PC’s desktop discovery ports. Close any other Stream I/O pairing or sharing sessions on the gaming PC, then try again.",
   encode: "Check the gaming PC’s adapter and display. Keep the approved display connected and visible.",
   transfer: "Check the private network and both devices. An interruption alone cannot identify its cause.",
   decode: "Check the laptop’s adapter and decoder. Keep the player visible.",
   completion: "The devices could not confirm a clean finish here. Compare results on both devices.",
 };
 
+const encoderFailures: Record<string, string> = {
+  exit_error: "Encoder exited with an error (1).",
+  exit_usage: "Encoder rejected its arguments (2).",
+  exit_unsupported: "Encoder reported an unsupported operation (3).",
+  exit_mismatch: "Encoder reported a mismatch (4).",
+  exit_other: "Encoder exited unexpectedly.",
+  interrupted: "No encoder failure or timeout was confirmed.",
+};
+const encoderTimeouts: Record<string, string> = {
+  inactivity: "The host saw no progress before the inactivity limit.",
+  total: "The host reached the time limit for this phase.",
+  socket: "The host socket timed out.",
+};
+
 export type Result =
   | { reason: "cancelled" | "viewer" | "cleanup" | "unavailable" | "busy" | "list_failed" | "idle" }
-  | { reason: "failed" | "timeout"; stage: keyof typeof advice }
+  | { reason: "failed" | "timeout"; stage: keyof typeof advice; encoderDetail?: string }
   | { reason: "complete"; pictures: number; skipped: number; paints: number | null; elapsedMs: number };
 
 export type DesktopSession =
@@ -124,10 +140,30 @@ export function readDesktop(
   }
   if (
     (reason === "failed" || reason === "timeout") &&
+    role === "host" &&
+    !listing &&
+    Array.isArray(data) &&
+    data.length === 3
+  ) {
+    const [stage, streaming, code] = data;
+    const details = reason === "failed" ? encoderFailures : encoderTimeouts;
+    if (
+      stage !== "encode" ||
+      typeof streaming !== "boolean" ||
+      typeof code !== "string" ||
+      !Object.hasOwn(details, code)
+    )
+      throw new Error();
+    const phase = streaming ? "During streaming" : "Before streaming";
+    return { kind: "ended", result: { reason, stage, encoderDetail: `${phase} · ${details[code]}` } };
+  }
+  if (
+    (reason === "failed" || reason === "timeout") &&
     typeof data === "string" &&
     Object.hasOwn(advice, data) &&
     (data !== "encode" || role === "host") &&
-    (data !== "decode" || role === "laptop")
+    (data !== "decode" || role === "laptop") &&
+    (data !== "host_discovery_port_in_use" || (reason === "failed" && role === "host" && !listing))
   ) {
     return { kind: "ended", result: { reason, stage: data as keyof typeof advice } };
   }

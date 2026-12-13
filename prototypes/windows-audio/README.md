@@ -193,8 +193,9 @@ still requires independent approval, routing and timing work.
 
 ### Device-free checks
 
-On Linux with Python 3 and Rust 1.100.1, fetch the locked dependencies for
-both the output package and native session. Run these checks from the output package.
+On Linux with Rust 1.100.1, fetch the locked dependencies for the output
+package, native session and [fixture runner](../../crates/session/WINDOWS-LAB.md#disposable-verification).
+Run these checks from the output package.
 
 ```sh
 cargo fmt --check
@@ -204,10 +205,10 @@ cd ../../../crates/session
 cargo fmt --check
 cargo clippy --frozen --all-targets --features loopback-fixture -- -D warnings
 cargo test --frozen --lib --features loopback-fixture audio_trial
-python3 -B tests/audio_trial.py
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --audio
 ```
 
-The Python runner creates temporary certificates and profiles. Its build
+The Rust runner creates temporary certificates and profiles. Its build
 allows only 127.0.0.1. Tests send deterministic PCM with pinned mutual TLS,
 exercise mismatched openings and pins, revoke either peer during a synthetic
 capture callback, stop mid-transfer, simulate capture loss and a stalled
@@ -220,7 +221,7 @@ video fixture](../windows-video/fixture-gen/README.md#build-generate-and-verify)
 first. From the output package, with `$build/first` pointing to that bundle, run
 
 ```sh
-python3 -B tests/paired_output.py "$build/first"
+cargo run --frozen --manifest-path ../../../crates/session/tests/runner/Cargo.toml -- --paired-output "$build/first"
 ```
 
 This uses two temporary pairs on different loopback ports. One transfers

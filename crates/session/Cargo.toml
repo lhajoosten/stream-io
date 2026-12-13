@@ -14,11 +14,15 @@ spake2 = { version = "=0.4.0", optional = true }
 time = { version = "=0.3.55", optional = true }
 zeroize = { version = "=1.9.2", optional = true }
 
+[target.'cfg(not(windows))'.dependencies]
+stream-io-windows = { path = "../windows", optional = true }
+
 [target.'cfg(windows)'.dependencies]
+stream-io-windows = { path = "../windows" }
 windows = { version = "=0.62.2", optional = true, features = [
     "Devices_Bluetooth_Advertisement", "Storage_Streams", "Foundation_Collections", "Win32_System_WinRT",
 ] }
-windows-sys = { version = "=0.52.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Console"] }
+windows-sys = { version = "=0.52.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Console"] }
 
 [features]
 # CI only. Replaces the private-LAN address policy with exact loopback.
@@ -28,10 +32,19 @@ setup-test = ["windows-sys/Win32_Storage_FileSystem"]
 # Separate one-shot synthetic and display binaries. No media files or replay.
 live-test = [
     "dep:rcgen", "dep:spake2", "dep:time", "dep:zeroize", "dep:windows",
+    "stream-io-windows/codec", "stream-io-windows/private-directory",
     "windows-sys/Win32_Storage_FileSystem", "windows-sys/Win32_System_Performance",
     "windows-sys/Win32_NetworkManagement_IpHelper", "windows-sys/Win32_NetworkManagement_Ndis",
     "windows-sys/Win32_Networking_WinSock", "windows-sys/Win32_System_IO",
 ]
+
+[[bin]]
+name = "stream-io-pair"
+path = "../../apps/host/src/bin/stream-io-pair.rs"
+
+[[bin]]
+name = "stream-io-host"
+path = "../../apps/host/src/bin/stream-io-host.rs"
 
 [[bin]]
 name = "stream-io-setup-test"

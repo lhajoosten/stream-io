@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "target": "ES2022",
+    "module": "ESNext",
+    "strict": true,
+    "noEmitOnError": true,
+    "newLine": "lf",
+    "outDir": "dist"
+  },
+  "files": ["audit.ts"]
+}

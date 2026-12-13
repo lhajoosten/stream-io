@@ -1131,7 +1131,7 @@ fn host_retry_reauthenticates_and_reports_local_revocation_during_transfer() {
 }
 
 #[test]
-#[ignore = "run only via tests/run_owned_pair.py --first-run"]
+#[ignore = "requires the fixture runner in tests/runner and --first-run"]
 fn guided_first_run_uses_the_same_approved_pair_for_all_three_presets() {
     let root = fixtures().join("guided");
     let host = root.join("host").join("Pair");

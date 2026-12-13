@@ -19,15 +19,16 @@ GDI ignores the fourth byte for BI_RGB. See
 
 ## Build and check
 
-From an x64 MSVC 14.44 / Windows SDK 10.0.26100.0 command prompt at the repo root:
+From an x64 MSVC 14.44 / Windows SDK 10.0.26100.0 command prompt at the repo root,
+with Rust 1.100.1 installed:
 
 ```bat
 cl /nologo /std:c++17 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-present.exe prototypes\windows-video\present\main.cpp /link /MACHINE:X64 user32.lib gdi32.lib
-python -B prototypes/windows-video/present/fixture.py "%TEMP%\stream-io-owned-picture.nv12"
+cargo +1.100.1 run --locked --manifest-path prototypes/windows-video/present/Cargo.toml --target-dir "%TEMP%\stream-io-present-fixture-build" -- "%TEMP%\stream-io-owned-picture.nv12"
 video-present.exe --check-fixture "%TEMP%\stream-io-owned-picture.nv12"
 ```
 
-The Python generator takes a new filename; it does not overwrite existing files.
+The generator requires a new filename.
 The fixture is 3,133,440 bytes; the BGRA result is 8,294,400 bytes. Do not retain
 the fixture or build outputs in the repository.
 

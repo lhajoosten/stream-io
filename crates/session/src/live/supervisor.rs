@@ -2,9 +2,14 @@
 //! TLS but cannot launch, save or retry independently after cancellation.
 use super::{
     Approved, Failure, IO_TIMEOUT, LISTEN, Presenter, Profile, Report, Result, Role, Stage, Step,
-    diagnostics::Progress, engine::Monitor, pending,
+    diagnostics::{EncoderObservation, Progress},
+    engine::Monitor,
+    pending,
 };
-use crate::{DeadlineSocket, host::Control};
+use crate::{
+    DeadlineSocket,
+    host::{Control, DiscoveryAddressInUse},
+};
 use std::{
     net::{Shutdown, TcpStream},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -98,6 +103,7 @@ pub(super) fn run(
     let save = trial.request.save_working;
     let host = trial.request.role == Role::Host;
     let display = trial.display();
+    let window_host = host && trial.window().is_some();
     let d3d11 = trial.request.presenter == Presenter::D3d11;
     let channels = trial.channels().map(|session| session.handle());
     let started = Instant::now();
@@ -123,11 +129,14 @@ pub(super) fn run(
     let mut waiting: Option<Sender<()>> = None;
     let mut progress = Progress::new(limit);
     let mut aborted = None;
+    let mut streaming = false;
+    let mut observation = EncoderObservation::Interrupted;
     let mut status = loop {
         if cancel() {
             break Err(Failure::Cancelled);
         }
         if let Some(limit) = progress.expired(Instant::now()) {
+            observation = EncoderObservation::Deadline(limit);
             break Err(progress.failure(Some(limit)));
         }
         if let Some(process) = child.as_mut() {
@@ -166,11 +175,13 @@ pub(super) fn run(
                 progress.phase(at, at + if display { pending::FIRST } else { transfer });
             }
             Ok(Event::Streaming) => {
+                streaming = true;
                 let at = Instant::now();
                 progress.phase(at, at + transfer);
             }
             Ok(Event::Progress(stage, step, at)) => {
                 if let Some(limit) = progress.expired(at) {
+                    observation = EncoderObservation::Deadline(limit);
                     break Err(progress.failure(Some(limit)));
                 }
                 progress.advance(stage, step, at);
@@ -243,6 +254,10 @@ pub(super) fn run(
                         });
                         break;
                     }
+                    Ok(Some(exit)) if window_host && !exit.success() => {
+                        observation = EncoderObservation::failed_exit(exit.code());
+                        break;
+                    }
                     Ok(Some(exit)) if d3d11 => {
                         match exit.code() {
                             Some(6) => status = Err(Failure::D3d11Unavailable),
@@ -276,6 +291,9 @@ pub(super) fn run(
     if matches!(status, Ok(()) | Err(Failure::At(_)))
         && let Err(error) = &result
     {
+        if error.is::<DiscoveryAddressInUse>() {
+            return Err(Failure::HostDiscoveryPortInUse);
+        }
         let socket_timeout = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
             matches!(
                 e.kind(),
@@ -306,9 +324,19 @@ pub(super) fn run(
             return Err(progress.failure(limit));
         }
     }
-    status?;
-    let (profile, mut report): (Profile, Report) =
-        result.map_err(|_| Failure::At(progress.stage))?;
+    // Preserve the original outcome and stage, including any higher
+    // priority cancellation or cleanup failure. Never report our own kill.
+    let (profile, mut report): (Profile, Report) = status
+        .and_then(|()| result.map_err(|_| Failure::At(progress.stage)))
+        .map_err(|failure| match failure {
+            Failure::At(Stage::Encode) | Failure::Timeout(Stage::Encode) if window_host => {
+                Failure::DesktopEncode {
+                    streaming,
+                    observation,
+                }
+            }
+            _ => failure,
+        })?;
     if cancel() {
         return Err(Failure::Cancelled);
     }

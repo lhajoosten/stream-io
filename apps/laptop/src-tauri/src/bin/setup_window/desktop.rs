@@ -11,7 +11,9 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use stream_io_native_session::live::{DisplayChoice, Endpoint, Share, ShareLength, list_displays};
+use stream_io_native_session::live::{
+    DisplayChoice, EncoderObservation, Endpoint, Share, ShareLength, list_displays,
+};
 
 // Requested ceiling in seconds, distinct coded pictures, missing source
 // ticks, optional local GDI paints, local attempt ms (including approval).
@@ -21,6 +23,7 @@ type Counts = (u32, usize, usize, Option<usize>, u64);
 pub enum DesktopReply {
     State(&'static str),
     Failed(&'static str, &'static str),
+    Encode(&'static str, bool, &'static str),
     Listed(Vec<[u32; 3]>),
     Complete(Counts),
 }
@@ -179,8 +182,25 @@ fn failed(reason: Failure, listing: bool) -> DesktopReply {
         Failure::At(Stage::Approval) => Failed("failed", "approval"),
         _ if listing => State("list_failed"),
         Failure::ViewerClosed => State("viewer"),
+        Failure::HostDiscoveryPortInUse => Failed("failed", "host_discovery_port_in_use"),
         Failure::At(at) => Failed("failed", stage(at)),
         Failure::Timeout(at) => Failed("timeout", stage(at)),
+        Failure::DesktopEncode {
+            streaming,
+            observation,
+        } => {
+            use EncoderObservation::*;
+            let detail = match observation {
+                Deadline(limit) => return DesktopReply::Encode("timeout", streaming, limit.code()),
+                ExitError => "exit_error",
+                ExitUsage => "exit_usage",
+                ExitUnsupported => "exit_unsupported",
+                ExitMismatch => "exit_mismatch",
+                ExitOther => "exit_other",
+                Interrupted => "interrupted",
+            };
+            DesktopReply::Encode("failed", streaming, detail)
+        }
         Failure::Interrupted(obs) => Failed(
             if obs.limit.is_some() {
                 "timeout"

@@ -43,23 +43,12 @@ From `crates/session` use the [disposable runner prerequisites](../../crates/ses
 ```sh
 cargo test --frozen
 mkdir -p ./target
-rustc --edition 2024 --test src/bin/stream-io-host/window/displays.rs -o ./target/display-tests
+rustc --edition 2024 --test ../../apps/host/src/bin/stream-io-host/window/displays.rs -o ./target/display-tests
 ./target/display-tests
-python3 -E -B - <<'PY'
-import os, subprocess, sys, tempfile
-from pathlib import Path
-sys.path.insert(0, "tests")
-import run_owned_pair
-os.umask(0o077)
-with tempfile.TemporaryDirectory() as root:
-    run_owned_pair.prepare(Path(root))
-    os.environ["STREAM_IO_FIXTURE_ROOT"] = root
-    subprocess.run(["cargo", "test", "--frozen", "--features", "loopback-fixture",
-                    "--lib", "setup_handoff", "--", "--ignored"], check=True)
-PY
-python3 -E -B tests/run_owned_pair.py
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --setup-handoff
+cargo run --frozen --manifest-path tests/runner/Cargo.toml
 ```
 
-The handoff test exercises both roles, cancellation, resuming, changed endpoints, expired credentials and revocation without starting a session. The disposable pairing runner checks playback history on reload, invalid records, interrupted writes, cancelled and confirmed removal and replacement. Run `python3 -E -B tests/run_owned_pair.py --live-test` separately to compare all three saved requests against completed loopback trials with stand-in codec processes. The monitor tests cover identity replacement, removal, reordering and stale selection. Windows `cargo test --frozen` additionally exercises hidden dialog controls with simulated phases. None of these checks verifies visible Windows behavior.
+The handoff test exercises both roles, cancellation, resuming, changed endpoints, expired credentials and revocation without starting a session. The disposable pairing runner checks playback history on reload, invalid records, interrupted writes, cancelled and confirmed removal and replacement. Run `cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --live-test` separately to compare all three saved requests against completed loopback trials with stand-in codec processes. The monitor tests cover identity replacement, removal, reordering and stale selection. Windows `cargo test --frozen` additionally exercises hidden dialog controls with simulated phases. None of these checks verifies visible Windows behavior.
 
 On an approved Windows pair, check keyboard focus, default **No** on confirmations, default **Cancel** on the PC resume prompt, both cancellation paths, relaunch, mismatch, deliberate connection, repeated Stop, removal of a selected monitor and restarting after Forget. Record only coarse outcomes, OS and build versions and display scaling. Keep addresses, fingerprints, device identifiers, names, credentials and session data out of evidence.

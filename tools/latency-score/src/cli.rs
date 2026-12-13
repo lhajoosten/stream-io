@@ -1,0 +1,210 @@
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde_json::Value;
+use serde_json::ser::{Formatter, Serializer};
+
+use crate::{calibrate, delivery, endurance, score, simulate};
+
+const USAGE: &str = "Usage: latency-score <command> [arguments]
+
+Commands:
+  score <cohort.json>
+  calibrate <run.json> [--audit | --cohort]
+  delivery <delivery.json>
+  endurance <original-directory> [repeat-directory]
+  simulate-endurance
+";
+
+enum Command {
+    Score(PathBuf),
+    Calibrate(PathBuf, calibrate::Mode),
+    Delivery(PathBuf),
+    Endurance(PathBuf, Option<PathBuf>),
+    Simulate,
+}
+
+fn help(command: &str) -> Option<&'static str> {
+    match command {
+        "score" => Some(
+            "Usage: latency-score score <cohort.json>\n\nScore one reconciled capture cohort using exact integer nanoseconds.\n",
+        ),
+        "calibrate" => Some(
+            "Usage: latency-score calibrate <run.json> [--audit | --cohort]\n\nBound one reconciled capture cohort using offline four-stamp QPC probes.\n",
+        ),
+        "delivery" => Some(
+            "Usage: latency-score delivery <delivery.json>\n\nScore delivery in one reconciled 1080p60 window.\n",
+        ),
+        "endurance" => Some(
+            "Usage: latency-score endurance <original-directory> [repeat-directory]\n\nReconcile an offline 1080p60 gameplay attempt and an optional independent repeat.\n",
+        ),
+        "simulate-endurance" => Some(
+            "Usage: latency-score simulate-endurance\n\nGenerate two disposable simulated hours and reconcile them.\n",
+        ),
+        _ => None,
+    }
+}
+
+fn parse(name: &str, args: Vec<OsString>) -> Option<Command> {
+    let mut paths = Vec::new();
+    let mut mode = calibrate::Mode::Report;
+    let mut options = true;
+    for arg in args {
+        if options && arg == "--" {
+            options = false;
+        } else if options && arg.as_encoded_bytes().starts_with(b"-") && arg != "-" {
+            if name != "calibrate" {
+                return None;
+            }
+            let flag = arg.to_str()?;
+            // Argparse accepted unambiguous long-option prefixes.
+            let new_mode = if "--audit".starts_with(flag) {
+                calibrate::Mode::Audit
+            } else if "--cohort".starts_with(flag) {
+                calibrate::Mode::Cohort
+            } else {
+                return None;
+            };
+            if mode != calibrate::Mode::Report && mode != new_mode {
+                return None;
+            }
+            mode = new_mode;
+        } else {
+            paths.push(PathBuf::from(arg));
+        }
+    }
+    let mut paths = paths.into_iter();
+    let first = paths.next();
+    let second = paths.next();
+    if paths.next().is_some() {
+        return None;
+    }
+    match (name, first, second) {
+        ("score", Some(path), None) => Some(Command::Score(path)),
+        ("calibrate", Some(path), None) => Some(Command::Calibrate(path, mode)),
+        ("delivery", Some(path), None) => Some(Command::Delivery(path)),
+        ("endurance", Some(original), repeat) => Some(Command::Endurance(original, repeat)),
+        ("simulate-endurance", None, None) => Some(Command::Simulate),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Format {
+    Pretty,
+    Spaced,
+    Compact,
+}
+
+/// Match the standard JSON spaces used in delivery and simulator summaries.
+pub struct Spaced;
+
+impl Formatter for Spaced {
+    fn begin_array_value<W: ?Sized + Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            writer.write_all(b", ")
+        }
+    }
+
+    fn begin_object_key<W: ?Sized + Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        self.begin_array_value(writer, first)
+    }
+
+    fn begin_object_value<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        writer.write_all(b": ")
+    }
+}
+
+pub fn spaced_json(data: &Value, sink: impl Write) -> serde_json::Result<()> {
+    data.serialize(&mut Serializer::with_formatter(sink, Spaced))
+}
+
+fn emit(mut output: Value, format: Format) -> serde_json::Result<()> {
+    if !matches!(format, Format::Compact) {
+        output.sort_all_objects();
+    }
+    let mut sink = io::BufWriter::new(io::stdout().lock());
+    match format {
+        Format::Pretty => serde_json::to_writer_pretty(&mut sink, &output)?,
+        Format::Spaced => spaced_json(&output, &mut sink)?,
+        Format::Compact => serde_json::to_writer(&mut sink, &output)?,
+    }
+    writeln!(sink)
+        .and_then(|()| sink.flush())
+        .map_err(serde_json::Error::io)
+}
+
+fn run(command: Command) -> Result<(Value, Format), String> {
+    match command {
+        Command::Score(path) => score::run(&path)
+            .map(|report| (report, Format::Pretty))
+            .map_err(|error| format!("latency-score score: {error}")),
+        Command::Calibrate(path, mode) => calibrate::run(&path, mode)
+            .map(|report| (report, Format::Compact))
+            .map_err(|_| "Invalid calibration file. Check the schema, limits and ledger.".into()),
+        Command::Delivery(path) => delivery::run(&path)
+            .map(|report| (report, Format::Spaced))
+            .map_err(|_| "Invalid delivery file. Check the schema and ledger counts.".into()),
+        Command::Endurance(original, repeat) => endurance::run(&original, repeat.as_deref())
+            .map(|report| (report, Format::Pretty))
+            .map_err(|_| "Invalid endurance bundle. Check run.json and the scorer inputs.".into()),
+        Command::Simulate => simulate::run()
+            .map(|report| (report, Format::Pretty))
+            .map_err(|_| "Could not reconcile the synthetic endurance bundles.".into()),
+    }
+}
+
+pub fn entry(args: impl IntoIterator<Item = OsString>) -> u8 {
+    let mut args = args.into_iter();
+    let name = args.next();
+    let Some(name) = name.as_ref().and_then(|name| name.to_str()) else {
+        eprint!("{USAGE}");
+        return 2;
+    };
+    if matches!(name, "-h" | "--help") {
+        print!("{USAGE}");
+        return 0;
+    }
+    let Some(command_help) = help(name) else {
+        eprint!("{USAGE}");
+        return 2;
+    };
+    let args: Vec<_> = args.collect();
+    if args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "-h" || arg == "--help")
+    {
+        print!("{command_help}");
+        return 0;
+    }
+    let Some(command) = parse(name, args) else {
+        eprint!("{command_help}");
+        return 2;
+    };
+    match run(command) {
+        Ok((report, format)) => match emit(report, format) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("latency-score: {error}");
+                1
+            }
+        },
+        Err(error) => {
+            eprintln!("{error}");
+            2
+        }
+    }
+}

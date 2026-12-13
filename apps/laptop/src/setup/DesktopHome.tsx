@@ -90,6 +90,7 @@ function DesktopResult({
     summary = (
       <>
         <Heading>{title}</Heading>
+        {"encoderDetail" in result && <p className="font-semibold">{result.encoderDetail}</p>}
         <p>{detail}</p>
         {experimental &&
           result.reason === "failed" &&
@@ -155,11 +156,14 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
 
   if (session.kind === "idle" || session.kind === "listed") {
     return (
-      <Screen ref={main} compact="desktop">
+      <Screen ref={main} compact="desktop" centered>
         <DesktopHero host={host} fps={fps} mbps={mbps} />
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
           {controls}
-          <fieldset className="min-w-0 space-y-2 px-4 py-2 sm:px-5" disabled={changing}>
+          <fieldset
+            className="min-w-0 space-y-[calc(0.5rem+var(--desktop-spacing))] px-4 py-[calc(0.5rem+var(--desktop-spacing))] sm:px-5"
+            disabled={changing}
+          >
             {host && (
               <DisplayPicker
                 ref={displayMenu}
@@ -226,7 +230,7 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
 
   const unknown = session.kind === "unknown";
   return (
-    <Screen ref={main}>
+    <Screen ref={main} centered>
       <p className="font-semibold text-teal-700 dark:text-teal-300">
         Adapter {adapter}
         {source && ` · ${displayName(source.display)}`}
@@ -276,7 +280,7 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
                 bitrate and duration before approving.
                 {host
                   ? " Start on the laptop within 60 seconds of approval here. Then confirm the exact display in the capture window within 30 seconds."
-                  : " Wait for the PC owner to confirm the display. Video opens in a separate player."}
+                  : " The app finds the paired gaming PC after you approve. Wait for the PC owner to confirm the display. Video opens in a separate player."}
               </p>
               <p>
                 Stay present. Stop if private content may appear.{" "}

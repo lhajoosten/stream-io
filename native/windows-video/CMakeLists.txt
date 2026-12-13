@@ -51,13 +51,7 @@ add_executable(fixture-accumulator-test
     "${video}/test_fixture_accumulator.cpp"
     "${video}/fixture_accumulator.cpp")
 target_link_libraries(fixture-accumulator-test PRIVATE fixture-index)
-add_test(NAME fixture-accumulator-test
-    COMMAND bash -c [=[
-        scratch="$(mktemp -d -- "$PWD/fixture-accumulator.XXXXXX")" || exit
-        trap 'rm -rf -- "$scratch"' EXIT
-        "$1" "$scratch"
-    ]=] fixture-accumulator-test $<TARGET_FILE:fixture-accumulator-test>
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME fixture-accumulator-test COMMAND fixture-accumulator-test)
 
 add_portable_test(pre-eos-contract-test decode/test_pre_eos_contract.cpp)
 target_link_libraries(pre-eos-contract-test PRIVATE fixture-index)

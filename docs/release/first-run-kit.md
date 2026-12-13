@@ -16,16 +16,20 @@ path on a fixed local drive for the build and output. Avoid links and
 junctions. The parent of the new destination must already exist outside
 the checkout.
 
-Provision Git, Python 3.11+, Visual Studio 2022 with MSVC 14.44 x64 and SDK
+Provision Git, Visual Studio 2022 with MSVC 14.44 x64 and SDK
 10.0.26100.0, Rust 1.100.1 for `x86_64-pc-windows-msvc`, and the
-[pinned Node and npm versions](../../apps/laptop/package.json).
+[pinned Node and pnpm versions](../../apps/laptop/package.json).
 Use a clean developer environment with trusted tools, Cargo configuration
 and dependency caches. Staging works offline. If the caches need population,
 use approved registries in a **disposable** checkout of the same commit first.
 Run `cargo fetch --locked --target x86_64-pc-windows-msvc` in both
 `crates/session` and
-`apps/laptop/src-tauri`. Run
-`npm ci --ignore-scripts --no-audit --no-fund` in `apps/laptop`.
+`apps/laptop/src-tauri`. Fetch the staging tool’s locked dependencies with
+`cargo +1.100.1-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc --manifest-path tools/first-run-kit/Cargo.toml`. Run
+`pnpm install --frozen-lockfile --ignore-scripts` in `apps/laptop`.
+For historical source revisions carrying `package-lock.json`, use their pinned
+Node and npm versions and run `npm ci --ignore-scripts --no-audit --no-fund`
+in the archived laptop app’s directory before starting the offline build.
 
 From the repository root in Command Prompt, stop on any error. Check the
 commit against the approved revision before proceeding. Replace the example
@@ -33,14 +37,15 @@ destination with a fresh folder name for every attempt.
 
 ```bat
 git rev-parse HEAD
-call .github\scripts\stream-io-msvc.cmd
-python.exe -I -B tools\first-run-kit\stage.py C:\Private\trial01
+node .github\actions\msvc\setup.ts cargo.exe +1.100.1-x86_64-pc-windows-msvc run --frozen --manifest-path tools\first-run-kit\Cargo.toml -- C:\Private\trial01
 ```
 
-The [builder](../../tools/first-run-kit/stage.py) extracts tracked source at
+The [builder](../../tools/first-run-kit/src/stage.rs) extracts tracked source at
 that commit into temporary storage. It builds the native and setup pages,
 uses frozen Cargo builds with explicit binaries and features, and builds the
-synthetic encoder and decoder with the [native video toolchain](../../.github/workflows/hosted-msvc-synthetic-video.yml).
+synthetic encoder and decoder with the pinned MSVC toolchain. The
+[shared decoder builder](../../prototypes/windows-video/decode/README.md#pinned-windows-builds)
+compiles the decoder sources from the selected commit’s archive.
 The builder embeds the setup window, encoder and decoder SHA-256 values
 in First Run so motion checks need no hash entry.
 It requests `STREAM_IO_SYNTHETIC_KIT=1` to omit display modes from decoders
@@ -115,8 +120,6 @@ revoke pairing.
 ## Verify the build procedure
 
 For offline tests with disposable Git commits, synthetic headers and mocked Windows tools, run
-`python3 -B -m unittest discover -s tools/first-run-kit -v -b` from the
-repository root. Run `actionlint .github/workflows/first-run-kit.yml` to check
-the [PR rehearsal](../../.github/workflows/first-run-kit.yml). It seeds the
-runner’s caches, stages the PR merge commit on Windows and checks executable
-hashes. It retains no kit. Neither check establishes a physical run.
+`cargo test --frozen --manifest-path tools/first-run-kit/Cargo.toml` from the
+repository root with Rust 1.100.1. Use the staging procedure above to build and verify
+the executable inventory on Windows.

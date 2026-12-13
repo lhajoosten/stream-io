@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "identifier": "nl.lucjoosten.stream-io.laptop-demo",
   "build": {
-    "frontendDist": "../hosted-status-assets"
+    "frontendDist": "../hosted-status-assets/dist"
   },
   "app": {
     "windows": [

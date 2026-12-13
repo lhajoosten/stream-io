@@ -7,6 +7,44 @@
 | `native-a.csv` | 413 | `ea7f0d9f9b29b91513cb598a28c99d4c5d9e1fb3153b974b1ad3696507071fb7` |
 | `native-a.h264` | 5,370 | `5d648b6075b94f19717057837872aec4463b6956118fb851603d80ca50d11122` |
 
+## Pinned Windows builds
+
+Use Rust 1.100.1 in an x64 Developer Command Prompt initialized with
+`vcvarsall.bat x64 10.0.26100.0 -vcvars_ver=14.44`. From the repository
+root, build the default executable into a new directory.
+
+```bat
+set "STREAM_IO_SYNTHETIC_KIT="
+cargo +1.100.1 run --locked --manifest-path prototypes/windows-video/decode/Cargo.toml --bin stream-io-decoder-build -- "%TEMP%\stream-io decoder"
+```
+
+The builder writes `video-decode.exe` and `headers.txt` under that directory.
+It requires the pinned host and target toolchain, uses fixed compiler and
+linker arguments, and clears inherited `CL`, `_CL_`, `LINK` and `_LINK_`.
+For the profile and private-kit builds below, use the same Cargo command
+with a new output directory and the requested profile or kit setting.
+
+### Local profile guards
+
+In the same command prompt, build all six variants into distinct folders.
+Choose a fresh value for `out` before each run.
+
+```bat
+set "manifest=prototypes/windows-video/decode/Cargo.toml"
+set "out=%TEMP%\stream-io profiles"
+set "STREAM_IO_SYNTHETIC_KIT="
+cargo +1.100.1 run --locked --manifest-path "%manifest%" --bin stream-io-decoder-build -- "%out%\decode" || exit /b 1
+for %P in (decode-1440 decode-1440-120 decode-1600-120 decode-1800-120) do cargo +1.100.1 run --locked --manifest-path "%manifest%" --bin stream-io-decoder-build -- "%out%\%P" %P || exit /b 1
+set "STREAM_IO_SYNTHETIC_KIT=1"
+cargo +1.100.1 run --locked --manifest-path "%manifest%" --bin stream-io-decoder-build -- "%out%\kit" || exit /b 1
+set "STREAM_IO_SYNTHETIC_KIT="
+cargo +1.100.1 run --locked --manifest-path "%manifest%" --bin stream-io-decoder-checks -- profiles "%out%"
+```
+
+The profile checks use malformed input to exercise early rejection and
+profile-specific command availability. The
+[inbox software probe](../inbox-h264/README.md) has its own local check.
+
 ## Build and run
 
 From the repository root in Bash, set `toolchain` to the retained MinGW GCC 13-posix toolchain's `usr` directory and set `build` and `fixture` to the output and fixture directories. The build targets x64 Windows and uses Windows system DLLs.
@@ -86,11 +124,11 @@ malformed new-mode input; they never run a successful decode.
 
 The opt-in `video-decode --reference-bgra60 <index>` mode accepts exactly the same hash-pinned synthetic CSV and H.264 stdin as `--pre-eos60`. After the normal decoded-surface and pixel checks, it converts the validated mapped NV12 array slice to owned CPU BGRA, checks exact fixture frame ID and PTS in order, and reports only `reference_bgra_frames=60` on complete replay. No frame bytes are written or displayed. It keeps at most one BGRA frame and does not retain decoder pointers; the originating sample and mapping remain held synchronously until the copy completes or fails. Other modes do not allocate or convert BGRA.
 
-Hosted Windows builds the decoder and exercises CPU-only stride, crop and identity vectors, malformed input rejection before device selection and a [live window smoke test](#hosted-windows-player-smoke-test). It does not run the valid native decode path. This is a fixed 1080p correctness reference, not a 1440p, performance, hardware, or presentation result.
+The CPU-only stride, crop and identity vectors, malformed-input cases and [local player smoke test](#local-windows-player-smoke-test) exercise the fixed 1080p reference behavior.
 
 ### Optional final-frame preview
 
-On an approved Windows target only, add `--show-final-ms 1000` to the native `run_target.py` adapter/fixture command. This is a separate opt-in from the decode-only modes. It checks the complete pinned input and sends it via a temporary disk file to the decoder with a 20-second direct-child watchdog. The decoder accepts only disk stdin for this preview; invalid input, invalid duration, or expired preparation checks fail before opening a window. The single window receives only the owned final BGRA frame after all 60 frame identities and pixels validate, replay finishes, and the decoder and DXGI owners are released.
+On an approved Windows target only, add `--show-final-ms 1000` to the native `stream-io-decoder-target` adapter/fixture command. This is a separate opt-in from the decode-only modes. It checks the complete pinned input and sends it via a temporary disk file to the decoder with a 20-second direct-child watchdog. The decoder accepts only disk stdin for this preview; invalid input, invalid duration, or expired preparation checks fail before opening a window. The single window receives only the owned final BGRA frame after all 60 frame identities and pixels validate, replay finishes, and the decoder and DXGI owners are released.
 
 The requested 100–5000 ms duration limits the window loop. Direct Win32 calls are synchronous and can overrun local time checks, so use the operator helper when a child watchdog is needed. The watchdog does not time the helper's own input-file reads. This is a fixed synthetic final-frame correctness reference, not continuous playback or timing evidence. Hosted CI keeps this final-frame preview closed and skips successful native decode.
 
@@ -140,7 +178,7 @@ variables and a primary display of at least 1920 × 1080, run from the root.
 Use a new private log file for each run.
 
 ```powershell
-python -B $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-continuous60 > "$env:TEMP\continuous-01.log" 2>&1
+& $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-continuous60 > "$env:TEMP\continuous-01.log" 2>&1
 "decoder runner exit=$LASTEXITCODE"
 ```
 
@@ -176,14 +214,15 @@ and separately qualify the integrated path against the [LAN spec](../../../docs/
 From the repository root, exercise deterministic timing, queue saturation,
 restart and phase accounting, CPU conversion across an IDR boundary and
 the helper's argument, pin and watchdog behavior without device access.
+Run the [portable checks](../../../CONTRIBUTING.md#verify-the-change), then
+run the bridge and helper tests.
 
 ```bash
-bash tools/check-portable.sh
 src=prototypes/windows-video/decode
 build=$(mktemp -d)
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror "$src/test_presentation_bridge.cpp" -o "$build/bridge"
 "$build/bridge"
-python3 -B "$src/test_run_target.py"
+cargo +1.100.1 test --locked --manifest-path "$src/Cargo.toml" --target-dir "$build/target"
 ```
 
 These tests replace the native timing and presentation events with supplied
@@ -226,7 +265,7 @@ work area. From the repository root, use a fresh private log for each run.
 
 ```powershell
 $log = Join-Path $env:TEMP ("player-" + [guid]::NewGuid() + ".log")
-python -B $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-window60 > $log 2>&1
+& $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-window60 > $log 2>&1
 "decoder runner exit=$LASTEXITCODE log=$log"
 ```
 
@@ -272,8 +311,8 @@ Minimizing ends this check without a resume path.
 
 The portable suite exercises geometry, display changes, reveal and idle
 timing, hover, keyboard focus, hidden press rejection, paint eligibility
-and duplicate IDs. The hosted Windows workflow builds the decoder and tests
-the [live HWND](#hosted-windows-player-smoke-test) separately. Follow
+and duplicate IDs. The [local Windows player check](#local-windows-player-smoke-test)
+exercises the HWND separately. Follow
 [#142](https://github.com/lhajoosten/stream-io/issues/142) for the remaining
 owner checks on integrated playback, multiple monitors, DPI changes,
 minimization and resume, pointer alignment and game continuity.
@@ -335,9 +374,10 @@ includes waits for records. It cannot establish physical latency, display
 scanout or gameplay readiness. Use the separate continuous reference
 procedure for its strict timing gate.
 
-`bash tools/check-portable.sh` exercises short reads, wire validation,
-deadlines and EOF using synthetic records. Hosted Windows checks rejection
-of disk input, malformed and stalled pipes before device selection.
+The [portable checks](../../../CONTRIBUTING.md#verify-the-change) exercise short reads, wire validation,
+deadlines and EOF using synthetic records. Run the local decoder checker’s
+`received EXECUTABLE` command to check rejection of disk input and malformed
+or stalled pipes before device selection.
 Successful native playback and interruption still require the approved
 target run.
 
@@ -372,9 +412,10 @@ To try 1080p, explicitly choose it on both PCs and approve a fresh session.
 Hardware compatibility, latency and sustained frame rate remain unverified.
 
 Build the experimental helper in a **separate new** directory using
-`build_target.cmd <new-output-directory> decode-1440`. This passes
+the [pinned Windows build](#pinned-windows-builds) with `decode-1440` after
+the output directory. This passes
 `/DSTREAM_IO_DESKTOP_1440=1` to every translation unit and rejects the
-synthetic-only kit setting. The default build command stays unchanged.
+synthetic-only kit setting.
 
 Three additional **experimental 120 fps** helpers default to 60 Mb/s for
 view-only GDI playback from a 2560 × 1440 host desktop. Both PCs must
@@ -387,9 +428,9 @@ picture with black padding where needed. Neither PC changes display mode.
 | `decode-1600-120` | 2880 × 1600 | 2880 × 1600 | 6.0 |
 | `decode-1800-120` | 2880 × 1800 | 2880 × 1808 | 6.0 |
 
-Use a new output directory per build, for example
-`build_target.cmd <new-output-directory> decode-1800-120` builds
-`video-decode-1800-120.exe` with `/DSTREAM_IO_DESKTOP_120=1800`.
+For a 2880 × 1800 build, pass `decode-1800-120` after a new output
+directory. This builds `video-decode-1800-120.exe` with
+`/DSTREAM_IO_DESKTOP_120=1800`.
 Each helper accepts only the two display commands. The 15-second trial
 allows ticks 0 through 1799 and the 65-minute session allows 0 through
 467999. The byte limit stays at 1 MiB per access unit. Checks include
@@ -418,10 +459,9 @@ In either live display mode use the [local controls](#local-controls-and-windows
 to switch between **Fit** and **1:1**. Sizing affects only the laptop viewer.
 
 For the synthetic-only first-run kit, set `STREAM_IO_SYNTHETIC_KIT=1`
-in the environment of `build_target.cmd`. This adds a fixed compile-time
+in the decoder builder’s environment. This adds a fixed compile-time
 definition that excludes both display commands. Other nonempty values
-are rejected. Leave the variable unset for the full decoder. The script
-continues to clear inherited compiler and linker flags. Record the distinct
+are rejected. Leave the variable unset for the full decoder. Record the distinct
 executable hash and use the build appropriate to the approved flow.
 
 ## Live synthetic player for the authenticated trial
@@ -574,29 +614,27 @@ Treat all nonzero exits and missing or incomplete reports as interrupted
 or failed. Select the GDI reference explicitly on a fresh authorized trial
 to compare results.
 
-### Hosted Windows player smoke test
+### Local Windows player smoke test
 
-[Hosted MSVC synthetic video](../../../.github/workflows/hosted-msvc-synthetic-video.yml)
-builds a separate test executable with the decoder's live playback, DPI
+Build a separate test executable with the decoder's live playback, DPI
 setup and interruption code. The test substitutes synthetic BGRA frames
-for MFT output. A dedicated Python child watchdog allows 15 seconds per
-case and checks the production `FRAME` and `GPU` receipts. The job logs the
-revision, executable hash, Windows build, VM model, processor count and
-reported graphics driver. Reproduce on a dedicated Windows test desktop from the
-repository root in an x64 MSVC 14.44 command prompt with SDK 10.0.26100.0.
+for MFT output. The Rust checker allows 15 seconds per case and checks
+the production `FRAME` and `GPU` receipts. Record the revision,
+executable hash, Windows build, processor and graphics driver. Run on a
+dedicated Windows test desktop from the repository root in an x64
+MSVC 14.44 command prompt with SDK 10.0.26100.0 and Rust 1.100.1.
 
 ```bat
 set "src=prototypes\windows-video\decode"
 set "out=%TEMP%\stream-io-player-%RANDOM%"
 mkdir "%out%" || exit /b 1
 cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"%out%\\" /Fe"%out%\test-player-window.exe" "%src%\test_player_window.cpp" "%src%\..\pattern\pattern.cpp" /link /MACHINE:X64 user32.lib gdi32.lib d3d11.lib dxgi.lib dxguid.lib || exit /b 1
-python -B "%src%\test_player_window.py" "%out%\test-player-window.exe"
+cargo +1.100.1 run --locked --manifest-path "%src%\Cargo.toml" --target-dir "%out%\decoder-tools" --bin stream-io-decoder-checks -- player "%out%\test-player-window.exe"
 ```
 
-The job repeats the two shared-display cases at 1440p. To reproduce,
-compile the same test
+To repeat the two shared-display cases at 1440p, compile the same test
 with `/DSTREAM_IO_DESKTOP_1440=1` and append `--desktop-1440` to the
-Python command. Both runs use generated pixels and a private bitmap.
+checker command. Both runs use generated pixels and a private bitmap.
 
 The test opens only its own player window. It checks the synthetic,
 shared display and longer session titles with generated pixels. It resizes the window, sends synthetic
@@ -703,7 +741,7 @@ session cleanup and any fresh authorized connection. A broken pipe alone
 cannot distinguish a host stop, permission change or lost connection.
 No automatic reconnect occurs.
 
-`bash tools/check-portable.sh` runs the mocked short reader, H.264 prefix,
+The [portable checks](../../../CONTRIBUTING.md#verify-the-change) run the mocked short reader, H.264 prefix,
 sequence, saturation, hidden-paint accounting, geometry and navigation tests.
 Portable tests also simulate losing a 150% display during fullscreen,
 returning to 100%, repeated transitions, larger text, a stalled pipe and

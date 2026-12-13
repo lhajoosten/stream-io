@@ -1,4 +1,4 @@
-//! Run with tests/run_owned_pair.py. This build cannot bind private LAN addresses.
+//! Run with the fixture runner in tests/runner. This build cannot bind private LAN addresses.
 #![cfg(feature = "loopback-fixture")]
 
 use std::{

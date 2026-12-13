@@ -285,7 +285,7 @@ pub(super) fn reserve(dir: &Path) -> Result<File> {
         .truncate(false)
         .open(&path)?;
     #[cfg(windows)]
-    if !crate::private_storage::owner_only(&path) {
+    if !stream_io_windows::private_storage::owner_only(&path) {
         return Err("private session lock required".into());
     }
     guard.try_lock()?;
@@ -324,7 +324,7 @@ fn encode_name(policy: &Policy, name: &str) -> Result<Vec<u8>> {
 
 fn read_name(dir: &Path, policy: &Policy) -> Result<String> {
     #[cfg(windows)]
-    if !crate::private_storage::owner_only(&dir.join(NAME)) {
+    if !stream_io_windows::private_storage::owner_only(&dir.join(NAME)) {
         return Err("private preference required".into());
     }
     let bytes = crate::read(dir, NAME)?;
@@ -403,7 +403,7 @@ mod tests {
 
 #[cfg(all(test, feature = "loopback-fixture"))]
 #[test]
-#[ignore = "requires a fresh disposable root from tests/run_owned_pair.py prepare()"]
+#[ignore = "run through the disposable fixture runner with --setup-handoff"]
 fn setup_handoff_rechecks_only_the_current_local_pair() {
     use crate::{Change, ReviewError, guided_review};
     let root = PathBuf::from(std::env::var_os("STREAM_IO_FIXTURE_ROOT").unwrap());

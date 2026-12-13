@@ -57,7 +57,7 @@ session logic and [starts the synthetic setup test](prototypes/lan-video-contrac
 The [reference video player](prototypes/windows-video/decode/README.md)
 uses C++. The [laptop app](apps/laptop/) uses Tauri for the Windows
 connection and React with TypeScript for the setup controls. Developers
-use Python to [analyze latency](tools/latency-score/README.md).
+use the Rust CLI to [analyze latency](tools/latency-score/README.md).
 
 The [optional account service](prototypes/account-service/README.md)
 provides browser profiles. Device pairing and sharing approval happen in
@@ -82,12 +82,44 @@ independent verification on that hardware.
 ## Contributing
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md), the [repository constitution](AGENTS.md)
-and [ownership guide](OWNERS.md). Run the portable video and measurement
-checks from the repository root with Bash, a C++17 compiler, Rust 1.100.1 and
-Python 3.
+and [ownership guide](OWNERS.md). Run the [portable video and measurement
+checks](CONTRIBUTING.md#verify-the-change) from the repository root.
 
-```sh
-bash tools/check-portable.sh
+[Quality](.github/workflows/quality.yml) runs two parallel Ubuntu jobs for
+pull requests targeting `main` and pushes to `main`. One checks portable C++
+and Rust. The other type-checks, lints, checks formatting and runs laptop UI
+unit tests. Browser and Windows checks have their own
+[local procedures](CONTRIBUTING.md#verify-the-change).
+
+To reproduce the portable job on Linux or WSL, run these commands from the
+repository root with CMake, Make and a C++17 compiler installed.
+
+```bash
+export RUSTUP_TOOLCHAIN=1.100.1
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+cargo fetch --locked --manifest-path tests/Cargo.toml
+cargo fetch --locked --manifest-path tools/latency-score/Cargo.toml
+cargo fmt --manifest-path tests/Cargo.toml --all --check
+cargo fmt --manifest-path tools/latency-score/Cargo.toml --check
+cargo clippy --manifest-path tests/Cargo.toml --workspace --frozen --all-targets -- -D warnings
+cargo clippy --manifest-path tools/latency-score/Cargo.toml --target-dir .swarm/build/portable/cargo --frozen --all-targets -- -D warnings
+cargo test --manifest-path tests/Cargo.toml --workspace --frozen
+cmake -S tests -B .swarm/build/portable -DCMAKE_BUILD_TYPE=Release
+cmake --build .swarm/build/portable --config Release
+ctest --test-dir .swarm/build/portable --build-config Release --output-on-failure --parallel 2
+```
+
+For the laptop job, use the versions in [`.nvmrc`](apps/laptop/.nvmrc)
+and [`package.json`](apps/laptop/package.json).
+
+```bash
+cd apps/laptop
+node ../../.github/scripts/verify-package-node.ts
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm exec tsc --noEmit
+pnpm run lint
+pnpm run fmt:check
+pnpm run test:unit
 ```
 
 ## License

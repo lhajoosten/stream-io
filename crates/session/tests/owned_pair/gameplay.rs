@@ -3,7 +3,7 @@
 use super::*;
 use std::cell::RefCell;
 use stream_io_native_session::live::{
-    Display, Endpoint, Failure, Share, ShareLength, Stage,
+    Display, EncoderObservation, Endpoint, Failure, Limit, Share, ShareLength, Stage,
     gameplay::{Action, Handle, PadEvent, Phase, Reason, Session},
 };
 
@@ -159,7 +159,12 @@ fn target_120(case: &str, host: bool) -> Option<u32> {
 
 fn high_resolution(case: &str, host: bool) -> bool {
     match case {
-        "window-1440-trial" | "window-1440-long" | "window-mismatch-length" => true,
+        "window-1440-trial"
+        | "window-1440-long"
+        | "window-mismatch-length"
+        | "window-1440-exit"
+        | "window-1440-stall"
+        | "window-1440-truncated" => true,
         "window-mismatch-host" => host,
         "window-mismatch-laptop" | "window-mismatch-120-rate" => !host,
         _ => false,
@@ -209,12 +214,15 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
     let revoke = case == "window-120-revoke" && host;
     let revoked = std::cell::Cell::new(false);
     let dir = request.fixture.clone();
+    let mismatched = case.starts_with("window-mismatch-");
+    let stop_after_peer = mismatched && host;
+    let peer_finished = dir.join("mismatched-laptop-finished");
     let stop = || {
         if revoke && !revoked.get() && marker.exists() {
             assert_eq!(review(&dir, Role::Host, |_| true).unwrap(), Change::Revoked);
             revoked.set(true);
         }
-        cancel_here && marker.exists()
+        (cancel_here && marker.exists()) || (stop_after_peer && peer_finished.exists())
     };
     let output = target_120(case, host);
     let (request, height, fps) = if let Some(height) = output {
@@ -231,8 +239,28 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
         None => request.run_window(length, stop),
     };
     assert_eq!(revoked.get(), revoke);
-    if case.starts_with("window-mismatch-") {
+    if stop_after_peer {
+        assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    } else if mismatched {
         assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    } else if host
+        && matches!(
+            case,
+            "window-1440-exit" | "window-1440-stall" | "window-1440-truncated"
+        )
+    {
+        let observation = match case {
+            "window-1440-exit" => EncoderObservation::ExitError,
+            "window-1440-stall" => EncoderObservation::Deadline(Limit::Inactivity),
+            _ => EncoderObservation::Interrupted,
+        };
+        assert_eq!(
+            result.unwrap_err(),
+            Failure::DesktopEncode {
+                streaming: case != "window-1440-exit",
+                observation,
+            }
+        );
     } else if case == "window-wrong-bitrate" {
         assert_ne!(result.unwrap_err(), Failure::Cleanup);
     } else if output.is_some() && !matches!(case, "window-120-stop" | "window-120-revoke") {
@@ -279,6 +307,9 @@ fn endpoint(case: &str, host: bool) {
     let adapter = match case {
         "pending" | "window-pending" if host => "13",
         "window-trial" | "window-1440-trial" => "0",
+        "window-1440-exit" => "15",     // failed exit before first frame
+        "window-1440-stall" => "3",     // blocks after first frame
+        "window-1440-truncated" => "9", // successful exit without END
         "window-wrong-bitrate" => "41",
         "window-long" | "window-1440-long" => "17",
         "window-stop" | "window-120-stop" | "window-120-revoke" => "16",
@@ -399,6 +430,9 @@ fn one_authenticated_display_and_optional_channels() {
         "window-long",
         "window-1440-trial",
         "window-1440-long",
+        "window-1440-exit",
+        "window-1440-stall",
+        "window-1440-truncated",
         "window-120-1440-trial",
         "window-120-1440-long",
         "window-120-1600-trial",
@@ -438,6 +472,12 @@ fn one_authenticated_display_and_optional_channels() {
     ] {
         clear();
         let (host, laptop) = pair(&format!("play-{case}"));
+        let occupied = matches!(case, "window-trial" | "window-mismatch-120-size").then(|| {
+            let saved = fs::read_to_string(host.join("host-address.txt")).unwrap();
+            let listener = TcpListener::bind(saved).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
         let mut server = listening(launch(case, true, &host));
         let client = launch(case, false, &laptop).output().unwrap();
         assert!(
@@ -445,11 +485,22 @@ fn one_authenticated_display_and_optional_channels() {
             "{case}: {}",
             String::from_utf8_lossy(&client.stderr)
         );
+        if case.starts_with("window-mismatch-") {
+            // An incompatible opening produces no authenticated offer.
+            // Cancel the still-waiting Host after the Laptop times out.
+            fs::write(host.join("mismatched-laptop-finished"), []).unwrap();
+        }
         let mut errors = server.0.stderr.take().unwrap();
         let status = server.0.wait().unwrap();
         let mut reported = String::new();
         errors.read_to_string(&mut reported).unwrap();
         assert!(status.success(), "{case}: {reported}");
+        if let Some(listener) = occupied {
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
         if case == "window-wrong-bitrate" {
             assert!(codecs().join("encoded").exists());
             assert!(codecs().join("decoded").exists());

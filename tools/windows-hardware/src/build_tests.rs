@@ -1,0 +1,854 @@
+use std::ffi::OsStr;
+
+use windows_packages::{HOST, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP};
+
+use super::*;
+
+const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+const TAG: &str = "v0.4.0-rc.9";
+const FIXTURE_NOTICES: &[u8] = b"Third-party notices\nrustls test";
+const HOST_SOURCES: [&str; 4] = [
+    "stream-io-pair.rs",
+    "stream-io-host.rs",
+    "stream-io-host/window.rs",
+    "stream-io-host/window/displays.rs",
+];
+const WINDOWS_SOURCES: [&str; 5] = [
+    "crates/windows/Cargo.toml",
+    "crates/windows/src/codec.rs",
+    "crates/windows/src/key_usage.rs",
+    "crates/windows/src/lib.rs",
+    "crates/windows/src/private_storage.rs",
+];
+
+fn write_file(path: &Path, data: &[u8]) -> Result<()> {
+    fs::create_dir_all(path.parent().context("Expected file parent")?)?;
+    fs::write(path, data)?;
+    Ok(())
+}
+
+#[test]
+fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
+    for (host, laptop, moved_sources, windows) in [
+        (HOST, LAPTOP, &HOST_SOURCES[..], true),
+        (HOST, LAPTOP, &HOST_SOURCES[..], false),
+        (HOST, LAPTOP, &["stream-io-pair.rs"][..], false),
+        (HOST, LAPTOP, &[], false),
+        (LEGACY_HOST, LAPTOP, &[], false),
+        (LEGACY_HOST, LEGACY_LAPTOP, &[], false),
+    ] {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        git(root, &["init", "-q"])?;
+        git(root, &["config", "core.autocrlf", "true"])?;
+        let client = format!("{laptop}/src-tauri");
+        let host_sources = HOST_SOURCES.map(|source| {
+            let moved = format!("apps/host/src/bin/{source}");
+            let selected = if moved_sources.contains(&source) {
+                moved.clone()
+            } else {
+                format!("{host}/src/bin/{source}")
+            };
+            (source, moved, selected)
+        });
+        let neighbor = "apps/host/src/bin/stream-io-host/window/unrelated.rs";
+        let files = [
+            (format!("{host}/Cargo.toml"), "host"),
+            (format!("{host}/Cargo.lock"), "host lock\n"),
+            (neighbor.to_owned(), "exclude"),
+            (format!("{client}/Cargo.toml"), "client"),
+            (format!("{client}/Cargo.lock"), "client lock\n"),
+            (format!("{VIDEO}/tracked"), "video"),
+            (format!("{AUDIO}/tracked"), "audio"),
+            (format!("{INPUT}/tracked"), "input"),
+            (
+                "tools/windows-hardware/notices/tracked".to_owned(),
+                "notices",
+            ),
+            (
+                "tools/windows-packages/licenses/tracked".to_owned(),
+                "license",
+            ),
+            (format!("{TOOLS}/uninstall.cpp"), "launcher"),
+            (format!("{TOOLS}/uninstall.rc"), "resources"),
+            (PROBE.to_owned(), "preflight"),
+            (ROUTING.to_owned(), "routing"),
+            (
+                "prototypes/windows-dxgi-capture/host_routing.hpp".to_owned(),
+                "routing header",
+            ),
+        ];
+        let files = files
+            .into_iter()
+            .chain(DOCS.iter().map(|(_, path)| (path.to_string(), "doc")))
+            .chain(
+                SETUP_INPUTS
+                    .iter()
+                    .map(|name| (format!("{TOOLS}/{name}"), "setup")),
+            );
+        for (path, value) in files {
+            write_file(&root.join(path), value.as_bytes())?;
+        }
+        for (source, moved, selected) in &host_sources {
+            write_file(&root.join(selected), source.as_bytes())?;
+            if host == LEGACY_HOST {
+                write_file(&root.join(moved).join("unrelated"), b"exclude")?;
+            }
+        }
+        let windows_neighbor = "crates/windows/src/unrelated.rs";
+        write_file(&root.join(windows_neighbor), b"exclude")?;
+        if windows {
+            for path in WINDOWS_SOURCES {
+                write_file(&root.join(path), path.as_bytes())?;
+            }
+        }
+        write_file(&root.join("unrelated"), b"exclude")?;
+        write_file(&root.join(".gitignore"), b"ignored\n")?;
+        write_file(&root.join(laptop).join("ignored"), b"exclude")?;
+        git(root, &["add", "."])?;
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "source",
+            ],
+        )?;
+        let revision = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?;
+        let revision = revision.trim();
+        let selected = source_crates(root, revision)?;
+        assert_eq!(selected.host, host);
+        assert_eq!(selected.client, client);
+        write_file(&root.join(host).join("Cargo.lock"), b"stale working tree")?;
+        for (source, moved, selected) in &host_sources {
+            write_file(&root.join(selected), b"stale working tree")?;
+            if host == HOST && !moved_sources.contains(source) {
+                write_file(&root.join(moved), b"untracked working tree")?;
+            }
+        }
+        for path in WINDOWS_SOURCES {
+            write_file(&root.join(path), b"stale working tree")?;
+        }
+        let archive = tempfile::tempdir()?;
+        let mut log = Vec::new();
+        archive_source(root, revision, &selected, archive.path(), &mut log)?;
+        assert_eq!(
+            fs::read(archive.path().join(host).join("Cargo.lock"))?,
+            b"host lock\n"
+        );
+        assert_eq!(
+            fs::read(archive.path().join(&client).join("Cargo.lock"))?,
+            b"client lock\n"
+        );
+        for (source, moved, selected) in host_sources {
+            assert_eq!(fs::read(archive.path().join(selected))?, source.as_bytes());
+            assert_eq!(
+                archive.path().join(moved).exists(),
+                moved_sources.contains(&source)
+            );
+        }
+        assert!(!archive.path().join(neighbor).exists());
+        assert!(!archive.path().join(windows_neighbor).exists());
+        for path in WINDOWS_SOURCES {
+            let archived = archive.path().join(path);
+            if windows {
+                assert_eq!(fs::read(archived)?, path.as_bytes());
+            } else {
+                assert!(!archived.exists());
+            }
+        }
+        assert!(
+            archive
+                .path()
+                .join("tools/windows-hardware/notices/tracked")
+                .is_file()
+        );
+        assert!(
+            archive
+                .path()
+                .join("tools/windows-packages/licenses/tracked")
+                .is_file()
+        );
+        assert!(!archive.path().join("unrelated").exists());
+        assert!(!archive.path().join(laptop).join("ignored").exists());
+        let log = String::from_utf8(log)?;
+        assert_eq!(
+            log,
+            format!(
+                "{}  {host}/Cargo.lock\n{}  {client}/Cargo.lock\n",
+                digest(b"host lock\n"),
+                digest(b"client lock\n")
+            )
+        );
+    }
+    Ok(())
+}
+
+fn image(name: &str) -> Vec<u8> {
+    let mut data = vec![0; 512];
+    data[..2].copy_from_slice(b"MZ");
+    data[60..64].copy_from_slice(&64u32.to_le_bytes());
+    data[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+    data[84..86].copy_from_slice(&240u16.to_le_bytes());
+    data[86..88].copy_from_slice(&2u16.to_le_bytes());
+    data[88..90].copy_from_slice(&0x20Bu16.to_le_bytes());
+    data[156] = if GUI.contains(&name) { 2 } else { 3 };
+    match name {
+        "video-encode.exe" => data.extend(b"--live-synthetic <index> --preset <name>"),
+        "video-share.exe" => data.extend(b"--list-share-displays"),
+        "video-decode.exe" => data.extend(
+            b"--live-synthetic <index> --live-display <index> --live-display-session <index>",
+        ),
+        "dxgi-routing.exe" => data.extend(b"--check-host-routing scope=routing-only"),
+        crate::WINDOW => {
+            for (_, helper) in DESKTOP_PINS {
+                data.extend(digest(&image(helper)).to_ascii_uppercase().as_bytes());
+            }
+        }
+        crate::FIRST_RUN => {
+            for helper in [crate::WINDOW, "video-encode.exe", "video-decode.exe"] {
+                data.extend(digest(&image(helper)).as_bytes());
+            }
+        }
+        name if name.starts_with("video-share-") => {
+            data.extend(b"--share-display-once --share-display-session")
+        }
+        name if name.starts_with("video-decode-") => {
+            data.extend(b"--live-display <index> --live-display-session <index>")
+        }
+        _ => {}
+    }
+    data.extend(name.as_bytes());
+    data
+}
+
+fn fixture(work: &Path) -> Result<()> {
+    for (_, source) in DOCS {
+        write_file(&work.join(source), source.as_bytes())?;
+    }
+    for name in SETUP_INPUTS {
+        write_file(&work.join(TOOLS).join(name), name.as_bytes())?;
+    }
+    for role in Role::ALL {
+        for name in role.programs() {
+            write_file(&program(work, name), &image(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn compiler(command: &mut Command, output: Output) -> Result<Vec<u8>> {
+    assert_eq!(output, Output::Inherit);
+    assert_eq!(command.get_program(), OsStr::new("ISCC.exe"));
+    let folder = command
+        .get_current_dir()
+        .context("Missing installer working directory")?;
+    let role = Role::ALL
+        .into_iter()
+        .find(|role| folder.ends_with(role.id()))
+        .context("Wrong role")?;
+    let script = fs::read_to_string(folder.join("payload.iss"))?;
+    let mut names = role.payload();
+    names.insert(INVENTORY);
+    assert_eq!(script, payload_script(names));
+    for name in SETUP_INPUTS {
+        assert_eq!(fs::read(folder.join(name))?, name.as_bytes());
+    }
+    let destination = folder.parent().unwrap().join("installers");
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(
+        args,
+        [
+            OsStr::new(&format!("/DKitRole={}", role.label())),
+            OsStr::new(&format!("/DKitTag={TAG}")),
+            &path_argument("/O", &destination),
+            OsStr::new("installer.iss"),
+        ]
+    );
+    fs::write(
+        destination.join(role.installer()),
+        format!("MZ{}", role.id()),
+    )?;
+    Ok(Vec::new())
+}
+
+#[test]
+fn assemblies_include_exact_role_bytes_and_digest_handoff() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    fixture(work.path())?;
+    let mut log = Vec::new();
+    let output = assemble(
+        work.path(),
+        REVISION,
+        TAG,
+        FIXTURE_NOTICES.to_vec(),
+        Path::new("ISCC.exe"),
+        &mut compiler,
+        &mut log,
+    )?;
+    let assets = release::verify(&output, TAG, REVISION)?;
+    assert_eq!(
+        assets
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Stream-IO-Desktop.exe",
+            "Stream-IO-Laptop.exe",
+            INVENTORY,
+            CHECKSUMS
+        ]
+    );
+    assert!(String::from_utf8(log)?.contains(&digest(&assets[2].1)));
+    for role in Role::ALL {
+        assert_eq!(
+            fs::read(work.path().join(role.id()).join(INVENTORY))?,
+            assets[2].1
+        );
+        for name in role.programs() {
+            assert_eq!(
+                fs::read(work.path().join(role.id()).join(name))?,
+                image(name)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_profile_swap_synthetic_decoder_stale_pin_and_invalid_pe() -> Result<()> {
+    for (name, data, error) in [
+        (
+            "video-decode.exe",
+            image("video-decode-1440.exe"),
+            "Unexpected hardware decoder modes",
+        ),
+        (
+            "video-share-1440-120.exe",
+            image("video-share-1600-120.exe"),
+            "Expected desktop encoder",
+        ),
+        (
+            "video-share-1440-120.exe",
+            [image("video-share-1440-120.exe"), vec![1]].concat(),
+            "Missing desktop pin",
+        ),
+        (
+            "windows_preflight.exe",
+            b"MZ".to_vec(),
+            "Missing DOS header",
+        ),
+        (
+            "dxgi-routing.exe",
+            [image("dxgi-routing.exe"), b"--confirm-clean".to_vec()].concat(),
+            "metadata-only routing",
+        ),
+    ] {
+        let work = tempfile::tempdir()?;
+        fixture(work.path())?;
+        fs::write(program(work.path(), name), data)?;
+        let actual = assemble(
+            work.path(),
+            REVISION,
+            TAG,
+            FIXTURE_NOTICES.to_vec(),
+            Path::new("ISCC.exe"),
+            &mut |_, _| panic!("Unexpected compiler invocation"),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(actual.to_string().contains(error), "{actual:#}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unexpected_compiler_output_is_rejected() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    fixture(work.path())?;
+    let mut extra_output = |command: &mut Command, output| {
+        let bytes = compiler(command, output)?;
+        fs::write(work.path().join("installers/extra.exe"), b"unexpected")?;
+        Ok(bytes)
+    };
+    let error = assemble(
+        work.path(),
+        REVISION,
+        TAG,
+        FIXTURE_NOTICES.to_vec(),
+        Path::new("ISCC.exe"),
+        &mut extra_output,
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Unexpected installer files"));
+    Ok(())
+}
+
+#[test]
+fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let root = work.path();
+    fixture(root)?;
+    write_file(
+        &root.join(VIDEO).join("decode/build_target.cmd"),
+        b"archived fixture",
+    )?;
+    let crates = SourceCrates {
+        host: HOST.into(),
+        client: format!("{LAPTOP}/src-tauri"),
+    };
+    write_file(
+        &root.join(LAPTOP).join("package.json"),
+        br#"{"engines":{"node":"24.22.3","npm":"11.19.1"}}"#,
+    )?;
+    let env = build_environment(
+        [
+            ("STREAM_IO_SYNTHETIC_KIT".into(), "1".into()),
+            ("STREAM_IO_SHARE_SHA256".into(), "stale".into()),
+            ("_CL_".into(), "unsafe".into()),
+        ]
+        .into(),
+        false,
+    );
+
+    let mut profile_flags = Vec::new();
+    let mut decoders = Vec::new();
+    let mut rust_bins = BTreeSet::new();
+    let mut window_built = false;
+    let mut first_run_built = false;
+    let mut run = |command: &mut Command, output: Output| {
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        let program = command.get_program().to_string_lossy();
+        let captured = match (program.as_ref(), output) {
+            ("rustc", Output::Capture) => b"rustc 1.100.1 fixture\n".to_vec(),
+            ("node.exe", Output::Capture) => b"v24.22.3\n".to_vec(),
+            ("cmd.exe", Output::Capture) => b"11.19.1\n".to_vec(),
+            (_, Output::Inherit) => Vec::new(),
+            _ => panic!("Unexpected tool invocation {command:?}"),
+        };
+        let build_env: BTreeMap<_, _> = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?)))
+            .collect();
+        assert!(!build_env.contains_key("STREAM_IO_SYNTHETIC_KIT"));
+        assert!(!build_env.contains_key("_CL_"));
+        assert_eq!(build_env["NPM_CONFIG_OFFLINE"], "true");
+        if program == "cl.exe" {
+            profile_flags.extend(
+                args.iter()
+                    .filter(|arg| arg.starts_with("/DSTREAM_IO_DESKTOP_"))
+                    .map(ToString::to_string),
+            );
+        }
+        if program == "cmd.exe" && args.iter().any(|arg| arg.ends_with("build_target.cmd")) {
+            decoders.push(args[3].to_string());
+        }
+        if program == "cmd.exe" && args.get(3).is_some_and(|arg| arg == "ci") {
+            assert!(args.contains(&"--offline".into()));
+        }
+        if program == "cargo" {
+            assert!(args.contains(&"--frozen".into()));
+            assert!(args.contains(&"--no-default-features".into()));
+            assert!(args.contains(&TARGET.into()));
+            for pair in args.windows(2).filter(|pair| pair[0] == "--bin") {
+                rust_bins.insert(pair[1].to_string());
+                match pair[1].as_ref() {
+                    "stream-io-setup-window" => {
+                        assert_eq!(
+                            decoders,
+                            [
+                                "decode-1440",
+                                "decode-1440-120",
+                                "decode-1600-120",
+                                "decode-1800-120",
+                                "decode"
+                            ]
+                        );
+                        for (key, name) in DESKTOP_PINS {
+                            assert_eq!(build_env[key], digest(&image(name)).to_ascii_uppercase());
+                        }
+                        window_built = true;
+                    }
+                    "stream-io-first-run" => {
+                        assert!(window_built);
+                        for (key, name) in first_run_kit::MOTION_PINS {
+                            assert_eq!(build_env[key], digest(&image(name)));
+                        }
+                        first_run_built = true;
+                    }
+                    _ => assert!(!build_env.contains_key("STREAM_IO_SHARE_SHA256")),
+                }
+            }
+        }
+        Ok(captured)
+    };
+    build(root, &crates, &env, &mut run)?;
+    assert_eq!(
+        profile_flags,
+        [
+            "/DSTREAM_IO_DESKTOP_1440=1",
+            "/DSTREAM_IO_DESKTOP_120=1440",
+            "/DSTREAM_IO_DESKTOP_120=1600",
+            "/DSTREAM_IO_DESKTOP_120=1800"
+        ]
+    );
+    for name in [
+        "stream-io-share",
+        "stream-io-live-test",
+        "stream-io-audio-output",
+        "stream-io-input-fixture",
+    ] {
+        assert!(rust_bins.contains(name));
+    }
+    assert!(window_built && first_run_built);
+
+    fs::copy(
+        program(root, "video-decode-1440.exe"),
+        program(root, "video-decode-1440-120.exe"),
+    )?;
+    let mut run = |command: &mut Command, output: Output| {
+        assert!(
+            !command
+                .get_args()
+                .any(|arg| arg == "stream-io-setup-window")
+        );
+        Ok(match (command.get_program().to_str().unwrap(), output) {
+            ("rustc", Output::Capture) => b"rustc 1.100.1 fixture\n".to_vec(),
+            ("node.exe", Output::Capture) => b"v24.22.3\n".to_vec(),
+            ("cmd.exe", Output::Capture) => b"11.19.1\n".to_vec(),
+            _ => Vec::new(),
+        })
+    };
+    assert!(
+        build(root, &crates, &env, &mut run)
+            .unwrap_err()
+            .to_string()
+            .contains("distinct hardware codecs")
+    );
+    Ok(())
+}
+
+#[test]
+fn package_refuses_dirty_source_or_existing_destination_before_starting_tools() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = source.path();
+    git(root, &["init", "-q"])?;
+    write_file(&root.join("untracked"), b"dirty")?;
+    let parent = tempfile::tempdir()?;
+    let target = parent.path().join("new");
+    let mut run = |_: &mut Command, _: Output| panic!("Unexpected build command");
+    let mut logs = Vec::new();
+    let error = package(root, &target, TAG, None, &mut run, &mut logs).unwrap_err();
+    assert!(error.to_string().contains("clean checkout"));
+    assert!(!target.exists());
+
+    fs::create_dir(&target)?;
+    let error = package(root, &target, TAG, None, &mut run, &mut logs).unwrap_err();
+    assert!(error.to_string().contains("new destination"));
+    assert!(entries(&target)?.is_empty());
+    assert!(logs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn rejects_missing_wrong_and_unpinned_helpers_before_compiling_setup() -> Result<()> {
+    for name in DESKTOP_HELPERS {
+        let work = tempfile::tempdir()?;
+        fixture(work.path())?;
+        fs::remove_file(program(work.path(), name))?;
+        let error = assemble(
+            work.path(),
+            REVISION,
+            TAG,
+            FIXTURE_NOTICES.to_vec(),
+            Path::new("ISCC.exe"),
+            &mut |_, _| panic!("Unexpected compiler invocation"),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains(name));
+    }
+
+    for prefix in ["video-share-", "video-decode-"] {
+        let profiles = ["1440", "1440-120", "1600-120", "1800-120"];
+        for profile in profiles {
+            let name = format!("{prefix}{profile}.exe");
+            for other in profiles.into_iter().filter(|other| *other != profile) {
+                assert!(verify_codec(&name, &image(&format!("{prefix}{other}.exe"))).is_err());
+            }
+            let fallback = if prefix == "video-share-" {
+                "video-share.exe"
+            } else {
+                "video-decode.exe"
+            };
+            assert!(verify_codec(&name, &image(fallback)).is_err());
+        }
+    }
+    assert!(verify_codec("video-encode.exe", &image("video-share.exe")).is_err());
+    assert!(verify_codec("video-share.exe", b"no display inventory").is_err());
+    assert!(verify_codec("video-decode.exe", b"--live-synthetic <index>").is_err());
+    for bytes in [
+        b"--confirm-clean-output".as_slice(),
+        b"--confirm-clean-nvidia-output",
+        b"D3D11CreateDevice",
+    ] {
+        assert!(
+            verify_codec(
+                "dxgi-routing.exe",
+                &[image("dxgi-routing.exe"), bytes.to_vec()].concat()
+            )
+            .is_err()
+        );
+    }
+
+    for (offset, marker) in [(68, "AMD64"), (156, "subsystem"), (232, "certificate")] {
+        let mut data = image("video-decode.exe");
+        data[offset] = 2;
+        if offset == 156 {
+            data[offset] = 4;
+        }
+        let error = check_executable("video-decode.exe", &data, true).unwrap_err();
+        assert!(error.to_string().contains(marker), "{error:#}");
+    }
+    for name in DESKTOP_HELPERS {
+        let work = tempfile::tempdir()?;
+        fixture(work.path())?;
+        let window_path = program(work.path(), crate::WINDOW);
+        let old_window = fs::read(&window_path)?;
+        let hash = digest(&image(name)).to_ascii_uppercase();
+        let start = old_window
+            .windows(hash.len())
+            .position(|value| value == hash.as_bytes())
+            .unwrap();
+        let mut window = old_window.clone();
+        window[start..start + hash.len()].fill(b'0');
+        fs::write(window_path, &window)?;
+        let mut first_run = image(crate::FIRST_RUN);
+        let previous = digest(&old_window);
+        let start = first_run
+            .windows(previous.len())
+            .position(|value| value == previous.as_bytes())
+            .unwrap();
+        first_run[start..start + previous.len()].copy_from_slice(digest(&window).as_bytes());
+        fs::write(program(work.path(), crate::FIRST_RUN), first_run)?;
+        let error = assemble(
+            work.path(),
+            REVISION,
+            TAG,
+            FIXTURE_NOTICES.to_vec(),
+            Path::new("ISCC.exe"),
+            &mut |_, _| panic!("Unexpected compiler invocation"),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("Missing desktop pin for {name}")),
+            "{error:#}"
+        );
+    }
+    let work = tempfile::tempdir()?;
+    fixture(work.path())?;
+    fs::write(
+        program(work.path(), "video-decode.exe"),
+        [image("video-decode.exe"), vec![1]].concat(),
+    )?;
+    let error = assemble(
+        work.path(),
+        REVISION,
+        TAG,
+        FIXTURE_NOTICES.to_vec(),
+        Path::new("ISCC.exe"),
+        &mut |_, _| panic!("Unexpected compiler invocation"),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Missing First Run pin for video-decode.exe"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_tags_and_failed_second_compiler_leave_no_published_output() -> Result<()> {
+    for tag in [
+        "v1.0",
+        "v1.0.0-rc",
+        "v01.0.0",
+        "v1.2.3\n",
+        "hardware-preview-xxxxxxxxxxxx",
+        "v0.4.0-rc",
+        "v0.4.0-rc.8",
+        "v0.4.0-rc.90",
+        "v0.4.0-RC.9",
+        "v0.4.0-rc.9\n",
+        "../unsafe",
+        "v1.0.0/dir",
+    ] {
+        assert!(release::check_tag(tag, REVISION).is_err(), "{tag}");
+    }
+    let root = tempfile::tempdir()?;
+    let destination = root.path().join("published");
+    let mut calls = 0;
+    {
+        let work = tempfile::tempdir_in(root.path())?;
+        fixture(work.path())?;
+        let mut fail_second = |command: &mut Command, output: Output| {
+            let result = compiler(command, output)?;
+            calls += 1;
+            ensure!(calls < 2, "Fixture compile failed");
+            Ok(result)
+        };
+        let error = assemble(
+            work.path(),
+            REVISION,
+            TAG,
+            FIXTURE_NOTICES.to_vec(),
+            Path::new("ISCC.exe"),
+            &mut fail_second,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Fixture compile failed");
+    }
+    assert_eq!(calls, 2);
+    assert!(!destination.exists());
+    assert!(entries(root.path())?.is_empty());
+    let work = tempfile::tempdir()?;
+    fixture(work.path())?;
+    assert!(
+        assemble(
+            work.path(),
+            REVISION,
+            TAG,
+            Vec::new(),
+            Path::new("ISCC.exe"),
+            &mut |_, _| panic!("Unexpected compiler invocation"),
+            &mut Vec::new()
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("Missing third-party notices")
+    );
+    Ok(())
+}
+
+#[test]
+fn installer_is_per_user_and_removes_only_its_obsolete_shortcuts() {
+    let source = include_str!("../installer.iss");
+    let sections = source
+        .lines()
+        .filter_map(|line| line.strip_prefix('[')?.strip_suffix(']'))
+        .filter(|section| !matches!(*section, "LangOptions" | "Messages"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sections,
+        ["Setup", "Files", "InstallDelete", "Icons", "Run"]
+    );
+    for setting in [
+        "AppId=StreamIOHardware{#KitRole}",
+        "UsePreviousAppDir=no",
+        r"DefaultDirName={localappdata}\Programs\Stream IO {#KitRole}",
+        "PrivilegesRequired=lowest",
+        "ArchitecturesAllowed=x64os",
+        "ArchitecturesInstallIn64BitMode=x64os",
+        "CloseApplications=no",
+        "RestartApplications=no",
+        r#"#include "payload.iss""#,
+        "SetupIconFile=icon.ico",
+        "OutputBaseFilename=Stream-IO-Desktop",
+        "OutputBaseFilename=Stream-IO-Laptop",
+    ] {
+        assert!(
+            source.lines().any(|line| line == setting),
+            "Missing {setting}"
+        );
+    }
+    assert!(!source.contains("PrivilegesRequiredOverridesAllowed"));
+    assert!(!source.contains('*'));
+    let (_, after) = source.split_once("[InstallDelete]").unwrap();
+    let (cleanup, after) = after.split_once("[Icons]").unwrap();
+    assert_eq!(
+        cleanup.trim().lines().collect::<Vec<_>>(),
+        [
+            r#"Type: files; Name: "{userprograms}\Stream IO {#KitRole}\First Run.lnk""#,
+            r#"Type: files; Name: "{userprograms}\Stream IO {#KitRole}\Uninstall Stream IO {#KitRole}.lnk""#,
+        ]
+    );
+    let (icons, _) = after.split_once("[Run]").unwrap();
+    assert_eq!(icons.matches("{userprograms}").count(), 3);
+    assert!(icons.lines().any(|line| line
+        == concat!(
+            r#"Name: "{userprograms}\Stream IO {#KitRole}\Stream-IO {#KitRole}"; "#,
+            r#"Filename: "{app}\stream-io-first-run.exe"; WorkingDir: "{app}"; "#,
+            r#"IconFilename: "{app}\stream-io-setup-window.exe"; IconIndex: 0"#
+        )));
+    assert!(icons.contains(r"{app}\Start-Here.txt"));
+    assert!(
+        icons.contains(r#"Stream-IO Uninstaller"; Filename: "{app}\Stream-IO Uninstaller.exe""#)
+    );
+}
+
+#[test]
+fn only_opted_in_non_elevated_interactive_finish_launches_app() {
+    let (_, run) = include_str!("../installer.iss")
+        .split_once("[Run]")
+        .unwrap();
+    assert_eq!(
+        run.trim(),
+        concat!(
+            r#"Filename: "{app}\stream-io-first-run.exe"; WorkingDir: "{app}"; "#,
+            r#"Description: "Open Stream I/O {#KitRole}"; "#,
+            "Flags: postinstall unchecked skipifsilent nowait runasoriginaluser; ",
+            "Check: not IsAdminLoggedOn",
+        )
+    );
+}
+
+#[test]
+fn inno_version_is_validated_by_the_pinned_compiler() {
+    let workflow = include_str!("../../../.github/workflows/windows-hardware.yml");
+    assert!(workflow.lines().any(
+        |line| line.trim() == "uses: ./tools-revision/.github/actions/windows-hardware-inputs"
+    ));
+    assert!(!workflow.contains("ProductVersion"));
+
+    let action = include_str!("../../../.github/actions/windows-hardware-inputs/action.yml");
+    for setting in ["using: node24", "main: verify.ts"] {
+        assert!(action.lines().any(|line| line.trim() == setting));
+    }
+    let preflight = include_str!("../../../.github/actions/windows-hardware-inputs/verify.ts");
+    assert!(preflight.contains(r#"process.env["ProgramFiles(x86)"]"#));
+    assert!(preflight.contains(r#"statSync(join(programFiles, "Inno Setup 6", "ISCC.exe")"#));
+    assert!(preflight.contains("?.isFile()"));
+    assert!(!preflight.contains("ProductVersion"));
+
+    let (header, _) = include_str!("../installer.iss")
+        .split_once("[Setup]")
+        .unwrap();
+    assert!(
+        header
+            .lines()
+            .any(|line| line == r#"#pragma message "Inno Setup compiler " + DecodeVer(VER)"#)
+    );
+    let mut guard = header.lines().skip_while(|line| {
+        *line != "#if (VER < EncodeVer(6, 3, 0)) || (VER >= EncodeVer(7, 0, 0))"
+    });
+    assert!(guard.next().is_some());
+    assert!(guard.next().unwrap().trim_start().starts_with("#error "));
+    assert_eq!(guard.next(), Some("#endif"));
+}

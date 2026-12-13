@@ -6,19 +6,20 @@ This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks
 
 ## Disposable verification
 
-Run from this directory with Rust 1.100.1, a native compiler and Python 3.10+. The [dedicated Windows workflow](../../.github/workflows/native-session.yml) uses the pinned x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Choose the local Rust host target for the fetch. The example uses native Windows.
+Run from this directory with Rust 1.100.1 and a native compiler. For native Windows use x64 MSVC 14.44 and SDK 10.0.26100.0. Choose the local Rust host target for the fetch. The example uses native Windows.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = '1.100.1'
 cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo fetch --locked --manifest-path tests/runner/Cargo.toml --target x86_64-pc-windows-msvc
 cargo fmt --check
 cargo clippy --frozen --all-targets -- -D warnings
 cargo clippy --frozen --features loopback-fixture --all-targets -- -D warnings
 cargo test --frozen
-python -E -B tests/run_owned_pair.py
+cargo run --frozen --manifest-path tests/runner/Cargo.toml
 ```
 
-The Python entry point runs a test-only Rust helper that creates fresh short-lived certificates in a private temporary directory. The helper uses the locked `rcgen` dependency with the `live-test` and `loopback-fixture` features. The runner then runs the otherwise ignored tests. It starts only the test host executable and Rust client on 127.0.0.1. The fixture build rejects LAN addresses and scripts the two owner choices in place of Windows dialogs. It checks read-only progress on both roles, cancellation at either step, missing credentials, unreadable records and a replacement saved while progress is open. The standard build rejects loopback, and neither build installs trust. The fixture exercises full TLS 1.3, both exact pins, missing credentials, mismatched profiles, disconnect, reconnect, revocation from either side, failed persistence, stale approval and key rotation. It checks listener expiry and process cleanup. Delete no user profiles. Keep only the test revision and coarse outcomes.
+The Rust runner invokes a test-only helper that creates fresh short-lived certificates in a private temporary directory. The helper uses the locked `rcgen` dependency with the `live-test` and `loopback-fixture` features. The runner then runs the otherwise ignored tests. It starts only the test host executable and Rust client on 127.0.0.1. The fixture build rejects LAN addresses and scripts the two owner choices in place of Windows dialogs. It checks read-only progress on both roles, cancellation at either step, missing credentials, unreadable records and a replacement saved while progress is open. The standard build rejects loopback, and neither build installs trust. The fixture exercises full TLS 1.3, both exact pins, missing credentials, mismatched profiles, disconnect, reconnect, revocation from either side, failed persistence, stale approval and key rotation. It checks listener expiry and process cleanup. Delete no user profiles. Keep only the test revision and coarse outcomes.
 
 ### Optional synthetic video on loopback
 
@@ -27,7 +28,7 @@ The [#144](https://github.com/lhajoosten/stream-io/issues/144) experiment is sep
 ```sh
 cd crates/session
 cargo test --frozen --lib --features loopback-fixture
-python3 -E -B tests/run_owned_pair.py --synthetic-video "$build/first"
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --synthetic-video "$build/first"
 ```
 
 This runs the no-media tests and adds a disposable host process and Rust client on 127.0.0.1. Only the fixture build includes the extra host flag and client subscription function. Without explicit opt-in on **both** ends the video opening fails. The standard host and laptop builds have no video protocol. No generated media, keys or frame hashes belong in source control.
@@ -51,7 +52,7 @@ separately from software counters. Physical acceptance remains open.
 
 ## Windows builds
 
-Device work requires [separate authorization and preflight](../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above, plus the Node and npm versions in the [laptop manifest](../../apps/laptop/package.json). Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
+Device work requires [separate authorization and preflight](../../docs/operations/physical-test-handoff.md). Use the exact reviewed revision and the pinned developer environment above, plus the Node and pnpm versions in the [laptop manifest](../../apps/laptop/package.json). Check every exit code and stop on failure. From the checkout root in developer PowerShell, with WebView2 available for subsequent GUI use:
 
 ```powershell
 git rev-parse HEAD
@@ -65,10 +66,10 @@ $pairExe = (Resolve-Path target/x86_64-pc-windows-msvc/release/stream-io-pair.ex
 Pop-Location
 Push-Location apps/laptop
 if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
-if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
-npm ci --ignore-scripts --no-audit --no-fund
+if ((pnpm --version) -ne (node -p 'require("./package.json").engines.pnpm')) { throw 'Unexpected pnpm version' }
+pnpm install --frozen-lockfile --ignore-scripts
 if ($LASTEXITCODE -ne 0) { throw 'Dependency install failed' }
-npm run build:native
+pnpm run build:native
 if ($LASTEXITCODE -ne 0) { throw 'Native page build failed' }
 Set-Location src-tauri
 cargo test --release --locked --target-dir target --target x86_64-pc-windows-msvc
@@ -83,7 +84,7 @@ foreach ($image in $pairExe, $hostExe, $clientExe) {
 }
 ```
 
-The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `npm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. The [Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml) covers the default connection shell and private preview separately.
+The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `pnpm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. See the [laptop guide](../../apps/laptop/README.md#private-normal-app-fixed-preview-build) for the separate private preview build.
 
 The session library pins rustls and webpki with the ring provider. They supply TLS, certificate checks, randomness and SHA-256 without system roots. The existing locked windows-sys release supplies Windows owner dialogs, access checks and certificate Key Usage inspection. The application adds no new protocol downgrade or system trust path. A build does not sign the binaries. Follow existing execution policy, including any required signing and verification. Record the final revision, binary hashes, signing status, Windows version and authorized environment separately from connection outcomes.
 

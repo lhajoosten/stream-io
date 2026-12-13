@@ -80,7 +80,13 @@ impl Retry {
             Failure::D3d11Unavailable | Failure::D3d11DeviceLost => {
                 return self.local_access().err().unwrap_or(Recovery::None);
             }
-            Failure::Cancelled | Failure::ViewerClosed | Failure::Cleanup => return Recovery::None,
+            Failure::Cancelled
+            | Failure::DesktopEncode { .. }
+            | Failure::ViewerClosed
+            | Failure::HostDiscoveryPortInUse
+            | Failure::Cleanup => {
+                return Recovery::None;
+            }
         };
         if let Err(access) = self.local_access() {
             return access;

@@ -50,7 +50,7 @@ From `crates/session` with the [lab prerequisites](../../crates/session/LIVE-TES
 ```sh
 cargo test --frozen --features live-test
 cargo test --frozen --all-features --bin stream-io-live-test
-python3 -B tests/run_owned_pair.py --live-test
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --live-test
 ```
 
 The [report tests](../../crates/session/src/bin/stream-io-live-test/tests.rs) supply synthetic counters with separate epochs and frequencies. They cover missing clocks, probe loss, sample omissions, cadence boundaries and percentile ordering. The loopback runner exercises the actual CLI with temporary codec stand-ins. Neither supplies Windows or physical timing evidence.

@@ -4,8 +4,6 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "23 5 * * 1"
-  pull_request:
-    paths: [".github/workflows/upkeep.yml"]
 
 permissions:
   contents: read
@@ -40,23 +38,7 @@ jobs:
           cargo build --locked --release -p upkeep-cli
           install -D target/release/upkeep ../bin/upkeep
       - name: Inventory dependencies and reusable workflows offline
-        shell: bash
-        run: |
-          bin/upkeep --version
-          mkdir reports
-          for command in scan inventory workflow-pins; do
-            status=0
-            args=()
-            if [[ "$command" == scan ]]; then args=(--format json); fi
-            bin/upkeep "$command" --path consumer "${args[@]}" > "reports/$command.json" || status=$?
-            case "$status" in
-              0) result=complete ;;
-              4) result=partial; echo "::warning::Incomplete $command coverage. Review the report." ;;
-              *) exit "$status" ;;
-            esac
-            jq -e 'type == "object"' "reports/$command.json" >/dev/null
-            echo "- $command coverage: $result" >> "$GITHUB_STEP_SUMMARY"
-          done
+        uses: ./consumer/.github/actions/upkeep-inventory
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: upkeep-inventory

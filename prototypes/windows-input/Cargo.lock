@@ -134,6 +134,14 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-webpki",
+ "stream-io-windows",
+ "windows-sys",
+]
+
+[[package]]
+name = "stream-io-windows"
+version = "0.1.0"
+dependencies = [
  "windows-sys",
 ]
 

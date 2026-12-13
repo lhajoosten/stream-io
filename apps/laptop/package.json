@@ -5,11 +5,11 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": "24.22.3",
-    "npm": "11.19.1"
+    "node": "26.15.0",
+    "pnpm": "12.14.0"
   },
   "scripts": {
-    "build": "npm run build:setup && npm run build:native",
+    "build": "pnpm run build:setup && pnpm run build:native",
     "build:native": "vite build --config vite.native.config.ts",
     "build:setup": "tsc --noEmit && vite build --config vite.setup.config.ts",
     "test:setup": "playwright test --config playwright.setup.config.ts",
@@ -20,7 +20,10 @@
     "fmt": "oxfmt --write src tests setup-tests mock-account-tests account-tests unit scripts *.config.ts .oxfmtrc.json .oxlintrc.json",
     "fmt:check": "oxfmt --check src tests setup-tests mock-account-tests account-tests unit scripts *.config.ts .oxfmtrc.json .oxlintrc.json",
     "test:unit": "vitest run",
-    "preview:accounts": "vite preview --config vite.accounts.config.ts --host 127.0.0.1"
+    "preview:accounts": "vite preview --config vite.accounts.config.ts --host 127.0.0.1",
+    "test:audit": "vitest run --config vitest.windows-shell.config.ts",
+    "hooks:install": "cd ../.. && husky",
+    "check:style": "pnpm run lint && pnpm run fmt:check"
   },
   "dependencies": {
     "qrcode.react": "4.2.0",
@@ -32,11 +35,13 @@
     "@tailwindcss/vite": "4.3.5",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
+    "husky": "9.1.7",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "tailwindcss": "4.3.5",
-    "typescript": "5.9.3",
+    "typescript": "7.0.2",
     "vite": "7.3.1",
     "vitest": "5.1.2"
-  }
+  },
+  "packageManager": "pnpm@12.14.0"
 }

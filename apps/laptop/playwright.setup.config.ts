@@ -11,7 +11,7 @@ export default defineConfig({
     launchOptions: executablePath ? { executablePath } : {},
   },
   webServer: {
-    command: "npm run preview -- --port 4191 --strictPort",
+    command: "pnpm run preview --port 4191 --strictPort",
     url: baseURL,
     reuseExistingServer: false,
   },

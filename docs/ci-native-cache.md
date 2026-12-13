@@ -9,8 +9,7 @@ missing profiles, features or crates normally.
 The key covers OS, architecture, toolchain and target, build family and
 profiles, the cache action, MSVC setup, both workflows, the staging script,
 and both Rust manifests and locks. Source-only edits keep the key.
-There are no fallback keys. The kit also uses setup-node's lockfile-based npm
-download cache. Both jobs still fetch locked dependencies and run their full
+There are no fallback keys. Both jobs fetch locked dependencies and run their full
 build and verification commands.
 
 ## What crosses runs

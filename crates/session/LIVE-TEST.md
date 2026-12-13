@@ -4,7 +4,7 @@
 
 ## Verify locally without a GPU
 
-Run in this directory with the [native lab toolchain](WINDOWS-LAB.md), Python 3 and the locked dependencies already fetched.
+Run in this directory with the [native lab toolchain](WINDOWS-LAB.md) and the locked dependencies already fetched.
 
 ```sh
 cargo fmt --check
@@ -12,8 +12,8 @@ rustfmt --check --edition 2024 tests/owned_pair/live_codec.rs
 cargo clippy --frozen --features live-test --all-targets -- -D warnings
 cargo clippy --frozen --all-features --all-targets -- -D warnings
 cargo test --frozen --features live-test
-python3 -B tests/run_owned_pair.py --live-test
-python3 -B tests/run_owned_pair.py
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --live-test
+cargo run --frozen --manifest-path tests/runner/Cargo.toml
 ```
 
 The live runner builds disposable Rust codec stand-ins and creates fresh local identities. It uses the real CLI, pipes, process supervisor, policy, TLS 1.3 and close exchange on 127.0.0.1. Only the `loopback-fixture` build accepts `--approve-once <disposable-directory>`, bypasses native dialogs and treats a stdin byte as Stop. This build refuses LAN addresses. The fixtures model codec behavior and timestamps. Their bytes cannot verify H.264 playback, Windows controls or timing.

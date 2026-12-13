@@ -157,9 +157,9 @@ alone cannot tell you whether the other owner stopped or withdrew permission.
 Stop, an unverified pairing or unconfirmed cleanup prevents retry. If cleanup
 is unconfirmed, close the window and verify both devices before any new test.
 
-To verify the setup UI without devices, use the pinned Node and npm versions.
-Run `npm ci --ignore-scripts --no-audit --no-fund`, `npm run test:unit`,
-`npm run build:setup` and `npm run test:setup` with Playwright Chromium
+To verify the setup UI without devices, use the pinned Node and pnpm versions.
+Run `pnpm install --frozen-lockfile --ignore-scripts`, `pnpm run test:unit`,
+`pnpm run build:setup` and `pnpm run test:setup` with Playwright Chromium
 installed. The last command serves only the setup bundle at
 `127.0.0.1:4191` with a mocked bridge. With the locked Rust dependencies
 available, run `cargo test --frozen --features setup-window --bin stream-io-setup-window`
@@ -169,27 +169,27 @@ boundary. Hardware and playback checks use the separate Windows procedures above
 
 ## Run and test locally
 
-Use the Node and npm versions pinned in `.nvmrc` and `package.json`.
+Use the Node and pnpm versions pinned in `.nvmrc` and `package.json`.
 From this directory run these checks.
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run lint
-npm run fmt:check
-npm run test:unit
-npm run build
-npx --no-install playwright install --only-shell chromium
-npm run test:setup
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run lint
+pnpm run fmt:check
+pnpm run test:unit
+pnpm run build
+pnpm exec playwright install --only-shell chromium
+pnpm run test:setup
 ```
 
-`npm run build` generates `dist-native/` for the connection shell and
+`pnpm run build` generates `dist-native/` for the connection shell and
 `dist-setup/` for the setup window. The Playwright setup suite uses a
 mocked native bridge with the built setup assets. To use a local Chromium
 build, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its absolute path.
 
 ## Windows shell checks
 
-Build the native page from this directory with `npm run build:native`.
+Build the native page from this directory with `pnpm run build:native`.
 Use an x64 Visual Studio developer prompt with MSVC 14.44,
 SDK 10.0.26100.0 and the Rust version pinned in
 `src-tauri/rust-toolchain.toml`.
@@ -203,13 +203,12 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 The default `stream-io-laptop-shell.exe` opens the actual no-media
 connection controls. On approved Windows devices, follow the
 [connection and revocation guide](../../crates/session/WINDOWS-LAB.md).
-The [Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml)
-also builds the connection preview with `--no-default-features --features native-session`
-and checks the default executable in an owned WebView2 window.
+The [local Windows shell proof](tests/windows-shell/README.md) covers the
+native build, mock checks and owned WebView2 startup in a disposable Windows VM.
 
-## Hosted split-layout experiment
+## Split-layout experiment
 
-A separate hosted-only binary compares the pinned Tauri 2.13 split-window API
+A separate test binary compares the pinned Tauri 2.13 split-window API
 with the existing standalone Wry geometry fixture. It uses
 `Window::add_child` behind the explicit `hosted-layout-probe` Cargo feature;
 Tauri calls that API unstable, so the default laptop shell neither enables it
@@ -218,7 +217,7 @@ nor builds the probe. No choice of production composition API is made here.
 The probe creates a bounded initial split once in startup setup, never in a
 synchronous command or window/menu event. The embedded native connection page uses the same exact-origin navigation, no-download and no-new-window rules,
 config and CSP. A fixed Win32 black rectangle has no paint callback or media
-data. The hosted runner verifies Tauri-reported WebView bounds, obtains the
+data. The local Windows runner verifies Tauri-reported WebView bounds, obtains the
 sibling rectangle from Win32 in parent coordinates, sees the bundled controls
 by owned Window UI Automation, and checks regular exit and Job cleanup. This
 is geometry only: it scripts an owned resize, minimize, and restore in
@@ -227,7 +226,7 @@ remeasures both exact separated rectangles. It is not a test of a production
 window-event handler, playback, new permissions, or an end-user feature.
 Executables are not published.
 
-The same hosted probe also exposes two fixed native test intents. After
+The same probe also exposes two fixed native test intents. After
 owned accessibility verification, the Job runner resolves the two menu
 command IDs from exact item labels and sends a bounded command sequence
 only to its own window. A native-only receipt proves start, busy rejection,
@@ -235,7 +234,7 @@ stop, idle stop, fresh restart, and final stop. The probe owns no decoder,
 media, timer, WebView IPC, or production command. Test menu geometry and
 intent delivery do not imply actual video playback.
 
-## Hosted fixed-media experiment
+## Fixed-media experiment
 
 A second explicit feature, `hosted-media-probe`, builds a disposable binary
 using the existing fixed decoder ABI and native painter. It does not ship,
@@ -274,21 +273,31 @@ real hardware qualification.
 `private-fixed-preview` is an explicit Windows feature for the normal
 `stream-io-laptop-shell` entry point, not the hosted fault-test executable.
 It opts into the pinned Tauri split-window API and links the same pinned
-local software decoder ABI as the fixture. The
-[Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml)
-compiles the private feature to its own target directory with the
-Windows SDK/MSVC pins; nothing is distributed or added to installer packaging.
+local software decoder ABI as the fixture. Use a separate target directory
+for this private build and keep its executable out of installer packages.
 
-For a private local build, use the workflow's pinned Node/npm and
-`npm run build:native` to rebuild the embedded assets. Use an x64 MSVC 14.44 developer prompt with
-Windows SDK 10.0.26100.0 and the pinned Rust toolchain from `src-tauri/`.
-Follow the workflow's **Compile verified_clip.lib for fixed media and
-private preview** step to build the library from the repository sources. From
-`src-tauri/`, with that library present, use the workflow's **Build private
-preview using the normal app entry point** command (substitute your own
-private temporary library/target directories). Launch the resulting
-`stream-io-laptop-shell.exe` manually when you are ready; never override
-the target directory used for the ordinary connection-shell build.
+Use the Node and pnpm versions pinned in `apps/laptop` and run `pnpm run build:native`
+there to rebuild the embedded assets. Fetch the locked dependencies from
+`src-tauri/` for `x86_64-pc-windows-msvc`. Open an x64 MSVC 14.44 developer
+prompt with Windows SDK 10.0.26100.0 and Rust 1.100.1. From the repository root,
+build the fixed software clip library and link the private preview.
+
+```bat
+set "src=%CD%\prototypes\windows-video"
+set "out=%TEMP%\stream-io-preview-%RANDOM%"
+set "TAURI_CONFIG="
+mkdir "%out%" || exit /b 1
+pushd "%out%" || exit /b 1
+cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MD /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DSTREAM_IO_TEST_PANE_ABI /c "%src%\inbox-h264\main.cpp" "%src%\pattern\pattern.cpp" || exit /b 1
+lib /nologo /OUT:verified_clip.lib main.obj pattern.obj || exit /b 1
+popd
+cargo +1.100.1 rustc --frozen --release --target x86_64-pc-windows-msvc --target-dir "%out%\target" --manifest-path apps/laptop/src-tauri/Cargo.toml --no-default-features --features private-fixed-preview --bin stream-io-laptop-shell -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib
+```
+
+On an approved disposable Windows desktop, launch the resulting
+`stream-io-laptop-shell.exe` manually. For automated geometry, fixed-media,
+private preview and status checks, follow the
+[local Windows shell proof](tests/windows-shell/README.md).
 
 When selected at build time, the native **Fixed offline preview** menu has
 two no-argument Play/Stop actions alongside the static native page.
@@ -321,10 +330,10 @@ only. Play and Stop still work without opening Diagnostics.
 The deterministic continuous-source health test is separate. Run
 `cargo test --frozen --lib --test fixture_health_timeline` in `src-tauri/`
 on the pinned Windows build environment after building the assets.
-The hosted private-preview smoke checks the actual decoder and menu,
+The local private-preview proof checks the actual decoder and menu,
 including all four markers, Stop, restart and close with playback active.
 
-## Hosted one-way WebView status proof
+## One-way WebView status proof
 
 `hosted-status-proof` builds a separate disposable native binary and
 static audit page. It is not the normal app or the private preview feature.
@@ -338,4 +347,4 @@ The owned Windows AX check requires the audit heading, a static listener
 readiness marker, and both received states. Failures report only a fixed
 presence mask, not arbitrary AX content. Normal Job teardown is required.
 No default behavior, binary distribution, or product status integration
-is implied by a hosted proof.
+is implied by the local proof.

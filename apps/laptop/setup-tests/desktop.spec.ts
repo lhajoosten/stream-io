@@ -126,6 +126,7 @@ test("laptop opens the GDI viewer only on request and separates local paints fro
   await page.keyboard.down("Enter");
   await page.keyboard.up("Enter");
   await expect(button(page, "Stop")).toBeFocused();
+  await expect(page.getByRole("main")).toContainText("The app finds the paired gaming PC after you approve");
   await expect(button(page, "Review pairing")).toHaveCount(0);
   await expect(button(page, "Motion test")).toHaveCount(0);
   await expect.poll(() => calls.length).toBe(3);
@@ -348,6 +349,90 @@ test("desktop controls fit narrow forced-color and large text layouts", async ({
 });
 
 for (const role of ["host", "laptop"]) {
+  test(`${role} · desktop screens center in spare space and reflow when resized`, async ({ page }, info) => {
+    const host = role === "host";
+    const result = Promise.withResolvers<unknown>();
+    await page.setViewportSize({ width: 1312, height: 1018 });
+    await page.emulateMedia({ colorScheme: host ? "dark" : "light" });
+    const calls = await home(
+      page,
+      role,
+      host ? ["paired", listed, running, result.promise] : ["paired", running, result.promise],
+    );
+    const heading = page.getByRole("heading");
+    await expect(heading).toHaveText(host ? "Share your desktop" : "Watch your gaming PC");
+    const main = page.getByRole("main");
+    const motion = button(page, "Motion test");
+    const footer = page.getByRole("contentinfo");
+    const resolution = page.getByRole("radiogroup", { name: "Stream resolution" });
+    const layout = () =>
+      main.evaluate((element) => {
+        const { left, right, width } = element.getBoundingClientRect();
+        const header = document.querySelector("header")!.getBoundingClientRect();
+        const footer = document.querySelector("footer")!.getBoundingClientRect();
+        const sections = Array.from(element.children, (section) => section.getBoundingClientRect());
+        return {
+          width,
+          horizontalOffset: left - (document.documentElement.clientWidth - right),
+          verticalOffset: header.top - (innerHeight - footer.bottom),
+          gaps: sections.slice(1).map((section, index) => section.top - sections[index].bottom),
+          headerTop: header.top,
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+        };
+      });
+
+    const wide = await layout();
+    expect(Math.abs(wide.horizontalOffset)).toBeLessThan(2);
+    expect(Math.abs(wide.verticalOffset)).toBeLessThan(2);
+    expect(wide.gaps).toHaveLength(3);
+    expect(Math.min(...wide.gaps)).toBeGreaterThanOrEqual(12);
+    await expect(footer).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath("desktop-wide.png") });
+    const fontSize = await motion.evaluate((element) => getComputedStyle(element).fontSize);
+
+    await page.setViewportSize({ width: 860, height: 380 });
+    expect((await layout()).headerTop).toBe(0);
+    await footer.scrollIntoViewIfNeeded();
+    await expect(footer).toBeInViewport({ ratio: 1 });
+
+    await page.setViewportSize({ width: 390, height: 480 });
+    expect(await standard(page).evaluate((element) => element.getBoundingClientRect().top)).toBe(
+      await experimental(page).evaluate((element) => element.getBoundingClientRect().top),
+    );
+
+    await page.setViewportSize({ width: 320, height: 480 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const narrow = await layout();
+    expect(narrow.width).toBeLessThan(wide.width);
+    expect(Math.abs(narrow.horizontalOffset)).toBeLessThan(2);
+    expect(narrow.scrollWidth).toBe(narrow.clientWidth);
+    expect(narrow.headerTop).toBe(0);
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    const resolutionBox = await resolution.boundingBox();
+    expect(resolutionBox?.width).toBeLessThan(narrow.width);
+    expect(await standard(page).evaluate((element) => element.getBoundingClientRect().top)).toBeLessThan(
+      await experimental(page).evaluate((element) => element.getBoundingClientRect().top),
+    );
+    await expect(motion).toHaveCSS("font-size", fontSize);
+    await motion.scrollIntoViewIfNeeded();
+    await expect(motion).toBeInViewport({ ratio: 1 });
+    expect(calls).toEqual([["home_status"]]);
+
+    await page.setViewportSize({ width: 1312, height: 1018 });
+    if (host) {
+      await button(page, "Find displays").click();
+      await display(page).selectOption("0");
+    }
+    await button(page, host ? "Share desktop" : "Watch desktop").click();
+    await expect(heading).toHaveText("Desktop session in progress");
+    expect(Math.abs((await layout()).verticalOffset)).toBeLessThan(2);
+
+    result.resolve(["complete", [15, 880, 20, host ? null : 877, 21901]]);
+    await expect(heading).toHaveText("Desktop session complete");
+    expect(Math.abs((await layout()).verticalOffset)).toBeLessThan(2);
+  });
+
   test(`${role} · experimental 1440p uses an explicit request and displays only the chosen stream mode`, async ({
     page,
   }, info) => {
@@ -553,6 +638,35 @@ test("a 120 fps decoder failure keeps the requested mode visible and never retri
   expect(calls).toEqual([["home_status"], ["desktop_1440_120_trial_0"]]);
 });
 
+test("the gaming PC shows a local encoder exit before streaming without retrying", async ({ page }) => {
+  await page.setViewportSize({ width: 860, height: 720 });
+  const calls = await home(page, "host", ["paired", listed, ["failed", ["encode", false, "exit_error"]]]);
+  await button(page, "Find displays").click();
+  await display(page).selectOption("0");
+  await experimental(page).check();
+  await button(page, "Share desktop").click();
+  await expect(page.getByRole("heading")).toHaveText("Desktop session interrupted");
+  await expect(page.getByRole("main")).toContainText("Before streaming · Encoder exited with an error (1).");
+  await expect(page.getByRole("main")).toContainText("Keep the approved display connected and visible.");
+  await expect(button(page, "Back to home")).toBeInViewport({ ratio: 1 });
+  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_1440_trial_0"]]);
+});
+
+test("the gaming PC reports when no desktop discovery port is available", async ({ page }) => {
+  const calls = await home(page, "host", ["paired", listed, ["failed", "host_discovery_port_in_use"]]);
+  await button(page, "Find displays").click();
+  await display(page).selectOption("0");
+  await button(page, "Share desktop").click();
+  await expect(page.getByRole("heading")).toHaveText("Desktop session interrupted");
+  await expect(page.getByRole("main")).toContainText(
+    "Windows could not open any of the gaming PC’s desktop discovery ports.",
+  );
+  await expect(page.getByRole("main")).toContainText(
+    "Close any other Stream I/O pairing or sharing sessions",
+  );
+  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_trial_0"]]);
+});
+
 test("choosing a smaller display cannot silently downgrade the stream", async ({ page }, info) => {
   await page.setViewportSize({ width: 860, height: 720 });
   const calls = await home(page, "host", [
@@ -583,6 +697,7 @@ test("choosing a smaller display cannot silently downgrade the stream", async ({
   await page.screenshot({ path: info.outputPath("desktop-incompatible.png"), fullPage: true });
   await display(page).selectOption("1");
   await button(page, "Share desktop").click();
+  await expect(page.getByRole("main")).toContainText("the paired addresses on your private network");
   await expect(page.getByRole("main")).toContainText(
     "choose the same resolution, frame rate, bitrate and duration",
   );

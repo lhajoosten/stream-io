@@ -4,8 +4,11 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace {
@@ -137,16 +140,58 @@ void exercise_frame_limit() {
            "frame overflow mutated the fixture");
 }
 
+std::filesystem::path create_scratch_directory() {
+    const auto parent = std::filesystem::current_path();
+    std::random_device random;
+    for (unsigned attempt = 0; attempt < 32; ++attempt) {
+        const auto candidate = parent / ("fixture-accumulator-" + std::to_string(random()) +
+                                         "-" + std::to_string(random()));
+        std::error_code error;
+        if (std::filesystem::create_directory(candidate, error)) {
+            return candidate;
+        }
+        if (error && error != std::errc::file_exists) {
+            throw std::filesystem::filesystem_error("create test directory", candidate, error);
+        }
+    }
+    throw std::runtime_error("could not reserve a fresh test directory");
+}
+
+class ScratchDirectory {
+public:
+    ScratchDirectory() : path(create_scratch_directory()) {}
+    ScratchDirectory(const ScratchDirectory&) = delete;
+    ScratchDirectory& operator=(const ScratchDirectory&) = delete;
+
+    ~ScratchDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+        if (error) {
+            std::cerr << "could not remove test directory: " << error.message() << '\n';
+        }
+    }
+
+    const std::filesystem::path path;
+};
+
+void exercise(const std::filesystem::path& directory) {
+    exercise_handoff(directory);
+    exercise_failures();
+    exercise_frame_limit();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 2) {
-            throw std::invalid_argument("provide a fresh test directory");
+        if (argc == 1) {
+            const ScratchDirectory scratch;
+            exercise(scratch.path);
+        } else if (argc == 2) {
+            exercise(argv[1]);
+        } else {
+            throw std::invalid_argument("provide at most one fresh test directory");
         }
-        exercise_handoff(argv[1]);
-        exercise_failures();
-        exercise_frame_limit();
         std::cout << "fixture accumulator checks passed\n";
         return 0;
     } catch (const std::exception& error) {

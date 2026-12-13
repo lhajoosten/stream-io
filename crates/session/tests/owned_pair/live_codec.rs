@@ -1,4 +1,4 @@
-//! Compiled only by tests/run_owned_pair.py in a private disposable directory.
+//! Compiled by the fixture runner in tests/runner in a private disposable directory.
 //! Stand-ins assert the exact pipe, including ticks skipped by the source.
 use std::{
     env, fs,

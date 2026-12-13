@@ -1,4 +1,4 @@
-; Compiled separately in each role's clean staging directory by build.py.
+; Compiled in a clean staging directory for each role.
 #pragma message "Inno Setup compiler " + DecodeVer(VER)
 #if (VER < EncodeVer(6, 3, 0)) || (VER >= EncodeVer(7, 0, 0))
   #error Expected Inno Setup 6.3 or later in the 6.x series

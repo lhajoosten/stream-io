@@ -29,10 +29,25 @@ Studio 2022 (MSVC 14.44 family) and the 10.0.26100.0 Windows SDK.
 cl /nologo /Bv /std:c++17 /EHsc /W4 /WX /O2 /MT prototypes\windows-dxgi-capture\main.cpp /Fedxgi-capture-probe.exe /link /MACHINE:X64 dxgi.lib d3d11.lib
 ```
 
-GitHub Actions compiles the probe, checks missing or malformed arguments and
-checks an impossible adapter index. These invocations stop before opening a
-desktop duplication session. The job does not run an acquisition or upload
-the executable.
+From the same local prompt, check argument rejection and adapter lookup before
+opening a desktop duplication session. Run each command separately and check
+its exit code with `echo %ERRORLEVEL%`. The malformed and missing arguments
+must print `usage:` and exit 2. The impossible adapter index must print
+`stage=adapter-unavailable` and exit 3.
+
+```bat
+dxgi-capture-probe.exe
+dxgi-capture-probe.exe 0 0
+dxgi-capture-probe.exe --confirm-clean-output -1 0
+dxgi-capture-probe.exe --confirm-clean-output 0 4294967296
+dxgi-capture-probe.exe --confirm-clean-output 4294967295 0
+dxgi-capture-probe.exe --check-host-routing 0 0 1234 00000000:00000000
+dxgi-capture-probe.exe --check-host-routing 0 0 0x1234 broken
+dxgi-capture-probe.exe --check-host-routing 4294967295 0 0x1234 00000000:00000000
+dxgi-capture-probe.exe --confirm-clean-nvidia-output 0 0 0x1234 00000000:00000000 DISPLAY02
+dxgi-capture-probe.exe --confirm-clean-nvidia-output 0 0 0x1234 00000000:00000000
+dxgi-capture-probe.exe --confirm-clean-nvidia-output 4294967295 0 0x1234 00000000:00000000 DISPLAY2
+```
 
 ## Metadata-only NVIDIA host routing check
 

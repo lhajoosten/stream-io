@@ -22,15 +22,18 @@ Stream I/O distribution.
 
 ## Rehearse without uploading
 
-1. Package-related PRs targeting `main` run offline tests and build the PR merge revision. To rehearse a **released** revision after this workflow lands, open **Actions → Windows connection preview → Run workflow** on protected default `main`. Enter the exact `vX.Y.Z` tag and independently reviewed 40-character lowercase landing SHA. Leave **publish** unchecked. For example, `v0.2.0` corresponds to `b64709c4cccd48824e863baf29d590e621617610`. Verify current metadata before use.
+1. Open **Actions → Windows connection preview → Run workflow** on protected default `main` to rehearse an existing release. Enter the exact `vX.Y.Z` tag and independently reviewed 40-character lowercase landing SHA. Leave **publish** unchecked. For example, `v0.2.0` corresponds to `b64709c4cccd48824e863baf29d590e621617610`. Verify current metadata before use.
 2. Require a green **check** job. Manual runs check the release record and first parent against the history of the workflow commit on main. The published release name, tag, target SHA and lightweight tag reference must agree. Drafts and prereleases fail. A skipped job does not count.
-3. Require a green **build** on GitHub-hosted `windows-2022`. Packaging tools come from the workflow commit. A separate checkout at the validated SHA supplies both Cargo projects. The builder uses Rust 1.100.1, [MSVC 14.44 and SDK 10.0.26100.0](../../.github/scripts/stream-io-msvc.cmd), a locked fetch and frozen release builds with default features disabled. Only the client enables `native-session`. For source revisions with `vite.native.config.ts`, the workflow uses that revision’s pinned Node and npm versions and runs `npm ci --ignore-scripts --no-audit --no-fund` and `npm run build:native` in that revision’s laptop app directory before Cargo. The client embeds the static HTML and generated Tailwind stylesheet, including its MIT license. Older releases embed their checked-in assets directly. No fixture, setup test, probe, private profile or debug file is staged.
-4. Review the dependency imports, unsigned status, SHA-256 values and the generated notice inventory. The builder checks PE32+ AMD64 and console or GUI identity, then rereads the ZIPs and checks canonical bytes, exact file lists, provenance and hashes. Both rehearsal paths skip artifact upload and **publish**. No downloadable file is retained.
+3. Require a green **build** on GitHub-hosted `windows-2022`. The workflow compiles the pinned Rust packaging tool from its tools checkout. A separate checkout at the validated source SHA supplies both Cargo projects. The builder uses Rust 1.100.1, [MSVC 14.44 and SDK 10.0.26100.0](../../.github/actions/msvc/setup.ts), a locked fetch and frozen release builds with default features disabled. Only the client enables `native-session`. For source revisions with `vite.native.config.ts`, the workflow verifies that revision’s Node and package-manager pins and tracked lockfile before building the native frontend in its laptop app directory. Current sources run `pnpm install --frozen-lockfile --ignore-scripts` and `pnpm run build:native`. Historical npm sources use `npm ci --ignore-scripts --no-audit --no-fund` and `npm run build:native`. The client embeds the static HTML and generated Tailwind stylesheet, including its MIT license. Older releases embed their checked-in assets directly. No fixture, setup test, probe, private profile or debug file is staged.
+4. Review the dependency imports, unsigned status, SHA-256 values and the generated notice inventory. The builder checks PE32+ AMD64 and console or GUI identity, then rereads the ZIPs and checks canonical bytes, exact file lists, provenance and hashes. Rehearsal results are recorded in the job log.
 
-Reproduce the offline checks from the repository root with Git, Python 3.11+ and actionlint. These use synthetic PE headers, two disposable Git revisions and an in-memory GitHub API. They never run a packaged program or use a token.
+Reproduce the offline checks from the repository root with Git, Rust 1.100.1, rustfmt, Clippy and actionlint. These use synthetic PE headers, disposable Git revisions and an in-memory GitHub API. They never run a packaged program or use a token.
 
 ```sh
-python3 -B -m unittest discover -s tools/windows-packages -v -b
+cargo +1.100.1 fetch --locked --manifest-path tools/windows-packages/Cargo.toml
+cargo +1.100.1 fmt --check --manifest-path tools/windows-packages/Cargo.toml
+cargo +1.100.1 clippy --frozen --all-targets --manifest-path tools/windows-packages/Cargo.toml -- -D warnings
+cargo +1.100.1 test --frozen --manifest-path tools/windows-packages/Cargo.toml
 actionlint .github/workflows/windows-packages.yml
 ```
 
@@ -64,9 +67,9 @@ Device use requires [physical preflight](../operations/physical-test-handoff.md)
 
 ## Build the native laptop shell locally
 
-The [ordinary laptop workflow](../../.github/workflows/laptop-client-windows-shell.yml) builds the default native connection shell and exercises the session menu. Its [Tauri configuration](../../apps/laptop/src-tauri/tauri.conf.json) disables bundling. The [native startup smoke](../../apps/laptop/tests/windows-shell/Invoke-LaptopShellSmoke.ps1) requires an eligible hosted desktop and may report **NOT RUN**.
+The [laptop Windows shell checks](../../apps/laptop/README.md#windows-shell-checks) cover startup and the session menu. The [Tauri configuration](../../apps/laptop/src-tauri/tauri.conf.json) disables bundling.
 
-Start from an exact reviewed commit in a clean, restricted checkout. Use Windows x64, the versions in [`.nvmrc`](../../apps/laptop/.nvmrc) and [`package.json`](../../apps/laptop/package.json), an x64 Visual Studio 2022 developer prompt with MSVC **14.44** and Windows SDK **10.0.26100.0**, and the Rust toolchain pinned in [`rust-toolchain.toml`](../../apps/laptop/src-tauri/rust-toolchain.toml). The current pins are Node **24.22.3**, npm **11.19.1**, and Rust **1.100.1**. Confirm that the toolchain outputs are the expected native x64 ones before building. Use already provisioned, approved tooling rather than installing into a recipient’s machine.
+Start from an exact reviewed commit in a clean, restricted checkout. Use Windows x64, the versions in [`.nvmrc`](../../apps/laptop/.nvmrc) and [`package.json`](../../apps/laptop/package.json), an x64 Visual Studio 2022 developer prompt with MSVC **14.44** and Windows SDK **10.0.26100.0**, and the Rust toolchain pinned in [`rust-toolchain.toml`](../../apps/laptop/src-tauri/rust-toolchain.toml). The current pins are Node **26.15.0**, pnpm **12.14.0**, and Rust **1.100.1**. Confirm that the toolchain outputs are the expected native x64 ones before building. Use already provisioned, approved tooling rather than installing into a recipient’s machine.
 
 From the repository root in that developer prompt, run each line and stop on failure. Use a new local Cargo target directory, outside cloud sync. If the chosen directory already exists, stop and select a fresh one before Cargo runs. Clearing `TAURI_CONFIG` prevents inherited overrides; do not edit the committed configuration for this build.
 
@@ -75,10 +78,10 @@ git rev-parse HEAD
 git status --short
 echo %VCToolsVersion% %WindowsSDKVersion%
 node --version
-npm --version
+pnpm --version
 cd apps\laptop
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build:native
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run build:native
 cd src-tauri
 set "TAURI_CONFIG="
 set "CARGO_TARGET_DIR=%TEMP%\stream-io-shell-%RANDOM%-%RANDOM%"
@@ -138,7 +141,7 @@ Before approval to deliver, verify Authenticode on the final executable(s) and i
 | Symptom | First safe check |
 | --- | --- |
 | Windows refuses to start the file | Check expected role, x64 target, exact digest, approved signer/status and endpoint policy. Stop if blocked. Record the loader error; never disable Defender or SmartScreen. |
-| Window opens blank or closes early | Verify the actual Evergreen Runtime version and fresh test profile, then confirm the build revision and mode. Rebuild the connection HTML and stylesheet with `npm run build:native` before compiling the shell. A headless or inaccessible desktop can make an optional smoke report **NOT RUN** rather than a runtime pass. Do not reset a real user’s profile to diagnose a hosted fixture. |
+| Window opens blank or closes early | Verify the actual Evergreen Runtime version and fresh test profile, then confirm the build revision and mode. Rebuild the connection HTML and stylesheet with `pnpm run build:native` before compiling the shell. A headless or inaccessible desktop can make an optional smoke report **NOT RUN** rather than a runtime pass. Use the [local laptop shell proof](../../apps/laptop/tests/windows-shell/README.md) with its disposable VM and profile. |
 | Works on a builder, fails on clean Windows | Check PE architecture and dependency imports, SDK versus target OS assumptions, and actual WebView2/VC runtime availability. If an app prerequisite is confirmed, use its approved official installer or package policy; never grab an arbitrary missing DLL. |
 | Local build succeeded but there is no installer | Expected: bundling is disabled. The executable is under `%CARGO_TARGET_DIR%\x86_64-pc-windows-msvc\release`; this workflow does not emit a setup file or upload it. |
 | Connection shell starts with no video | The connection preview tests the encrypted session without media. Use the role-specific [hardware test kit](hardware-test-guide.md) for view-only desktop sharing. |

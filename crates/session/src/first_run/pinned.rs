@@ -15,15 +15,7 @@ impl Pinned {
             return Err("expected SHA-256".into());
         }
         let resolved = crate::local::checked(path.clone(), Some(name)).ok_or("invalid path")?;
-        let mut options = File::options();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-            options.share_mode(FILE_SHARE_READ);
-        }
-        let mut file = options.open(resolved)?;
+        let mut file = stream_io_windows::codec::open_read_only(&resolved)?;
         let mut hash = Context::new(&SHA256);
         let mut buffer = [0; 16384];
         let mut remaining = 128 * 1024 * 1024usize;
