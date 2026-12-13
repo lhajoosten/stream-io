@@ -19,10 +19,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(parent)?;
     fs::create_dir(&destination)?;
 
+    if let Err(error) = stage(&destination) {
+        fs::remove_dir_all(&destination).map_err(|cleanup_error| {
+            format!("Staging failed ({error}). Could not remove {destination:?}: {cleanup_error}")
+        })?;
+        return Err(error);
+    }
+
+    println!("{}", destination.display());
+    Ok(())
+}
+
+fn stage(destination: &Path) -> Result<(), Box<dyn Error>> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut archive = Command::new("git")
         .current_dir(source)
         .args([
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.eol=lf",
             "archive",
             "--format=tar",
             "HEAD",
@@ -34,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .spawn()?;
     let input = archive.stdout.take().expect("piped git archive stdout");
     let unpack = Command::new("tar")
-        .current_dir(&destination)
+        .current_dir(destination)
         .args(["-xf", "-"])
         .stdin(input)
         .status();
@@ -50,6 +66,5 @@ fn main() -> Result<(), Box<dyn Error>> {
         destination.join("Cargo.lock"),
     )?;
     fs::write(destination.join("Cargo.toml"), WORKSPACE)?;
-    println!("{}", destination.display());
     Ok(())
 }

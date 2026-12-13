@@ -75,18 +75,25 @@ cargo +1.100.1 run --frozen --manifest-path tools/production-workspace/Cargo.tom
 cargo +1.100.1 fetch --locked --manifest-path .swarm/build/production/Cargo.toml
 ```
 
-On Windows, generate the frontend with `npm ci` and `npm run build:native`
-in the snapshot's `apps/laptop` directory. Then run this from the worktree root.
+On Windows, use the Node and npm versions pinned in `apps/laptop`. Run
+`npm ci --ignore-scripts` and `npm run build:native` in the snapshot's
+`apps/laptop` directory. Then build from the worktree root in an x64 MSVC
+developer shell.
 
 ```bash
-cargo +1.100.1 build --frozen --release --workspace --manifest-path .swarm/build/production/Cargo.toml
+cargo +1.100.1 build --frozen --release --workspace --target x86_64-pc-windows-msvc --manifest-path .swarm/build/production/Cargo.toml
 ```
 
-On Linux, build the host with `-p stream-io-native-session` in place of
-`--workspace` and use `cargo metadata --frozen --format-version 1` with the
-same manifest to inspect both packages. The workspace shares the laptop's
-tracked lockfile. Release archives use each role's standalone manifest and
-lockfile.
+On Linux, build the host with the following command and use
+`cargo metadata --frozen --format-version 1` with the same manifest to inspect
+both packages.
+
+```bash
+cargo +1.100.1 build --frozen --release -p stream-io-native-session --manifest-path .swarm/build/production/Cargo.toml
+```
+
+The workspace shares the laptop's tracked lockfile. Release archives use
+each role's standalone manifest and lockfile.
 
 Run the conventional title workflow regression tests from the worktree root
 with Rust 1.100.1 and Git.
