@@ -239,6 +239,27 @@ fn collects_frozen_windows_resolution_and_full_attribution() -> Result<()> {
     }
     fixture.metadata.packages.reverse();
     assert_eq!(fixture.cargo()?, cargo);
+    let manifest = fixture
+        .temp
+        .path()
+        .join(windows_packages::WINDOWS)
+        .join("Cargo.toml");
+    write(&manifest, "local fixture")?;
+    assert!(
+        fixture
+            .cargo()
+            .unwrap_err()
+            .to_string()
+            .contains("Incomplete local Cargo resolution")
+    );
+    fixture.metadata.packages.push(Package {
+        name: "stream-io-windows".into(),
+        version: "0.1.0".into(),
+        license: None,
+        source: None,
+        manifest_path: manifest,
+    });
+    assert_eq!(fixture.cargo()?, cargo);
     let npm = web(fixture.temp.path(), &fixture.temp.path().join(LAPTOP))?;
     assert!(npm.contains("Project Nayuki"));
     assert!(npm.contains("Original react-dom text"));

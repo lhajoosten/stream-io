@@ -13,6 +13,13 @@ const HOST_SOURCES: [&str; 4] = [
     "stream-io-host/window.rs",
     "stream-io-host/window/displays.rs",
 ];
+const WINDOWS_SOURCES: [&str; 5] = [
+    "crates/windows/Cargo.toml",
+    "crates/windows/src/codec.rs",
+    "crates/windows/src/key_usage.rs",
+    "crates/windows/src/lib.rs",
+    "crates/windows/src/private_storage.rs",
+];
 
 fn write_file(path: &Path, data: &[u8]) -> Result<()> {
     fs::create_dir_all(path.parent().context("Expected file parent")?)?;
@@ -22,12 +29,13 @@ fn write_file(path: &Path, data: &[u8]) -> Result<()> {
 
 #[test]
 fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
-    for (host, laptop, moved_sources) in [
-        (HOST, LAPTOP, &HOST_SOURCES[..]),
-        (HOST, LAPTOP, &["stream-io-pair.rs"][..]),
-        (HOST, LAPTOP, &[]),
-        (LEGACY_HOST, LAPTOP, &[]),
-        (LEGACY_HOST, LEGACY_LAPTOP, &[]),
+    for (host, laptop, moved_sources, windows) in [
+        (HOST, LAPTOP, &HOST_SOURCES[..], true),
+        (HOST, LAPTOP, &HOST_SOURCES[..], false),
+        (HOST, LAPTOP, &["stream-io-pair.rs"][..], false),
+        (HOST, LAPTOP, &[], false),
+        (LEGACY_HOST, LAPTOP, &[], false),
+        (LEGACY_HOST, LEGACY_LAPTOP, &[], false),
     ] {
         let root = tempfile::tempdir()?;
         let root = root.path();
@@ -87,6 +95,13 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
                 write_file(&root.join(moved).join("unrelated"), b"exclude")?;
             }
         }
+        let windows_neighbor = "crates/windows/src/unrelated.rs";
+        write_file(&root.join(windows_neighbor), b"exclude")?;
+        if windows {
+            for path in WINDOWS_SOURCES {
+                write_file(&root.join(path), path.as_bytes())?;
+            }
+        }
         write_file(&root.join("unrelated"), b"exclude")?;
         write_file(&root.join(".gitignore"), b"ignored\n")?;
         write_file(&root.join(laptop).join("ignored"), b"exclude")?;
@@ -117,6 +132,9 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
                 write_file(&root.join(moved), b"untracked working tree")?;
             }
         }
+        for path in WINDOWS_SOURCES {
+            write_file(&root.join(path), b"stale working tree")?;
+        }
         let archive = tempfile::tempdir()?;
         let mut log = Vec::new();
         archive_source(root, revision, &selected, archive.path(), &mut log)?;
@@ -136,6 +154,15 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
             );
         }
         assert!(!archive.path().join(neighbor).exists());
+        assert!(!archive.path().join(windows_neighbor).exists());
+        for path in WINDOWS_SOURCES {
+            let archived = archive.path().join(path);
+            if windows {
+                assert_eq!(fs::read(archived)?, path.as_bytes());
+            } else {
+                assert!(!archived.exists());
+            }
+        }
         assert!(
             archive
                 .path()

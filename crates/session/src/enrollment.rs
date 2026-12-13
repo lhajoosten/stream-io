@@ -51,7 +51,7 @@ impl Profile {
             (laptop, Role::Laptop, IpAddr::V4(self.client_ip)),
         ] {
             #[cfg(windows)]
-            if !super::key_usage::signature_only(leaf) {
+            if !stream_io_windows::key_usage::signature_only(leaf) {
                 return Err("invalid signing key usage".into());
             }
             let cert = EndEntityCert::try_from(leaf)?;

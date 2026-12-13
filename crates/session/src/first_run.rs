@@ -35,7 +35,7 @@ const KEY: &str = "identity-key.der";
 
 fn create_private(path: &Path) -> Result<()> {
     #[cfg(windows)]
-    if !crate::private_storage::create_private(path) {
+    if !stream_io_windows::private_storage::create_private(path) {
         return Err("cannot create private folder".into());
     }
     #[cfg(unix)]
@@ -58,7 +58,7 @@ fn existing_file(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => {
             #[cfg(windows)]
-            if !crate::private_storage::owner_only(path) {
+            if !stream_io_windows::private_storage::owner_only(path) {
                 return Err("insecure file".into());
             }
             Ok(true)

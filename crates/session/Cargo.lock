@@ -495,10 +495,18 @@ dependencies = [
  "rustls",
  "rustls-webpki",
  "spake2",
+ "stream-io-windows",
  "time",
  "windows",
  "windows-sys",
  "zeroize",
+]
+
+[[package]]
+name = "stream-io-windows"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

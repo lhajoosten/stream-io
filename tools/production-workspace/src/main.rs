@@ -45,6 +45,11 @@ fn stage(destination: &Path) -> Result<(), Box<dyn Error>> {
             "apps/host",
             "apps/laptop",
             "crates/session",
+            "crates/windows/Cargo.toml",
+            "crates/windows/src/lib.rs",
+            "crates/windows/src/codec.rs",
+            "crates/windows/src/key_usage.rs",
+            "crates/windows/src/private_storage.rs",
         ])
         .stdout(Stdio::piped())
         .spawn()?;
@@ -59,8 +64,8 @@ fn stage(destination: &Path) -> Result<(), Box<dyn Error>> {
         return Err("Could not extract the committed production sources".into());
     }
 
-    // The laptop resolves the native-session crate as a path dependency, so
-    // its existing lock covers both members and all their optional features.
+    // The laptop resolves the native-session and Windows path crates, so
+    // its existing lock covers the workspace and its optional features.
     fs::copy(
         destination.join("apps/laptop/src-tauri/Cargo.lock"),
         destination.join("Cargo.lock"),

@@ -10,6 +10,7 @@ on:
       - 'docs/release/windows-packaging.md'
       - 'crates/session/Cargo.toml'
       - 'crates/session/Cargo.lock'
+      - 'crates/windows/**'
       - 'apps/host/src/bin/stream-io-pair.rs'
       - 'apps/host/src/bin/stream-io-host.rs'
       - 'apps/host/src/bin/stream-io-host/window.rs'

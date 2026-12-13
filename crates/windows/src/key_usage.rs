@@ -1,11 +1,11 @@
-//! webpki verifies EKU, chain, name and time. On Windows also require the
-//! separate Key Usage extension to authorize only digital signatures.
+//! Inspect the Key Usage extension using Windows certificate APIs.
 use windows_sys::Win32::Security::Cryptography::{
     CERT_DIGITAL_SIGNATURE_KEY_USAGE, CertCreateCertificateContext, CertFreeCertificateContext,
     CertGetIntendedKeyUsage, X509_ASN_ENCODING,
 };
 
-pub(super) fn signature_only(der: &[u8]) -> bool {
+/// Require the separate Key Usage extension to authorize only digital signatures.
+pub fn signature_only(der: &[u8]) -> bool {
     let Ok(len) = u32::try_from(der.len()) else {
         return false;
     };

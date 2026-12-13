@@ -65,8 +65,8 @@ unsafe fn current_user_matches(sid: PSID) -> bool {
 
 /// Create a new directory with a protected DACL from its first instant.
 /// On an existing directory the caller can only verify, never repair, its ACL.
-#[cfg(all(feature = "live-test", any(not(feature = "loopback-fixture"), test)))]
-pub(super) fn create_private(path: &Path) -> bool {
+#[cfg(feature = "private-directory")]
+pub fn create_private(path: &Path) -> bool {
     use windows_sys::Win32::{
         Security::{
             ACL_REVISION, AddAccessAllowedAceEx, InitializeAcl, InitializeSecurityDescriptor,
@@ -111,7 +111,7 @@ pub(super) fn create_private(path: &Path) -> bool {
     }
 }
 
-pub(super) fn owner_only(path: &Path) -> bool {
+pub fn owner_only(path: &Path) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
     };

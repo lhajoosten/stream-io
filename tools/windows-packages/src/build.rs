@@ -79,7 +79,10 @@ fn notices(metadata: Metadata, supplements: &Path) -> Result<Vec<u8>> {
         let license = package.license.as_deref().unwrap_or_default();
         let Some(source) = package.source else {
             ensure!(
-                matches!(name, "stream-io-native-session" | "stream-io-laptop-shell"),
+                matches!(
+                    name,
+                    "stream-io-native-session" | "stream-io-laptop-shell" | "stream-io-windows"
+                ),
                 "Unknown path dependency"
             );
             continue;

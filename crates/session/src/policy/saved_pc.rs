@@ -285,7 +285,7 @@ pub(super) fn reserve(dir: &Path) -> Result<File> {
         .truncate(false)
         .open(&path)?;
     #[cfg(windows)]
-    if !crate::private_storage::owner_only(&path) {
+    if !stream_io_windows::private_storage::owner_only(&path) {
         return Err("private session lock required".into());
     }
     guard.try_lock()?;
@@ -324,7 +324,7 @@ fn encode_name(policy: &Policy, name: &str) -> Result<Vec<u8>> {
 
 fn read_name(dir: &Path, policy: &Policy) -> Result<String> {
     #[cfg(windows)]
-    if !crate::private_storage::owner_only(&dir.join(NAME)) {
+    if !stream_io_windows::private_storage::owner_only(&dir.join(NAME)) {
         return Err("private preference required".into());
     }
     let bytes = crate::read(dir, NAME)?;

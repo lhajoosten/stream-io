@@ -80,13 +80,18 @@ fn cargo(
     loader_sha: &str,
     run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
 ) -> Result<String> {
-    let locals = BTreeMap::from([
+    let mut locals = BTreeMap::from([
         ("stream-io-audio-clock", AUDIO),
         ("stream-io-audio-output", "prototypes/windows-audio/output"),
         ("stream-io-input-fixture", INPUT),
         ("stream-io-native-session", crates.host.as_str()),
         ("stream-io-laptop-shell", crates.client.as_str()),
     ]);
+    // Historical source archives predate the Windows path crate.
+    let windows = windows_packages::WINDOWS;
+    if work.join(windows).join("Cargo.toml").is_file() {
+        locals.insert("stream-io-windows", windows);
+    }
     let mut local = BTreeSet::new();
     let mut registry = BTreeMap::<_, Package>::new();
     for (directory, features) in [

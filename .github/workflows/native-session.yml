@@ -11,6 +11,7 @@ on:
       - 'tests/Cargo.lock'
       - 'tests/integration/preview-policy/**'
       - 'crates/session/**'
+      - 'crates/windows/**'
       - 'apps/host/src/bin/stream-io-pair.rs'
       - 'apps/host/src/bin/stream-io-host.rs'
       - 'apps/host/src/bin/stream-io-host/window.rs'
@@ -35,6 +36,7 @@ on:
       - 'tests/Cargo.lock'
       - 'tests/integration/preview-policy/**'
       - 'crates/session/**'
+      - 'crates/windows/**'
       - 'apps/host/src/bin/stream-io-pair.rs'
       - 'apps/host/src/bin/stream-io-host.rs'
       - 'apps/host/src/bin/stream-io-host/window.rs'
@@ -79,6 +81,7 @@ jobs:
               'tools/windows-packages/src/lib.rs',
               'crates/session/Cargo.lock',
               'crates/session/Cargo.toml',
+              'crates/windows/Cargo.toml',
               'crates/session/tests/runner/Cargo.lock',
               'crates/session/tests/runner/Cargo.toml',
               'apps/laptop/src-tauri/Cargo.lock',
@@ -109,6 +112,7 @@ jobs:
         run: |
           $manifests = @(
             'crates/session/Cargo.toml'
+            'crates/windows/Cargo.toml'
             'crates/session/tests/runner/Cargo.toml'
             'apps/laptop/src-tauri/Cargo.toml'
             'prototypes/windows-audio/Cargo.toml'
@@ -130,7 +134,7 @@ jobs:
           setlocal
           set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-native"
           call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
-          cargo fmt --check || exit /b 1
+          cargo fmt --all --check || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
           cargo fetch --locked --manifest-path tests\runner\Cargo.toml --target x86_64-pc-windows-msvc || exit /b 1
           cargo clippy --frozen --all-targets -- -D warnings || exit /b 1
@@ -175,7 +179,7 @@ jobs:
           set "CARGO_TARGET_DIR=%RUNNER_TEMP%\stream-io-native"
           set "TAURI_CONFIG="
           call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
-          cargo fmt --check || exit /b 1
+          cargo fmt --all --check || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen --release --target x86_64-pc-windows-msvc --features native-session || exit /b 1
           cargo build --frozen --release --target x86_64-pc-windows-msvc --features native-session --bin stream-io-laptop-shell || exit /b 1

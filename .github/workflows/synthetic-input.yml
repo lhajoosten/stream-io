@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/actions/native-cache/**"
       - .github/workflows/synthetic-input.yml
+      - crates/windows/**
       - prototypes/windows-input/**
       - '!prototypes/windows-input/README.md'
   push:
@@ -13,6 +14,7 @@ on:
     paths:
       - ".github/actions/native-cache/**"
       - .github/workflows/synthetic-input.yml
+      - crates/windows/**
       - prototypes/windows-input/**
       - '!prototypes/windows-input/README.md'
 
@@ -46,6 +48,7 @@ jobs:
             ${{ hashFiles(
               '.github/workflows/synthetic-input.yml',
               'crates/session/Cargo.toml',
+              'crates/windows/Cargo.toml',
               'prototypes/windows-input/Cargo.lock',
               'prototypes/windows-input/Cargo.toml'
             ) }}

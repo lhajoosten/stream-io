@@ -24,6 +24,7 @@ on:
       - 'crates/session/src/bin/stream-io-first-run.rs'
       - 'crates/session/src/first_run.rs'
       - 'crates/session/src/first_run/**'
+      - 'crates/windows/**'
 
 concurrency:
   group: first-run-kit-${{ github.event.pull_request.number }}
@@ -72,6 +73,7 @@ jobs:
               'tools/windows-packages/src/**',
               'crates/session/Cargo.lock',
               'crates/session/Cargo.toml',
+              'crates/windows/Cargo.toml',
               'apps/laptop/src-tauri/Cargo.lock',
               'apps/laptop/src-tauri/Cargo.toml'
             ) }}

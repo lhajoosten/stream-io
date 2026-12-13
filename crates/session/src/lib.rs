@@ -11,8 +11,6 @@ mod enrollment;
 pub mod first_run;
 pub mod host;
 use host::Events;
-#[cfg(windows)]
-mod key_usage;
 #[cfg(feature = "setup-test")]
 pub mod launcher;
 #[cfg(feature = "live-test")]
@@ -21,8 +19,6 @@ pub mod live;
 mod local;
 mod playback;
 mod policy;
-#[cfg(windows)]
-mod private_storage;
 #[cfg(any(feature = "loopback-fixture", feature = "setup-test"))]
 pub mod synthetic_video;
 pub use enrollment::{Change, ReviewError, Role, guided_review, review};
@@ -63,12 +59,12 @@ impl Error for ListenerExpired {}
 fn check_storage(dir: &Path) -> Result<()> {
     #[cfg(windows)]
     {
-        if !private_storage::owner_only(dir) {
+        if !stream_io_windows::private_storage::owner_only(dir) {
             return Err("owner-only directory required".into());
         }
         for file in ["identity-key.der", "pair.policy", "pair.lock"] {
             let path = dir.join(file);
-            if path.try_exists()? && !private_storage::owner_only(&path) {
+            if path.try_exists()? && !stream_io_windows::private_storage::owner_only(&path) {
                 return Err("owner-only storage required".into());
             }
         }

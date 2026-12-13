@@ -18,6 +18,13 @@ const HOST_SOURCES: [&str; 4] = [
     "stream-io-host/window.rs",
     "stream-io-host/window/displays.rs",
 ];
+const WINDOWS_SOURCES: [&str; 5] = [
+    "crates/windows/Cargo.toml",
+    "crates/windows/src/codec.rs",
+    "crates/windows/src/key_usage.rs",
+    "crates/windows/src/lib.rs",
+    "crates/windows/src/private_storage.rs",
+];
 const HEADERS: &[u8] = b"8664 machine (x64)\r\n  3 subsystem (Windows CUI)\r\n";
 const HOST_FILES: [&str; 5] = [
     "stream-io-first-run.exe",
@@ -153,10 +160,10 @@ struct Checkout {
 
 impl Checkout {
     fn new() -> Self {
-        Self::with_host_sources(HOST, LAPTOP, &HOST_SOURCES)
+        Self::with_layout(HOST, LAPTOP, &HOST_SOURCES, true)
     }
 
-    fn with_host_sources(host: &str, app: &str, moved_sources: &[&str]) -> Self {
+    fn with_layout(host: &str, app: &str, moved_sources: &[&str], windows: bool) -> Self {
         let source = tempfile::tempdir().unwrap();
         let root = source.path();
         git(root, &["init", "-q"]).unwrap();
@@ -174,12 +181,18 @@ impl Checkout {
             };
             sources.insert(format!("{directory}/src/bin/{source}"));
         }
+        if windows {
+            sources.extend(WINDOWS_SOURCES.map(str::to_owned));
+        }
         for source in &sources {
             let path = root.join(source);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"fixture").unwrap();
         }
         let neighbor = root.join("apps/host/src/bin/stream-io-host/window/unrelated.rs");
+        fs::create_dir_all(neighbor.parent().unwrap()).unwrap();
+        fs::write(neighbor, b"exclude").unwrap();
+        let neighbor = root.join("crates/windows/src/unrelated.rs");
         fs::create_dir_all(neighbor.parent().unwrap()).unwrap();
         fs::write(neighbor, b"exclude").unwrap();
         write_package(root, app);
@@ -306,12 +319,13 @@ fn exact_roles_and_independent_digest_inventory() {
 #[test]
 fn archive_uses_the_historical_layouts() {
     for (host, app, moved_sources) in [
+        (HOST, LAPTOP, &HOST_SOURCES[..]),
         (HOST, LAPTOP, &["stream-io-pair.rs"][..]),
         (HOST, LAPTOP, &[]),
         (LEGACY_HOST, LAPTOP, &[]),
         (LEGACY_HOST, LEGACY_LAPTOP, &[]),
     ] {
-        let checkout = Checkout::with_host_sources(host, app, moved_sources);
+        let checkout = Checkout::with_layout(host, app, moved_sources, false);
         checkout.stage(fixture_files, HEADERS).unwrap();
         let inventory = fs::read_to_string(checkout.destination.join("INVENTORY.txt")).unwrap();
         assert!(inventory.starts_with(&format!("Source {}\n", checkout.revision)));

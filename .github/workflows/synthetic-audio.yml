@@ -12,6 +12,7 @@ on:
       - crates/session/tests/audio_trial*
       - crates/session/tests/runner/**
       - crates/session/tests/owned_pair/live_codec.rs
+      - crates/windows/**
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
   push:
@@ -26,6 +27,7 @@ on:
       - crates/session/tests/audio_trial*
       - crates/session/tests/runner/**
       - crates/session/tests/owned_pair/live_codec.rs
+      - crates/windows/**
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
 
@@ -65,6 +67,7 @@ jobs:
               'prototypes/windows-audio/Cargo.toml',
               'crates/session/Cargo.lock',
               'crates/session/Cargo.toml',
+              'crates/windows/Cargo.toml',
               'crates/session/tests/runner/Cargo.lock',
               'crates/session/tests/runner/Cargo.toml',
               'prototypes/windows-audio/output/Cargo.lock',
@@ -120,6 +123,7 @@ jobs:
               '.github/scripts/stream-io-msvc.cmd',
               'prototypes/windows-audio/Cargo.toml',
               'crates/session/Cargo.toml',
+              'crates/windows/Cargo.toml',
               'prototypes/windows-audio/output/Cargo.lock',
               'prototypes/windows-audio/output/Cargo.toml'
             ) }}

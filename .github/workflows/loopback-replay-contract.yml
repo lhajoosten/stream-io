@@ -8,6 +8,7 @@ on:
       - '.github/workflows/loopback-replay-contract.yml'
       - 'prototypes/lan-video-contract/**'
       - 'crates/session/**'
+      - 'crates/windows/**'
       - 'apps/host/src/bin/stream-io-pair.rs'
       - 'apps/host/src/bin/stream-io-host.rs'
       - 'apps/host/src/bin/stream-io-host/window.rs'
@@ -19,6 +20,7 @@ on:
       - '.github/workflows/loopback-replay-contract.yml'
       - 'prototypes/lan-video-contract/**'
       - 'crates/session/**'
+      - 'crates/windows/**'
       - 'apps/host/src/bin/stream-io-pair.rs'
       - 'apps/host/src/bin/stream-io-host.rs'
       - 'apps/host/src/bin/stream-io-host/window.rs'
@@ -49,7 +51,8 @@ jobs:
             ${{ hashFiles(
               '.github/workflows/loopback-replay-contract.yml',
               'crates/session/Cargo.lock',
-              'crates/session/Cargo.toml'
+              'crates/session/Cargo.toml',
+              'crates/windows/Cargo.toml'
             ) }}
           locks: crates/session/Cargo.lock
       - name: Prepare the disposable certificate generator

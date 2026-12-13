@@ -298,20 +298,10 @@ impl Approved {
                 }
             }
         }
+        // Both display codecs use pipes and their own native windows.
+        // Ctrl+C stays with the console supervisor when launched by CLI.
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            use windows_sys::Win32::System::Threading::{
-                CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
-            };
-            // Both display codecs use pipes and their own native windows.
-            // Ctrl+C stays with the console supervisor when launched by CLI.
-            let mut flags = CREATE_NEW_PROCESS_GROUP;
-            if self.display() {
-                flags |= CREATE_NO_WINDOW;
-            }
-            command.creation_flags(flags);
-        }
+        stream_io_windows::codec::set_process_group(&mut command, self.display());
         Ok((command, file))
     }
 }
@@ -324,15 +314,7 @@ pub(super) fn pinned_command(
     expected_sha256: [u8; 32],
 ) -> Result<(Command, File)> {
     let path = local::checked(executable, Some(name)).ok_or("unsupported path")?;
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-        options.share_mode(FILE_SHARE_READ);
-    }
-    let mut file = options.open(&path)?;
+    let mut file = stream_io_windows::codec::open_read_only(&path)?;
     let mut hash = Context::new(&SHA256);
     let mut buffer = [0; 16 * 1024];
     let mut remaining = 128 * 1024 * 1024usize;
