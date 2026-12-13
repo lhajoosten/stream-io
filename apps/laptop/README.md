@@ -203,9 +203,9 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 The default `stream-io-laptop-shell.exe` opens the actual no-media
 connection controls. On approved Windows devices, follow the
 [connection and revocation guide](../../crates/session/WINDOWS-LAB.md).
-The [Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml)
-also builds the connection preview with `--no-default-features --features native-session`
-and checks the default executable in an owned WebView2 window.
+The [local verification guide](../../CONTRIBUTING.md#windows-kits-shells-and-probes)
+lists the native build and mock shell checks. The owned WebView2 startup smoke
+still requires the hosted harness environment.
 
 ## Hosted split-layout experiment
 
@@ -274,21 +274,31 @@ real hardware qualification.
 `private-fixed-preview` is an explicit Windows feature for the normal
 `stream-io-laptop-shell` entry point, not the hosted fault-test executable.
 It opts into the pinned Tauri split-window API and links the same pinned
-local software decoder ABI as the fixture. The
-[Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml)
-compiles the private feature to its own target directory with the
-Windows SDK/MSVC pins; nothing is distributed or added to installer packaging.
+local software decoder ABI as the fixture. Use a separate target directory
+for this private build and keep its executable out of installer packages.
 
-For a private local build, use the workflow's pinned Node/npm and
-`npm run build:native` to rebuild the embedded assets. Use an x64 MSVC 14.44 developer prompt with
-Windows SDK 10.0.26100.0 and the pinned Rust toolchain from `src-tauri/`.
-Follow the workflow's **Compile verified_clip.lib for fixed media and
-private preview** step to build the library from the repository sources. From
-`src-tauri/`, with that library present, use the workflow's **Build private
-preview using the normal app entry point** command (substitute your own
-private temporary library/target directories). Launch the resulting
-`stream-io-laptop-shell.exe` manually when you are ready; never override
-the target directory used for the ordinary connection-shell build.
+Use the Node and npm versions pinned in `apps/laptop` and run `npm run build:native`
+there to rebuild the embedded assets. Fetch the locked dependencies from
+`src-tauri/` for `x86_64-pc-windows-msvc`. Open an x64 MSVC 14.44 developer
+prompt with Windows SDK 10.0.26100.0 and Rust 1.100.1. From the repository root,
+build the fixed software clip library and link the private preview.
+
+```bat
+set "src=%CD%\prototypes\windows-video"
+set "out=%TEMP%\stream-io-preview-%RANDOM%"
+set "TAURI_CONFIG="
+mkdir "%out%" || exit /b 1
+pushd "%out%" || exit /b 1
+cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MD /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DSTREAM_IO_TEST_PANE_ABI /c "%src%\inbox-h264\main.cpp" "%src%\pattern\pattern.cpp" || exit /b 1
+lib /nologo /OUT:verified_clip.lib main.obj pattern.obj || exit /b 1
+popd
+cargo +1.100.1 rustc --frozen --release --target x86_64-pc-windows-msvc --target-dir "%out%\target" --manifest-path apps/laptop/src-tauri/Cargo.toml --no-default-features --features private-fixed-preview --bin stream-io-laptop-shell -- -L "native=%out%" -l static=verified_clip -C link-arg=mfplat.lib -C link-arg=mf.lib -C link-arg=mfuuid.lib
+```
+
+On an approved disposable Windows desktop, launch the resulting
+`stream-io-laptop-shell.exe` manually. The automated WebView2 geometry,
+fixed-media, private preview and status checks still need the hosted harness
+environment.
 
 When selected at build time, the native **Fixed offline preview** menu has
 two no-argument Play/Stop actions alongside the static native page.

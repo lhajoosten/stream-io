@@ -1,3 +1,3 @@
 [workspace]
 resolver = "3"
-members = ["integration/preview-policy"]
+members = ["integration/browser", "integration/preview-policy"]

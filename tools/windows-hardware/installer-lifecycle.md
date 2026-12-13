@@ -1,10 +1,10 @@
 # Installer lifecycle checks
 
-The [read-only workflow](../../.github/workflows/installer-lifecycle.yml) runs on
-a fresh GitHub-hosted Windows Server 2022 VM for changes to these tools, the
-workflow or the MSVC setup script on PRs into `main` and pushes to `main`.
-It publishes nothing. It uses the real installation directories and HKCU
-registrations. Use the workflow on a disposable runner only.
+Run `cargo +1.100.1 test --frozen --manifest-path tools/windows-hardware/Cargo.toml`
+for the installer policy and accessibility defaults. The real `lifecycle`
+entry still requires a GitHub-hosted Windows Server 2022 VM through its
+environment guard. It uses the real installation directories and HKCU
+registrations. Use a fresh disposable Windows VM for the manual checks below.
 
 The job compiles the original [pre-brand template](installer-lifecycle-legacy.iss)
 from `88fcefc` and the [current template](installer.iss) with the runner's Inno
@@ -45,7 +45,7 @@ application launches, network pairing or uploads are involved.
 Use clean disposable VMs already configured for light, dark and high contrast,
 including 100%, 150% and 250% scaling. Record Windows and Setup versions, role,
 theme, scale and observations. Use verified installers from the same build.
-These checks require a human observer and remain separate from CI.
+These checks require a human observer.
 
 1. For each role, confirm the visible **Stream-IO Installer** title, role,
    readable text and buttons, and no clipped or overlapping controls. In high

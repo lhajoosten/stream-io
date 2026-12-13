@@ -4,8 +4,6 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "23 5 * * 1"
-  pull_request:
-    paths: [".github/workflows/upkeep.yml"]
 
 permissions:
   contents: read

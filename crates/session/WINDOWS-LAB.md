@@ -6,7 +6,7 @@ This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks
 
 ## Disposable verification
 
-Run from this directory with Rust 1.100.1 and a native compiler. The [dedicated Windows workflow](../../.github/workflows/native-session.yml) uses the pinned x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Choose the local Rust host target for the fetch. The example uses native Windows.
+Run from this directory with Rust 1.100.1 and a native compiler. For native Windows use x64 MSVC 14.44 and SDK 10.0.26100.0. Choose the local Rust host target for the fetch. The example uses native Windows.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = '1.100.1'
@@ -84,7 +84,7 @@ foreach ($image in $pairExe, $hostExe, $clientExe) {
 }
 ```
 
-The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `npm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. The [Windows shell workflow](../../.github/workflows/laptop-client-windows-shell.yml) covers the default connection shell and private preview separately.
+The native feature serves only local HTML and CSS through the existing Tauri origin and CSP. The native menu updates one polite status region with fixed text. No saved name, address or error detail is sent to the page. The WebView cannot approve, connect, supply paths or transmit data. Rebuild `dist-native` with `npm run build:native` before compiling the shell after page or build changes. Cargo embeds only the static page and generated Tailwind stylesheet. Node is only needed at build time. See the [laptop guide](../../apps/laptop/README.md#private-normal-app-fixed-preview-build) for the separate private preview build.
 
 The session library pins rustls and webpki with the ring provider. They supply TLS, certificate checks, randomness and SHA-256 without system roots. The existing locked windows-sys release supplies Windows owner dialogs, access checks and certificate Key Usage inspection. The application adds no new protocol downgrade or system trust path. A build does not sign the binaries. Follow existing execution policy, including any required signing and verification. Record the final revision, binary hashes, signing status, Windows version and authorized environment separately from connection outcomes.
 

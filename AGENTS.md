@@ -16,6 +16,8 @@ Use only Rust, C++ and TypeScript for executable source. Ordinary markup, config
 
 Check correctness, maintainability, security, regression risk, coverage and performance for the affected behavior. Verify through the normal entry point and report the revision, environment, commands, observed results and evidence gaps. Use the actual target Windows devices for hardware acceptance gates. Record enough detail for a repeatable run.
 
+Run the applicable [local test suites](CONTRIBUTING.md#verify-the-change) before proposing a change. Use dedicated local test entry points for validation and keep GitHub Actions for release operations and scheduled or manually dispatched upkeep.
+
 Use static Tailwind utilities and React component slots or variants. Do not write CSS, inline styles or CSS-in-JS. Run `npm run lint` in `apps/laptop`.
 
 Require authentication and authorization for media, control and input. Validate external inputs and protect credentials, pairing material and sensitive session data. Keep suspected vulnerability details private and follow the [security policy](SECURITY.md).

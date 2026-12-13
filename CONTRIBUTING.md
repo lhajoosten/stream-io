@@ -44,6 +44,13 @@ for exclusions, including brand assets and promotional media.
 
 ## Verify the change
 
+Run the local suites that cover the affected entry points. Use a disposable
+Windows VM for tests that open owned windows, run installer lifecycles, or use
+test profiles and registrations. For changes to physical capture, presentation,
+audio or input, use approved target devices for hardware acceptance.
+
+### Portable C++ and Rust
+
 Run the repository's portable suite from the root of your worktree. It requires
 CMake and CTest 3.20 or newer, a build tool such as Make, Rust 1.100.1, and a
 C++17 compiler that accepts GCC-style options. Set `CXX` before configuring
@@ -58,13 +65,110 @@ ctest --test-dir .swarm/build/portable --build-config Release --output-on-failur
 ```
 
 Run the portable Rust preview diagnostics and lifecycle policy tests from
-the worktree root with Rust 1.100.1, the version pinned in Windows CI.
+the worktree root with Rust 1.100.1.
 The workspace lives under `tests/` because Rolling Release treats a root Cargo
 manifest as a release input.
 
 ```bash
+cargo +1.100.1 fmt --manifest-path tests/Cargo.toml --all --check
+cargo +1.100.1 clippy --manifest-path tests/Cargo.toml --workspace --frozen --all-targets -- -D warnings
 cargo test --manifest-path tests/Cargo.toml --workspace --frozen
 ```
+
+### Laptop UI and accounts
+
+Use the Node and npm versions pinned in `apps/laptop/.nvmrc` and
+`apps/laptop/package.json`. From the worktree root on Linux or WSL, install
+dependencies and Playwright's pinned Chromium headless shell. If Chromium's
+system libraries are missing, use Playwright's `install --with-deps` on a
+disposable test environment, or supply an installed Chromium binary through
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE` as described in the account test guide.
+
+```bash
+(cd apps/laptop && npm ci --ignore-scripts --no-audit --no-fund)
+(cd prototypes/account-service && npm ci --ignore-scripts --no-audit --no-fund)
+(cd apps/laptop && npx --no-install playwright install --only-shell chromium)
+cargo +1.100.1 test --frozen --manifest-path tests/Cargo.toml -p stream-io-browser-tests --test browser -- --ignored --nocapture
+```
+
+The opt-in test runs lint, format, unit tests and the normal build before using
+headless Chromium for setup and mocked account controls. The real account
+test starts the service with a disposable database and loopback SMTP receiver.
+See the [account test guide](apps/laptop/account-tests/README.md) for precise
+fixtures and individual commands.
+
+### Audio, input, pairing and replay
+
+Before frozen Cargo tests, fetch each manifest's dependencies with
+`cargo +1.100.1 fetch --locked --manifest-path <manifest>`. Add
+`--target x86_64-pc-windows-msvc` when preparing native Windows builds. Use a
+native C compiler for `ring`. On Windows, run from an x64 MSVC 14.44 developer
+prompt with SDK 10.0.26100.0.
+
+```text
+cargo +1.100.1 test --frozen --manifest-path prototypes/lan-video-contract/rust/Cargo.toml
+cargo +1.100.1 test --frozen --manifest-path crates/session/Cargo.toml --lib --features loopback-fixture
+cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml
+cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --control
+cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --audio
+cargo +1.100.1 test --frozen --manifest-path prototypes/windows-audio/Cargo.toml
+cargo +1.100.1 run --frozen --manifest-path prototypes/windows-audio/Cargo.toml --quiet
+cargo +1.100.1 test --frozen --manifest-path prototypes/windows-audio/output/Cargo.toml --bin stream-io-audio-output
+cargo +1.100.1 test --frozen --manifest-path prototypes/windows-input/Cargo.toml --bin stream-io-input-fixture
+```
+
+Run standalone Rust format and Clippy checks for affected manifests and build
+the audio-output and input binaries on Windows with `cargo +1.100.1 build
+--frozen --manifest-path <manifest>`. The Windows builds and tests cover
+WASAPI linkage and hidden User32 controls. Run `cargo +1.100.1 run --frozen
+--manifest-path crates/session/tests/runner/Cargo.toml -- --gameplay` on Linux
+for mock audio endpoints, grants, device-loss handling and timing.
+
+Use `-- --first-run` and `-- --live-test` with the session runner for the
+disposable first-run and native synthetic session modes. Select a Windows
+environment with the native compiler for the generated codec binaries. The
+[Windows lab guide](crates/session/WINDOWS-LAB.md) covers release/no-window
+builds, feature combinations and local pairing. The [replay guide](prototypes/lan-video-contract/README.md)
+covers pinned optional media cases. Replay with disposable identities and
+owned-pair revocation checks exercise loopback boundaries.
+
+### Windows kits, shells and probes
+
+- Run `cargo +1.100.1 test --frozen --manifest-path tools/first-run-kit/Cargo.toml`
+  and `cargo +1.100.1 test --frozen --manifest-path tools/windows-hardware/Cargo.toml`.
+  The [first-run kit procedure](docs/release/first-run-kit.md) stages both kit
+  roles at the exact revision and verifies their nine executable hashes.
+  [Role package and ingest procedures](docs/release/windows-packaging.md)
+  cover the separate Desktop (Host) and Laptop packages. The [installer
+  lifecycle guide](tools/windows-hardware/installer-lifecycle.md) lists the
+  cancel, upgrade, decline and removal checks for both roles and the real
+  per-user state they exercise.
+- Build the laptop production and setup variants with the pinned Node/npm,
+  `npm run build:native` and `npm run build:setup` from `apps/laptop`.
+  Run `cargo +1.100.1 test --frozen --release --target x86_64-pc-windows-msvc
+  --manifest-path apps/laptop/src-tauri/Cargo.toml --features native-session`.
+  Repeat with `--features setup-window --bin stream-io-setup-window` instead
+  of `--features native-session`. From `apps/laptop`, run
+  `node tests/windows-shell/ci.ts verify-metadata`,
+  `node tests/windows-shell/ci.ts prepare-audit`, and
+  `node --test tests/windows-shell/smoke.test.ts tests/windows-shell/audit.test.ts`.
+  The audit tests require the built hash-checked audit asset. See the [laptop
+  guide](apps/laptop/README.md) for the private preview build and its local
+  Windows test prerequisites.
+- Use the [API preflight build and PE inspection](prototypes/windows-api-probe/README.md#clean-x64-build)
+  and [DXGI routing probe](prototypes/windows-dxgi-capture/README.md#build-and-smoke)
+  for compile, import and metadata-only checks. Build the [software inbox H.264
+  probe](prototypes/windows-video/inbox-h264/README.md) on Windows for the
+  actual Media Foundation transforms. Use the [synthetic presenter checks](prototypes/windows-video/present/README.md#build-and-check)
+  and the [decoder's C++ and Rust checks](prototypes/windows-video/decode/README.md#portable-checks)
+  for fixture validation before attempting Windows-only presentation.
+- Use the [native pane](prototypes/windows-video/native-pane-four/README.md),
+  [Wry geometry fixture](prototypes/windows-surface-fixture/README.md) and
+  [Wry clip fixture](prototypes/windows-surface-clip-fixture/README.md) on a
+  disposable interactive Windows VM. These checks use generated frames and
+  intentionally owned windows.
+
+### Production compile
 
 To build the production host and laptop Rust packages together, prepare a
 workspace from the current Git commit. Use Rust 1.100.1, Git and tar, and
@@ -95,6 +199,8 @@ cargo +1.100.1 build --frozen --release -p stream-io-native-session --manifest-p
 The workspace shares the laptop's tracked lockfile. Release archives use
 each role's standalone manifest and lockfile.
 
+### Local titles
+
 Check commit subjects against the target branch and validate the proposed pull
 request title locally with Rust 1.100.1 and Git. The checker uses `HEAD` when
 you omit the head revision. Use the actual target branch tip, including for a
@@ -112,6 +218,9 @@ software-decode and reproducibility recipe. The
 [Windows preflight](prototypes/windows-api-probe/README.md) and
 [DXGI metadata probe](prototypes/windows-dxgi-capture/README.md) describe their
 own native build and run steps.
+
+Validate changes to the remaining workflows with `actionlint .github/workflows/*`.
+Check required status checks in branch protection before integration.
 
 Report the exact revision, commands, environment and observed result.
 Separate portable or simulated outcomes, hosted compile results, native

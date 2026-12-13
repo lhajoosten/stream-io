@@ -92,14 +92,11 @@ binaries. Never pass both together.
   policy. A fake clock and generated records cover the full 234,000- and
   468,000-tick schedules, skips, high-frequency QPC arithmetic, bounded
   queues, overrun and drain.
-- [Hosted MSVC](../../../.github/workflows/hosted-msvc-synthetic-video.yml)
-  builds and inspects the sharing executable without running it. A separate
-  Windows test uses generated DXGI and D3D11 descriptors and control
-  messages on private anonymous pipes.
-  CI checks that the kit rejects both display commands. The viewer smoke
-  tests use generated BGRA frames for all three window titles, fullscreen,
-  resizing, clearing and recovery. These checks exercise no
-  desktop acquisition, media transforms or real pairing.
+- Build and inspect the sharing executable from the [local Windows checks](../../../CONTRIBUTING.md#windows-kits-shells-and-probes).
+  The separate Windows test uses generated DXGI and D3D11 descriptors and
+  control messages on private anonymous pipes. The [viewer smoke tests](../decode/README.md#hosted-windows-player-smoke-test)
+  use generated BGRA frames for the three window titles, fullscreen,
+  resizing, clearing and recovery.
 
 ## Owner-only trial
 
