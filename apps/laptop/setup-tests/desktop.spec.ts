@@ -638,6 +638,20 @@ test("a 120 fps decoder failure keeps the requested mode visible and never retri
   expect(calls).toEqual([["home_status"], ["desktop_1440_120_trial_0"]]);
 });
 
+test("the gaming PC shows a local encoder exit before streaming without retrying", async ({ page }) => {
+  await page.setViewportSize({ width: 860, height: 720 });
+  const calls = await home(page, "host", ["paired", listed, ["failed", ["encode", false, "exit_error"]]]);
+  await button(page, "Find displays").click();
+  await display(page).selectOption("0");
+  await experimental(page).check();
+  await button(page, "Share desktop").click();
+  await expect(page.getByRole("heading")).toHaveText("Desktop session interrupted");
+  await expect(page.getByRole("main")).toContainText("Before streaming · Encoder exited with an error (1).");
+  await expect(page.getByRole("main")).toContainText("Keep the approved display connected and visible.");
+  await expect(button(page, "Back to home")).toBeInViewport({ ratio: 1 });
+  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_1440_trial_0"]]);
+});
+
 test("the gaming PC reports when no desktop discovery port is available", async ({ page }) => {
   const calls = await home(page, "host", ["paired", listed, ["failed", "host_discovery_port_in_use"]]);
   await button(page, "Find displays").click();

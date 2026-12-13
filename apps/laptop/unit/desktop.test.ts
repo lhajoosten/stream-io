@@ -101,6 +101,40 @@ describe("paired desktop bridge", () => {
     expect(() => host(["complete", [15, 900, 0, 900, 1]])).toThrow();
   });
 
+  it("allows only matching host encoder observations and keeps generic results", () => {
+    const exit = ["failed", ["encode", false, "exit_error"]];
+    expect(host(exit)).toMatchObject({
+      result: {
+        reason: "failed",
+        stage: "encode",
+        encoderDetail: "Before streaming · Encoder exited with an error (1).",
+      },
+    });
+    expect(host(["timeout", ["encode", true, "inactivity"]])).toMatchObject({
+      result: {
+        reason: "timeout",
+        stage: "encode",
+        encoderDetail: expect.stringContaining("During streaming"),
+      },
+    });
+    expect(host(["failed", "encode"])).toEqual({
+      kind: "ended",
+      result: { reason: "failed", stage: "encode" },
+    });
+    expect(() => laptop(exit)).toThrow();
+    expect(() => hostList(exit)).toThrow();
+    for (const reply of [
+      ["failed", ["encode", false, "inactivity"]],
+      ["timeout", ["encode", true, "exit_other"]],
+      ["failed", ["decode", true, "exit_error"]],
+      ["failed", ["encode", 1, "exit_error"]],
+      ["failed", ["encode", false, "exit_error", "private"]],
+      ["failed", ["encode", false, "__proto__"]],
+      ["failed", ["encode", false, "category=error stage=private"]],
+    ])
+      expect(() => host(reply)).toThrow();
+  });
+
   it("accepts a discovery port conflict only for a gaming PC sharing attempt", () => {
     const reply = ["failed", "host_discovery_port_in_use"];
     expect(host(reply)).toEqual({

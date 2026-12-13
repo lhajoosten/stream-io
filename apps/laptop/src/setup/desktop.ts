@@ -62,9 +62,23 @@ export const advice = {
   completion: "The devices could not confirm a clean finish here. Compare results on both devices.",
 };
 
+const encoderFailures: Record<string, string> = {
+  exit_error: "Encoder exited with an error (1).",
+  exit_usage: "Encoder rejected its arguments (2).",
+  exit_unsupported: "Encoder reported an unsupported operation (3).",
+  exit_mismatch: "Encoder reported a mismatch (4).",
+  exit_other: "Encoder exited unexpectedly.",
+  interrupted: "No encoder failure or timeout was confirmed.",
+};
+const encoderTimeouts: Record<string, string> = {
+  inactivity: "The host saw no progress before the inactivity limit.",
+  total: "The host reached the time limit for this phase.",
+  socket: "The host socket timed out.",
+};
+
 export type Result =
   | { reason: "cancelled" | "viewer" | "cleanup" | "unavailable" | "busy" | "list_failed" | "idle" }
-  | { reason: "failed" | "timeout"; stage: keyof typeof advice }
+  | { reason: "failed" | "timeout"; stage: keyof typeof advice; encoderDetail?: string }
   | { reason: "complete"; pictures: number; skipped: number; paints: number | null; elapsedMs: number };
 
 export type DesktopSession =
@@ -123,6 +137,25 @@ export function readDesktop(
     ) {
       return { kind: "ended", result: { reason } };
     }
+  }
+  if (
+    (reason === "failed" || reason === "timeout") &&
+    role === "host" &&
+    !listing &&
+    Array.isArray(data) &&
+    data.length === 3
+  ) {
+    const [stage, streaming, code] = data;
+    const details = reason === "failed" ? encoderFailures : encoderTimeouts;
+    if (
+      stage !== "encode" ||
+      typeof streaming !== "boolean" ||
+      typeof code !== "string" ||
+      !Object.hasOwn(details, code)
+    )
+      throw new Error();
+    const phase = streaming ? "During streaming" : "Before streaming";
+    return { kind: "ended", result: { reason, stage, encoderDetail: `${phase} · ${details[code]}` } };
   }
   if (
     (reason === "failed" || reason === "timeout") &&

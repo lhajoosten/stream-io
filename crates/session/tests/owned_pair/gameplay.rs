@@ -3,7 +3,7 @@
 use super::*;
 use std::cell::RefCell;
 use stream_io_native_session::live::{
-    Display, Endpoint, Failure, Share, ShareLength, Stage,
+    Display, EncoderObservation, Endpoint, Failure, Limit, Share, ShareLength, Stage,
     gameplay::{Action, Handle, PadEvent, Phase, Reason, Session},
 };
 
@@ -159,7 +159,12 @@ fn target_120(case: &str, host: bool) -> Option<u32> {
 
 fn high_resolution(case: &str, host: bool) -> bool {
     match case {
-        "window-1440-trial" | "window-1440-long" | "window-mismatch-length" => true,
+        "window-1440-trial"
+        | "window-1440-long"
+        | "window-mismatch-length"
+        | "window-1440-exit"
+        | "window-1440-stall"
+        | "window-1440-truncated" => true,
         "window-mismatch-host" => host,
         "window-mismatch-laptop" | "window-mismatch-120-rate" => !host,
         _ => false,
@@ -238,6 +243,24 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
         assert_eq!(result.unwrap_err(), Failure::Cancelled);
     } else if mismatched {
         assert_eq!(result.unwrap_err(), Failure::At(Stage::Connection));
+    } else if host
+        && matches!(
+            case,
+            "window-1440-exit" | "window-1440-stall" | "window-1440-truncated"
+        )
+    {
+        let observation = match case {
+            "window-1440-exit" => EncoderObservation::ExitError,
+            "window-1440-stall" => EncoderObservation::Deadline(Limit::Inactivity),
+            _ => EncoderObservation::Interrupted,
+        };
+        assert_eq!(
+            result.unwrap_err(),
+            Failure::DesktopEncode {
+                streaming: case != "window-1440-exit",
+                observation,
+            }
+        );
     } else if case == "window-wrong-bitrate" {
         assert_ne!(result.unwrap_err(), Failure::Cleanup);
     } else if output.is_some() && !matches!(case, "window-120-stop" | "window-120-revoke") {
@@ -284,6 +307,9 @@ fn endpoint(case: &str, host: bool) {
     let adapter = match case {
         "pending" | "window-pending" if host => "13",
         "window-trial" | "window-1440-trial" => "0",
+        "window-1440-exit" => "15",     // failed exit before first frame
+        "window-1440-stall" => "3",     // blocks after first frame
+        "window-1440-truncated" => "9", // successful exit without END
         "window-wrong-bitrate" => "41",
         "window-long" | "window-1440-long" => "17",
         "window-stop" | "window-120-stop" | "window-120-revoke" => "16",
@@ -404,6 +430,9 @@ fn one_authenticated_display_and_optional_channels() {
         "window-long",
         "window-1440-trial",
         "window-1440-long",
+        "window-1440-exit",
+        "window-1440-stall",
+        "window-1440-truncated",
         "window-120-1440-trial",
         "window-120-1440-long",
         "window-120-1600-trial",

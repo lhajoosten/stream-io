@@ -81,6 +81,7 @@ impl Retry {
                 return self.local_access().err().unwrap_or(Recovery::None);
             }
             Failure::Cancelled
+            | Failure::DesktopEncode { .. }
             | Failure::ViewerClosed
             | Failure::HostDiscoveryPortInUse
             | Failure::Cleanup => {

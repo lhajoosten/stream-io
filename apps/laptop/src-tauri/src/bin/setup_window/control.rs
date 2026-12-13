@@ -300,6 +300,10 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
     let report = match outcome {
         Ok(report) => report,
         Err(Failure::At(at)) => return ("failed", Some((stage(at), "none", None)), None),
+        // A desktop share cannot be retried through the synthetic test.
+        Err(Failure::DesktopEncode { .. }) => {
+            return ("failed", Some(("encode", "none", None)), None);
+        }
         Err(Failure::HostDiscoveryPortInUse) => {
             return ("failed", Some(("connection", "none", None)), None);
         }

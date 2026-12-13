@@ -90,6 +90,7 @@ function DesktopResult({
     summary = (
       <>
         <Heading>{title}</Heading>
+        {"encoderDetail" in result && <p className="font-semibold">{result.encoderDetail}</p>}
         <p>{detail}</p>
         {experimental &&
           result.reason === "failed" &&

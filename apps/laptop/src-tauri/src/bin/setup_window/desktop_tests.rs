@@ -2,6 +2,32 @@ use super::super::{Presenter, Preset, tests::args};
 use super::*;
 use stream_io_native_session::live::{Display, Frame, Timing};
 
+#[test]
+fn desktop_encoder_observations_keep_the_original_result_kind() {
+    use stream_io_native_session::live::Limit;
+    let exit = Failure::DesktopEncode {
+        streaming: false,
+        observation: EncoderObservation::ExitError,
+    };
+    assert_eq!(
+        failed(exit, false),
+        DesktopReply::Encode("failed", false, "exit_error")
+    );
+    assert_eq!(failed(exit, true), DesktopReply::State("list_failed"));
+    let idle = Failure::DesktopEncode {
+        streaming: true,
+        observation: EncoderObservation::Deadline(Limit::Inactivity),
+    };
+    assert_eq!(
+        failed(idle, false),
+        DesktopReply::Encode("timeout", true, "inactivity")
+    );
+    assert_eq!(
+        failed(Failure::At(Stage::Encode), false),
+        DesktopReply::Failed("failed", "encode")
+    );
+}
+
 fn live(role: Role) -> Live {
     let owner = Owner::parse(args(role).into_iter().skip(1), false).unwrap();
     Live {

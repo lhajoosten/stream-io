@@ -123,6 +123,9 @@ fn main() {
                 Some(Reply::Desktop(reply)) => match reply {
                     DesktopReply::State(label) => invoke.resolver.resolve((label, ())),
                     DesktopReply::Failed(label, stage) => invoke.resolver.resolve((label, stage)),
+                    DesktopReply::Encode(label, streaming, detail) => invoke
+                        .resolver
+                        .resolve((label, ("encode", streaming, detail))),
                     DesktopReply::Listed(list) => invoke.resolver.resolve(("listed", list)),
                     DesktopReply::Complete(counts) => invoke.resolver.resolve(("complete", counts)),
                 },

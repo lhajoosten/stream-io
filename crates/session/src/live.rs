@@ -20,7 +20,7 @@ use super::{
     close_host_inner, open_client_while, open_host_while, receive, record,
 };
 pub use approval::{Preset, Request};
-pub use diagnostics::{Interruption, Limit, Step};
+pub use diagnostics::{EncoderObservation, Interruption, Limit, Step};
 pub use engine::EngineActivity;
 pub use inventory::{DisplayChoice, list_displays};
 pub use network::NetworkMetrics;
@@ -61,6 +61,12 @@ pub enum Failure {
     At(Stage),
     Timeout(Stage),
     Interrupted(Interruption),
+    /// View-only host. Streaming means the first frame passed the local
+    /// checks and SEND/HERE barrier, not that it was displayed.
+    DesktopEncode {
+        streaming: bool,
+        observation: EncoderObservation,
+    },
     Cancelled,
     ViewerClosed,
     /// The installed gaming PC could not bind its UDP discovery port.
