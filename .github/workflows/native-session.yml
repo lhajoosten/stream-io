@@ -79,11 +79,14 @@ jobs:
               'tools/windows-packages/packages.py',
               'crates/session/Cargo.lock',
               'crates/session/Cargo.toml',
+              'crates/session/tests/runner/Cargo.lock',
+              'crates/session/tests/runner/Cargo.toml',
               'apps/laptop/src-tauri/Cargo.lock',
               'apps/laptop/src-tauri/Cargo.toml'
             ) }}
           locks: |
             crates/session/Cargo.lock
+            crates/session/tests/runner/Cargo.lock
             apps/laptop/src-tauri/Cargo.lock
       - name: Test dependency cache isolation
         run: python.exe -I -B -m unittest discover -s .github/actions/native-cache -v
@@ -106,6 +109,7 @@ jobs:
         run: |
           $manifests = @(
             'crates/session/Cargo.toml'
+            'crates/session/tests/runner/Cargo.toml'
             'apps/laptop/src-tauri/Cargo.toml'
             'prototypes/windows-audio/Cargo.toml'
             'prototypes/windows-audio/output/Cargo.toml'
@@ -128,6 +132,7 @@ jobs:
           call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
           cargo fmt --check || exit /b 1
           cargo fetch --locked --target x86_64-pc-windows-msvc || exit /b 1
+          cargo fetch --locked --manifest-path tests\runner\Cargo.toml --target x86_64-pc-windows-msvc || exit /b 1
           cargo clippy --frozen --all-targets -- -D warnings || exit /b 1
           cargo clippy --frozen --features loopback-fixture --all-targets -- -D warnings || exit /b 1
           cargo clippy --frozen --features setup-test --all-targets -- -D warnings || exit /b 1
@@ -141,10 +146,10 @@ jobs:
           cargo build --frozen --release --bins --target x86_64-pc-windows-msvc || exit /b 1
           cargo test --frozen || exit /b 1
           cargo test --frozen --lib --features loopback-fixture || exit /b 1
-          python.exe -E -B tests\run_owned_pair.py --first-run || exit /b 1
-          python.exe -E -B tests\run_owned_pair.py --live-test || exit /b 1
-          python.exe -E -B tests\run_owned_pair.py || exit /b 1
-          python.exe -E -B tests\control_trial.py || exit /b 1
+          cargo run --frozen --manifest-path tests\runner\Cargo.toml -- --first-run || exit /b 1
+          cargo run --frozen --manifest-path tests\runner\Cargo.toml -- --live-test || exit /b 1
+          cargo run --frozen --manifest-path tests\runner\Cargo.toml || exit /b 1
+          cargo run --frozen --manifest-path tests\runner\Cargo.toml -- --control || exit /b 1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: apps/laptop/.nvmrc

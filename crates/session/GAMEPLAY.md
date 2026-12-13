@@ -103,10 +103,10 @@ locked dependencies available.
 cargo fmt --check
 cargo clippy --frozen --all-features --all-targets -- -D warnings
 cargo test --frozen --features live-test
-python3 -B tests/run_owned_pair.py --live-test
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --live-test
 ```
 
-The Python runner creates disposable loopback credentials and stand-in
+The Rust runner creates disposable loopback credentials and stand-in
 codecs. The gameplay cases use two processes, scripted local controls,
 synthetic audio and 48 generated pictures. They exercise both duration
 openings, mismatches, cancellation, focus release, independent revocation,

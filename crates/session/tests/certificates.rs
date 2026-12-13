@@ -1,4 +1,4 @@
-//! Test-only identities for the disposable Python loopback runners.
+//! Test-only identities for disposable loopback fixtures.
 #![cfg(all(feature = "loopback-fixture", feature = "live-test"))]
 
 use rcgen::{
@@ -15,7 +15,7 @@ fn key() -> Zeroizing<KeyPair> {
 }
 
 #[test]
-#[ignore = "requires a private temporary directory from run_owned_pair.prepare"]
+#[ignore = "requires the fixture runner in tests/runner"]
 fn generate() {
     let dir = PathBuf::from(env::var_os("STREAM_IO_FIXTURE_ROOT").unwrap());
     assert!(dir.is_absolute() && dir.is_dir() && !dir.is_symlink());

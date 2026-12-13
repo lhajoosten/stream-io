@@ -100,19 +100,19 @@ gate remain unverified without separate owner evidence.
 
 ### Disposable checks
 
-Use Rust 1.100.1 and Python 3. Run from
-`crates/session` with dependencies cached.
+Use the [disposable runner prerequisites](../../crates/session/WINDOWS-LAB.md#disposable-verification).
+Run from `crates/session` with dependencies cached.
 Run these commands sequentially because Cargo feature variants can replace
 the host executable in a shared target directory.
 
 ```sh
 cargo test --frozen --features loopback-fixture --lib
-python3 -B tests/control_trial.py
-python3 -B tests/run_owned_pair.py
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --control
+cargo run --frozen --manifest-path tests/runner/Cargo.toml
 ```
 
-The Python runners generate temporary identities for 127.0.0.1 only and
-remove them on exit. The control runner exercises real TLS, host and laptop
+The Rust runner generates temporary identities for 127.0.0.1 only and
+removes them on exit. The control runner exercises real TLS, host and laptop
 workers and synthetic targets without a window. Cases include delayed
 approval, loss of pad focus or a pointer hold, replay, incomplete responses,
 revocation during a round, disconnect, reconnect, wrong pins and rejection

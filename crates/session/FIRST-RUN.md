@@ -78,10 +78,10 @@ cargo test --frozen --features live-test --lib
 cargo test --frozen --lib --features live-test,loopback-fixture first_run::
 ```
 
-Run the First Run fixture with Python 3 (`python3` on Linux).
+Run the First Run fixture with the locked runner dependencies fetched.
 
 ```sh
-python -B tests/run_owned_pair.py --first-run
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --first-run
 ```
 
 The harness substitutes owner decisions and codec processes. It exercises code pairing, credential generation, the policy, pinned mutual TLS on loopback, all three presets and both supervisor reports. The setup launch check inspects the exact command without starting a GUI. Windows unit tests instantiate hidden dialogs to check button positions, safe defaults and masked code entry. These checks do not qualify visible behavior, physical LAN or Bluetooth service or hardware acceleration.
@@ -89,8 +89,8 @@ The harness substitutes owner decisions and codec processes. It exercises code p
 The [other loopback fixtures](WINDOWS-LAB.md#disposable-verification) generate disposable certificates with the locked Rust dependencies.
 
 ```sh
-python -B tests/run_owned_pair.py --live-test
-python -B tests/run_owned_pair.py
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --live-test
+cargo run --frozen --manifest-path tests/runner/Cargo.toml
 ```
 
 On a separately authorized Windows pair, check both roles with empty profiles, multiple adapters, LAN and Bluetooth invitations, unavailable radios, missed or ambiguous invitations, wrong code, timeout, cancellation, mismatch, interruption during approval, revocation and replacement. Verify keyboard use, listener scope, teardown, local status on restart and review of existing approvals. Check motion, preset handling, Stop, failures, one approved retry and cleanup under separate authorization. Record the revision, sanitized environment and coarse results only. Omit codes, check digits, addresses, fingerprints, certificates, keys, identifiers and session data.

@@ -27,7 +27,7 @@ cargo fmt --check
 cargo clippy --frozen --features setup-test --all-targets -- -D warnings
 cargo clippy --frozen --all-features --all-targets -- -D warnings
 cargo test --frozen --features setup-test
-python3 -E -B tests/run_owned_pair.py --setup-test /absolute/path/to/fixture
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --setup-test /absolute/path/to/fixture
 ```
 
 The last command selects both `loopback-fixture` and `setup-test`. Only this variant takes a final disposable profile argument, omits native prompts and allows exactly 127.0.0.1. It refuses private LAN addresses. The tests compare the complete binary output against the pinned index and exercise missing authorization, alternate peers, incompatible modes, changed references, midstream revocation, disconnect and blocked or broken pipes. The runner consumes synthetic bytes without opening a display. The Windows build job compiles the separate setup executable and checks the library. Reproducing the complete stream requires the pinned fixture.

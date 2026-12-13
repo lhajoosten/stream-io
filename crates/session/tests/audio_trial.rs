@@ -1,4 +1,4 @@
-//! Run with tests/audio_trial.py. Never uses WASAPI or a real profile.
+//! Run with the fixture runner in tests/runner and --audio. Never uses WASAPI or a real profile.
 #![cfg(feature = "loopback-fixture")]
 
 use std::{

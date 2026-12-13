@@ -10,6 +10,7 @@ on:
       - crates/session/src/live/gameplay*
       - crates/session/src/live/gameplay/**
       - crates/session/tests/audio_trial*
+      - crates/session/tests/runner/**
       - crates/session/tests/owned_pair/live_codec.rs
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
@@ -23,6 +24,7 @@ on:
       - crates/session/src/live/gameplay*
       - crates/session/src/live/gameplay/**
       - crates/session/tests/audio_trial*
+      - crates/session/tests/runner/**
       - crates/session/tests/owned_pair/live_codec.rs
       - prototypes/windows-audio/**
       - '!prototypes/windows-audio/README.md'
@@ -63,18 +65,24 @@ jobs:
               'prototypes/windows-audio/Cargo.toml',
               'crates/session/Cargo.lock',
               'crates/session/Cargo.toml',
+              'crates/session/tests/runner/Cargo.lock',
+              'crates/session/tests/runner/Cargo.toml',
               'prototypes/windows-audio/output/Cargo.lock',
               'prototypes/windows-audio/output/Cargo.toml'
             ) }}
           locks: |
             crates/session/Cargo.lock
+            crates/session/tests/runner/Cargo.lock
             prototypes/windows-audio/output/Cargo.lock
       - name: Exercise authenticated audio with disposable loopback and mock playback
         working-directory: crates/session
         run: |
           cargo fetch --locked --target x86_64-unknown-linux-gnu
+          cargo fetch --locked --manifest-path tests/runner/Cargo.toml --target x86_64-unknown-linux-gnu
+          cargo fmt --manifest-path tests/runner/Cargo.toml --check
+          cargo clippy --frozen --manifest-path tests/runner/Cargo.toml --all-targets -- -D warnings
           cargo test --frozen --lib --features loopback-fixture audio_trial
-          python3 -B tests/audio_trial.py
+          cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --audio
           cargo test --frozen --lib --features loopback-fixture,live-test live::gameplay
 
       - name: Check gameplay grants, device loss and timing with synthetic endpoints
@@ -83,7 +91,7 @@ jobs:
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           cargo clippy --frozen --all-targets -- -D warnings
           cargo test --frozen --bin stream-io-audio-output
-          python3 -B tests/gameplay.py
+          cargo run --frozen --manifest-path ../../../crates/session/tests/runner/Cargo.toml -- --gameplay
       - uses: ./.github/actions/native-cache
         with:
           save: 'true'

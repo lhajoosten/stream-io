@@ -6,19 +6,20 @@ This [#141](https://github.com/lhajoosten/stream-io/issues/141) prototype checks
 
 ## Disposable verification
 
-Run from this directory with Rust 1.100.1, a native compiler and Python 3.10+. The [dedicated Windows workflow](../../.github/workflows/native-session.yml) uses the pinned x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Choose the local Rust host target for the fetch. The example uses native Windows.
+Run from this directory with Rust 1.100.1 and a native compiler. The [dedicated Windows workflow](../../.github/workflows/native-session.yml) uses the pinned x64 MSVC 14.44 and SDK 10.0.26100.0 environment. Choose the local Rust host target for the fetch. The example uses native Windows.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = '1.100.1'
 cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo fetch --locked --manifest-path tests/runner/Cargo.toml --target x86_64-pc-windows-msvc
 cargo fmt --check
 cargo clippy --frozen --all-targets -- -D warnings
 cargo clippy --frozen --features loopback-fixture --all-targets -- -D warnings
 cargo test --frozen
-python -E -B tests/run_owned_pair.py
+cargo run --frozen --manifest-path tests/runner/Cargo.toml
 ```
 
-The Python entry point runs a test-only Rust helper that creates fresh short-lived certificates in a private temporary directory. The helper uses the locked `rcgen` dependency with the `live-test` and `loopback-fixture` features. The runner then runs the otherwise ignored tests. It starts only the test host executable and Rust client on 127.0.0.1. The fixture build rejects LAN addresses and scripts the two owner choices in place of Windows dialogs. It checks read-only progress on both roles, cancellation at either step, missing credentials, unreadable records and a replacement saved while progress is open. The standard build rejects loopback, and neither build installs trust. The fixture exercises full TLS 1.3, both exact pins, missing credentials, mismatched profiles, disconnect, reconnect, revocation from either side, failed persistence, stale approval and key rotation. It checks listener expiry and process cleanup. Delete no user profiles. Keep only the test revision and coarse outcomes.
+The Rust runner invokes a test-only helper that creates fresh short-lived certificates in a private temporary directory. The helper uses the locked `rcgen` dependency with the `live-test` and `loopback-fixture` features. The runner then runs the otherwise ignored tests. It starts only the test host executable and Rust client on 127.0.0.1. The fixture build rejects LAN addresses and scripts the two owner choices in place of Windows dialogs. It checks read-only progress on both roles, cancellation at either step, missing credentials, unreadable records and a replacement saved while progress is open. The standard build rejects loopback, and neither build installs trust. The fixture exercises full TLS 1.3, both exact pins, missing credentials, mismatched profiles, disconnect, reconnect, revocation from either side, failed persistence, stale approval and key rotation. It checks listener expiry and process cleanup. Delete no user profiles. Keep only the test revision and coarse outcomes.
 
 ### Optional synthetic video on loopback
 
@@ -27,7 +28,7 @@ The [#144](https://github.com/lhajoosten/stream-io/issues/144) experiment is sep
 ```sh
 cd crates/session
 cargo test --frozen --lib --features loopback-fixture
-python3 -E -B tests/run_owned_pair.py --synthetic-video "$build/first"
+cargo run --frozen --manifest-path tests/runner/Cargo.toml -- --synthetic-video "$build/first"
 ```
 
 This runs the no-media tests and adds a disposable host process and Rust client on 127.0.0.1. Only the fixture build includes the extra host flag and client subscription function. Without explicit opt-in on **both** ends the video opening fails. The standard host and laptop builds have no video protocol. No generated media, keys or frame hashes belong in source control.

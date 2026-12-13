@@ -1,4 +1,4 @@
-//! Only selected by run_owned_pair.py --synthetic-video BUNDLE.
+//! Only selected by the fixture runner with --synthetic-video BUNDLE.
 use super::*;
 use std::io::{Read, Write};
 use std::sync::mpsc;
