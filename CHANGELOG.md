@@ -1,6 +1,8 @@
 # Changelog
 
-## v0.4.0
+## v0.4.1
+
+The v0.4.0 proposal merged after `main` advanced. Promotion stopped before tagging or publication, so these notes cover all changes since v0.3.0. The [release recovery plan](https://github.com/lhajoosten/stream-io/blob/v0.4.1/docs/release/rolling-release.md#v041-recovery) ties the installers and tag to the same reviewed patch landing.
 
 ### ✨ Features
 
@@ -66,8 +68,9 @@
 - retire the offline demo ([#322](https://github.com/lhajoosten/stream-io/pull/322)) by [@lhajoosten](https://github.com/lhajoosten)
 - retire redundant jobs and remove Python title checks ([#332](https://github.com/lhajoosten/stream-io/pull/332)) by [@lhajoosten](https://github.com/lhajoosten)
 - keep local instructions out of git ([#333](https://github.com/lhajoosten/stream-io/pull/333)) by [@lhajoosten](https://github.com/lhajoosten)
+- move video fixture index checks to Rust ([#334](https://github.com/lhajoosten/stream-io/pull/334)) by [@lhajoosten](https://github.com/lhajoosten)
 
-[Full changelog v0.3.0...v0.4.0](https://github.com/lhajoosten/stream-io/compare/v0.3.0...v0.4.0)
+[Full changelog v0.3.0...v0.4.1](https://github.com/lhajoosten/stream-io/compare/v0.3.0...v0.4.1)
 
 ## v0.3.0
 
