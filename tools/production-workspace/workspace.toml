@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/session", "apps/laptop/src-tauri"]
+resolver = "3"

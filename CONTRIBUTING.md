@@ -66,6 +66,28 @@ manifest as a release input.
 cargo test --manifest-path tests/Cargo.toml --workspace --frozen
 ```
 
+To build the production host and laptop Rust packages together, prepare a
+workspace from the current Git commit. Use Rust 1.100.1, Git and tar, and
+choose a fresh output directory for each snapshot.
+
+```bash
+cargo +1.100.1 run --frozen --manifest-path tools/production-workspace/Cargo.toml -- .swarm/build/production
+cargo +1.100.1 fetch --locked --manifest-path .swarm/build/production/Cargo.toml
+```
+
+On Windows, generate the frontend with `npm ci` and `npm run build:native`
+in the snapshot's `apps/laptop` directory. Then run this from the worktree root.
+
+```bash
+cargo +1.100.1 build --frozen --release --workspace --manifest-path .swarm/build/production/Cargo.toml
+```
+
+On Linux, build the host with `-p stream-io-native-session` in place of
+`--workspace` and use `cargo metadata --frozen --format-version 1` with the
+same manifest to inspect both packages. The workspace shares the laptop's
+tracked lockfile. Release archives use each role's standalone manifest and
+lockfile.
+
 Run the conventional title workflow regression tests from the worktree root
 with Rust 1.100.1 and Git.
 
