@@ -32,6 +32,7 @@ const PORTABLE_SUPPLEMENTS: &str = "tools/windows-packages/licenses";
 
 // Complete reviewed component sets. See ../notices/README.md.
 const CARGO_SHA: &str = "dc5318da9be336537cff16f817279aa632f149126bae9c73554f3be0c871f9f2";
+const PNPM_WEB_SHA: &str = "4e5d88a5aa0fe923a405e35ea0df76140c2b7afd405af98e9fb9eb37d9f3920f";
 const WEB_SHA: &str = "3fc76f0c71c30cda322d822fd50149c8001708c1ec08818ac36394c1833ed7c1";
 const LOADER_SHA: &str = "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8";
 
@@ -218,17 +219,56 @@ fn cargo(
     Ok(extra.join("\n"))
 }
 
+const PRODUCTION: [&str; 4] = ["qrcode.react", "react", "react-dom", "scheduler"];
+const BUILDERS: [&str; 4] = ["tailwindcss", "vite", "rollup", "esbuild"];
+
+fn frontend_notice(
+    name: &str,
+    root: &Path,
+    locked_version: Option<&str>,
+    locked_license: Option<&str>,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let manifest = root.join("package.json");
+    regular_file(&manifest)?;
+    let package: Value = serde_json::from_slice(&fs::read(manifest)?)?;
+    let version = package["version"]
+        .as_str()
+        .context("Missing frontend version")?;
+    let license = package["license"]
+        .as_str()
+        .context("Missing frontend license")?;
+    ensure!(
+        package["name"] == name
+            && locked_version.is_none_or(|expected| version == expected)
+            && locked_license.is_none_or(|expected| license == expected),
+        "Wrong frontend package {name}"
+    );
+    let license_file = if matches!(name, "vite" | "rollup" | "esbuild") {
+        "LICENSE.md"
+    } else {
+        "LICENSE"
+    };
+    lines.extend([
+        format!("{name} {version} | {license}"),
+        read(&root.join(license_file))?,
+    ]);
+    Ok(())
+}
+
+fn web_footer(work: &Path, mut lines: Vec<String>) -> Result<String> {
+    lines.extend([
+        "qrcode.react 4.2.0 | bundled QR Code generator | MIT".to_owned(),
+        read(&work.join(SUPPLEMENTS).join("qrcodegen-MIT.txt"))?,
+    ]);
+    Ok(lines.join("\n"))
+}
+
 fn web(work: &Path, ui: &Path) -> Result<String> {
     let lock: Value = serde_json::from_slice(&fs::read(ui.join("package-lock.json"))?)?;
     let locked = lock["packages"]
         .as_object()
         .context("Missing locked frontend packages")?;
-    let production = BTreeSet::from([
-        "node_modules/qrcode.react",
-        "node_modules/react",
-        "node_modules/react-dom",
-        "node_modules/scheduler",
-    ]);
     let selected = locked
         .iter()
         .filter(|(name, package)| {
@@ -237,54 +277,124 @@ fn web(work: &Path, ui: &Path) -> Result<String> {
         .map(|(name, _)| name.as_str())
         .collect::<BTreeSet<_>>();
     ensure!(
-        selected == production,
+        selected
+            == PRODUCTION
+                .map(|name| format!("node_modules/{name}"))
+                .iter()
+                .map(String::as_str)
+                .collect(),
         "Review changed frontend dependencies"
     );
-    let builders = [
-        "node_modules/tailwindcss",
-        "node_modules/vite",
-        "node_modules/rollup",
-        "node_modules/esbuild",
-    ];
     let mut lines =
         vec!["Frontend | npm production resolution, Tailwind CSS and bundlers".to_owned()];
-    for key in production
+    for name in PRODUCTION
         .into_iter()
-        .chain(builders)
+        .chain(BUILDERS)
         .collect::<BTreeSet<_>>()
     {
-        let root = ui.join(key);
-        let name = key
-            .strip_prefix("node_modules/")
-            .context("Missing frontend package name")?;
-        let package: Value = serde_json::from_slice(&fs::read(root.join("package.json"))?)?;
-        let version = package["version"]
-            .as_str()
-            .context("Missing frontend version")?;
-        let license = package["license"]
-            .as_str()
-            .context("Missing frontend license")?;
-        ensure!(
-            package["name"] == name
-                && locked[key]["version"] == version
-                && locked[key]["license"] == license,
-            "Wrong frontend package {name}"
-        );
-        let license_file = if matches!(name, "vite" | "rollup" | "esbuild") {
-            "LICENSE.md"
-        } else {
-            "LICENSE"
-        };
-        lines.extend([
-            format!("{name} {version} | {license}"),
-            read(&root.join(license_file))?,
-        ]);
+        let key = format!("node_modules/{name}");
+        let package = locked
+            .get(&key)
+            .context("Missing locked frontend package")?;
+        frontend_notice(
+            name,
+            &ui.join(&key),
+            Some(
+                package["version"]
+                    .as_str()
+                    .context("Missing locked frontend version")?,
+            ),
+            Some(
+                package["license"]
+                    .as_str()
+                    .context("Missing locked frontend license")?,
+            ),
+            &mut lines,
+        )?;
     }
-    lines.extend([
-        "qrcode.react 4.2.0 | bundled QR Code generator | MIT".to_owned(),
-        read(&work.join(SUPPLEMENTS).join("qrcodegen-MIT.txt"))?,
-    ]);
-    Ok(lines.join("\n"))
+    web_footer(work, lines)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PnpmDependencies {
+    #[serde(default)]
+    dependencies: BTreeMap<String, PnpmPackage>,
+    #[serde(default)]
+    optional_dependencies: BTreeMap<String, PnpmPackage>,
+}
+
+#[derive(Deserialize)]
+struct PnpmPackage {
+    from: String,
+    version: String,
+    path: PathBuf,
+    #[serde(flatten)]
+    children: PnpmDependencies,
+}
+
+impl PnpmDependencies {
+    fn closure<'a>(&'a self, found: &mut BTreeMap<&'a str, &'a PnpmPackage>) -> Result<()> {
+        for (name, package) in self.dependencies.iter().chain(&self.optional_dependencies) {
+            ensure!(
+                name == &package.from,
+                "Review changed frontend dependency {name}"
+            );
+            if let Some(previous) = found.insert(name, package) {
+                ensure!(
+                    previous.version == package.version && previous.path == package.path,
+                    "Review multiple frontend resolutions for {name}"
+                );
+            }
+            package.children.closure(found)?;
+        }
+        Ok(())
+    }
+}
+
+fn pnpm_web(work: &Path, ui: &Path, graph: &[u8]) -> Result<String> {
+    let projects: Vec<PnpmDependencies> = serde_json::from_slice(graph)?;
+    let [project] = projects.as_slice() else {
+        anyhow::bail!("Expected one locked frontend project");
+    };
+    let mut production = BTreeMap::new();
+    project.closure(&mut production)?;
+    ensure!(
+        production.keys().copied().collect::<BTreeSet<_>>() == BTreeSet::from(PRODUCTION),
+        "Review changed frontend dependencies"
+    );
+
+    let modules = ui.join("node_modules").canonicalize()?;
+    let vite = modules.join("vite").canonicalize()?;
+    let vite_modules = vite.parent().context("Missing Vite dependency directory")?;
+    let mut lines =
+        vec!["Frontend | pnpm production resolution, Tailwind CSS and bundlers".to_owned()];
+    for name in PRODUCTION
+        .into_iter()
+        .chain(BUILDERS)
+        .collect::<BTreeSet<_>>()
+    {
+        let package = production.get(name);
+        let root = match package {
+            Some(package) => package.path.canonicalize()?,
+            None if matches!(name, "rollup" | "esbuild") => {
+                vite_modules.join(name).canonicalize()?
+            }
+            None => modules.join(name).canonicalize()?,
+        };
+        ensure!(
+            root.starts_with(&modules),
+            "Unexpected frontend package location for {name}"
+        );
+        frontend_notice(
+            name,
+            &root,
+            package.map(|item| item.version.as_str()),
+            None,
+            &mut lines,
+        )?;
+    }
+    web_footer(work, lines)
 }
 
 fn html_text(mut source: &str) -> Result<String> {
@@ -384,13 +494,36 @@ pub fn notices(
 ) -> Result<Vec<u8>> {
     let native = cargo(work, crates, env, LOADER_SHA, run)?;
     let client = work.join(&crates.client);
-    let frontend = web(work, client.parent().context("Missing laptop directory")?)?;
+    let ui = client.parent().context("Missing laptop directory")?;
+    let (frontend, expected_web_sha) = if ui.join("pnpm-lock.yaml").is_file() {
+        let graph = run(
+            Command::new("cmd.exe")
+                .current_dir(ui)
+                .env_clear()
+                .envs(env)
+                .args([
+                    "/d",
+                    "/c",
+                    "pnpm",
+                    "list",
+                    "--prod",
+                    "--lockfile-only",
+                    "--json",
+                    "--depth",
+                    "Infinity",
+                ]),
+            Output::Capture,
+        )?;
+        (pnpm_web(work, ui, &graph)?, PNPM_WEB_SHA)
+    } else {
+        (web(work, ui)?, WEB_SHA)
+    };
     ensure!(
         digest(native.as_bytes()) == CARGO_SHA,
         "Review changed Cargo or native notices"
     );
     ensure!(
-        digest(frontend.as_bytes()) == WEB_SHA,
+        digest(frontend.as_bytes()) == expected_web_sha,
         "Review changed frontend notices"
     );
     Ok(format!(

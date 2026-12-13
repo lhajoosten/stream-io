@@ -281,6 +281,57 @@ fn collects_frozen_windows_resolution_and_full_attribution() -> Result<()> {
 }
 
 #[test]
+fn pnpm_notices_require_the_complete_locked_production_graph() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let work = fixture.temp.path();
+    let ui = work.join(LAPTOP);
+    let modules = ui.join("node_modules");
+    let package = |name| {
+        json!({
+            "from": name,
+            "version": "1.0.0",
+            "path": modules.join(name),
+        })
+    };
+    let mut dom = package("react-dom");
+    dom["dependencies"] = json!({"scheduler": package("scheduler"), "react": package("react")});
+    let mut graph = json!([{"dependencies": {
+        "react-dom": dom,
+        "qrcode.react": package("qrcode.react"),
+        "react": package("react"),
+    }}]);
+    let web = |graph: &Value| pnpm_web(work, &ui, &serde_json::to_vec(graph)?);
+    let reviewed = web(&graph)?;
+    assert!(reviewed.contains("Original scheduler text"));
+    assert!(reviewed.contains("Original rollup text"));
+    assert!(reviewed.contains("Project Nayuki"));
+
+    graph[0]["dependencies"]["react-dom"]["optionalDependencies"] =
+        json!({"extra": package("extra")});
+    assert!(
+        web(&graph)
+            .unwrap_err()
+            .to_string()
+            .contains("Review changed frontend dependencies")
+    );
+    graph[0]["dependencies"]["react-dom"]
+        .as_object_mut()
+        .unwrap()
+        .remove("optionalDependencies");
+
+    graph[0]["dependencies"]["react-dom"]["dependencies"]["scheduler"]["version"] = json!("2.0.0");
+    assert!(
+        web(&graph)
+            .unwrap_err()
+            .to_string()
+            .contains("Wrong frontend package scheduler")
+    );
+    fs::remove_dir_all(modules.join("scheduler"))?;
+    assert!(web(&graph).is_err());
+    Ok(())
+}
+
+#[test]
 fn rejects_unreviewed_registry_loader_npm_and_runtime_inputs() -> Result<()> {
     let mut fixture = Fixture::new()?;
     let loader = fixture

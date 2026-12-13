@@ -450,6 +450,86 @@ fn destination_created_during_build_is_preserved() {
 }
 
 #[test]
+fn pnpm_build_from_archived_inputs_checks_pins_and_builds_offline() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let root = work.path();
+    let ui = root.join(LAPTOP);
+    fs::create_dir_all(&ui)?;
+    fs::write(ui.join(".nvmrc"), "26.15.0\n")?;
+    fs::write(ui.join("pnpm-lock.yaml"), "locked fixture")?;
+    fs::write(
+        ui.join("package.json"),
+        r#"{"packageManager":"pnpm@12.14.0","engines":{"node":"26.15.0","pnpm":"12.14.0"}}"#,
+    )?;
+    let crates = SourceCrates {
+        host: HOST.to_owned(),
+        client: format!("{LAPTOP}/src-tauri"),
+    };
+    let env = build::build_environment(
+        [("pnpm_config_pm_on_fail".into(), "download".into())].into(),
+        false,
+    );
+    let mut calls = Vec::new();
+    let error = build::build_programs(root, &crates, env.clone(), true, &mut |command, output| {
+        assert_eq!(
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "PNPM_CONFIG_PM_ON_FAIL")
+                .unwrap()
+                .1
+                .unwrap(),
+            "error"
+        );
+        match (command.get_program().to_str().unwrap(), output) {
+            ("rustc", Output::Capture) => Ok(b"rustc 1.100.1 fixture".to_vec()),
+            ("node.exe", Output::Capture) => Ok(b"v26.15.0\n".to_vec()),
+            ("cmd.exe", output) => {
+                assert_eq!(command.get_current_dir(), Some(ui.as_path()));
+                calls.push(
+                    command
+                        .get_args()
+                        .map(|arg| arg.to_str().unwrap().to_owned())
+                        .collect::<Vec<_>>(),
+                );
+                Ok(if output == Output::Capture {
+                    b"12.14.0\n".to_vec()
+                } else {
+                    Vec::new()
+                })
+            }
+            ("cargo", Output::Inherit) => anyhow::bail!("stop after frontend builds"),
+            _ => panic!("Unexpected tool {command:?}"),
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "stop after frontend builds");
+    let expected: [&[&str]; 4] = [
+        &["/d", "/c", "pnpm", "--version"],
+        &[
+            "/d",
+            "/c",
+            "pnpm",
+            "install",
+            "--offline",
+            "--frozen-lockfile",
+            "--ignore-scripts",
+        ],
+        &["/d", "/c", "pnpm", "run", "build:native"],
+        &["/d", "/c", "pnpm", "run", "build:setup"],
+    ];
+    assert_eq!(calls, expected);
+
+    fs::write(ui.join(".nvmrc"), "26.14.0\n")?;
+    let error = build::build_programs(root, &crates, env, false, &mut |command, _| {
+        assert_eq!(command.get_program(), "rustc");
+        Ok(b"rustc 1.100.1 fixture".to_vec())
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("Different Node pins"));
+    Ok(())
+}
+
+#[test]
 fn offline_build_only_requests_expected_programs() {
     let work = tempfile::tempdir().unwrap();
     let path = work.path();

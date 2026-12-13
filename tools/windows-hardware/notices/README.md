@@ -26,7 +26,7 @@ both roles from the offline build inputs. Ship it with the source revision’s
   Preserve these source rights. A patched dependency would need its own
   corresponding source review.
 - The native stylesheet and setup bundle use Tailwind CSS, React, React DOM
-  and Scheduler. The notices cover the complete npm production resolution
+  and Scheduler. The notices cover the complete frontend production resolution
   and the Vite, Rollup and esbuild license files. This includes qrcode.react
   4.2.0 even though the current setup entry point does not import it.
   [qrcodegen-MIT.txt](qrcodegen-MIT.txt) supplies the license for the
@@ -63,10 +63,12 @@ It does not establish a publisher’s toolchain entitlement or grant codec paten
 Run `cargo +1.100.1 test --frozen --manifest-path tools/windows-hardware/Cargo.toml`
 from the repository root. The notice tests use only disposable inputs.
 The actual builder also compares the SHA-256 of the UTF-8 text returned by
-`cargo` and `web` with `CARGO_SHA` and `WEB_SHA`. The digests
-cover the ordered package names, versions, declared licenses, collected
-texts and applicable supplements. Cargo and npm separately enforce their
-lockfiles. Rust and Inno Setup notices come from the installed tools.
+the Cargo and frontend collectors with `CARGO_SHA`, `WEB_SHA` (npm),
+and `PNPM_WEB_SHA`. The digests cover the ordered package names, versions,
+declared licenses, collected texts and applicable supplements. The pnpm
+collector uses pnpm’s lockfile graph and checks it against the package metadata
+in the freshly installed production closure. The selected package manager
+and Cargo enforce their own lockfiles. Rust and Inno Setup notices come from the installed tools.
 
 For a dependency change, review the new frozen Windows resolutions and
 frontend imports, inspect root and nested notices, verify terms and source

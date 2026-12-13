@@ -18,7 +18,7 @@ the checkout.
 
 Provision Git, Visual Studio 2022 with MSVC 14.44 x64 and SDK
 10.0.26100.0, Rust 1.100.1 for `x86_64-pc-windows-msvc`, and the
-[pinned Node and npm versions](../../apps/laptop/package.json).
+[pinned Node and pnpm versions](../../apps/laptop/package.json).
 Use a clean developer environment with trusted tools, Cargo configuration
 and dependency caches. Staging works offline. If the caches need population,
 use approved registries in a **disposable** checkout of the same commit first.
@@ -26,7 +26,10 @@ Run `cargo fetch --locked --target x86_64-pc-windows-msvc` in both
 `crates/session` and
 `apps/laptop/src-tauri`. Fetch the staging tool’s locked dependencies with
 `cargo +1.100.1-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc --manifest-path tools/first-run-kit/Cargo.toml`. Run
-`npm ci --ignore-scripts --no-audit --no-fund` in `apps/laptop`.
+`pnpm install --frozen-lockfile --ignore-scripts` in `apps/laptop`.
+For historical source revisions carrying `package-lock.json`, use their pinned
+Node and npm versions and run `npm ci --ignore-scripts --no-audit --no-fund`
+in the archived laptop app’s directory before starting the offline build.
 
 From the repository root in Command Prompt, stop on any error. Check the
 commit against the approved revision before proceeding. Replace the example

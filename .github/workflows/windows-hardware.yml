@@ -109,9 +109,19 @@ jobs:
         with:
           node-version-file: source/${{ env.LAPTOP_DIR }}/.nvmrc
           package-manager-cache: false
-      - name: Populate the runner's npm cache
+      - name: Select the pinned frontend package manager
+        id: frontend
         working-directory: source/${{ env.LAPTOP_DIR }}
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts" --select
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.frontend.outputs.manager == 'pnpm'
+        with:
+          package_json_file: source/${{ env.LAPTOP_DIR }}/package.json
+          version: ${{ steps.frontend.outputs.version }}
+          run_install: false
+      - name: Populate the runner's locked frontend dependency cache
+        working-directory: source/${{ env.LAPTOP_DIR }}
+        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts" --install
       - name: Populate the runner's Cargo cache
         shell: cmd
         run: |

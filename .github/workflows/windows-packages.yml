@@ -106,19 +106,21 @@ jobs:
         with:
           node-version-file: source/${{ steps.source.outputs.laptop }}/.nvmrc
           package-manager-cache: false
-      - name: Verify the Node and npm versions from the validated source revision
+      - name: Select the pinned frontend package manager
+        id: frontend
         if: steps.source.outputs.generate_native == 'yes'
         working-directory: source/${{ steps.source.outputs.laptop }}
-        shell: pwsh
-        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts"
-      - name: Install locked dependencies for the native page
+        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts" --select
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.frontend.outputs.manager == 'pnpm'
+        with:
+          package_json_file: source/${{ steps.source.outputs.laptop }}/package.json
+          version: ${{ steps.frontend.outputs.version }}
+          run_install: false
+      - name: Install locked dependencies and generate the native page
         if: steps.source.outputs.generate_native == 'yes'
         working-directory: source/${{ steps.source.outputs.laptop }}
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Generate the native page from the validated source revision
-        if: steps.source.outputs.generate_native == 'yes'
-        working-directory: source/${{ steps.source.outputs.laptop }}
-        run: npm run build:native
+        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts" --install-native
       - name: Build, inspect and verify both portable previews
         id: pack
         shell: cmd

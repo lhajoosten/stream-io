@@ -56,7 +56,6 @@ pub const DESKTOP_PINS: [(&str, &str); 11] = [
     ),
 ];
 
-const NPM: [&str; 4] = ["cmd.exe", "/d", "/c", "npm.cmd"];
 const TOOLCHAIN: &str = "1.100.1-x86_64-pc-windows-msvc";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,6 +105,7 @@ pub fn build_environment(mut inherited: Environment, synthetic_kit: bool) -> Env
         "RUSTUP_AUTO_INSTALL",
         "CARGO_ENCODED_RUSTFLAGS",
         "NPM_CONFIG_OFFLINE",
+        "PNPM_CONFIG_PM_ON_FAIL",
     ];
     inherited.retain(|name, _| {
         !clear
@@ -120,6 +120,7 @@ pub fn build_environment(mut inherited: Environment, synthetic_kit: bool) -> Env
             ("RUSTUP_AUTO_INSTALL", "0"),
             ("CARGO_ENCODED_RUSTFLAGS", ""),
             ("NPM_CONFIG_OFFLINE", "true"),
+            ("PNPM_CONFIG_PM_ON_FAIL", "error"),
         ]
         .map(|(key, value)| (key.into(), value.into())),
     );
@@ -205,16 +206,16 @@ pub fn build_programs(
     desktop: bool,
     run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
 ) -> Result<()> {
-    let mut version = |program: &str, prefix: &[&str]| -> Result<String> {
+    let mut version = |directory: &Path, program: &str, prefix: &[&str]| -> Result<String> {
         let args: Vec<_> = prefix.iter().copied().chain(["--version"]).collect();
         let data = run(
-            &mut command(work, &environment, program, &args),
+            &mut command(directory, &environment, program, &args),
             Output::Capture,
         )?;
         Ok(String::from_utf8(data)?.trim().to_owned())
     };
     ensure!(
-        version("rustc", &[])?.starts_with("rustc 1.100.1 "),
+        version(work, "rustc", &[])?.starts_with("rustc 1.100.1 "),
         "Expected Rust 1.100.1"
     );
 
@@ -223,26 +224,56 @@ pub fn build_programs(
     let package: serde_json::Value = serde_json::from_slice(&fs::read(ui.join("package.json"))?)?;
     let engines = &package["engines"];
     let node = engines["node"].as_str().context("Missing Node version")?;
-    let npm = engines["npm"].as_str().context("Missing npm version")?;
+    let (manager, executable, install): (_, _, &[_]) = match package["packageManager"].as_str() {
+        Some(value) if value.starts_with("pnpm@") => {
+            ensure!(ui.join("pnpm-lock.yaml").is_file(), "Missing pnpm lockfile");
+            ensure!(
+                fs::read_to_string(ui.join(".nvmrc"))?.trim_end() == node,
+                "Different Node pins in .nvmrc and package.json"
+            );
+            (
+                "pnpm",
+                "pnpm",
+                &[
+                    "install",
+                    "--offline",
+                    "--frozen-lockfile",
+                    "--ignore-scripts",
+                ],
+            )
+        }
+        _ => (
+            "npm",
+            "npm.cmd",
+            &[
+                "ci",
+                "--offline",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+            ],
+        ),
+    };
+    let pinned = engines[manager]
+        .as_str()
+        .context("Missing package manager version")?;
+    if let Some(declared) = package.get("packageManager") {
+        ensure!(
+            declared == &format!("{manager}@{pinned}"),
+            "Different package manager pins in packageManager and engines"
+        );
+    }
+    let prefix = ["/d", "/c", executable];
     ensure!(
-        version("node.exe", &[])? == format!("v{node}") && version(NPM[0], &NPM[1..])? == npm,
-        "Use the pinned Node and npm versions"
+        version(ui, "node.exe", &[])? == format!("v{node}")
+            && version(ui, "cmd.exe", &prefix)? == pinned,
+        "Use the pinned Node and {manager} versions"
     );
 
-    for args in [
-        &[
-            "ci",
-            "--offline",
-            "--ignore-scripts",
-            "--no-audit",
-            "--no-fund",
-        ][..],
-        &["run", "build:native"],
-        &["run", "build:setup"],
-    ] {
-        let args: Vec<_> = NPM[1..].iter().chain(args).copied().collect();
+    for args in [install, &["run", "build:native"], &["run", "build:setup"]] {
+        let args: Vec<_> = prefix.iter().chain(args).copied().collect();
         run(
-            &mut command(ui, &environment, NPM[0], &args),
+            &mut command(ui, &environment, "cmd.exe", &args),
             Output::Inherit,
         )?;
     }
