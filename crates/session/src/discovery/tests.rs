@@ -121,7 +121,7 @@ fn exact_leaf_keys_and_scopes_authenticate_both_roles() {
         let scope = Scope {
             pair: &pair,
             laptop_port: 51000,
-            rendezvous_port: RENDEZVOUS_PORT,
+            rendezvous_port: RENDEZVOUS_PORTS[0],
         };
         let query = seal(
             signer(&laptop).unwrap().as_ref(),
@@ -184,7 +184,7 @@ fn malformed_and_tampered_packets_fail_closed() {
     let scope = Scope {
         pair: &pair,
         laptop_port: 51000,
-        rendezvous_port: RENDEZVOUS_PORT,
+        rendezvous_port: RENDEZVOUS_PORTS[0],
     };
     let host_signer = signer(&host).unwrap();
     let offer = seal(
@@ -234,22 +234,20 @@ fn malformed_and_tampered_packets_fail_closed() {
 }
 
 #[test]
-fn one_active_host_discovers_the_dynamic_tcp_port() {
+fn occupied_first_udp_port_falls_back_and_discovers_the_dynamic_tcp_port() {
     let (host, laptop, _) = profiles(&PKCS_ECDSA_P256_SHA256);
     let listener = TcpListener::bind((LOOPBACK, 0)).unwrap();
     let tcp = listener.local_addr().unwrap();
-    let mut discovery = HostDiscovery::bind_at(&host, OPENING, tcp.port(), 0).unwrap();
+    let occupied = socket();
+    let first = occupied.local_addr().unwrap().port();
+    // Let the OS choose the second candidate so parallel tests need no fixed ports.
+    let mut discovery = HostDiscovery::bind_ports(&host, OPENING, tcp.port(), &[first, 0]).unwrap();
     let udp = discovery.socket.local_addr().unwrap();
     assert_eq!(udp.ip(), host.host.ip());
+    assert_ne!(udp.port(), first);
     assert_eq!(discovery.socket.ttl().unwrap(), 1);
-    let error = HostDiscovery::bind_at(&host, OPENING, tcp.port(), udp.port())
-        .err()
-        .unwrap();
-    assert_eq!(
-        error.downcast_ref::<io::Error>().unwrap().kind(),
-        io::ErrorKind::AddrInUse
-    );
     let deadline = Instant::now() + TEST_WINDOW;
+    let ports = [first, udp.port()];
     thread::scope(|scope| {
         let task = scope.spawn(|| {
             while !discovery.poll(&host, deadline).unwrap() {
@@ -257,11 +255,85 @@ fn one_active_host_discovers_the_dynamic_tcp_port() {
             }
         });
         assert_eq!(
-            discover_at(&laptop, OPENING, deadline, || Ok(()), udp.port()).unwrap(),
+            discover_ports(&laptop, OPENING, deadline, || Ok(()), &ports, send).unwrap(),
             tcp
         );
         task.join().unwrap();
     });
+}
+
+#[test]
+fn all_occupied_udp_ports_report_conflict_and_can_be_rebound() {
+    let (host, _, _) = profiles(&PKCS_ECDSA_P256_SHA256);
+    let occupied = [socket(), socket(), socket()];
+    let ports = occupied
+        .each_ref()
+        .map(|socket| socket.local_addr().unwrap().port());
+    let error = HostDiscovery::bind_ports(&host, OPENING, TCP_PORT, &ports)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::AddrInUse
+    );
+    drop(occupied);
+    let discovery = HostDiscovery::bind_ports(&host, OPENING, TCP_PORT, &ports).unwrap();
+    assert_eq!(discovery.socket.local_addr().unwrap().port(), ports[0]);
+    drop(discovery);
+    for port in ports {
+        UdpSocket::bind((LOOPBACK, port)).unwrap();
+    }
+}
+
+#[test]
+fn send_permission_error_only_fails_when_all_candidates_are_denied() {
+    let (host, laptop, _) = profiles(&PKCS_ECDSA_P256_SHA256);
+    let mut discovery = HostDiscovery::bind_ports(&host, OPENING, TCP_PORT, &[0]).unwrap();
+    let blocked = socket();
+    let last = socket();
+    let ports = [
+        discovery.rendezvous_port,
+        blocked.local_addr().unwrap().port(),
+        last.local_addr().unwrap().port(),
+    ];
+    let deadline = Instant::now() + TEST_WINDOW;
+    let mut attempted = Vec::new();
+    let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+    thread::scope(|scope| {
+        let task = scope.spawn(|| assert!(poll_ready(&mut discovery, &host, deadline)));
+        let endpoint = discover_ports(
+            &laptop,
+            OPENING,
+            deadline,
+            || Ok(()),
+            &ports,
+            |sock, bytes, target| {
+                attempted.push(target.port());
+                if target.port() == ports[1] {
+                    Err(denied())
+                } else {
+                    send(sock, bytes, target)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(endpoint, SocketAddr::new(laptop.host.ip(), TCP_PORT));
+        task.join().unwrap();
+    });
+    assert!(attempted.starts_with(&ports));
+    let error = discover_ports(
+        &laptop,
+        OPENING,
+        Instant::now() + TEST_WINDOW,
+        || Ok(()),
+        &ports,
+        |_, _, _| Err(denied()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::PermissionDenied
+    );
 }
 
 #[cfg(feature = "loopback-fixture")]
@@ -290,7 +362,7 @@ fn loopback_entry_points_use_the_saved_port_for_udp_only() {
 #[test]
 fn host_ignores_invalid_sources_duplicate_requests_and_expired_windows() {
     let (host, laptop, _) = profiles(&PKCS_ECDSA_P256_SHA256);
-    let mut discovery = HostDiscovery::bind_at(&host, OPENING, TCP_PORT, 0).unwrap();
+    let mut discovery = HostDiscovery::bind_ports(&host, OPENING, TCP_PORT, &[0]).unwrap();
     let udp = discovery.socket.local_addr().unwrap();
     let client = socket();
     let sender = signer(&laptop).unwrap();
@@ -366,7 +438,7 @@ fn host_ignores_invalid_sources_duplicate_requests_and_expired_windows() {
 }
 
 #[test]
-fn retry_ignores_stale_offers_and_offers_from_the_wrong_udp_endpoint() {
+fn retry_ignores_stale_and_wrong_endpoint_offers() {
     #[cfg(target_os = "linux")]
     let client_ip = Ipv4Addr::new(127, 0, 0, 2);
     #[cfg(not(target_os = "linux"))]
@@ -374,7 +446,13 @@ fn retry_ignores_stale_offers_and_offers_from_the_wrong_udp_endpoint() {
     let (host, laptop, _) = profiles_at(&PKCS_ECDSA_P256_SHA256, client_ip);
     let server = socket();
     let alternate = socket();
-    let udp = server.local_addr().unwrap();
+    let outside = socket();
+    let ports = [
+        server.local_addr().unwrap().port(),
+        alternate.local_addr().unwrap().port(),
+    ];
+    #[cfg(target_os = "linux")]
+    let foreign_ip = UdpSocket::bind((client_ip, ports[0])).unwrap();
     let deadline = Instant::now() + TEST_WINDOW;
     thread::scope(|scope| {
         let peer = scope.spawn(|| {
@@ -387,7 +465,7 @@ fn retry_ignores_stale_offers_and_offers_from_the_wrong_udp_endpoint() {
             let scope = Scope {
                 pair: &pair,
                 laptop_port: source.port(),
-                rendezvous_port: udp.port(),
+                rendezvous_port: ports[0],
             };
             let first = Packet::parse(query, Role::Laptop, OPENING).unwrap();
             assert!(first.verify(&host, scope));
@@ -397,17 +475,41 @@ fn retry_ignores_stale_offers_and_offers_from_the_wrong_udp_endpoint() {
             assert!(next.verify(&host, scope));
             assert_eq!(source, again);
             assert_ne!(first_nonce, next.nonce);
-            let respond = |from: &UdpSocket, nonce, port| {
+            let fresh_nonce = next.nonce;
+            let alternate_scope = Scope {
+                rendezvous_port: ports[1],
+                ..scope
+            };
+            for expected_nonce in [first_nonce, fresh_nonce] {
+                let (query, alternate_source) = checked_packet(&alternate, &mut buffer, deadline);
+                let query = Packet::parse(query, Role::Laptop, OPENING).unwrap();
+                assert_eq!(alternate_source, source);
+                assert_eq!(query.nonce, expected_nonce);
+                assert!(query.verify(&host, alternate_scope));
+                assert!(!query.verify(&host, scope));
+            }
+            let respond = |from: &UdpSocket, nonce, port, scope| {
                 let packet =
                     seal(signer.as_ref(), Role::Host, OPENING, nonce, port, scope).unwrap();
                 from.send_to(&packet, source).unwrap();
             };
-            respond(&server, &first_nonce, TCP_PORT + 1);
-            respond(&alternate, &next.nonce, TCP_PORT + 2);
-            respond(&server, &next.nonce, TCP_PORT);
+            respond(&server, &first_nonce, TCP_PORT + 1, scope);
+            respond(&alternate, &fresh_nonce, TCP_PORT + 2, scope);
+            respond(
+                &outside,
+                &fresh_nonce,
+                TCP_PORT + 3,
+                Scope {
+                    rendezvous_port: outside.local_addr().unwrap().port(),
+                    ..scope
+                },
+            );
+            #[cfg(target_os = "linux")]
+            respond(&foreign_ip, &fresh_nonce, TCP_PORT + 4, scope);
+            respond(&alternate, &fresh_nonce, TCP_PORT, alternate_scope);
         });
         assert_eq!(
-            discover_at(&laptop, OPENING, deadline, || Ok(()), udp.port()).unwrap(),
+            discover_ports(&laptop, OPENING, deadline, || Ok(()), &ports, send).unwrap(),
             SocketAddr::new(laptop.host.ip(), TCP_PORT)
         );
         peer.join().unwrap();
@@ -418,22 +520,30 @@ fn retry_ignores_stale_offers_and_offers_from_the_wrong_udp_endpoint() {
 fn discovery_honors_cancel_and_deadline() {
     let (_, laptop, _) = profiles(&PKCS_ECDSA_P256_SHA256);
     let peer = socket();
-    let port = peer.local_addr().unwrap().port();
+    let ports = [peer.local_addr().unwrap().port()];
     let deadline = Instant::now() + TEST_WINDOW;
-    let error =
-        discover_at(&laptop, OPENING, deadline, || Err("stopped".into()), port).unwrap_err();
+    let error = discover_ports(
+        &laptop,
+        OPENING,
+        deadline,
+        || Err("stopped".into()),
+        &ports,
+        send,
+    )
+    .unwrap_err();
     assert_eq!(error.to_string(), "stopped");
     assert!(
         receive(&peer, &mut [0; MAX_DATAGRAM + 1])
             .unwrap()
             .is_none()
     );
-    let error = discover_at(
+    let error = discover_ports(
         &laptop,
         OPENING,
         Instant::now() + Duration::from_millis(40),
         || Ok(()),
-        port,
+        &ports,
+        send,
     )
     .unwrap_err();
     assert_eq!(

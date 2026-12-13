@@ -55,7 +55,7 @@ export const advice = {
   connection:
     "Check that both devices run the same updated build and still use the paired addresses on your private network. Ask the network owner to check the gaming PC’s scoped discovery and streaming rules. For a new attempt, choose the same resolution, frame rate, bitrate and duration on both devices. Start on the gaming PC first.",
   host_discovery_port_in_use:
-    "The gaming PC’s desktop discovery port (UDP 49017) is in use. Close other Stream I/O pairing or sharing attempts on the gaming PC, then try again.",
+    "Windows could not open any of the gaming PC’s desktop discovery ports. Close any other Stream I/O pairing or sharing sessions on the gaming PC, then try again.",
   encode: "Check the gaming PC’s adapter and display. Keep the approved display connected and visible.",
   transfer: "Check the private network and both devices. An interruption alone cannot identify its cause.",
   decode: "Check the laptop’s adapter and decoder. Keep the player visible.",

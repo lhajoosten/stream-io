@@ -306,28 +306,32 @@ There is no automatic fallback.
 
 ### Prepare the desktop connection
 
-Install both roles from the same verified build that supports desktop
-discovery. Keep the existing pairing if it is valid and both devices
-still use their enrolled LAN addresses. Use **Review pairing** on both
-devices if you need to check. A new TCP port for sharing needs no new
+Install both roles from the same verified build so both apps use the same
+desktop discovery ports. Keep the existing pairing if it is valid and both
+devices still use their enrolled LAN addresses. Use **Review pairing** on
+both devices if you need to check. A new TCP port for sharing needs no new
 pairing. If a device or paired address has changed or the pairing has
 expired, follow [the pairing recovery steps](#stop-recover-or-uninstall).
 
 After the gaming PC owner approves a share, Windows assigns a free TCP
-port on the paired gaming PC address for that attempt. After laptop
-approval, the app requests the port from that gaming PC on UDP 49017
-and verifies the signed reply using the saved pairing. Both apps still
-authenticate the TCP connection and require matching stream settings.
-There is no port to enter on either PC. The gaming PC owner must still
-confirm the monitor before capture starts.
+port on the paired gaming PC address for that attempt. Host listens for
+desktop discovery on the first available UDP port on that address from
+**49017, 40491, 30491, 20491, 60491**. After laptop approval, the app tries
+those ports on the paired gaming PC and verifies the signed reply using
+the saved pairing. Both apps still authenticate the TCP connection and
+require matching stream settings. There is no port to enter on either PC.
+The gaming PC owner must still confirm the monitor before capture starts.
+If Host reports that none of the discovery ports are available, close any
+other Stream I/O pairing or sharing sessions on the gaming PC and try again.
 
 If the firewall blocks the connection, ask the network owner to review
 temporary custom inbound rules on the **gaming PC**. Scope both rules
 to the full path of the installed `stream-io-setup-window.exe`, the
 **Private** profile, the paired gaming PC IPv4 address as the local
 address, and the paired laptop IPv4 address as the remote address.
-Use UDP local port **49017** for discovery and a separate TCP rule for
-the Windows-assigned local port. The TCP port can change every attempt.
+Use UDP local ports **49017, 40491, 30491, 20491, 60491** for discovery and
+a separate TCP rule for the Windows-assigned local port. The TCP port can
+change every attempt.
 If specifying the assigned port is impractical, keep the same program,
 profile and address restrictions and allow any local port for **TCP only**.
 Remove the temporary rules when finished. [Microsoft's custom Windows Firewall rules guide](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/configure).

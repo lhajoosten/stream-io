@@ -1,5 +1,5 @@
-//! One UDP query for the approved desktop opening. The offer is an address
-//! hint. The TCP connection still requires the installed pair's pinned mTLS.
+//! Signed UDP queries for the approved desktop opening. The offer is an
+//! address hint. The TCP connection still requires the installed pair's pinned mTLS.
 use crate::{Profile, Result, Role, policy::sha256};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{SignatureScheme, pki_types::SignatureVerificationAlgorithm, sign::Signer};
@@ -12,7 +12,7 @@ use std::{
 };
 use webpki::EndEntityCert;
 
-const RENDEZVOUS_PORT: u16 = 49017;
+const RENDEZVOUS_PORTS: &[u16] = &[49017, 40491, 30491, 20491, 60491];
 const DOMAIN: &[u8] = b"Stream I/O desktop LAN discovery v1\0";
 const NONCE_LEN: usize = 32;
 // Domain, explicit enrollment role (Host=1, Laptop=2), opening, nonce,
@@ -27,14 +27,16 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(400);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 #[cfg(windows)]
 const WSAEMSGSIZE: i32 = 10040;
+#[cfg(windows)]
+const WSAEACCES: i32 = 10013;
 
 type Nonce = [u8; NONCE_LEN];
 
-fn rendezvous_port(profile: &Profile) -> u16 {
+fn rendezvous_ports(configured: &u16) -> &[u16] {
     if cfg!(feature = "loopback-fixture") {
-        profile.host.port()
+        std::slice::from_ref(configured)
     } else {
-        RENDEZVOUS_PORT
+        RENDEZVOUS_PORTS
     }
 }
 
@@ -50,14 +52,24 @@ pub(crate) struct HostDiscovery {
 
 impl HostDiscovery {
     pub(crate) fn bind(profile: &Profile, opening: &[u8; 4], tcp_port: u16) -> Result<Self> {
-        Self::bind_at(profile, opening, tcp_port, rendezvous_port(profile))
+        Self::bind_ports(
+            profile,
+            opening,
+            tcp_port,
+            rendezvous_ports(&profile.host.port()),
+        )
     }
 
-    fn bind_at(profile: &Profile, opening: &[u8; 4], tcp_port: u16, udp_port: u16) -> Result<Self> {
-        if profile.role != Role::Host || tcp_port == 0 {
+    fn bind_ports(
+        profile: &Profile,
+        opening: &[u8; 4],
+        tcp_port: u16,
+        ports: &[u16],
+    ) -> Result<Self> {
+        if profile.role != Role::Host || tcp_port == 0 || ports.is_empty() {
             return Err("invalid host discovery configuration".into());
         }
-        let socket = bind(SocketAddr::new(profile.host.ip(), udp_port))?;
+        let socket = bind_rendezvous(profile.host.ip(), ports)?;
         let rendezvous_port = socket.local_addr()?.port();
         Ok(Self {
             socket,
@@ -116,54 +128,90 @@ pub(crate) fn discover(
     deadline: Instant,
     active: impl FnMut() -> Result<()>,
 ) -> Result<SocketAddr> {
-    discover_at(profile, opening, deadline, active, rendezvous_port(profile))
+    discover_ports(
+        profile,
+        opening,
+        deadline,
+        active,
+        rendezvous_ports(&profile.host.port()),
+        send,
+    )
 }
 
-fn discover_at(
+fn discover_ports(
     profile: &Profile,
     opening: &[u8; 4],
     deadline: Instant,
     mut active: impl FnMut() -> Result<()>,
-    udp_port: u16,
+    ports: &[u16],
+    mut send_probe: impl FnMut(&UdpSocket, &[u8], SocketAddr) -> io::Result<bool>,
 ) -> Result<SocketAddr> {
-    if profile.role != Role::Laptop || udp_port == 0 {
+    if profile.role != Role::Laptop || ports.is_empty() || ports.contains(&0) {
         return Err("invalid laptop discovery configuration".into());
     }
     active()?;
     remaining(deadline)?;
     let socket = bind(SocketAddr::new(profile.client_ip.into(), 0))?;
-    let rendezvous = SocketAddr::new(profile.host.ip(), udp_port);
-    let scope = Scope {
-        pair: &pair_identity(profile),
-        laptop_port: socket.local_addr()?.port(),
-        rendezvous_port: udp_port,
+    let host_ip = profile.host.ip();
+    let pair = pair_identity(profile);
+    let laptop_port = socket.local_addr()?.port();
+    let scope = |rendezvous_port| Scope {
+        pair: &pair,
+        laptop_port,
+        rendezvous_port,
     };
     let signer = signer(profile)?;
     let rng = SystemRandom::new();
-    let mut challenge = None;
+    let mut challenge = [0; NONCE_LEN];
+    let mut probed_ports = Vec::with_capacity(ports.len());
     let mut next_send = Instant::now();
     let mut bytes = [0; MAX_DATAGRAM + 1];
     loop {
         active()?;
         remaining(deadline)?;
         if let Some((packet, source)) = receive(&socket, &mut bytes)?
-            && source == rendezvous
+            && source.ip() == host_ip
+            && probed_ports.contains(&source.port())
             && let Some(offer) = Packet::parse(packet, Role::Host, opening)
-            && challenge == Some(offer.nonce)
-            && offer.verify(profile, scope)
+            && challenge == offer.nonce
+            && offer.verify(profile, scope(source.port()))
         {
             active()?;
             remaining(deadline)?;
-            return Ok(SocketAddr::new(profile.host.ip(), offer.tcp_port));
+            return Ok(SocketAddr::new(host_ip, offer.tcp_port));
         }
         if Instant::now() >= next_send {
-            let mut nonce = [0; NONCE_LEN];
-            rng.fill(&mut nonce).map_err(|_| "random source failed")?;
-            let query = seal(signer.as_ref(), Role::Laptop, opening, &nonce, 0, scope)?;
-            active()?;
-            remaining(deadline)?;
-            if send(&socket, &query, rendezvous)? {
-                challenge = Some(nonce);
+            rng.fill(&mut challenge)
+                .map_err(|_| "random source failed")?;
+            probed_ports.clear();
+            let mut denied = 0;
+            let mut first_denial = None;
+            for &port in ports {
+                let query = seal(
+                    signer.as_ref(),
+                    Role::Laptop,
+                    opening,
+                    &challenge,
+                    0,
+                    scope(port),
+                )?;
+                active()?;
+                remaining(deadline)?;
+                match send_probe(&socket, &query, SocketAddr::new(host_ip, port)) {
+                    Ok(true) => probed_ports.push(port),
+                    Ok(false) => (),
+                    // Outbound policy can deny one candidate while allowing others.
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        denied += 1;
+                        first_denial.get_or_insert(error);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if let Some(error) = first_denial
+                && denied == ports.len()
+            {
+                return Err(error.into());
             }
             next_send = Instant::now() + RETRY_INTERVAL;
         }
@@ -183,7 +231,27 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
 }
 
 fn bind(address: SocketAddr) -> io::Result<UdpSocket> {
-    let socket = UdpSocket::bind(address)?;
+    configure(UdpSocket::bind(address)?)
+}
+
+fn bind_rendezvous(ip: IpAddr, ports: &[u16]) -> io::Result<UdpSocket> {
+    for &port in ports {
+        match UdpSocket::bind(SocketAddr::new(ip, port)) {
+            Ok(socket) => return configure(socket),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => (),
+            // Winsock can report a reserved port as access denied at bind.
+            #[cfg(windows)]
+            Err(error) if error.raw_os_error() == Some(WSAEACCES) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "no desktop discovery UDP port is available on the enrolled address",
+    ))
+}
+
+fn configure(socket: UdpSocket) -> io::Result<UdpSocket> {
     socket.set_ttl(1)?;
     socket.set_nonblocking(true)?;
     Ok(socket)

@@ -638,13 +638,18 @@ test("a 120 fps decoder failure keeps the requested mode visible and never retri
   expect(calls).toEqual([["home_status"], ["desktop_1440_120_trial_0"]]);
 });
 
-test("the gaming PC reports a busy UDP discovery port", async ({ page }) => {
+test("the gaming PC reports when no desktop discovery port is available", async ({ page }) => {
   const calls = await home(page, "host", ["paired", listed, ["failed", "host_discovery_port_in_use"]]);
   await button(page, "Find displays").click();
   await display(page).selectOption("0");
   await button(page, "Share desktop").click();
   await expect(page.getByRole("heading")).toHaveText("Desktop session interrupted");
-  await expect(page.getByRole("main")).toContainText("desktop discovery port (UDP 49017) is in use");
+  await expect(page.getByRole("main")).toContainText(
+    "Windows could not open any of the gaming PC’s desktop discovery ports.",
+  );
+  await expect(page.getByRole("main")).toContainText(
+    "Close any other Stream I/O pairing or sharing sessions",
+  );
   expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_trial_0"]]);
 });
 
