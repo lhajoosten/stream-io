@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.4.2
+
+### 🐛 Fixes
+
+- reconnect the orphaned Stream I/O proposal ([#338](https://github.com/lhajoosten/stream-io/pull/338)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 📚 Documentation
+
+- clean up verified branches after merging to main ([#337](https://github.com/lhajoosten/stream-io/pull/337)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- remove the one-time proposal recovery workflow ([#340](https://github.com/lhajoosten/stream-io/pull/340)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.4.1...v0.4.2](https://github.com/lhajoosten/stream-io/compare/v0.4.1...v0.4.2)
+
 ## v0.4.1
 
 The v0.4.0 proposal merged after `main` advanced. Promotion stopped before tagging or publication, so these notes cover all changes since v0.3.0. The [release recovery plan](https://github.com/lhajoosten/stream-io/blob/v0.4.1/docs/release/rolling-release.md#v041-recovery) ties the installers and tag to the same reviewed patch landing.

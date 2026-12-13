@@ -4,334 +4,34 @@
   "publishImage": false,
   "repository": "lhajoosten/stream-io",
   "branch": "main",
-  "baseline": "0757211bc92b9685068ae7d90801436aa93f26bd",
-  "source": "dea79a2ba36ea7b8198fd1a224e4b9c4f69f87d0",
-  "previousVersion": "0.3.0",
+  "baseline": "3ddc7bf1f9213d391164a32351e11b0540acacca",
+  "source": "3ba3a6dd5743fa1cc1a482fc4532d16baa46ead7",
+  "previousVersion": "0.4.1",
   "changes": [
     {
-      "number": 252,
-      "title": "feat(video): pipe paced synthetic H.264 frames to a local supervisor",
+      "number": 337,
+      "title": "docs(agents): clean up verified branches after merging to main",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 253,
-      "title": "feat(player): present supervised synthetic frames in the native player",
+      "number": 338,
+      "title": "fix(release): reconnect the orphaned Stream I/O proposal",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 254,
-      "title": "feat(input): bind the owned control window to a fresh paired session",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 255,
-      "title": "feat(native): guide paired setup and confirm a host display locally",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 256,
-      "title": "feat(audio): add separately approved paired WASAPI playback trials",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 258,
-      "title": "feat(session): supervise a paired live synthetic video trial",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 259,
-      "title": "feat(native): distinguish an authenticated host stop from connection loss",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 260,
-      "title": "fix(session): interrupt a stalled TLS handshake during a live trial",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 262,
-      "title": "feat(ui): enforce Tailwind and connect the live setup window",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 263,
-      "title": "feat(client): show the last saved playback request for the paired PC",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 264,
-      "title": "feat(input): handle approved controls inside a focused trial window",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 265,
-      "title": "feat(diagnostics): report frame coverage and software timing for live trials",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 266,
-      "title": "fix(player): clear stalled frames and keep live controls usable across displays",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 267,
-      "title": "feat(video): capture an approved display for a local hardware encode trial",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 268,
-      "title": "feat(audio): recover paired playback on an explicitly selected output",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 269,
-      "title": "feat(host): review the paired laptop and wait again after cleanup",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 270,
-      "title": "feat(setup): review one retry for the same paired device",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 274,
-      "title": "feat(setup): guide Windows pairing through the first motion test",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 275,
-      "title": "feat(streaming): connect one approved Windows display to paired LAN playback",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 277,
-      "title": "feat(play): run optional audio and focused controls in one approved session",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 278,
-      "title": "feat(release): build Windows host and laptop installers with Rolling Release",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 280,
-      "title": "chore(ci): inventory dependencies with Upkeep v0.8.0",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 282,
-      "title": "ci(titles): require scoped pull request titles",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 286,
-      "title": "feat(pairing): pair Windows devices by code over LAN or Bluetooth",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 287,
-      "title": "docs(agent): update runtime selection section in operations.md",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 289,
-      "title": "fix(pairing): wait for readiness and diagnose connection failures",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 290,
-      "title": "fix(installer): simplify downloads and verify Windows upgrades and removal",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 292,
-      "title": "perf(ci): reuse locked Rust dependencies in native and portable checks",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 295,
-      "title": "fix(player): avoid clearing the picture between video frames",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 296,
-      "title": "fix(streaming): overlap motion test transfers and explain timeouts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 297,
-      "title": "fix(player): bound decoder backlog and stabilize scaled playback",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 299,
-      "title": "feat(player): add opt-in Direct3D 11 presentation for laptop motion tests",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 302,
-      "title": "fix(player): pace Direct3D motion and explain missed submissions",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 307,
-      "title": "feat(player): pace Direct3D, process replies early and unify setup",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 308,
-      "title": "feat(streaming): share a gaming PC display from the installed app",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 309,
-      "title": "chore(setup): retire the Python comparison launcher",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 310,
-      "title": "chore(fixtures): relocate shared Windows pane sources",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 311,
-      "title": "docs(spec): assign unique specification numbers",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 312,
-      "title": "chore(workspace): add an isolated Cargo workspace",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 313,
-      "title": "fix(streaming): keep a still desktop visible during an active share",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 314,
-      "title": "fix(workspace): keep test Cargo files out of release discovery",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 315,
-      "title": "refactor(video): share the portable C++ test build",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 316,
-      "title": "ci(fixtures): share pinned Wry fixture setup",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 317,
-      "title": "refactor(laptop): move the laptop application to apps/laptop",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 318,
-      "title": "refactor(session): move native session to crates/session",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 319,
-      "title": "feat(streaming): offer 1440p, 1600p and 1800p at 120 fps",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 320,
-      "title": "fix(player): compile refresh diagnostics only for 120 fps builds",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 321,
-      "title": "fix(setup): recover from missing stop replies and reject zero-paint results",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 322,
-      "title": "refactor(laptop): retire the offline demo",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 330,
-      "title": "docs(demo): remove remaining offline demo instructions",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 332,
-      "title": "ci(workflows): retire redundant jobs and remove Python title checks",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 333,
-      "title": "chore(agents): keep local instructions out of git",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 335,
-      "title": "docs(agents): specify source languages and scoped titles",
+      "number": 340,
+      "title": "chore(release): remove the one-time proposal recovery workflow",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.4.0",
+  "version": "0.4.2",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "242a1130a374ebdf8b3818624b1865d5935533f617ed7b3bdd89950f195f0daf"
+      "sha256": "cbe894a1c8aec98eb8851c595a369a73fd1ac8511a3469b1797c0b7eebaeb9f6"
     }
   ]
 }
