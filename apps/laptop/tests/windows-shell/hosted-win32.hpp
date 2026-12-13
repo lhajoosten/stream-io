@@ -39,14 +39,6 @@ inline std::wstring environment(const wchar_t* name) {
     return value;
 }
 
-inline void require_hosted() {
-    require(environment(L"GITHUB_ACTIONS") == L"true" &&
-            environment(L"RUNNER_ENVIRONMENT") == L"github-hosted" &&
-            environment(L"RUNNER_OS") == L"Windows" &&
-            environment(L"STREAM_IO_INTERACTIVE_CI") == L"1",
-            "The startup smoke is restricted to isolated interactive Windows CI runners.");
-}
-
 inline DWORD session_id() {
     DWORD session = 0;
     require(ProcessIdToSessionId(GetCurrentProcessId(), &session) != FALSE,
@@ -59,11 +51,6 @@ inline bool visible_window_station() {
     return GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &flags,
                                      sizeof(flags), nullptr) &&
            (flags.dwFlags & WSF_VISIBLE) != 0;
-}
-
-inline void require_interactive_session() {
-    require(session_id() != 0 && visible_window_station(),
-            "These tests require an isolated interactive Windows desktop.");
 }
 
 inline std::wstring object_name(HANDLE object) {

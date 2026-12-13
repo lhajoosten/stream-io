@@ -1,9 +1,8 @@
-//! Separate hosted proof of a payload-closed host-to-WebView status path.
+//! Separate local proof of a payload-closed host-to-WebView status path.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::{
-    env,
     error::Error,
     ffi::c_void,
     sync::{
@@ -19,6 +18,7 @@ use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
 };
 
+mod hosted_shell_proof;
 #[path = "../offline_navigation.rs"]
 mod offline_navigation;
 
@@ -221,14 +221,7 @@ fn verify_audit_context(context: &tauri::Context<tauri::Wry>) -> Trial<()> {
 }
 
 fn main() -> Trial<()> {
-    if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
-        || env::var("STREAM_IO_INTERACTIVE_CI").as_deref() != Ok("1")
-        || env::var("RUNNER_OS").as_deref() != Ok("Windows")
-        || env::args_os().count() != 1
-    {
-        return Err("only isolated interactive Windows status proof is allowed".into());
-    }
+    hosted_shell_proof::scratch()?;
     check_fixed_guards()?;
     // The pinned codegen reads conventional tauri.conf.json and merges TAURI_CONFIG.
     // Prove the resulting embedded config and assets before creating any HWND.

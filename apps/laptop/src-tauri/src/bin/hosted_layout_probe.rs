@@ -1,11 +1,11 @@
-//! Hosted-only geometry experiment. The default laptop app does not build it.
+//! Local disposable geometry experiment. The default laptop app does not build it.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(not(windows))]
 compile_error!("The native layout experiment is Windows-only.");
 
-use std::{env, error::Error, fs, os::windows::fs::MetadataExt, path::PathBuf, ptr};
+use std::{error::Error, fs, path::PathBuf, ptr};
 
 use tauri::{
     PhysicalPosition, PhysicalSize, Rect as TauriRect, Webview, generate_context,
@@ -15,6 +15,7 @@ use tauri::{
 
 #[path = "../hosted_menu_intent.rs"]
 mod hosted_menu_intent;
+mod hosted_shell_proof;
 #[path = "../offline_navigation.rs"]
 mod offline_navigation;
 use offline_navigation::allow_embedded_navigation;
@@ -88,35 +89,6 @@ fn owned(window: isize) -> bool {
     let mut process = 0;
     let thread = unsafe { GetWindowThreadProcessId(window, &mut process) };
     thread != 0 && process == std::process::id()
-}
-
-/// This extra binary runs only from a throwaway hosted shell smoke directory.
-fn scratch() -> ProbeResult<PathBuf> {
-    if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
-        || env::var("STREAM_IO_INTERACTIVE_CI").as_deref() != Ok("1")
-        || env::var("RUNNER_OS").as_deref() != Ok("Windows")
-        || env::args_os().count() != 1
-    {
-        return Err("only isolated interactive Windows Windows geometry is allowed".into());
-    }
-    let root = env::current_dir()?;
-    let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing runner temp")?);
-    let name = root
-        .file_name()
-        .and_then(|part| part.to_str())
-        .unwrap_or("");
-    let suffix = name.strip_prefix("stream-io-shell-smoke-").unwrap_or("");
-    let metadata = fs::symlink_metadata(&root)?;
-    if !metadata.is_dir()
-        || metadata.file_attributes() & 0x400 != 0
-        || root.canonicalize()?.parent() != Some(temp.canonicalize()?.as_path())
-        || suffix.len() != 32
-        || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err("invalid scratch root".into());
-    }
-    Ok(root)
 }
 
 /// Ask Win32 for the actual native child bounds in the parent coordinate space.
@@ -328,5 +300,5 @@ fn run(root: PathBuf) -> ProbeResult<()> {
 }
 
 fn main() -> ProbeResult<()> {
-    run(scratch()?)
+    run(hosted_shell_proof::scratch()?)
 }

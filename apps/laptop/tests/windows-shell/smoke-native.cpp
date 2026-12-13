@@ -5,6 +5,7 @@
 #include <uiautomation.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <chrono>
@@ -17,13 +18,13 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <type_traits>
-#include <utility>
 
 #include "hosted-win32.hpp"
+#include "smoke-phases.hpp"
 
 namespace {
 using namespace hosted_win32;
+using namespace shell_smoke;
 using namespace std::chrono_literals;
 using Microsoft::WRL::ComPtr;
 
@@ -53,19 +54,18 @@ BOOL CALLBACK find_owned_window(HWND window, LPARAM parameter) {
     return TRUE;
 }
 
+struct EnvironmentStringsDeleter {
+    void operator()(wchar_t* value) const { FreeEnvironmentStringsW(value); }
+};
+
 bool webview_override() {
-    for (const auto* key : {
-        L"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", L"WEBVIEW2_USER_DATA_FOLDER",
-        L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"WEBVIEW2_RELEASE_CHANNEL_PREFERENCE",
-        L"WEBVIEW2_CHANNEL_SEARCH_KIND", L"WEBVIEW2_RELEASE_CHANNELS",
-        L"WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", L"WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
-    }) {
-        if (!environment(key).empty()) return true;
+    const std::unique_ptr<wchar_t, EnvironmentStringsDeleter> strings(GetEnvironmentStringsW());
+    require(static_cast<bool>(strings), "Could not check for existing WebView2 overrides.");
+    for (auto entry = strings.get(); *entry; entry += std::char_traits<wchar_t>::length(entry) + 1) {
+        if (_wcsnicmp(entry, L"WEBVIEW2_", 9) == 0) return true;
     }
     return false;
 }
-
-enum class Mode { connection, layout, media, private_preview, status };
 
 Mode read_mode(std::wstring_view value) {
     if (value == L"default") return Mode::connection;
@@ -73,21 +73,50 @@ Mode read_mode(std::wstring_view value) {
     if (value == L"media") return Mode::media;
     if (value == L"private-preview") return Mode::private_preview;
     if (value == L"status") return Mode::status;
-    throw std::runtime_error("Unexpected hosted probe mode.");
+    throw std::runtime_error("Expected default, layout, media, private-preview or status.");
 }
 
-fs::path expected_image(const fs::path& runner, Mode mode) {
-    const auto target = mode == Mode::status ? L"stream-io-tauri-status"
-        : mode == Mode::private_preview ? L"stream-io-tauri-private-ui" : L"stream-io-tauri";
-    const auto name = mode == Mode::status ? L"stream-io-status-proof.exe"
+const wchar_t* expected_image(Mode mode) {
+    return mode == Mode::status ? L"stream-io-status-proof.exe"
         : mode == Mode::media ? L"stream-io-media-probe.exe"
         : mode == Mode::layout ? L"stream-io-layout-probe.exe" : L"stream-io-laptop-shell.exe";
-    return runner / target / L"x86_64-pc-windows-msvc" / L"release" / name;
+}
+
+bool plain_directory(DWORD attributes) {
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+void read_exact(HANDLE file, void* data, DWORD size) {
+    DWORD count = 0;
+    require(ReadFile(file, data, size, &count, nullptr) && count == size, "Incomplete PE header.");
+}
+
+void verify_pe(HANDLE file) {
+    IMAGE_DOS_HEADER dos{};
+    LARGE_INTEGER start{};
+    require(SetFilePointerEx(file, start, nullptr, FILE_BEGIN) != FALSE, "Could not seek to the DOS header.");
+    read_exact(file, &dos, sizeof(dos));
+    require(dos.e_magic == IMAGE_DOS_SIGNATURE && dos.e_lfanew >= static_cast<LONG>(sizeof(dos)),
+            "Expected an AMD64 PE32+ Windows GUI binary.");
+    start.QuadPart = dos.e_lfanew;
+    require(SetFilePointerEx(file, start, nullptr, FILE_BEGIN) != FALSE, "Could not seek to the PE header.");
+    IMAGE_NT_HEADERS64 pe{};
+    read_exact(file, &pe, sizeof(pe));
+    require(pe.Signature == IMAGE_NT_SIGNATURE && pe.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+            pe.FileHeader.SizeOfOptionalHeader >= sizeof(pe.OptionalHeader) &&
+            (pe.FileHeader.Characteristics & IMAGE_FILE_EXECUTABLE_IMAGE) != 0 &&
+            (pe.FileHeader.Characteristics & IMAGE_FILE_DLL) == 0 &&
+            pe.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
+            pe.OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI,
+            "Expected an AMD64 PE32+ Windows GUI binary.");
 }
 
 class TemporaryProfile {
 public:
-    explicit TemporaryProfile(const fs::path& runner) {
+    explicit TemporaryProfile(const fs::path& parent) {
+        require(plain_directory(GetFileAttributesW(parent.c_str())) && fs::is_empty(parent),
+                "Use an existing empty disposable directory with no reparse point.");
         GUID guid{};
         std::array<wchar_t, 39> text{};
         require(SUCCEEDED(CoCreateGuid(&guid)) &&
@@ -98,7 +127,7 @@ public:
             if (digit != L'-') suffix += digit;
         }
         require(suffix.size() == 32, "Unexpected hosted profile identifier length.");
-        directory_ = runner / (L"stream-io-shell-smoke-" + suffix);
+        directory_ = parent / (L"stream-io-shell-smoke-" + suffix);
         require(fs::create_directory(directory_), "Could not create a fresh hosted smoke directory.");
     }
 
@@ -107,6 +136,9 @@ public:
     bool clean() noexcept {
         cleanup_attempted_ = true;
         for (int attempt = 0; attempt < 10; ++attempt) {
+            const auto attributes = GetFileAttributesW(directory_.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) return true;
+            if (!plain_directory(attributes)) return false;
             std::error_code error;
             fs::remove_all(directory_, error);
             if (!error) return true;
@@ -247,16 +279,13 @@ HMENU diagnostics_panel(HMENU menu) {
 
 class Shell {
 public:
-    Shell(Mode mode, const TemporaryProfile& temp, const fs::path& image)
-        : mode_(mode), temp_(temp) {
+    Shell(Mode mode, std::wstring_view mode_text, const TemporaryProfile& temp, const fs::path& image)
+        : mode_(mode), mode_text_(mode_text), temp_(temp) {
+        const ScopedEnvironment proof(L"STREAM_IO_SHELL_PROOF_PARENT", temp.directory().parent_path());
         const ScopedEnvironment webview(L"WEBVIEW2_USER_DATA_FOLDER", temp.profile());
-        if (mode == Mode::connection) {
-            require(fs::create_directory(temp.pairing()), "Could not create the empty pairing root.");
-            const ScopedEnvironment pairing(L"LOCALAPPDATA", temp.pairing());
-            child_.start(image, temp.directory());
-        } else {
-            child_.start(image, temp.directory());
-        }
+        require(fs::create_directory(temp.pairing()), "Could not create the empty pairing root.");
+        const ScopedEnvironment pairing(L"LOCALAPPDATA", temp.pairing());
+        child_.start(image, temp.directory());
     }
 
     bool discover() {
@@ -278,18 +307,23 @@ public:
         return document && IsWindowVisible(document);
     }
 
-    std::string accessibility(std::wstring_view mode) const {
+    DWORD accessibility() const {
         const auto window = owned_window();
-        auto arguments = L" --ax " +
+        auto arguments = L" --isolated-vm --ax " +
             std::to_wstring(reinterpret_cast<std::uintptr_t>(window)) + L" " +
             std::to_wstring(child_.pid()) + L" ";
-        arguments += mode;
+        arguments += mode_text_;
         ConfinedProcess worker;
-        worker.start(self_image(), {}, arguments, CREATE_NO_WINDOW);
-        if (worker.wait(17000)) return std::to_string(worker.exit_code());
+        worker.start(self_image(), temp_.directory(), arguments, CREATE_NO_WINDOW);
+        if (worker.wait(17000)) {
+            const auto code = worker.exit_code();
+            std::cout << "Scoped accessibility worker exited with status " << code << ".\n";
+            return code;
+        }
         worker.terminate();
         require(worker.wait(3000), "Owned accessibility worker did not stop.");
-        return "timeout";
+        std::cout << "Scoped accessibility worker timed out before the close request.\n";
+        return 20;
     }
 
     void connection() const {
@@ -427,7 +461,7 @@ public:
         if (code != 0) {
             throw std::runtime_error("Owned shell exited with status " + std::to_string(code) + " after close.");
         }
-        require(fs::is_directory(temp_.profile()), "Temporary WebView2 profile was not observed.");
+        require(plain_directory(GetFileAttributesW(temp_.profile().c_str())), "Temporary WebView2 profile was not observed.");
         const auto deadline = std::chrono::steady_clock::now() + 8s;
         while (child_.active_processes() != 0 && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(200ms);
@@ -458,93 +492,78 @@ private:
     }
 
     Mode mode_;
+    std::wstring_view mode_text_;
     const TemporaryProfile& temp_;
     ConfinedProcess child_;
     HWND window_ = nullptr;
 };
 
-void reply(std::string_view value = "ok") {
-    std::cout << value << std::endl;
-}
-
-void reply_check(bool value) {
-    reply(value ? "yes" : "no");
-}
-
-void serve(Shell& shell, std::wstring_view mode) {
-    std::string line;
-    while (std::getline(std::cin, line)) {
-        const auto separator = line.find(' ');
-        const std::string_view request(line);
-        const auto command = request.substr(0, separator);
-        const auto argument = separator == std::string_view::npos ? std::string_view{} : request.substr(separator + 1);
-        if (command == "quit") return;
-        if (command == "discover") reply_check(shell.discover());
-        else if (command == "webview") reply_check(shell.visible_webview());
-        else if (command == "ax") reply(shell.accessibility(mode));
-        else if (command == "connection") { shell.connection(); reply(); }
-        else if (command == "geometry") { shell.geometry(); reply(); }
-        else if (command == "play" || command == "stop") { shell.preview(command == "play"); reply(); }
-        else if (command == "resize") { shell.resize(); reply(); }
-        else if (command == "minimize" || command == "restore") { shell.visibility(command == "minimize"); reply(); }
-        else if (command == "title") reply_check(shell.private_title(argument));
-        else if (command == "diagnostics") { shell.diagnostics(argument); reply(); }
-        else if (command == "marker") reply_check(shell.marker(argument));
-        else if (command == "receipt") {
-            const auto delimiter = argument.find(' ');
-            require(delimiter != std::string_view::npos, "Malformed fixed receipt check.");
-            reply_check(shell.receipt(argument.substr(0, delimiter), argument.substr(delimiter + 1)));
-        } else if (command == "close") { shell.close(); reply(); }
-        else throw std::runtime_error("Unexpected hosted native smoke command.");
+template<class Check>
+void wait_until(Check&& check, std::chrono::milliseconds interval,
+                std::chrono::steady_clock::time_point deadline, const char* message) {
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (check()) return;
+        std::this_thread::sleep_until((std::min)(deadline, std::chrono::steady_clock::now() + interval));
     }
+    throw std::runtime_error(message);
 }
 
-int smoke(std::wstring_view mode_text, std::wstring_view sha) {
+int smoke(std::wstring_view mode_text, const fs::path& image, std::wstring sha, const fs::path& parent) {
     const auto mode = read_mode(mode_text);
-    if (!interactive_desktop()) { reply("skip desktop"); return 0; }
+    if (!interactive_desktop()) {
+        std::cout << "NOT RUN: no accessible current interactive input desktop.\n";
+        return 78;
+    }
     const auto runtime = evergreen_version();
-    if (runtime.empty()) { reply("skip runtime"); return 0; }
+    if (runtime.empty() || webview_override()) {
+        std::cout << "NOT RUN: missing Evergreen WebView2 or existing WebView2 overrides.\n";
+        return 78;
+    }
 
-    const fs::path runner(environment(L"RUNNER_TEMP"));
-    require(runner.is_absolute(), "Missing verified hosted PE receipt.");
-    const auto image = expected_image(runner, mode);
+    require(image.filename() == expected_image(mode), "Unexpected shell executable for this mode.");
+    for (auto& digit : sha) {
+        if (digit >= L'a' && digit <= L'f') digit = static_cast<wchar_t>(digit - L'a' + L'A');
+    }
     auto verified_image = verify_image(image, sha);
-    if (webview_override()) { reply("skip override"); return 0; }
+    verify_pe(verified_image.get());
+    std::cout << "Shell SHA-256 ";
+    for (const auto digit : sha) std::cout << static_cast<char>(digit);
+    std::cout << '\n';
 
-    TemporaryProfile temp(runner);
+    TemporaryProfile temp(parent);
+    Result result{};
     try {
-        Shell shell(mode, temp, image);
+        Shell shell(mode, mode_text, temp, image);
         verified_image.reset();
-        reply("ready " + runtime);
-        serve(shell, mode_text);
+        result = exercise(mode, shell, [](auto&& check, auto interval, auto deadline, const char* message) {
+            wait_until(check, interval, deadline, message);
+        });
     } catch (...) {
         require(temp.clean(), "Temporary profile cleanup did not complete.");
         throw;
     }
     require(temp.clean(), "Temporary profile cleanup did not complete.");
-    reply("stopped");
-    return 0;
+    std::cout << result.evidence << " (Evergreen " << runtime << ").\n"
+              << "Owned Job drained; disposable scratch removed.\n";
+    return result.status;
 }
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        require_hosted();
-        if (argc == 2 && std::wstring_view(argv[1]) == L"--session") {
-            require_interactive_session();
-            return 0;
-        }
-        if (argc == 5 && std::wstring_view(argv[1]) == L"--ax") {
-            require_interactive_session();
-            const auto window = decimal(argv[2]);
-            const auto process = decimal(argv[3]);
+        require(argc == 6 && std::wstring_view(argv[1]) == L"--isolated-vm",
+                "Usage: smoke-native --isolated-vm <default|layout|media|private-preview|status> <exe> <SHA-256> <empty-dir>");
+        if (std::wstring_view(argv[2]) == L"--ax") {
+            BOOL confined = FALSE;
+            require(IsProcessInJob(GetCurrentProcess(), nullptr, &confined) && confined && interactive_desktop(),
+                    "The accessibility worker requires its owned interactive Job.");
+            const auto window = decimal(argv[3]);
+            const auto process = decimal(argv[4]);
             require(window <= UINTPTR_MAX && process <= MAXDWORD, "Invalid accessibility worker owner.");
             return accessibility_worker(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(window)),
-                                        static_cast<DWORD>(process), read_mode(argv[4]));
+                                        static_cast<DWORD>(process), read_mode(argv[5]));
         }
-        require(argc == 3, "Expected a hosted smoke mode and verified PE hash.");
-        require_interactive_session();
-        return smoke(argv[1], argv[2]);
+        return smoke(argv[2], fs::absolute(argv[3]), argv[4], fs::absolute(argv[5]));
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
