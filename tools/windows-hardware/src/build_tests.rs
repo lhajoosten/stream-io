@@ -822,8 +822,21 @@ fn only_opted_in_non_elevated_interactive_finish_launches_app() {
 #[test]
 fn inno_version_is_validated_by_the_pinned_compiler() {
     let workflow = include_str!("../../../.github/workflows/windows-hardware.yml");
-    assert!(workflow.contains(r"Inno Setup 6\ISCC.exe"));
+    assert!(workflow.lines().any(
+        |line| line.trim() == "uses: ./tools-revision/.github/actions/windows-hardware-inputs"
+    ));
     assert!(!workflow.contains("ProductVersion"));
+
+    let action = include_str!("../../../.github/actions/windows-hardware-inputs/action.yml");
+    for setting in ["using: node24", "main: verify.ts"] {
+        assert!(action.lines().any(|line| line.trim() == setting));
+    }
+    let preflight = include_str!("../../../.github/actions/windows-hardware-inputs/verify.ts");
+    assert!(preflight.contains(r#"process.env["ProgramFiles(x86)"]"#));
+    assert!(preflight.contains(r#"statSync(join(programFiles, "Inno Setup 6", "ISCC.exe")"#));
+    assert!(preflight.contains("?.isFile()"));
+    assert!(!preflight.contains("ProductVersion"));
+
     let (header, _) = include_str!("../installer.iss")
         .split_once("[Setup]")
         .unwrap();
