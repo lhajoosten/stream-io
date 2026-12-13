@@ -95,12 +95,15 @@ cargo +1.100.1 build --frozen --release -p stream-io-native-session --manifest-p
 The workspace shares the laptop's tracked lockfile. Release archives use
 each role's standalone manifest and lockfile.
 
-Run the conventional title workflow regression tests from the worktree root
-with Rust 1.100.1 and Git.
+Check commit subjects against the target branch and validate the proposed pull
+request title locally with Rust 1.100.1 and Git. The checker uses `HEAD` when
+you omit the head revision. Use the actual target branch tip, including for a
+pull request against a branch other than `main`.
 
 ```bash
-cargo fetch --locked --manifest-path tools/commit-title-check/Cargo.toml
-cargo test --frozen --manifest-path tools/commit-title-check/Cargo.toml
+cargo +1.100.1 run --frozen --manifest-path tools/commit-title-check/Cargo.toml -- origin/main
+cargo +1.100.1 run --frozen --manifest-path tools/commit-title-check/Cargo.toml -- --title 'fix(session): reject expired enrollment'
+cargo +1.100.1 test --frozen --manifest-path tools/commit-title-check/Cargo.toml
 ```
 
 Then run the smallest check that exercises the changed entry point. The

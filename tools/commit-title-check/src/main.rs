@@ -1,24 +1,17 @@
 mod git;
 
-use serde_json::Value;
 use std::env;
-use std::fs;
 use std::process::ExitCode;
 
 const MAX_COMMITS: usize = 250;
 const MAX_COMMIT_BYTES: usize = 1_048_576;
-const MAX_SAFE_PR_NUMBER: u64 = 9_007_199_254_740_991;
-const RANGE_ERROR: &str = "Cannot identify the exact pull request commit range.";
-const MERGE_ERROR: &str = "Cannot identify the pull request test merge.";
-const CHECKOUT_ERROR: &str = "Checkout does not match the pull request test merge.";
-const BEFORE_ERROR: &str =
-    "Cannot verify the previous pull request head. Use a fast-forward update.";
 const SUBJECT_ERROR: &str = "Cannot safely read a commit message in the submitted range.";
+const USAGE: &str = "Usage: stream-io-commit-title-check <base-revision> [head-revision]\n       stream-io-commit-title-check --title '<group>(scope): description'";
 
 fn main() -> ExitCode {
-    match check_commit_titles() {
-        Ok(count) => {
-            println!("{count} newly submitted commit subject(s) are valid.");
+    match check(env::args_os().skip(1)) {
+        Ok(result) => {
+            println!("{result}");
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -28,65 +21,52 @@ fn main() -> ExitCode {
     }
 }
 
-fn check_commit_titles() -> Result<usize, String> {
-    let path = env::var_os("GITHUB_EVENT_PATH").ok_or(RANGE_ERROR)?;
-    let bytes =
-        fs::read(path).map_err(|error| format!("Cannot read pull request event: {error}"))?;
-    let event: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Cannot parse pull request event: {error}"))?;
-    let action = event["action"].as_str().ok_or(RANGE_ERROR)?;
-    let pull = &event["pull_request"];
-    let base = revision(&pull["base"]["sha"]).ok_or(RANGE_ERROR)?;
-    let head = revision(&pull["head"]["sha"]).ok_or(RANGE_ERROR)?;
-    if !matches!(action, "opened" | "reopened" | "synchronize") {
-        return Err(RANGE_ERROR.into());
-    }
-
-    // The event's base SHA can lag GitHub's test merge. Verify the exact
-    // checkout, submitted head and ancestry of the recorded base.
-    let number = pull["number"]
-        .as_u64()
-        .filter(|number| (1..=MAX_SAFE_PR_NUMBER).contains(number))
-        .ok_or(MERGE_ERROR)?;
-    let ref_name = format!("refs/pull/{number}/merge");
-    let merge = env::var("GITHUB_SHA").map_err(|_| MERGE_ERROR)?;
-    if env::var("GITHUB_EVENT_NAME").as_deref().ok() != Some("pull_request")
-        || env::var("GITHUB_REF").as_deref().ok() != Some(ref_name.as_str())
-        || !valid_sha(&merge)
+fn check(args: impl Iterator<Item = std::ffi::OsString>) -> Result<String, String> {
+    let args = args
+        .map(|arg| arg.into_string().map_err(|_| USAGE.to_owned()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let [option, title] = args.as_slice()
+        && option == "--title"
     {
-        return Err(MERGE_ERROR.into());
+        return valid_title(title)
+            .then(|| "Pull request title is valid.".into())
+            .ok_or_else(|| {
+                "Expected a pull request title in the form <group>(scope): description.".into()
+            });
     }
-    let checkout = git::output(&["rev-list", "--parents", "-1", "HEAD"])?;
-    let parents: Vec<_> = str::from_utf8(&checkout)
-        .map_err(|_| CHECKOUT_ERROR)?
-        .split_ascii_whitespace()
-        .collect();
-    let [actual_merge, target, actual_head] = parents.as_slice() else {
-        return Err(CHECKOUT_ERROR.into());
+    let (base, head) = match args.as_slice() {
+        [option] if option == "--help" || option == "-h" => return Ok(USAGE.into()),
+        [base] => (base.as_str(), "HEAD"),
+        [base, head] => (base.as_str(), head.as_str()),
+        _ => return Err(USAGE.into()),
     };
-    if *actual_merge != merge || *actual_head != head || !valid_sha(target) {
-        return Err(CHECKOUT_ERROR.into());
-    }
-    if !git::is_ancestor(base, target)? {
-        return Err("Cannot verify the test merge target against the recorded base.".into());
-    }
+    let base = resolve_commit(base)?;
+    let head = resolve_commit(head)?;
+    let count = check_commit_titles(&base, &head)?;
+    Ok(format!("{count} commit subject(s) are valid."))
+}
 
-    // Exclude the verified target and, on fast-forward updates, the previous
-    // head. Submitted merges still need valid subjects.
-    let max_count = format!("--max-count={}", MAX_COMMITS + 1);
-    let mut args = vec!["rev-list", &max_count, head, "--not", target];
-    if action == "synchronize" {
-        let before = revision(&event["before"]).ok_or(BEFORE_ERROR)?;
-        if !git::is_ancestor(before, head)? {
-            return Err(BEFORE_ERROR.into());
-        }
-        args.push(before);
+fn resolve_commit(revision: &str) -> Result<String, String> {
+    if revision.is_empty() || revision.starts_with('-') {
+        return Err(USAGE.into());
     }
-    let list = git::output(&args)?;
+    let commit = format!("{revision}^{{commit}}");
+    let result = git::output(&["rev-parse", "--verify", "--end-of-options", &commit])?;
+    let sha = str::from_utf8(&result)
+        .map_err(|_| SUBJECT_ERROR)?
+        .trim_ascii_end();
+    if !valid_sha(sha) {
+        return Err(SUBJECT_ERROR.into());
+    }
+    Ok(sha.to_owned())
+}
+
+fn check_commit_titles(base: &str, head: &str) -> Result<usize, String> {
+    let max_count = format!("--max-count={}", MAX_COMMITS + 1);
+    let list = git::output(&["rev-list", &max_count, head, "--not", base, "--"])?;
     let commits: Vec<_> = str::from_utf8(&list)
         .map_err(|_| SUBJECT_ERROR)?
-        .trim_end_matches(js_whitespace)
-        .split_terminator('\n')
+        .lines()
         .collect();
     if commits.len() > MAX_COMMITS {
         return Err("Commit title check is limited to 250 commits; split the pull request.".into());
@@ -126,12 +106,8 @@ fn check_commit_titles() -> Result<usize, String> {
     Ok(commits.len())
 }
 
-fn revision(value: &Value) -> Option<&str> {
-    value.as_str().filter(|sha| valid_sha(sha))
-}
-
 fn valid_sha(sha: &str) -> bool {
-    sha.len() == 40
+    matches!(sha.len(), 40 | 64)
         && sha
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))

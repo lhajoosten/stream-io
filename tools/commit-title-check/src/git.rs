@@ -15,11 +15,6 @@ pub fn output(args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-pub fn is_ancestor(old: &str, new: &str) -> Result<bool, String> {
-    let (status, _) = run(&["merge-base", "--is-ancestor", old, new])?;
-    Ok(status.success())
-}
-
 fn run(args: &[&str]) -> Result<(ExitStatus, Vec<u8>), String> {
     Command::new("git")
         .args(args)
