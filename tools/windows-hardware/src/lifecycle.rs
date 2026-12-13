@@ -1,4 +1,4 @@
-//! Inert installer fixtures for the disposable hosted Windows lifecycle job.
+//! Inert installer lifecycle fixtures for disposable Windows environments.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -12,7 +12,9 @@ use first_run_kit::{Output, build_environment};
 
 use crate::build::{DESKTOP_HELPERS, build_launcher, path_argument};
 use crate::notices::iscc;
-use crate::windows_runner::{Hosted, Profile, Real, Runner, SILENT, UNINSTALLER, checked, exists};
+use crate::windows_runner::{
+    InstallerPaths, Profile, Real, Runner, SILENT, UNINSTALLER, checked, exists,
+};
 use crate::{FIRST_RUN, GUIDE, LAUNCHER, Role, SETUP_INPUTS, TOOLS, WINDOW, payload_script};
 
 #[cfg(test)]
@@ -47,7 +49,12 @@ struct Fixture {
     payload: Payload,
 }
 
-fn build_probe(source: &Path, work: &Path, runner: &mut impl Runner) -> Result<()> {
+fn build_probe(
+    source: &Path,
+    work: &Path,
+    compilers: Option<[&Path; 2]>,
+    runner: &mut impl Runner,
+) -> Result<()> {
     for name in ["icon.ico", "uninstall.cpp", "uninstall.rc", PROBE_SOURCE] {
         fs::copy(source.join(name), work.join(name))?;
     }
@@ -57,12 +64,29 @@ fn build_probe(source: &Path, work: &Path, runner: &mut impl Runner) -> Result<(
             output == Output::Inherit,
             "Unexpected fixture compiler output mode"
         );
-        checked(runner, command, TIMEOUT)?;
+        if let Some([cl, rc]) = compilers {
+            let program = match command.get_program().to_str() {
+                Some("cl.exe") => cl,
+                Some("rc.exe") => rc,
+                _ => anyhow::bail!("Unexpected fixture compiler"),
+            };
+            checked(
+                runner,
+                Command::new(program)
+                    .current_dir(work)
+                    .env_clear()
+                    .envs(&environment)
+                    .args(command.get_args()),
+                TIMEOUT,
+            )?;
+        } else {
+            checked(runner, command, TIMEOUT)?;
+        }
         Ok(Vec::new())
     })?;
     checked(
         runner,
-        Command::new("cl.exe")
+        Command::new(compilers.map_or_else(|| Path::new("cl.exe"), |[cl, _]| cl))
             .current_dir(work)
             .env_clear()
             .envs(environment)
@@ -312,27 +336,38 @@ fn exercise(
     Ok(())
 }
 
-pub fn run(root: &Path) -> Result<()> {
-    let hosted = Hosted::from_environment(None)?;
-    let data = hosted.local.join("StreamIO");
-    ensure!(!exists(&data)?, "Expected no existing user data");
-    let source = root.join(TOOLS);
-    let work = tempfile::tempdir_in(&hosted.temp)?;
-    let compiler = iscc()?;
+fn clean_profile(paths: &InstallerPaths, data: &Path, runner: &mut impl Runner) -> Result<()> {
+    ensure!(!exists(data)?, "Expected no existing user data");
+    for role in Role::ALL {
+        paths.profile(role).clean(runner)?;
+    }
+    Ok(())
+}
+
+fn run_fixture(
+    root: &Path,
+    paths: InstallerPaths,
+    compiler: &Path,
+    native_compilers: Option<[&Path; 2]>,
+) -> Result<()> {
+    let data = paths.local.join("StreamIO");
     let mut runner = Real;
-    build_probe(&source, work.path(), &mut runner)?;
+    clean_profile(&paths, &data, &mut runner)?;
+    let source = root.join(TOOLS);
+    let work = tempfile::tempdir_in(&paths.temp)?;
+    build_probe(&source, work.path(), native_compilers, &mut runner)?;
     let host = Installation::new(
         &source,
         work.path(),
-        hosted.profile(Role::Host),
-        &compiler,
+        paths.profile(Role::Host),
+        compiler,
         &mut runner,
     )?;
     let laptop = Installation::new(
         &source,
         work.path(),
-        hosted.profile(Role::Laptop),
-        &compiler,
+        paths.profile(Role::Laptop),
+        compiler,
         &mut runner,
     )?;
     exercise(&host, &laptop, &work.path().join(PROBE), &data, &mut runner)?;
@@ -341,4 +376,21 @@ pub fn run(root: &Path) -> Result<()> {
         "Both roles cancelled, upgraded, declined removal and uninstalled. User files preserved."
     );
     Ok(())
+}
+
+pub fn run(root: &Path) -> Result<()> {
+    let hosted = InstallerPaths::hosted(None)?;
+    run_fixture(root, hosted, &iscc()?, None)
+}
+
+pub fn run_isolated_vm(_root: &Path, _scratch: &Path) -> Result<()> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        use crate::windows_runner::isolated;
+        let paths = isolated::paths(_scratch)?;
+        let [cl, rc, iscc] = isolated::compilers()?;
+        run_fixture(_root, paths, &iscc, Some([&cl, &rc]))
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    anyhow::bail!("Use --isolated-vm from a disposable x64 Windows VM")
 }

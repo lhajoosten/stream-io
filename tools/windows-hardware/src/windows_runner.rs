@@ -1,4 +1,4 @@
-//! Windows installer checks for disposable hosted jobs.
+//! Windows installer environments and hosted release smoke checks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -26,14 +26,14 @@ const UNINSTALL_LOG: &str = "unins000.dat";
 const SMOKE_MARKER: &str = "synthetic-unmanaged-file.txt";
 const UNMANAGED: &[u8] = b"keep";
 
-pub(crate) struct Hosted {
+pub(crate) struct InstallerPaths {
     pub temp: PathBuf,
     pub local: PathBuf,
     roaming: PathBuf,
 }
 
-impl Hosted {
-    pub fn from_environment(smoke_folder: Option<&Path>) -> Result<Self> {
+impl InstallerPaths {
+    pub fn hosted(smoke_folder: Option<&Path>) -> Result<Self> {
         Self::checked(cfg!(target_os = "windows"), smoke_folder, |name| {
             env::var_os(name)
         })
@@ -84,6 +84,207 @@ impl Hosted {
                 .join(name),
         }
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) mod isolated {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::fs::MetadataExt;
+    use std::path::{Component, Prefix};
+
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
+        FOLDERID_Programs, FOLDERID_RoamingAppData, IsUserAnAdmin, KF_FLAG_DEFAULT,
+        SHGetKnownFolderPath,
+    };
+    use windows::core::{GUID, PCWSTR};
+
+    use super::*;
+
+    const DRIVE_FIXED: u32 = 3;
+
+    fn known_folder(id: &GUID) -> Result<PathBuf> {
+        // SAFETY: id is a live known-folder GUID. A null token queries the current user.
+        let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }?;
+        ensure!(!path.is_null(), "Missing Windows known folder path");
+        // SAFETY: on success the API supplies an owned, NUL-terminated UTF-16
+        // allocation. Copy its contents before releasing it with CoTaskMemFree.
+        let value = unsafe { OsString::from_wide(path.as_wide()) };
+        // SAFETY: this is the original allocation returned by SHGetKnownFolderPath.
+        unsafe { CoTaskMemFree(Some(path.0.cast())) };
+        Ok(value.into())
+    }
+
+    fn plain_path(path: &Path) -> Result<fs::Metadata> {
+        let metadata = fs::symlink_metadata(path)
+            .with_context(|| format!("Inspect local path {}", path.display()))?;
+        ensure!(
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+            "Reparse point in local path {}",
+            path.display()
+        );
+        Ok(metadata)
+    }
+
+    fn direct_local_path(path: &Path) -> Result<fs::Metadata> {
+        let mut components = path.components();
+        let Some(Component::Prefix(prefix)) = components.next() else {
+            bail!("Expected an absolute drive-letter path: {}", path.display());
+        };
+        let Prefix::Disk(drive) = prefix.kind() else {
+            bail!("Expected a local drive-letter path: {}", path.display());
+        };
+        ensure!(
+            components.next() == Some(Component::RootDir)
+                && components.all(|part| matches!(part, Component::Normal(_))),
+            "Expected a direct absolute path: {}",
+            path.display()
+        );
+        let root = [u16::from(drive), b':' as u16, b'\\' as u16, 0];
+        // SAFETY: root is a NUL-terminated drive root, live until the call returns.
+        ensure!(
+            unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } == DRIVE_FIXED,
+            "Expected a fixed drive: {}",
+            path.display()
+        );
+        let parents: Vec<_> = path
+            .ancestors()
+            .skip(1)
+            .take_while(|parent| parent.is_absolute())
+            .collect();
+        for parent in parents.into_iter().rev() {
+            ensure!(plain_path(parent)?.is_dir(), "Expected a directory");
+        }
+        let metadata = plain_path(path)?;
+        let canonical = fs::canonicalize(path)?;
+        let wide: Vec<_> = canonical.as_os_str().encode_wide().collect();
+        let prefix: Vec<_> = OsStr::new(r"\\?\").encode_wide().collect();
+        let direct = wide.strip_prefix(prefix.as_slice()).unwrap_or(&wide);
+        ensure!(
+            native::same_folder(path, Path::new(&OsString::from_wide(direct))),
+            "Expected an unaliased local path: {}",
+            path.display()
+        );
+        Ok(metadata)
+    }
+
+    pub fn paths(scratch: &Path) -> Result<InstallerPaths> {
+        // SAFETY: IsUserAnAdmin inspects the current effective token and takes no inputs.
+        ensure!(
+            !unsafe { IsUserAnAdmin() }.as_bool(),
+            "Run the local lifecycle proof from an unelevated disposable user"
+        );
+        empty_scratch(scratch, |path| Ok(direct_local_path(path)?.is_dir()))?;
+        let profile = known_folder(&FOLDERID_Profile)?;
+        let local = known_folder(&FOLDERID_LocalAppData)?;
+        let roaming = known_folder(&FOLDERID_RoamingAppData)?;
+        let programs = known_folder(&FOLDERID_Programs)?;
+        let paths = isolated_profile(
+            scratch,
+            &profile,
+            &local,
+            &roaming,
+            &programs,
+            |name| env::var_os(name),
+            native::same_folder,
+        )?;
+        for path in [&profile, &local, &roaming, &programs] {
+            ensure!(
+                direct_local_path(path)?.is_dir(),
+                "Expected a Windows profile directory"
+            );
+        }
+        let install_parent = local.join("Programs");
+        if exists(&install_parent)? {
+            ensure!(
+                direct_local_path(&install_parent)?.is_dir(),
+                "Expected a local installer program directory"
+            );
+        }
+        for role in Role::ALL {
+            let profile = paths.profile(role);
+            for hive in [Hive::User, Hive::Machine] {
+                ensure!(
+                    !native::registry_exists_32(&profile, hive)?,
+                    "Unexpected 32-bit {} uninstall registration",
+                    role.label()
+                );
+            }
+        }
+        Ok(paths)
+    }
+
+    pub fn compilers() -> Result<[PathBuf; 3]> {
+        let program_files_x86 = known_folder(&FOLDERID_ProgramFilesX86)?;
+        let program_files = known_folder(&FOLDERID_ProgramFiles)?;
+        let from_prompt = |key| -> Result<PathBuf> {
+            Ok(PathBuf::from(env::var_os(key).with_context(|| {
+                format!("Use an x64 Visual Studio developer prompt with {key}")
+            })?))
+        };
+        let cl = from_prompt("VCToolsInstallDir")?.join("bin/Hostx64/x64/cl.exe");
+        let rc = from_prompt("WindowsSdkVerBinPath")?.join("x64/rc.exe");
+        let iscc = program_files_x86.join("Inno Setup 6/ISCC.exe");
+        for executable in [&cl, &rc, &iscc] {
+            ensure!(
+                executable.ancestors().skip(1).any(|parent| {
+                    native::same_folder(parent, &program_files)
+                        || native::same_folder(parent, &program_files_x86)
+                }) && direct_local_path(executable)?.is_file(),
+                "Expected an installed compiler in Program Files: {}",
+                executable.display()
+            );
+        }
+        Ok([cl, rc, iscc])
+    }
+}
+
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn empty_scratch(scratch: &Path, is_local_dir: impl FnOnce(&Path) -> Result<bool>) -> Result<()> {
+    ensure!(
+        scratch.is_absolute()
+            && scratch.file_name().is_some()
+            && is_local_dir(scratch)?
+            && fs::read_dir(scratch)?.next().is_none(),
+        "Use an existing empty directory on the VM's local fixed drive"
+    );
+    Ok(())
+}
+
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn isolated_profile(
+    scratch: &Path,
+    profile: &Path,
+    local: &Path,
+    roaming: &Path,
+    programs: &Path,
+    value: impl Fn(&str) -> Option<OsString>,
+    same_path: impl Fn(&Path, &Path) -> bool,
+) -> Result<InstallerPaths> {
+    for (name, path) in [
+        ("USERPROFILE", profile),
+        ("LOCALAPPDATA", local),
+        ("APPDATA", roaming),
+    ] {
+        let supplied = PathBuf::from(value(name).with_context(|| format!("Missing {name}"))?);
+        ensure!(same_path(&supplied, path), "Unexpected {name} override");
+    }
+    ensure!(
+        same_path(local, &profile.join("AppData/Local"))
+            && same_path(roaming, &profile.join("AppData/Roaming"))
+            && same_path(
+                programs,
+                &roaming.join("Microsoft/Windows/Start Menu/Programs")
+            ),
+        "Expected unredirected profile folders for the current disposable Windows user"
+    );
+    Ok(InstallerPaths {
+        temp: scratch.to_owned(),
+        local: local.to_owned(),
+        roaming: roaming.to_owned(),
+    })
 }
 
 pub(crate) struct Profile {
@@ -285,7 +486,7 @@ impl Runner for Real {
 }
 
 pub fn smoke(root: &Path, folder: &Path, tag: &str) -> Result<()> {
-    let hosted = Hosted::from_environment(Some(folder))?;
+    let hosted = InstallerPaths::hosted(Some(folder))?;
     let revision = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?;
     let revision = revision.trim();
     ensure!(revision == env::var("SOURCE_SHA")?, "Wrong source checkout");
@@ -297,7 +498,7 @@ pub fn smoke(root: &Path, folder: &Path, tag: &str) -> Result<()> {
 }
 
 fn check_installers(
-    hosted: &Hosted,
+    hosted: &InstallerPaths,
     folder: &Path,
     tag: &str,
     revision: &str,

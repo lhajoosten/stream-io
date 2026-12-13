@@ -6,9 +6,10 @@ use crate::windows_runner::Hive;
 mod theme;
 
 struct Fake<'a> {
-    hosted: &'a Hosted,
+    hosted: &'a InstallerPaths,
     versions: BTreeMap<Role, Version>,
     actions: Vec<String>,
+    machine_registration: Option<Role>,
 }
 
 impl Fake<'_> {
@@ -142,7 +143,10 @@ impl Runner for Fake<'_> {
     }
 
     fn registry_exists(&mut self, profile: &Profile, hive: Hive) -> Result<bool> {
-        Ok(matches!(hive, Hive::User) && self.versions.contains_key(&profile.role))
+        Ok(match hive {
+            Hive::User => self.versions.contains_key(&profile.role),
+            Hive::Machine => self.machine_registration == Some(profile.role),
+        })
     }
 
     fn registry_value(&mut self, profile: &Profile, name: &str) -> Result<OsString> {
@@ -230,11 +234,12 @@ fn assert_fixture(source: &Path, fixture: &Fixture, role: Role, version: Version
 fn lifecycle_stages_inert_apps_and_preserves_role_and_profile_boundaries() -> Result<()> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"));
     let work = tempfile::tempdir()?;
-    let hosted = Hosted::test_profile(work.path());
+    let hosted = InstallerPaths::test_profile(work.path());
     let mut runner = Fake {
         hosted: &hosted,
         versions: BTreeMap::new(),
         actions: Vec::new(),
+        machine_registration: None,
     };
     fs::write(work.path().join("uninstall.exe"), b"fixture launcher")?;
     let compiler = Path::new("iscc-test");
@@ -283,5 +288,40 @@ fn lifecycle_stages_inert_apps_and_preserves_role_and_profile_boundaries() -> Re
     );
     assert!(runner.versions.is_empty());
     assert!(!exists(&pair_data)?);
+    Ok(())
+}
+
+#[test]
+fn lifecycle_preflight_preserves_existing_data_paths_and_registrations() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let paths = InstallerPaths::test_profile(root.path());
+    let data = paths.local.join("StreamIO");
+    let mut runner = Fake {
+        hosted: &paths,
+        versions: BTreeMap::new(),
+        actions: Vec::new(),
+        machine_registration: None,
+    };
+    clean_profile(&paths, &data, &mut runner)?;
+    for path in [
+        data.clone(),
+        paths.profile(Role::Host).app,
+        paths.profile(Role::Laptop).menu,
+    ] {
+        fs::create_dir_all(&path)?;
+        let user_file = path.join("existing.txt");
+        fs::write(&user_file, b"keep")?;
+        assert!(clean_profile(&paths, &data, &mut runner).is_err());
+        assert_eq!(fs::read(&user_file)?, b"keep");
+        fs::remove_file(user_file)?;
+        fs::remove_dir(path)?;
+    }
+    runner.versions.insert(Role::Laptop, Version::Old);
+    assert!(clean_profile(&paths, &data, &mut runner).is_err());
+    assert_eq!(runner.versions.len(), 1);
+    runner.versions.clear();
+    runner.machine_registration = Some(Role::Host);
+    assert!(clean_profile(&paths, &data, &mut runner).is_err());
+    assert!(runner.actions.is_empty());
     Ok(())
 }

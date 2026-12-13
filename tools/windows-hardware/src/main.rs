@@ -17,6 +17,9 @@ fn main() -> Result<()> {
         [operation, root] if operation == "lifecycle" => {
             windows_hardware::lifecycle::run(Path::new(root))
         }
+        [operation, root, flag, scratch] if operation == "lifecycle" && flag == "--isolated-vm" => {
+            windows_hardware::lifecycle::run_isolated_vm(Path::new(root), Path::new(scratch))
+        }
         [operation, root, folder, tag] if operation == "smoke" => {
             windows_hardware::windows_runner::smoke(
                 Path::new(root),
@@ -39,7 +42,7 @@ fn main() -> Result<()> {
             )
         }
         _ => bail!(
-            "Expected check, inspect <dir>, publish <dir>, build <source> <new dir> <tag>, smoke <source> <dir> <tag> or lifecycle <source> on the supported runner"
+            "Expected check, inspect <dir>, publish <dir>, build <source> <new dir> <tag>, smoke <source> <dir> <tag> or lifecycle <source> [--isolated-vm <empty local dir>] on the supported runner"
         ),
     }
 }

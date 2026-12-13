@@ -1,14 +1,45 @@
 # Installer lifecycle checks
 
 Run `cargo +1.100.1 test --frozen --manifest-path tools/windows-hardware/Cargo.toml`
-for the installer policy and accessibility defaults. The real `lifecycle`
-entry still requires a GitHub-hosted Windows Server 2022 VM through its
-environment guard. It uses the real installation directories and HKCU
-registrations. Use a fresh disposable Windows VM for the manual checks below.
+for the installer policy, accessibility defaults and mocked lifecycle.
+The `lifecycle <source>` form retains the GitHub-hosted Windows job guard.
 
-The job compiles the original [pre-brand template](installer-lifecycle-legacy.iss)
-from `88fcefc` and the [current template](installer.iss) with the runner's Inno
-Setup 6. The four test installers contain an inert app marker and the
+## Run the automated lifecycle locally
+
+Use a fresh disposable x64 Windows VM with an unlocked interactive desktop
+and a new local standard-user account. Use the VM's console and fixed local
+drives. Keep real profiles, paired devices, installation artifacts and
+credentials outside the VM. The explicit `--isolated-vm` flag confirms the
+operator selected this environment. The fixtures use the current user's real
+program directories, Start menu and HKCU registration.
+
+Install Inno Setup 6 in the default Program Files (x86) location and the
+Visual Studio 2022 x64 C++ tools and Windows SDK in their Program Files
+locations. From an unelevated x64 Visual Studio developer prompt at the root
+of the reviewed checkout, use an existing empty scratch directory on the
+VM's fixed drive.
+
+```bat
+cargo +1.100.1 fetch --locked --manifest-path tools/windows-hardware/Cargo.toml --target x86_64-pc-windows-msvc
+set "scratch=%USERPROFILE%\stream-io-lifecycle-scratch"
+mkdir "%scratch%"
+cargo +1.100.1 run --frozen --manifest-path tools/windows-hardware/Cargo.toml --target x86_64-pc-windows-msvc -- lifecycle "%CD%" --isolated-vm "%scratch%"
+```
+
+The runner checks the actual Windows profile folders, rejects redirection
+and requires absent Stream I/O data, installation paths, shortcuts and
+uninstall registrations before running the fixtures. It resolves the x64
+compilers from the developer prompt's installed tool and SDK locations.
+Record the checkout SHA, Windows build, Inno Setup and MSVC/SDK versions,
+command, exit status and final receipt. A passing run leaves the scratch
+parent empty and both roles removed. A failure can leave fixtures in the
+disposable profile. Capture the diagnostics and reset the VM before retrying.
+
+## What the proof exercises
+
+The runner compiles the original [pre-brand template](installer-lifecycle-legacy.iss)
+from `88fcefc` and the [current template](installer.iss) with Inno Setup 6.
+The four test installers contain an inert app marker and the
 real Start Here guide. The two current installers include an inert window
 marker for the shortcut icon path, inert markers for that role’s motion
 and desktop helpers and the real MSVC-built removal launcher.
@@ -36,8 +67,8 @@ The UI probe gives each process tree a private Windows job object and limits
 messages to its own windows. It checks branded titles, role and retention
 copy, keyboard tab stops, control bounds at the runner's DPI, and initial
 focus on active windows. It reports inactive windows separately because the
-hosted desktop may have no focus. It reads the high-contrast setting without
-changing it. A timeout fails the job. No desktop screenshots, global input,
+desktop may have no focus. It reads the high-contrast setting without
+changing it. A timeout fails the proof. No desktop screenshots, global input,
 application launches, network pairing or uploads are involved.
 
 ## Checks on an interactive Windows desktop

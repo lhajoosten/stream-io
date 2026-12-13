@@ -15,8 +15,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
-    RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SAM_FLAGS, RRF_RT_REG_SZ,
+    RegCloseKey, RegGetValueW, RegOpenKeyExW,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
 use windows::core::{Interface, PCWSTR};
@@ -40,7 +40,7 @@ fn text(buffer: &[u16]) -> Result<&[u16]> {
 struct RegistryKey(HKEY);
 
 impl RegistryKey {
-    fn open(profile: &Profile, hive: Hive) -> Result<Option<Self>> {
+    fn open(profile: &Profile, hive: Hive, access: REG_SAM_FLAGS) -> Result<Option<Self>> {
         let parent = match hive {
             Hive::User => HKEY_CURRENT_USER,
             Hive::Machine => HKEY_LOCAL_MACHINE,
@@ -50,7 +50,7 @@ impl RegistryKey {
         // SAFETY: parent is a predefined handle; path is NUL-terminated for the call.
         // On success the API initializes `key` and transfers ownership to this caller.
         let result =
-            unsafe { RegOpenKeyExW(parent, PCWSTR(path.as_ptr()), None, KEY_READ, &mut key) };
+            unsafe { RegOpenKeyExW(parent, PCWSTR(path.as_ptr()), None, access, &mut key) };
         match result {
             ERROR_SUCCESS => Ok(Some(Self(key))),
             ERROR_FILE_NOT_FOUND => Ok(None),
@@ -102,11 +102,17 @@ impl Drop for RegistryKey {
 }
 
 pub(super) fn registry_exists(profile: &Profile, hive: Hive) -> Result<bool> {
-    Ok(RegistryKey::open(profile, hive)?.is_some())
+    Ok(RegistryKey::open(profile, hive, KEY_READ)?.is_some())
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn registry_exists_32(profile: &Profile, hive: Hive) -> Result<bool> {
+    use windows::Win32::System::Registry::KEY_WOW64_32KEY;
+    Ok(RegistryKey::open(profile, hive, KEY_READ | KEY_WOW64_32KEY)?.is_some())
 }
 
 pub(super) fn registry_value(profile: &Profile, name: &str) -> Result<OsString> {
-    RegistryKey::open(profile, Hive::User)?
+    RegistryKey::open(profile, Hive::User, KEY_READ)?
         .context("Missing per-user uninstall key")?
         .string(name)
         .with_context(|| format!("Read {name}"))

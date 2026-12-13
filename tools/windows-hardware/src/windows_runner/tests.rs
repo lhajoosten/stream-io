@@ -3,7 +3,7 @@ use first_run_kit::MOTION_PINS;
 use super::*;
 use crate::{FIRST_RUN, WINDOW, build::DESKTOP_HELPERS};
 
-impl Hosted {
+impl InstallerPaths {
     pub(crate) fn test_profile(root: &Path) -> Self {
         Self {
             temp: root.join("temp"),
@@ -23,13 +23,15 @@ fn lifecycle_and_smoke_require_disposable_hosted_job_boundaries() -> Result<()> 
         "GITHUB_ACTIONS" => Some("true".into()),
         _ => Some(root.path().as_os_str().to_owned()),
     };
-    assert!(Hosted::checked(true, None, good).is_ok());
-    assert!(Hosted::checked(true, Some(&folder), good).is_ok());
+    assert!(InstallerPaths::checked(true, None, good).is_ok());
+    assert!(InstallerPaths::checked(true, Some(&folder), good).is_ok());
     #[cfg(windows)]
-    assert!(Hosted::checked(true, Some(&root.path().join("Windows-Hardware")), good).is_ok());
-    assert!(Hosted::checked(false, None, good).is_err());
-    assert!(Hosted::checked(false, Some(&folder), good).is_err());
-    assert!(Hosted::checked(true, Some(root.path()), good).is_err());
+    assert!(
+        InstallerPaths::checked(true, Some(&root.path().join("Windows-Hardware")), good).is_ok()
+    );
+    assert!(InstallerPaths::checked(false, None, good).is_err());
+    assert!(InstallerPaths::checked(false, Some(&folder), good).is_err());
+    assert!(InstallerPaths::checked(true, Some(root.path()), good).is_err());
     for (name, value) in [
         ("RUNNER_OS", "Linux"),
         ("RUNNER_ENVIRONMENT", "self-hosted"),
@@ -43,14 +45,120 @@ fn lifecycle_and_smoke_require_disposable_hosted_job_boundaries() -> Result<()> 
                 good(key)
             }
         };
-        assert!(Hosted::checked(true, None, override_one).is_err(), "{name}");
+        assert!(
+            InstallerPaths::checked(true, None, override_one).is_err(),
+            "{name}"
+        );
         if name != "GITHUB_ACTIONS" {
             assert!(
-                Hosted::checked(true, Some(&folder), override_one).is_err(),
+                InstallerPaths::checked(true, Some(&folder), override_one).is_err(),
                 "{name}"
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn isolated_vm_accepts_only_an_empty_existing_local_scratch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let scratch = root.path().join("scratch");
+    fs::create_dir(&scratch)?;
+    let local_dir = |path: &Path| Ok(path.is_dir());
+    empty_scratch(&scratch, local_dir)?;
+    assert!(empty_scratch(&scratch, |_| Ok(false)).is_err());
+    assert!(empty_scratch(Path::new("relative"), local_dir).is_err());
+    assert!(empty_scratch(&scratch.join("missing"), local_dir).is_err());
+    fs::write(scratch.join("existing.txt"), b"keep")?;
+    assert!(empty_scratch(&scratch, local_dir).is_err());
+    assert_eq!(fs::read(scratch.join("existing.txt"))?, b"keep");
+    assert!(empty_scratch(&scratch.join("existing.txt"), local_dir).is_err());
+    Ok(())
+}
+
+#[test]
+fn isolated_vm_requires_the_current_unredirected_profile_and_no_overrides() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let scratch = root.path().join("scratch");
+    let user = root.path().join("disposable-user");
+    let local = user.join("AppData/Local");
+    let roaming = user.join("AppData/Roaming");
+    let programs = roaming.join("Microsoft/Windows/Start Menu/Programs");
+    let value = |name: &str| match name {
+        "USERPROFILE" => Some(user.as_os_str().to_owned()),
+        "LOCALAPPDATA" => Some(local.as_os_str().to_owned()),
+        "APPDATA" => Some(roaming.as_os_str().to_owned()),
+        _ => None,
+    };
+    let same_path = |a: &Path, b: &Path| a == b;
+    let paths = isolated_profile(
+        &scratch, &user, &local, &roaming, &programs, value, same_path,
+    )?;
+    assert_eq!(paths.temp, scratch);
+    assert_eq!(
+        paths.profile(Role::Host).app,
+        local.join("Programs/Stream IO Host")
+    );
+    assert_eq!(
+        paths.profile(Role::Laptop).menu,
+        programs.join("Stream IO Laptop")
+    );
+    assert!(InstallerPaths::checked(true, None, value).is_err());
+
+    let redirected = root.path().join("redirected");
+    for changed in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+        let override_one = |key: &str| {
+            if key == changed {
+                Some(redirected.as_os_str().to_owned())
+            } else {
+                value(key)
+            }
+        };
+        assert!(
+            isolated_profile(
+                &scratch,
+                &user,
+                &local,
+                &roaming,
+                &programs,
+                override_one,
+                same_path
+            )
+            .is_err(),
+            "{changed}"
+        );
+    }
+    let redirected_local = |key: &str| {
+        if key == "LOCALAPPDATA" {
+            Some(redirected.as_os_str().to_owned())
+        } else {
+            value(key)
+        }
+    };
+    assert!(
+        isolated_profile(
+            &scratch,
+            &user,
+            &redirected,
+            &roaming,
+            &programs,
+            redirected_local,
+            same_path
+        )
+        .is_err()
+    );
+    assert!(
+        isolated_profile(
+            &scratch,
+            &user,
+            &local,
+            &roaming,
+            &redirected,
+            value,
+            same_path
+        )
+        .is_err()
+    );
     Ok(())
 }
 
@@ -80,7 +188,7 @@ fn files(role: Role) -> Payload {
 }
 
 struct Fake<'a> {
-    hosted: &'a Hosted,
+    hosted: &'a InstallerPaths,
     folder: &'a Path,
     manifest: &'a [u8],
     install: BTreeSet<Role>,
@@ -191,7 +299,7 @@ fn mock_manifest() -> Result<Vec<u8>> {
 #[test]
 fn smoke_installs_and_removes_both_payloads_without_running_apps() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let hosted = Hosted::test_profile(root.path());
+    let hosted = InstallerPaths::test_profile(root.path());
     let folder = hosted.temp.join("windows-hardware");
     let manifest = mock_manifest()?;
     let mut runner = Fake {
@@ -235,7 +343,7 @@ fn smoke_installs_and_removes_both_payloads_without_running_apps() -> Result<()>
 fn smoke_rejects_machine_registration_before_install_and_restores_log_after_probe_failure()
 -> Result<()> {
     let root = tempfile::tempdir()?;
-    let hosted = Hosted::test_profile(root.path());
+    let hosted = InstallerPaths::test_profile(root.path());
     let folder = hosted.temp.join("windows-hardware");
     let manifest = mock_manifest()?;
     let mut runner = Fake {
