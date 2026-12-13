@@ -84,8 +84,8 @@ across all translation units. Each has a separate executable pin. Keep
 both defines off for the local diagnostic, synthetic tools and default
 binaries. Never pass both together.
 
-- `bash tools/check-portable.sh` exercises dual-display selection, bounded
-  metadata, source and encoded profiles, cross-profile rejection,
+- The [portable checks](../../../CONTRIBUTING.md#verify-the-change) exercise
+  dual-display selection, bounded metadata, source and encoded profiles, cross-profile rejection,
   mock approvals, expiration, route rejection, idle refreshes, transitions
   back to motion, stale updates, cancellation during a partial write,
   default and override wire bytes, invalid options and units, and viewer

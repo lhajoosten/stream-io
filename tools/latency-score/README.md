@@ -1,13 +1,14 @@
 # Capture cohort scorer
 
-This offline Python 3 CLI scores one reconciled capture cohort using the frame outcomes and p95 rules in section C2 of `docs/measurement/001-capture-to-presentation.md`. It uses the Python standard library. Run from the repository root with a UTF-8 JSON input file.
+This offline Rust CLI scores reconciled capture cohorts and delivery windows, calibrates clock probes, and reconciles endurance evidence. The capture score follows the frame outcomes and p95 rules in [section C2](../../docs/measurement/001-capture-to-presentation.md#c2--clock-mapping-and-latency-decision). Run from the repository root with Rust 1.100.1. Fetch the locked dependencies before using frozen commands.
 
 ```sh
-python3 tools/latency-score/score.py cohort.json
-python3 tools/latency-score/test_score.py -v
+cargo fetch --manifest-path tools/latency-score/Cargo.toml --locked
+cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- score cohort.json
+cargo test --manifest-path tools/latency-score/Cargo.toml --frozen
 ```
 
-On Windows, the corresponding launcher commands start with `py -3`. Exit status `0` delivers the report as JSON on stdout for any of the three conditional dispositions. Invalid input exits `2` with a diagnostic on stderr and empty stdout.
+Pass a UTF-8 JSON input file. Exit status `0` delivers the report as JSON on stdout for any of the three conditional dispositions. Invalid input exits `2` with a diagnostic on stderr and empty stdout.
 
 ## Input
 
@@ -54,15 +55,14 @@ The scorer's scope starts after ledger reconciliation, trace qualification, cloc
 
 ## Offline clock calibration
 
-Use `calibrate.py` before scoring when you have numbered probes and a reconciled ledger in raw QPC ticks. It implements [C2](../../docs/measurement/001-capture-to-presentation.md#c2--clock-mapping-and-latency-decision) and calls the existing scorer. It performs no device access or network probing. Qualify the markers, prove the frame joins and retain the original evidence separately.
+Use `calibrate` before scoring when you have numbered probes and a reconciled ledger in raw QPC ticks. It implements [C2](../../docs/measurement/001-capture-to-presentation.md#c2--clock-mapping-and-latency-decision) and calls the existing scorer. It performs no device access or network probing. Qualify the markers, prove the frame joins and retain the original evidence separately.
 
 Run the included [synthetic example](calibration-example.json) from the repository root. The first probe constrains the offset to 3–6 ms. Capture at 1010 ms and first display at 1064 ms give **48–51 ms**, so the conditional verdict is `unverified` even with the example's simulated attestations. The extra probes provide coverage and an independent holdout. The zero errors and constant offset are assumptions for this arithmetic example only.
 
 ```sh
-python3 -B tools/latency-score/calibrate.py tools/latency-score/calibration-example.json --audit
-python3 -B tools/latency-score/calibrate.py tools/latency-score/calibration-example.json --cohort > cohort.json
-python3 -B tools/latency-score/score.py cohort.json
-python3 -B tools/latency-score/test_calibrate.py -v
+cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- calibrate tools/latency-score/calibration-example.json --audit
+cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- calibrate tools/latency-score/calibration-example.json --cohort > cohort.json
+cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- score cohort.json
 ```
 
 Write the redirected file in UTF-8. Use a fresh destination for each run. As with the scorer, exit 0 delivers a result even when unverified. Invalid input exits 2 with no report.
@@ -89,11 +89,10 @@ Use one regular UTF-8 file up to 32 MiB, 250,000 captures and 50,000 probe rows.
 
 ## Delivery scorer
 
-`delivery.py` implements the separate delivery calculations in [C3, execution step 3](../../docs/measurement/001-capture-to-presentation.md#execute-and-archive). Run once per reconciled window. The same JSON and exit conventions apply as for `score.py`.
+`delivery` implements the separate delivery calculations in [C3, execution step 3](../../docs/measurement/001-capture-to-presentation.md#execute-and-archive). Run once per reconciled window. The same JSON and exit conventions apply as for `score`.
 
 ```sh
-python3 -B tools/latency-score/delivery.py delivery.json > delivery-report.json
-python3 -B tools/latency-score/test_delivery.py -v
+cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- delivery delivery.json > delivery-report.json
 ```
 
 ### Proposed manifest for 1080p60
@@ -107,7 +106,7 @@ Freeze the limits and obtain Chief of Staff approval **before qualification**. U
 | Permanent drop | At most 1% of all eligible host acquisitions confirmed permanently dropped. Require resolved outcomes and complete stage and upstream counts. Report coalesced updates separately from acquired images. |
 | Continuity | Full duration with zero reconnects and zero process restarts. A short or interrupted attempt fails continuity. |
 
-Score capture-initiation to first Windows display feedback **p95 ≤ 50 ms** separately with `score.py` on the same host cohort. The software display marker is distinct from photon timing and input-to-display latency. Neither scorer qualifies hardware, performs joins or calibration, proves trace completeness, infers network loss, or decides overall acceptance. Preserve the manifest, ledger, qualification and stage evidence for independent review and reproduction per C3.
+Score capture-initiation to first Windows display feedback **p95 ≤ 50 ms** separately with `score` on the same host cohort. The software display marker is distinct from photon timing and input-to-display latency. Neither scorer qualifies hardware, performs joins or calibration, proves trace completeness, infers network loss, or decides overall acceptance. Preserve the manifest, ledger, qualification and stage evidence for independent review and reproduction per C3.
 
 ### Delivery file
 
@@ -149,15 +148,14 @@ The host bins and totals count observed rows and supplied stage observations. Co
 ## Endurance and reproduction
 
 [Reconcile one 60-minute gameplay attempt or compare two independent attempts](../../docs/measurement/002-endurance.md)
-with `endurance.py`. Each directory contains a redacted `run.json` and the two
+with `endurance`. Each directory contains a redacted `run.json` and the two
 **input** files above, named `cohort.json` and `delivery.json`. The CLI checks
 their hashes, reruns both scorers, reconciles the frame identities and outcomes,
 and preserves each attempt's separate findings.
 
 ```sh
-python3 -B tools/latency-score/endurance.py original repeat
-python3 -B tools/latency-score/simulate_endurance.py
-python3 -B tools/latency-score/test_endurance.py -v
+cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- endurance original repeat
+cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- simulate-endurance
 ```
 
 Even a conditional pass leaves hardware acceptance unverified.

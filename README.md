@@ -57,7 +57,7 @@ session logic and [starts the synthetic setup test](prototypes/lan-video-contrac
 The [reference video player](prototypes/windows-video/decode/README.md)
 uses C++. The [laptop app](apps/laptop/) uses Tauri for the Windows
 connection and React with TypeScript for the setup controls. Developers
-use Python to [analyze latency](tools/latency-score/README.md).
+use the Rust CLI to [analyze latency](tools/latency-score/README.md).
 
 The [optional account service](prototypes/account-service/README.md)
 provides browser profiles. Device pairing and sharing approval happen in
@@ -82,13 +82,8 @@ independent verification on that hardware.
 ## Contributing
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md), the [repository constitution](AGENTS.md)
-and [ownership guide](OWNERS.md). Run the portable video and measurement
-checks from the repository root with Bash, a C++17 compiler, Rust 1.100.1 and
-Python 3.
-
-```sh
-bash tools/check-portable.sh
-```
+and [ownership guide](OWNERS.md). Run the [portable video and measurement
+checks](CONTRIBUTING.md#verify-the-change) from the repository root.
 
 ## License
 

@@ -26,8 +26,13 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Run portable checks
+      - name: Fetch locked scorer dependencies
+        run: cargo fetch --locked --manifest-path tools/latency-score/Cargo.toml
+      - name: Configure portable checks
         env:
           CXX: g++
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: bash tools/check-portable.sh
+        run: cmake -S tests -B "$RUNNER_TEMP/stream-io-portable" -DCMAKE_BUILD_TYPE=Release
+      - name: Build portable checks
+        run: cmake --build "$RUNNER_TEMP/stream-io-portable" --config Release
+      - name: Run portable checks
+        run: ctest --test-dir "$RUNNER_TEMP/stream-io-portable" --build-config Release --output-on-failure

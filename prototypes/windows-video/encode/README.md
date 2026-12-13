@@ -308,7 +308,7 @@ coverage and percentiles, pacing, credits, saturation, ID matching, phase
 boundaries, drain, timeout, cadence, IDRs and failed input using a simulated
 QPC clock. The same test exercises live record bytes, absolute timestamp
 conversion, slice prefixes, delayed start, short writes, disconnects and
-timeouts with a mock pipe. Run `bash tools/check-portable.sh`
+timeouts with a mock pipe. Run the [portable checks](../../../CONTRIBUTING.md#verify-the-change)
 for the full suite or use the following commands for just the encoder policy.
 Neither loads Windows APIs.
 

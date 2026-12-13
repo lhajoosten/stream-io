@@ -45,12 +45,16 @@ for exclusions, including brand assets and promotional media.
 ## Verify the change
 
 Run the repository's portable suite from the root of your worktree. It requires
-Bash, CMake and CTest 3.20 or newer, Make, Rust 1.100.1, Python 3 for the
-scoring checks, and a C++17 compiler that accepts GCC-style options. Set `CXX`
-to select the compiler.
+CMake and CTest 3.20 or newer, a build tool such as Make, Rust 1.100.1, and a
+C++17 compiler that accepts GCC-style options. Set `CXX` before configuring
+to select the compiler. If you use rustup, set `RUSTUP_TOOLCHAIN=1.100.1` in
+your environment for all four commands.
 
 ```bash
-bash tools/check-portable.sh
+cargo fetch --locked --manifest-path tools/latency-score/Cargo.toml
+cmake -S tests -B .swarm/build/portable -DCMAKE_BUILD_TYPE=Release
+cmake --build .swarm/build/portable --config Release
+ctest --test-dir .swarm/build/portable --build-config Release --output-on-failure
 ```
 
 Run the portable Rust preview diagnostics and lifecycle policy tests from
@@ -63,10 +67,11 @@ cargo test --manifest-path tests/Cargo.toml --workspace --frozen
 ```
 
 Run the conventional title workflow regression tests from the worktree root
-with Node.js 24 and Git.
+with Rust 1.100.1 and Git.
 
 ```bash
-node --test .github/scripts/test-conventional-titles.mjs
+cargo fetch --locked --manifest-path tools/commit-title-check/Cargo.toml
+cargo test --frozen --manifest-path tools/commit-title-check/Cargo.toml
 ```
 
 Then run the smallest check that exercises the changed entry point. The

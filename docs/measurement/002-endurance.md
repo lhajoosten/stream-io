@@ -9,15 +9,17 @@ in C2. Obtain approval of the settings and limits before gathering results.
 
 ## Rehearse locally
 
-From the repository root with Python 3 and its standard library, run
+From the repository root with Rust 1.100.1, fetch the locked dependencies and
+run the simulator and scorer tests.
 
 ```sh
-python3 -B tools/latency-score/simulate_endurance.py
-python3 -B tools/latency-score/test_endurance.py -v
+cargo fetch --locked --manifest-path tools/latency-score/Cargo.toml
+cargo run --frozen --manifest-path tools/latency-score/Cargo.toml -- simulate-endurance
+cargo test --frozen --manifest-path tools/latency-score/Cargo.toml --test endurance
 ```
 
-The simulator builds two temporary bundles, runs the real CLI and discards
-the inputs. Each synthetic hour has 216,000 captures at 60 Hz with exact
+The simulator builds two bundles in memory and runs the endurance scoring
+logic on them. Each synthetic hour has 216,000 captures at 60 Hz with exact
 identity, no omissions or interruptions, simulated timing error of ±1 ms,
 and modeled first-display delays of 9 and 10 ms. Expect all-capture p95
 intervals of [8, 10] and [9, 11] ms, a conditional comparison pass and
@@ -34,8 +36,8 @@ fragments, discard failed attempts or select a successful replacement after
 seeing results. Supply an optional second directory for the independent repeat.
 
 ```sh
-python3 -B tools/latency-score/endurance.py original
-python3 -B tools/latency-score/endurance.py original repeat
+cargo run --frozen --manifest-path tools/latency-score/Cargo.toml -- endurance original
+cargo run --frozen --manifest-path tools/latency-score/Cargo.toml -- endurance original repeat
 ```
 
 Use regular UTF-8 JSON files with unique keys, exact unsigned 64-bit integer
@@ -57,8 +59,8 @@ credentials, raw inputs, traces, images and audio out of the bundle.
 All keys are required. Use JSON `null` for an unavailable leaf value, except
 for `scope`, which is mandatory. Missing evidence stays unverified. Keep
 the prescribed existing boolean conventions inside the two scorer inputs.
-For a runnable example inspect `simulation` in
-[`simulate_endurance.py`](../../tools/latency-score/simulate_endurance.py).
+The [simulator source](../../tools/latency-score/src/simulate.rs) shows how
+the rehearsal assembles the summary and both ledgers.
 
 | Top-level key | Value |
 | --- | --- |
@@ -151,3 +153,9 @@ complete or whether the external declarations are true. A distinct verifier
 must inspect the approved manifest and underlying archive, repeat the joins
 and scoring, and independently reproduce the run on the target Windows pair
 before the physical gate can close.
+
+## Owner-reported physical baseline
+
+On 2026-12-13, the owner reported that the physical 1080p60 baseline
+succeeded on the intended Windows PCs. The installed build and measurements
+are unavailable. Formal hardware verification remains open.

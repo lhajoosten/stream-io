@@ -176,9 +176,10 @@ and separately qualify the integrated path against the [LAN spec](../../../docs/
 From the repository root, exercise deterministic timing, queue saturation,
 restart and phase accounting, CPU conversion across an IDR boundary and
 the helper's argument, pin and watchdog behavior without device access.
+Run the [portable checks](../../../CONTRIBUTING.md#verify-the-change), then
+run the bridge and helper tests.
 
 ```bash
-bash tools/check-portable.sh
 src=prototypes/windows-video/decode
 build=$(mktemp -d)
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror "$src/test_presentation_bridge.cpp" -o "$build/bridge"
@@ -335,7 +336,7 @@ includes waits for records. It cannot establish physical latency, display
 scanout or gameplay readiness. Use the separate continuous reference
 procedure for its strict timing gate.
 
-`bash tools/check-portable.sh` exercises short reads, wire validation,
+The [portable checks](../../../CONTRIBUTING.md#verify-the-change) exercise short reads, wire validation,
 deadlines and EOF using synthetic records. Hosted Windows checks rejection
 of disk input, malformed and stalled pipes before device selection.
 Successful native playback and interruption still require the approved
@@ -703,7 +704,7 @@ session cleanup and any fresh authorized connection. A broken pipe alone
 cannot distinguish a host stop, permission change or lost connection.
 No automatic reconnect occurs.
 
-`bash tools/check-portable.sh` runs the mocked short reader, H.264 prefix,
+The [portable checks](../../../CONTRIBUTING.md#verify-the-change) run the mocked short reader, H.264 prefix,
 sequence, saturation, hidden-paint accounting, geometry and navigation tests.
 Portable tests also simulate losing a 150% display during fullscreen,
 returning to 100%, repeated transitions, larger text, a stalled pipe and
