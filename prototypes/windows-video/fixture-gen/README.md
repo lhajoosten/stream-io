@@ -18,7 +18,7 @@ coverage and NAL envelopes. The CSV's nominal QPC ticks are **synthetic**
 
 ## Build, generate, and verify
 
-Use Bash, little-endian x86-64 or ARM64, a C++17 compiler, Python 3.8+, and a
+Use Bash, little-endian x86-64 or ARM64, a C++17 compiler, Rust 1.100.1, and a
 locally installed FFmpeg/FFprobe pair with libx264 and the trace_headers bitstream filter. Run from repository root:
 
 ```sh
@@ -28,12 +28,14 @@ c++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
   "$src/fixture-gen/pattern_bgrx.cpp" "$src/pattern/pattern.cpp" -o "$build/pattern-bgrx"
 c++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
   "$src/main.cpp" "$src/fixture_index.cpp" -o "$build/fixture-check"
-python3 -B "$src/fixture-gen/test_fixture.py"
-python3 -B "$src/fixture-gen/fixture.py" generate "$build/first" \
+cargo +1.100.1 test --locked --manifest-path "$src/fixture-gen/Cargo.toml" --target-dir "$build/target"
+cargo +1.100.1 build --locked --manifest-path "$src/fixture-gen/Cargo.toml" --target-dir "$build/target"
+fixture="$build/target/debug/stream-io-fixture"
+"$fixture" generate "$build/first" \
   --pattern-emitter "$build/pattern-bgrx" --fixture-check "$build/fixture-check"
-python3 -B "$src/fixture-gen/fixture.py" verify "$build/first" \
+"$fixture" verify "$build/first" \
   --fixture-check "$build/fixture-check"
-python3 -B "$src/fixture-gen/fixture.py" generate "$build/second" \
+"$fixture" generate "$build/second" \
   --pattern-emitter "$build/pattern-bgrx" --fixture-check "$build/fixture-check"
 for file in synthetic-60.h264 synthetic-60.csv manifest.json; do
   cmp "$build/first/$file" "$build/second/$file" || exit 1
@@ -66,11 +68,11 @@ coded geometry, not the detail of a native 1440p capture. Use new output
 directories and opt in on **every** generation and verification command:
 
 ```sh
-python3 -B "$src/fixture-gen/fixture.py" generate "$build/qhd-first" \
+"$fixture" generate "$build/qhd-first" \
   --profile 1440p60 --pattern-emitter "$build/pattern-bgrx" --fixture-check "$build/fixture-check"
-python3 -B "$src/fixture-gen/fixture.py" verify "$build/qhd-first" \
+"$fixture" verify "$build/qhd-first" \
   --profile 1440p60 --fixture-check "$build/fixture-check"
-python3 -B "$src/fixture-gen/fixture.py" generate "$build/qhd-second" \
+"$fixture" generate "$build/qhd-second" \
   --profile 1440p60 --pattern-emitter "$build/pattern-bgrx" --fixture-check "$build/fixture-check"
 for file in synthetic-1440p60.h264 synthetic-1440p60.csv manifest.json; do
   cmp "$build/qhd-first/$file" "$build/qhd-second/$file" || exit 1

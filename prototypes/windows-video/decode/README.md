@@ -90,7 +90,7 @@ Hosted Windows builds the decoder and exercises CPU-only stride, crop and identi
 
 ### Optional final-frame preview
 
-On an approved Windows target only, add `--show-final-ms 1000` to the native `run_target.py` adapter/fixture command. This is a separate opt-in from the decode-only modes. It checks the complete pinned input and sends it via a temporary disk file to the decoder with a 20-second direct-child watchdog. The decoder accepts only disk stdin for this preview; invalid input, invalid duration, or expired preparation checks fail before opening a window. The single window receives only the owned final BGRA frame after all 60 frame identities and pixels validate, replay finishes, and the decoder and DXGI owners are released.
+On an approved Windows target only, add `--show-final-ms 1000` to the native `stream-io-decoder-target` adapter/fixture command. This is a separate opt-in from the decode-only modes. It checks the complete pinned input and sends it via a temporary disk file to the decoder with a 20-second direct-child watchdog. The decoder accepts only disk stdin for this preview; invalid input, invalid duration, or expired preparation checks fail before opening a window. The single window receives only the owned final BGRA frame after all 60 frame identities and pixels validate, replay finishes, and the decoder and DXGI owners are released.
 
 The requested 100–5000 ms duration limits the window loop. Direct Win32 calls are synchronous and can overrun local time checks, so use the operator helper when a child watchdog is needed. The watchdog does not time the helper's own input-file reads. This is a fixed synthetic final-frame correctness reference, not continuous playback or timing evidence. Hosted CI keeps this final-frame preview closed and skips successful native decode.
 
@@ -140,7 +140,7 @@ variables and a primary display of at least 1920 × 1080, run from the root.
 Use a new private log file for each run.
 
 ```powershell
-python -B $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-continuous60 > "$env:TEMP\continuous-01.log" 2>&1
+& $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-continuous60 > "$env:TEMP\continuous-01.log" 2>&1
 "decoder runner exit=$LASTEXITCODE"
 ```
 
@@ -184,7 +184,7 @@ src=prototypes/windows-video/decode
 build=$(mktemp -d)
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror "$src/test_presentation_bridge.cpp" -o "$build/bridge"
 "$build/bridge"
-python3 -B "$src/test_run_target.py"
+cargo +1.100.1 test --locked --manifest-path "$src/Cargo.toml" --target-dir "$build/target"
 ```
 
 These tests replace the native timing and presentation events with supplied
@@ -227,7 +227,7 @@ work area. From the repository root, use a fresh private log for each run.
 
 ```powershell
 $log = Join-Path $env:TEMP ("player-" + [guid]::NewGuid() + ".log")
-python -B $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-window60 > $log 2>&1
+& $runner --decoder $decoder --adapter-index $adapter --fixture-dir $fixture --show-window60 > $log 2>&1
 "decoder runner exit=$LASTEXITCODE log=$log"
 ```
 
@@ -580,24 +580,25 @@ to compare results.
 [Hosted MSVC synthetic video](../../../.github/workflows/hosted-msvc-synthetic-video.yml)
 builds a separate test executable with the decoder's live playback, DPI
 setup and interruption code. The test substitutes synthetic BGRA frames
-for MFT output. A dedicated Python child watchdog allows 15 seconds per
+for MFT output. The Rust checker allows 15 seconds per
 case and checks the production `FRAME` and `GPU` receipts. The job logs the
 revision, executable hash, Windows build, VM model, processor count and
 reported graphics driver. Reproduce on a dedicated Windows test desktop from the
-repository root in an x64 MSVC 14.44 command prompt with SDK 10.0.26100.0.
+repository root in an x64 MSVC 14.44 command prompt with SDK 10.0.26100.0
+and Rust 1.100.1.
 
 ```bat
 set "src=prototypes\windows-video\decode"
 set "out=%TEMP%\stream-io-player-%RANDOM%"
 mkdir "%out%" || exit /b 1
 cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"%out%\\" /Fe"%out%\test-player-window.exe" "%src%\test_player_window.cpp" "%src%\..\pattern\pattern.cpp" /link /MACHINE:X64 user32.lib gdi32.lib d3d11.lib dxgi.lib dxguid.lib || exit /b 1
-python -B "%src%\test_player_window.py" "%out%\test-player-window.exe"
+cargo +1.100.1 run --locked --manifest-path "%src%\Cargo.toml" --target-dir "%out%\decoder-tools" --bin stream-io-decoder-checks -- player "%out%\test-player-window.exe"
 ```
 
 The job repeats the two shared-display cases at 1440p. To reproduce,
 compile the same test
 with `/DSTREAM_IO_DESKTOP_1440=1` and append `--desktop-1440` to the
-Python command. Both runs use generated pixels and a private bitmap.
+checker command. Both runs use generated pixels and a private bitmap.
 
 The test opens only its own player window. It checks the synthetic,
 shared display and longer session titles with generated pixels. It resizes the window, sends synthetic

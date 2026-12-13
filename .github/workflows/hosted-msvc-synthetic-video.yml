@@ -48,9 +48,16 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Verify native operator stdin and timeout with harmless children
         shell: pwsh
-        run: python -B prototypes/windows-video/decode/test_run_target.py
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'stream-io decoder tools'
+          $manifest = 'prototypes/windows-video/decode/Cargo.toml'
+          cargo +1.100.1 test --locked --manifest-path $manifest --target-dir $target
+          if ($LASTEXITCODE -ne 0) { throw "Decoder tool tests failed: $LASTEXITCODE" }
+          cargo +1.100.1 build --locked --manifest-path $manifest --target-dir $target --bin stream-io-decoder-checks
       - name: Build the x64 reference executables without running them
         id: build
         shell: cmd
@@ -200,36 +207,8 @@ jobs:
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video'
-          @'
-          import subprocess
-          import sys
-          from pathlib import Path
-
-          for target in ("kit", "decode", "decode-1440", "decode-1440-120", "decode-1600-120", "decode-1800-120"):
-              desktop = target.startswith("decode-")
-              binary = Path(sys.argv[1]) / target / (f"video-{target}.exe" if desktop else "video-decode.exe")
-              modes = ("--live-synthetic", "--live-synthetic-d3d11", "--live-display", "--live-display-session")
-              if desktop:
-                  modes += ("--adapter", "--show-window60")
-              for mode in modes:
-                  display = mode.startswith("--live-display")
-                  disabled = (target == "kit" and display) or (desktop and not display)
-                  for rate in (None, "120", "240", "0120"):
-                      # Invalid record and impossible adapter. No successful media or device path.
-                      args = [binary, mode, "4294967295"]
-                      if rate is not None:
-                          args += ["--mbps", rate]
-                      child = subprocess.run(args, input=b"invalid!", capture_output=True, timeout=5)
-                      allowed = not disabled and (rate is None or (display and rate in ("120", "240")))
-                      code, marker = (4, b"stage=live-sequence") if allowed else (2, b"usage:")
-                      if child.returncode != code or child.stdout or marker not in child.stderr:
-                          raise SystemExit(f"unexpected {target} {mode} rate={rate} exit {child.returncode}")
-                      if target == "kit" and (b"--live-display" in child.stderr or b"--mbps" in child.stderr):
-                          raise SystemExit("synthetic kit advertises desktop commands")
-                      if disabled and mode.encode() in child.stderr:
-                          raise SystemExit(f"{target} advertises unavailable commands")
-                  print(f"{target} {mode} guard passed")
-          '@ | python -B - $out
+          $checker = Join-Path $env:RUNNER_TEMP 'stream-io decoder tools/debug/stream-io-decoder-checks.exe'
+          & $checker profiles $out
       - name: Exercise the display control pipe with generated markers and no capture
         timeout-minutes: 1
         shell: pwsh
@@ -260,11 +239,12 @@ jobs:
             Write-Output "graphics=$($card.Name) driver=$($card.DriverVersion)"
           }
           Write-Output "player_window_sha256=$((Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash)"
-          python -B prototypes/windows-video/decode/test_player_window.py $bin
+          $checker = Join-Path $env:RUNNER_TEMP 'stream-io decoder tools/debug/stream-io-decoder-checks.exe'
+          & $checker player $bin
           if ($LASTEXITCODE -ne 0) { throw "Player test failed: $LASTEXITCODE" }
           $experimental = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/test-player-window-1440.exe'
           Write-Output "player_window_1440_sha256=$((Get-FileHash -LiteralPath $experimental -Algorithm SHA256).Hash)"
-          python -B prototypes/windows-video/decode/test_player_window.py $experimental --desktop-1440
+          & $checker player $experimental --desktop-1440
       - name: Check flip presentation with WARP on a private synthetic HWND
         timeout-minutes: 1
         shell: pwsh
@@ -312,55 +292,12 @@ jobs:
         shell: pwsh
         run: |
           $bin = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/decode/video-decode.exe'
-          @'
-          import subprocess
-          import sys
-          for duration, stage in (("100", b"stage=preview-requires-disk-stdin"),
-                                  ("99", b"usage:"), ("5001", b"usage:"), ("0500", b"usage:")):
-              child = subprocess.run([sys.argv[1], "--show-reference-bgra60", "4294967295", duration],
-                                     input=b"", capture_output=True, timeout=5)
-              if child.returncode != 2 or child.stdout or stage not in child.stderr:
-                  raise SystemExit(f"unexpected early preview rejection: {duration}, {child.returncode}")
-              print(f"preview duration={duration}: pre-device guard passed")
-          '@ | python -B - $bin
+          $checker = Join-Path $env:RUNNER_TEMP 'stream-io decoder tools/debug/stream-io-decoder-checks.exe'
+          & $checker preview $bin
 
       - name: Reject malformed or stalled setup pipes before device selection
         shell: pwsh
         run: |
           $bin = Join-Path $env:RUNNER_TEMP 'stream-io synthetic video/decode/video-decode.exe'
-          @'
-          import subprocess
-          import sys
-          import tempfile
-
-          def check(child, code, stage):
-              if child.returncode != code or child.stdout or b"stage=" + stage not in child.stderr:
-                  raise SystemExit(f"unexpected setup result for {stage}: {child.returncode}")
-              print(f"setup guard {stage.decode()} passed")
-
-          for mode in ("--show-received60", "--show-received-window60"):
-              print(f"Checking {mode}")
-              command = [sys.argv[1], mode, "4294967295"]
-              with tempfile.TemporaryFile() as disk:
-                  check(subprocess.run(command, stdin=disk, capture_output=True, timeout=5),
-                        2, b"received-requires-byte-pipe")
-              for data, stage in ((b"invalid!", b"received-marker"),
-                                  (b"SIOVID01" + bytes(1926), b"received-truncated"),
-                                  (b"SIOVID01" + bytes(23169), b"fixture-index-sha256")):
-                  check(subprocess.run(command, input=data, capture_output=True, timeout=5),
-                        4, stage)
-
-              # Keep the writer open after a single byte. This must not wait for EOF.
-              with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE) as child:
-                  try:
-                      child.stdin.write(b"S")
-                      child.stdin.flush()
-                      child.wait(timeout=12)
-                      check(subprocess.CompletedProcess(command, child.returncode,
-                                                        child.stdout.read(), child.stderr.read()),
-                            1, b"received-timeout")
-                  finally:
-                      if child.poll() is None:
-                          child.kill()
-          '@ | python -B - $bin
+          $checker = Join-Path $env:RUNNER_TEMP 'stream-io decoder tools/debug/stream-io-decoder-checks.exe'
+          & $checker received $bin

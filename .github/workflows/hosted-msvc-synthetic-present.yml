@@ -53,8 +53,14 @@ jobs:
           findstr /C:"8664 machine (x64)" headers.txt >nul || exit /b 1
           call test-present-contract.exe || exit /b 1
           popd
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Exercise only headless success and no-window rejection paths
         shell: pwsh
         run: |
           $bin = Join-Path $env:RUNNER_TEMP 'stream-io presenter/video-present.exe'
-          python -B prototypes/windows-video/present/test_present.py $bin
+          $target = Join-Path $env:RUNNER_TEMP 'stream-io presenter/rust-target'
+          $manifest = 'prototypes/windows-video/present/Cargo.toml'
+          cargo +1.100.1 test --locked --manifest-path $manifest --target-dir $target
+          if ($LASTEXITCODE -ne 0) { throw "Presenter fixture unit tests failed: $LASTEXITCODE" }
+          cargo +1.100.1 run --locked --manifest-path $manifest --target-dir $target -- --check-presenter $bin
