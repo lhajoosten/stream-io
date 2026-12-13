@@ -706,19 +706,34 @@ fn rehearse(host: &str, app: &str, native: bool) -> Result<()> {
         assert_eq!(record["cargo_lock_sha256"], digest(lock.as_bytes()));
     }
     fs::rename(root.join("downloads"), tools.join("downloads"))?;
-    let verify_cli = |checksum: &str| {
-        Command::new(env!("CARGO_BIN_EXE_windows-packages"))
+    let verify_cli = |checksum: &str, workflow_sha: &str, tools_sha: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_windows-packages"));
+        command
             .current_dir(&tools)
             .arg("verify")
             .env("TAG", "v1.2.3")
             .env("SOURCE_SHA", &sha)
-            .env("GITHUB_SHA", &main)
+            .env("GITHUB_SHA", workflow_sha)
             .env("GITHUB_RUN_ID", "42")
-            .env("CHECKSUM_SHA256", checksum)
-            .output()
+            .env("CHECKSUM_SHA256", checksum);
+        match tools_sha {
+            Some(tools_sha) => command.env("PACKAGING_TOOLS_SHA", tools_sha),
+            None => command.env_remove("PACKAGING_TOOLS_SHA"),
+        };
+        command.output()
     };
-    assert!(verify_cli(&checksum)?.status.success());
-    assert!(!verify_cli(&"0".repeat(64))?.status.success());
+    for output in [
+        verify_cli(&checksum, &main, None)?,
+        verify_cli(&checksum, &sha, Some(&main))?,
+    ] {
+        assert!(
+            output.status.success(),
+            "Verify failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(!verify_cli(&checksum, &main, Some(&sha))?.status.success());
+    assert!(!verify_cli(&"0".repeat(64), &main, None)?.status.success());
 
     let mut api = FakeGithub::new(&publisher);
     let id = windows_packages::release::release_id(

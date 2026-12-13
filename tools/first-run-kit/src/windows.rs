@@ -104,15 +104,31 @@ pub fn publish(source: &Path, destination: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn rejects_destinations_inside_checkout_or_with_no_parent() {
         let temp = tempfile::tempdir().unwrap();
-        let checkout = temp.path().join("checkout");
+        let canonical = fs::canonicalize(temp.path()).unwrap();
+        let mut components = canonical.components();
+        let Some(Component::Prefix(prefix)) = components.next() else {
+            panic!("Expected an absolute temp directory");
+        };
+        let Prefix::VerbatimDisk(drive) = prefix.kind() else {
+            panic!("Expected a temp directory on a drive-letter volume");
+        };
+        assert_eq!(components.next(), Some(Component::RootDir));
+        // The temporary directory may use an extended or aliased spelling.
+        // Build a direct drive-letter path for the acceptance case.
+        let mut direct = PathBuf::from(format!("{}:\\", char::from(drive)));
+        direct.extend(components);
+
+        let checkout = direct.join("checkout");
         fs::create_dir(&checkout).unwrap();
-        assert!(validate_destination(&checkout, &temp.path().join("kit")).is_ok());
+        validate_destination(&checkout, &direct.join("kit")).unwrap();
         assert!(validate_destination(&checkout, &checkout.join("kit")).is_err());
-        assert!(validate_destination(&checkout, &temp.path().join("missing/kit")).is_err());
+        assert!(validate_destination(&checkout, &direct.join("missing/kit")).is_err());
+        assert!(validate_destination(&checkout, &canonical.join("kit")).is_err());
         assert!(validate_destination(&checkout, Path::new("relative-kit")).is_err());
     }
 
