@@ -8,24 +8,32 @@ endpoints are hard-coded to IPv4 `127.0.0.1`; the host's listening port and
 client's source port are assigned by the OS. There is no production server executable, runtime setting, public bind,
 firewall change, input channel, device call, or external network use.
 
-The [native test generator](../../crates/session/tests/certificates.rs) uses
-rcgen to create a fresh CA, host, enrolled laptop and unenrolled laptop
-for each suite. Python converts the disposable certificates and private
-keys to PEM in a private temporary directory and removes them after the
-suite. [Python SSL](https://docs.python.org/3/library/ssl.html#security-considerations)
-verifies the certificate chain and the host loopback IP SAN. Both endpoints
-also check the exact enrolled peer certificate SHA-256 pin before any
-application message.
+The Rust harness generates a fresh CA, host, enrolled laptop and unenrolled
+laptop for the suite using rcgen. The TLS configuration verifies the chain, role
+and host loopback IP SAN with rustls. The peers check the exact enrolled
+certificate SHA-256 pin before any application message. Rust keeps the
+disposable keys in memory and passes each separate-process worker its own
+identity over a private pipe.
 
 ## Run
 
-Use Python 3.10+ with TLS 1.3 support, rustup and a native C toolchain. From the
-repository root, install the pinned toolchain and fetch the locked dependencies
-for your host once. Fixture generation then runs Cargo in frozen mode.
+From the repository root, use Rust 1.100.1 and a native C toolchain for
+the ring cryptographic provider. Fetch the locked dependencies for the
+runner before using Cargo in frozen mode.
 
 ```sh
 export RUSTUP_TOOLCHAIN=1.100.1
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+cargo fetch --locked --manifest-path prototypes/lan-video-contract/rust/Cargo.toml \
+  --target "$(rustc -vV | sed -n 's/^host: //p')"
+cargo test --frozen --manifest-path prototypes/lan-video-contract/rust/Cargo.toml
+```
+
+The Python baseline remains available for the existing workflow and native
+test helper callers. It uses Python 3.10+ with TLS 1.3 and the [native test
+certificate generator](../../crates/session/tests/certificates.rs).
+
+```sh
 cargo fetch --locked --manifest-path crates/session/Cargo.toml \
   --target "$(rustc -vV | sed -n 's/^host: //p')"
 python3 -B prototypes/lan-video-contract/test_replay_contract.py
@@ -72,11 +80,13 @@ Generate and verify the **default** 1080p60 pair using the
 [offline fixture recipe](../windows-video/fixture-gen/README.md#build-generate-and-verify).
 Use the same FFmpeg executable on PATH and check the bundle's exact hashes
 with the [native target runbook](../../docs/research/004-native-decoder-target-check.md#1-prepare-and-verify-the-input).
-Then, using the same shell from the repository root:
+On Linux, use the same shell and run the 1080p60 cases from the repository
+root. This includes the separate-process check.
 
 ```sh
 STREAM_IO_TEST_SYNTHETIC_60_DIR="$build/first" \
-  python3 -B prototypes/lan-video-contract/test_replay_contract.py
+  cargo test --frozen --manifest-path prototypes/lan-video-contract/rust/Cargo.toml \
+    opt_1080p60_ -- --ignored
 ```
 
 The whole-fixture check uses a separate synthetic subscription and the same
@@ -141,10 +151,13 @@ In the same shell from the repository root:
 
 ```sh
 STREAM_IO_TEST_SYNTHETIC_1440P60_DIR="$build/qhd-first" \
-  python3 -B prototypes/lan-video-contract/test_replay_contract.py
+  cargo test --frozen --manifest-path prototypes/lan-video-contract/rust/Cargo.toml \
+    opt_1440p60_ -- --ignored
 ```
 
-Set both fixture-directory variables to run all optional cases. QHD uses
+Set both fixture-directory variables and use the filter `opt_` to run all
+optional Rust cases. Use the same variables with the Python baseline command
+to run its matching cases. QHD uses
 the same staged proof with a distinct subscription and an exact
 42,738-byte `synthetic-1440p60.h264` SHA-256 pin
 `eeb04817eb98fcf91474746f2c96630a06c83723ad6e59cbde9d97f85f3b2371`.
@@ -158,13 +171,14 @@ or RTX 4080 capture; the test does not qualify QHD on native hardware.
 With the verified **default** 1080p60 fixture, start the supervisor:
 
 ```sh
-python3 -B prototypes/lan-video-contract/run_staged_processes.py \
-  --fixture-dir "$build/first"
+cargo run --frozen --manifest-path prototypes/lan-video-contract/rust/Cargo.toml \
+  --bin run-staged-processes -- --fixture-dir "$build/first"
 ```
 
 The supervisor checks the fixture pin before starting a sender and a
-receiver in separate child processes. Each run creates fresh test
-certificates in a private temporary directory. The receiver initiates
+receiver in separate child processes on Linux with `/proc` mounted.
+Each run creates fresh test certificates and passes a private identity to
+each child through its stdin pipe. The receiver initiates
 the enrolled TLS 1.3 connection on IPv4 loopback; the staged framing
 and byte pins are the same as above. Only a local parent/child pipe
 signals the sender to release its verified tail and END, not a wire
