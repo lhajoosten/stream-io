@@ -1,0 +1,634 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+use windows_packages::SourceCrates;
+
+use super::*;
+
+const HOST: &str = "crates/session";
+const LAPTOP: &str = "apps/laptop";
+const LEGACY_HOST: &str = "prototypes/lan-video-contract/native-session";
+const LEGACY_LAPTOP: &str = "prototypes/laptop-client-ui";
+const HEADERS: &[u8] = b"8664 machine (x64)\r\n  3 subsystem (Windows CUI)\r\n";
+const HOST_FILES: [&str; 5] = [
+    "stream-io-first-run.exe",
+    "stream-io-setup-window.exe",
+    "stream-io-pair.exe",
+    "stream-io-host.exe",
+    "video-encode.exe",
+];
+const LAPTOP_FILES: [&str; 4] = [
+    "stream-io-first-run.exe",
+    "stream-io-setup-window.exe",
+    "stream-io-laptop-shell.exe",
+    "video-decode.exe",
+];
+const PINS: [(&str, &str); 3] = [
+    ("STREAM_IO_WINDOW_SHA256", "stream-io-setup-window.exe"),
+    ("STREAM_IO_ENCODE_SHA256", "video-encode.exe"),
+    ("STREAM_IO_DECODE_SHA256", "video-decode.exe"),
+];
+const DESKTOP: [&str; 11] = [
+    "STREAM_IO_HOME_ENCODE_SHA256",
+    "STREAM_IO_SHARE_SHA256",
+    "STREAM_IO_SHARE_DECODE_SHA256",
+    "STREAM_IO_SHARE_1440_SHA256",
+    "STREAM_IO_SHARE_DECODE_1440_SHA256",
+    "STREAM_IO_SHARE_1440_120_SHA256",
+    "STREAM_IO_SHARE_DECODE_1440_120_SHA256",
+    "STREAM_IO_SHARE_1600_120_SHA256",
+    "STREAM_IO_SHARE_DECODE_1600_120_SHA256",
+    "STREAM_IO_SHARE_1800_120_SHA256",
+    "STREAM_IO_SHARE_DECODE_1800_120_SHA256",
+];
+
+fn hash(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+fn image(name: &str) -> Vec<u8> {
+    let mut bytes = vec![0; 512];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[60..64].copy_from_slice(&64_u32.to_le_bytes());
+    bytes[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+    bytes[84..90].copy_from_slice(&[240, 0, 2, 0, 0x0b, 0x02]);
+    bytes[156] = if name.starts_with("video-") || name == "stream-io-host.exe" {
+        3
+    } else {
+        2
+    };
+    if name == "video-decode.exe" {
+        bytes.extend(b"--live-synthetic <index>");
+    }
+    if name == "stream-io-first-run.exe" {
+        for (_, program) in PINS {
+            bytes.extend(hash(&image(program)).bytes());
+        }
+    }
+    bytes.extend(name.as_bytes());
+    bytes
+}
+
+fn fixture_files(work: &Path) {
+    let target = work.join("target/x86_64-pc-windows-msvc/release");
+    fs::create_dir_all(&target).unwrap();
+    let decode = work.join("decode");
+    fs::create_dir(&decode).unwrap();
+    for name in HOST_FILES.into_iter().chain(LAPTOP_FILES) {
+        let folder = match name {
+            "video-encode.exe" => work,
+            "video-decode.exe" => &decode,
+            _ => &target,
+        };
+        fs::write(folder.join(name), image(name)).unwrap();
+    }
+    for extra in [
+        "video-share.exe",
+        "video-share-1440.exe",
+        "video-decode-1440.exe",
+        "video-share-1440-120.exe",
+        "video-share-1600-120.exe",
+        "video-share-1800-120.exe",
+        "video-decode-1440-120.exe",
+        "video-decode-1600-120.exe",
+        "video-decode-1800-120.exe",
+        "stream-io-share.exe",
+        "fixture.exe",
+        "key.der",
+        "profile",
+    ] {
+        fs::write(target.join(extra), b"excluded").unwrap();
+    }
+}
+
+fn write_package(work: &Path, ui: &str) {
+    fs::create_dir_all(work.join(ui)).unwrap();
+    fs::write(
+        work.join(ui).join("package.json"),
+        r#"{"engines":{"node":"24","npm":"11"}}"#,
+    )
+    .unwrap();
+}
+
+fn paths_in(folder: &Path) -> BTreeSet<String> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+fn relative_files(root: &Path, folder: &Path, files: &mut BTreeSet<String>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            relative_files(root, &path, files);
+        } else {
+            files.insert(
+                path.strip_prefix(root)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+}
+
+struct Checkout {
+    source: TempDir,
+    outputs: TempDir,
+    destination: PathBuf,
+    revision: String,
+    sources: BTreeSet<String>,
+}
+
+impl Checkout {
+    fn new(host: &str, app: &str) -> Self {
+        let source = tempfile::tempdir().unwrap();
+        let root = source.path();
+        git(root, &["init", "-q"]).unwrap();
+        let sources = BTreeSet::from([
+            format!("{host}/Cargo.toml"),
+            format!("{app}/src-tauri/Cargo.toml"),
+            format!("{app}/package.json"),
+            format!("{VIDEO}/tracked"),
+        ]);
+        for source in &sources {
+            let path = root.join(source);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"fixture").unwrap();
+        }
+        write_package(root, app);
+        fs::write(root.join(".gitignore"), b"ignored\n").unwrap();
+        fs::write(root.join(app).join("ignored"), b"stale").unwrap();
+        git(root, &["add", "."]).unwrap();
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "synthetic",
+            ],
+        )
+        .unwrap();
+        let revision = String::from_utf8(git(root, &["rev-parse", "HEAD"]).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+        let outputs = tempfile::tempdir().unwrap();
+        let destination = outputs.path().join("private kits");
+        Self {
+            source,
+            outputs,
+            destination,
+            revision,
+            sources,
+        }
+    }
+
+    fn stage(&self, fixture: impl FnOnce(&Path), headers: &[u8]) -> Result<String> {
+        let mut fixture = Some(fixture);
+        let mut log = Vec::new();
+        super::stage(
+            self.source.path(),
+            &self.destination,
+            &mut |command, _| {
+                let program = command.get_program().to_str().unwrap();
+                if program == "rustc" {
+                    let work = command.get_current_dir().unwrap();
+                    let mut files = BTreeSet::new();
+                    relative_files(work, work, &mut files);
+                    assert_eq!(files, self.sources);
+                    fixture.take().unwrap()(work);
+                }
+                Ok(tool_output(command, headers).to_vec())
+            },
+            &mut log,
+        )?;
+        Ok(String::from_utf8(log).unwrap())
+    }
+
+    fn assert_no_kit(&self) {
+        assert!(paths_in(self.outputs.path()).is_empty());
+    }
+}
+
+fn tool_output<'a>(command: &Command, headers: &'a [u8]) -> &'a [u8] {
+    match command.get_program().to_str().unwrap() {
+        "rustc" => b"rustc 1.100.1 (test)",
+        "node.exe" => b"v24",
+        "cmd.exe" if command.get_args().any(|arg| arg == "--version") => b"11",
+        "dumpbin.exe" => headers,
+        _ => b"",
+    }
+}
+
+fn error_contains<T: std::fmt::Debug>(result: Result<T>, expected: &str) {
+    let error = result.unwrap_err();
+    assert!(format!("{error:#}").contains(expected), "{error:#}");
+}
+
+#[test]
+fn exact_roles_and_independent_digest_inventory() {
+    let checkout = Checkout::new(HOST, LAPTOP);
+    let log = checkout.stage(fixture_files, HEADERS).unwrap();
+    let destination = &checkout.destination;
+    assert_eq!(
+        paths_in(destination),
+        ["host", "laptop", "INVENTORY.txt"]
+            .map(str::to_owned)
+            .into()
+    );
+    let mut expected = BTreeSet::new();
+    for (role, names) in [("host", &HOST_FILES[..]), ("laptop", &LAPTOP_FILES[..])] {
+        let folder = destination.join(role);
+        assert_eq!(
+            paths_in(&folder),
+            names.iter().map(|name| (*name).to_owned()).collect()
+        );
+        for name in names {
+            let data = fs::read(folder.join(name)).unwrap();
+            assert_eq!(data, image(name));
+            expected.insert(format!("{}  {role}/{name}", hash(&data)));
+        }
+    }
+    let raw = fs::read(destination.join("INVENTORY.txt")).unwrap();
+    let inventory = std::str::from_utf8(&raw).unwrap();
+    let mut lines = inventory.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Source {}", checkout.revision)
+    );
+    assert_eq!(lines.next(), Some("Target x86_64-pc-windows-msvc"));
+    assert_eq!(lines.next(), Some("SHA-256"));
+    assert_eq!(lines.clone().count(), expected.len());
+    assert_eq!(lines.map(str::to_owned).collect::<BTreeSet<_>>(), expected);
+    assert_eq!(
+        log,
+        format!(
+            "Building private kits at {}\n{inventory}{}  INVENTORY.txt\n",
+            checkout.revision,
+            hash(&raw)
+        )
+    );
+}
+
+#[test]
+fn archive_uses_the_historical_layouts() {
+    for app in [LEGACY_LAPTOP, LAPTOP] {
+        let checkout = Checkout::new(LEGACY_HOST, app);
+        checkout.stage(fixture_files, HEADERS).unwrap();
+        let inventory = fs::read_to_string(checkout.destination.join("INVENTORY.txt")).unwrap();
+        assert!(inventory.starts_with(&format!("Source {}\n", checkout.revision)));
+    }
+}
+
+#[test]
+fn never_reuse_a_destination_or_build_dirty_source() {
+    let checkout = Checkout::new(HOST, LAPTOP);
+    fs::create_dir(&checkout.destination).unwrap();
+    fs::write(checkout.source.path().join(".gitignore"), b"edited").unwrap();
+    error_contains(
+        checkout.stage(|_| panic!("built into existing destination"), HEADERS),
+        "new destination",
+    );
+    assert!(paths_in(&checkout.destination).is_empty());
+    fs::remove_dir(&checkout.destination).unwrap();
+    error_contains(
+        checkout.stage(|_| panic!("built from dirty source"), HEADERS),
+        "clean checkout",
+    );
+    checkout.assert_no_kit();
+}
+
+#[test]
+fn failures_leave_neither_role() {
+    let checkout = Checkout::new(HOST, LAPTOP);
+    error_contains(
+        checkout.stage(
+            |work| {
+                fixture_files(work);
+                fs::write(program_path(work, "stream-io-first-run.exe"), b"x").unwrap();
+            },
+            HEADERS,
+        ),
+        "DOS header",
+    );
+    error_contains(checkout.stage(|_| {}, HEADERS), "regular file");
+    error_contains(
+        checkout.stage(fixture_files, b"14C machine (x86)"),
+        "console codec",
+    );
+    checkout.assert_no_kit();
+}
+
+#[test]
+fn rejects_stale_first_run_pins_in_either_role() {
+    let checkout = Checkout::new(HOST, LAPTOP);
+    for (_, name) in PINS {
+        error_contains(
+            checkout.stage(
+                |work| {
+                    fixture_files(work);
+                    let mut changed = image(name);
+                    changed.extend(b"changed");
+                    fs::write(program_path(work, name), changed).unwrap();
+                },
+                HEADERS,
+            ),
+            "Missing First Run pin",
+        );
+        checkout.assert_no_kit();
+    }
+}
+
+#[test]
+fn rejects_desktop_decoders_in_private_kit() {
+    let checkout = Checkout::new(HOST, LAPTOP);
+    for marker in [
+        &b"--live-display <index>"[..],
+        b"--live-display-session <index>",
+    ] {
+        error_contains(
+            checkout.stage(
+                |work| {
+                    fixture_files(work);
+                    let mut decoder = image("video-decode.exe");
+                    decoder.extend(marker);
+                    fs::write(program_path(work, "video-decode.exe"), decoder).unwrap();
+                },
+                HEADERS,
+            ),
+            "synthetic-only",
+        );
+        checkout.assert_no_kit();
+    }
+}
+
+#[test]
+fn destination_created_during_build_is_preserved() {
+    let checkout = Checkout::new(HOST, LAPTOP);
+    error_contains(
+        checkout.stage(
+            |work| {
+                fixture_files(work);
+                fs::create_dir(&checkout.destination).unwrap();
+                fs::write(checkout.destination.join("owner"), b"untouched").unwrap();
+            },
+            HEADERS,
+        ),
+        "new destination",
+    );
+    assert_eq!(
+        paths_in(checkout.outputs.path()),
+        BTreeSet::from(["private kits".to_owned()])
+    );
+    assert_eq!(
+        paths_in(&checkout.destination),
+        BTreeSet::from(["owner".to_owned()])
+    );
+    assert_eq!(
+        fs::read(checkout.destination.join("owner")).unwrap(),
+        b"untouched"
+    );
+}
+
+#[test]
+fn offline_build_only_requests_expected_programs() {
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path();
+    write_package(path, LAPTOP);
+    fixture_files(path);
+    let crates = SourceCrates {
+        host: HOST.to_owned(),
+        client: format!("{LAPTOP}/src-tauri"),
+    };
+    let inherited = PINS
+        .into_iter()
+        .map(|(key, _)| key)
+        .chain(DESKTOP)
+        .chain(["CL", "_cl_", "LINK", "_LINK_", "TAURI_CONFIG", "RUSTFLAGS"])
+        .map(|key| (key.into(), "stale".into()))
+        .collect();
+    let mut calls = Vec::new();
+    build::build_programs(
+        path,
+        &crates,
+        build::build_environment(inherited, true),
+        false,
+        &mut |command, output| {
+            let arguments = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            let environment = command
+                .get_envs()
+                .map(|(key, value)| (key.to_owned(), value.unwrap().to_owned()))
+                .collect::<BTreeMap<_, _>>();
+            calls.push((
+                command.get_program().to_string_lossy().into_owned(),
+                arguments,
+                command.get_current_dir().unwrap().to_path_buf(),
+                environment,
+                output,
+            ));
+            Ok(tool_output(command, HEADERS).to_vec())
+        },
+    )
+    .unwrap();
+    let calls = &calls[3..];
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(program, ..)| program.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "cmd.exe", "cmd.exe", "cmd.exe", "cargo", "cargo", "cmd.exe", "cl.exe", "cargo",
+            "cargo"
+        ]
+    );
+    let expected_npm: [&[&str]; 3] = [
+        &[
+            "/d",
+            "/c",
+            "npm.cmd",
+            "ci",
+            "--offline",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+        ],
+        &["/d", "/c", "npm.cmd", "run", "build:native"],
+        &["/d", "/c", "npm.cmd", "run", "build:setup"],
+    ];
+    for (call, expected) in calls.iter().zip(expected_npm) {
+        assert_eq!(call.1, expected);
+        assert_eq!(call.2, path.join(LAPTOP));
+    }
+    assert_eq!(
+        calls[5].1,
+        [
+            "/d",
+            "/c",
+            r"prototypes\windows-video\decode\build_target.cmd",
+            "decode"
+        ]
+    );
+    assert!(
+        calls[6].1.contains(
+            &path
+                .join(VIDEO)
+                .join("encode/main.cpp")
+                .to_str()
+                .unwrap()
+                .to_owned()
+        )
+    );
+    let mut bins = BTreeMap::new();
+    for (_, args, _, _, _) in calls.iter().filter(|(program, ..)| program == "cargo") {
+        assert_eq!(
+            &args[..6],
+            [
+                "build",
+                "--frozen",
+                "--release",
+                "--target",
+                TARGET,
+                "--target-dir"
+            ]
+        );
+        assert_eq!(args[6], path.join("target").to_str().unwrap());
+        assert_eq!(args[7], "--no-default-features");
+        let feature = args
+            .windows(2)
+            .find(|pair| pair[0] == "--features")
+            .map(|pair| pair[1].as_str());
+        for pair in args.windows(2).filter(|pair| pair[0] == "--bin") {
+            bins.insert(pair[1].as_str(), feature);
+        }
+    }
+    assert_eq!(
+        bins,
+        BTreeMap::from([
+            ("stream-io-host", None),
+            ("stream-io-pair", None),
+            ("stream-io-first-run", Some("live-test")),
+            ("stream-io-laptop-shell", Some("native-session")),
+            ("stream-io-setup-window", Some("setup-window")),
+        ])
+    );
+    assert_eq!(calls[7].1.last().unwrap(), "stream-io-setup-window");
+    assert_eq!(calls[8].1.last().unwrap(), "stream-io-first-run");
+    for (index, (_, args, _, env, output)) in calls.iter().enumerate() {
+        assert_eq!(*output, Output::Inherit);
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.starts_with("decode-") || arg.starts_with("/DSTREAM_IO_DESKTOP_"))
+        );
+        for key in
+            DESKTOP
+                .into_iter()
+                .chain(["CL", "_cl_", "LINK", "_LINK_", "TAURI_CONFIG", "RUSTFLAGS"])
+        {
+            assert!(!env.contains_key(&OsString::from(key)), "{key}");
+        }
+        assert_eq!(env[&OsString::from("STREAM_IO_SYNTHETIC_KIT")], "1");
+        assert_eq!(
+            env[&OsString::from("RUSTUP_TOOLCHAIN")],
+            "1.100.1-x86_64-pc-windows-msvc"
+        );
+        assert_eq!(env[&OsString::from("RUSTUP_AUTO_INSTALL")], "0");
+        assert_eq!(env[&OsString::from("CARGO_ENCODED_RUSTFLAGS")], "");
+        assert_eq!(env[&OsString::from("NPM_CONFIG_OFFLINE")], "true");
+        for (key, name) in PINS {
+            let actual = env.get(&OsString::from(key));
+            if index == 8 {
+                assert_eq!(actual, Some(&OsString::from(hash(&image(name)))));
+            } else {
+                assert_eq!(actual, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn desktop_pins_are_distinct_and_precede_motion_pins() {
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path();
+    write_package(path, LAPTOP);
+    fixture_files(path);
+    for (_, name) in build::DESKTOP_PINS {
+        let helper = program_path(path, name);
+        if !helper.exists() {
+            fs::create_dir_all(helper.parent().unwrap()).unwrap();
+            fs::write(helper, image(name)).unwrap();
+        }
+    }
+    let crates = SourceCrates {
+        host: HOST.to_owned(),
+        client: format!("{LAPTOP}/src-tauri"),
+    };
+    let env = build::build_environment(
+        BTreeMap::from([("stream_io_synthetic_kit".into(), "stale".into())]),
+        false,
+    );
+    let mut checked_pins = Vec::new();
+    build::build_programs(path, &crates, env.clone(), true, &mut |command, _| {
+        let mode = command.get_args().last().unwrap().to_str().unwrap();
+        let environment: BTreeMap<_, _> = command.get_envs().collect();
+        assert!(!environment.contains_key(std::ffi::OsStr::new("STREAM_IO_SYNTHETIC_KIT")));
+        for (key, name) in build::DESKTOP_PINS {
+            let actual = environment.get(std::ffi::OsStr::new(key));
+            if mode == "stream-io-setup-window" {
+                assert_eq!(
+                    actual,
+                    Some(&Some(std::ffi::OsStr::new(
+                        &hash(&image(name)).to_ascii_uppercase()
+                    )))
+                );
+            } else {
+                assert_eq!(actual, None);
+            }
+        }
+        for (key, name) in PINS {
+            let actual = environment.get(std::ffi::OsStr::new(key));
+            if mode == "stream-io-first-run" {
+                assert_eq!(
+                    actual,
+                    Some(&Some(std::ffi::OsStr::new(&hash(&image(name)))))
+                );
+            } else {
+                assert_eq!(actual, None);
+            }
+        }
+        if ["stream-io-setup-window", "stream-io-first-run"].contains(&mode) {
+            checked_pins.push(mode.to_owned());
+        }
+        Ok(tool_output(command, HEADERS).to_vec())
+    })
+    .unwrap();
+    assert_eq!(
+        checked_pins,
+        ["stream-io-setup-window", "stream-io-first-run"]
+    );
+
+    let dup = fs::read(program_path(path, "video-share.exe")).unwrap();
+    fs::write(program_path(path, "video-share-1440.exe"), dup).unwrap();
+    error_contains(
+        build::build_programs(path, &crates, env, true, &mut |command, _| {
+            assert_ne!(command.get_args().last().unwrap(), "stream-io-setup-window");
+            Ok(tool_output(command, HEADERS).to_vec())
+        }),
+        "distinct hardware codecs",
+    );
+}
