@@ -4,6 +4,11 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+#[path = "../../windows-packages/src/windows_sources.rs"]
+mod windows_sources;
+
+use windows_sources::WINDOWS_SOURCES;
+
 const WORKSPACE: &str = include_str!("../workspace.toml");
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -45,12 +50,8 @@ fn stage(destination: &Path) -> Result<(), Box<dyn Error>> {
             "apps/host",
             "apps/laptop",
             "crates/session",
-            "crates/windows/Cargo.toml",
-            "crates/windows/src/lib.rs",
-            "crates/windows/src/codec.rs",
-            "crates/windows/src/key_usage.rs",
-            "crates/windows/src/private_storage.rs",
         ])
+        .args(WINDOWS_SOURCES)
         .stdout(Stdio::piped())
         .spawn()?;
     let input = archive.stdout.take().expect("piped git archive stdout");

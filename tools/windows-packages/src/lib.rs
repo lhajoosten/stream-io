@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 pub mod build;
 pub mod preview;
 pub mod release;
+mod windows_sources;
+
+use windows_sources::WINDOWS_SOURCES;
 
 pub const REPOSITORY: &str = "lhajoosten/stream-io";
 pub const TARGET: &str = "x86_64-pc-windows-msvc";
@@ -17,16 +20,11 @@ pub const LEGACY_LAPTOP: &str = "prototypes/laptop-client-ui";
 pub const HOST: &str = "crates/session";
 pub const LEGACY_HOST: &str = "prototypes/lan-video-contract/native-session";
 pub const WINDOWS: &str = "crates/windows";
-const EXTRA_PRODUCTION_SOURCES: [&str; 9] = [
+const HOST_APP_SOURCES: [&str; 4] = [
     "apps/host/src/bin/stream-io-pair.rs",
     "apps/host/src/bin/stream-io-host.rs",
     "apps/host/src/bin/stream-io-host/window.rs",
     "apps/host/src/bin/stream-io-host/window/displays.rs",
-    "crates/windows/Cargo.toml",
-    "crates/windows/src/lib.rs",
-    "crates/windows/src/codec.rs",
-    "crates/windows/src/key_usage.rs",
-    "crates/windows/src/private_storage.rs",
 ];
 pub const CHECKSUMS: &str = "SHA256SUMS.txt";
 pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -88,12 +86,12 @@ pub fn tracked_files(root: &Path, revision: &str, paths: &[&str]) -> Result<BTre
 
 pub fn source_archive(root: &Path, revision: &str, paths: &[&str]) -> Result<Vec<u8>> {
     let mut paths = paths.to_vec();
-    let tracked = tracked_files(root, revision, &EXTRA_PRODUCTION_SOURCES)?;
-    paths.extend(
-        EXTRA_PRODUCTION_SOURCES
-            .into_iter()
-            .filter(|path| tracked.contains(*path)),
-    );
+    let extra: Vec<_> = HOST_APP_SOURCES
+        .into_iter()
+        .chain(WINDOWS_SOURCES.iter().copied())
+        .collect();
+    let tracked = tracked_files(root, revision, &extra)?;
+    paths.extend(extra.into_iter().filter(|path| tracked.contains(*path)));
     git_archive(root, revision, &paths)
 }
 
