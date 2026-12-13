@@ -734,7 +734,7 @@ int smoke(std::wstring_view mode_text, std::wstring_view sha) {
     auto verified_image = verify_image(image, sha);
     if (webview_override()) { reply("skip override"); return 0; }
 
-    const TemporaryProfile temp(runner);
+    TemporaryProfile temp(runner);
     try {
         Shell shell(mode, temp, image);
         verified_image.reset();
