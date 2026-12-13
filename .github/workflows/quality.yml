@@ -1,0 +1,72 @@
+name: Quality
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  portable:
+    name: Portable C++ and Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust and fetch locked dependencies
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          cargo fetch --locked --manifest-path tests/Cargo.toml
+          cargo fetch --locked --manifest-path tools/latency-score/Cargo.toml
+      - name: Check Rust formatting and lint
+        run: |
+          cargo fmt --manifest-path tests/Cargo.toml --all --check
+          cargo fmt --manifest-path tools/latency-score/Cargo.toml --check
+          cargo clippy --manifest-path tests/Cargo.toml --workspace --frozen --all-targets -- -D warnings
+          cargo clippy --manifest-path tools/latency-score/Cargo.toml --target-dir .swarm/build/portable/cargo --frozen --all-targets -- -D warnings
+      - name: Run portable Rust tests
+        run: cargo test --manifest-path tests/Cargo.toml --workspace --frozen
+      - name: Build and run the portable CTest suite
+        run: |
+          cmake -S tests -B .swarm/build/portable -DCMAKE_BUILD_TYPE=Release
+          cmake --build .swarm/build/portable --config Release
+          ctest --test-dir .swarm/build/portable --build-config Release --output-on-failure --parallel 2
+
+  laptop:
+    name: Laptop TypeScript
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/laptop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: apps/laptop/.nvmrc
+          package-manager-cache: false
+      - name: Verify the pinned Node and npm versions and install dependencies
+        run: |
+          node ../../.github/scripts/verify-package-node.ts
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Type-check the laptop
+        run: npm exec --no -- tsc --noEmit
+      - name: Lint the laptop
+        run: npm run lint
+      - name: Check laptop formatting
+        run: npm run fmt:check
+      - name: Run laptop unit tests
+        run: npm run test:unit

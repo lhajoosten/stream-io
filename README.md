@@ -85,6 +85,43 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md), the [repository constitution](AGE
 and [ownership guide](OWNERS.md). Run the [portable video and measurement
 checks](CONTRIBUTING.md#verify-the-change) from the repository root.
 
+[Quality](.github/workflows/quality.yml) runs two parallel Ubuntu jobs for
+pull requests targeting `main` and pushes to `main`. One checks portable C++
+and Rust. The other type-checks, lints, checks formatting and runs laptop UI
+unit tests. Browser and Windows checks have their own
+[local procedures](CONTRIBUTING.md#verify-the-change).
+
+To reproduce the portable job on Linux or WSL, run these commands from the
+repository root with CMake, Make and a C++17 compiler installed.
+
+```bash
+export RUSTUP_TOOLCHAIN=1.100.1
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+cargo fetch --locked --manifest-path tests/Cargo.toml
+cargo fetch --locked --manifest-path tools/latency-score/Cargo.toml
+cargo fmt --manifest-path tests/Cargo.toml --all --check
+cargo fmt --manifest-path tools/latency-score/Cargo.toml --check
+cargo clippy --manifest-path tests/Cargo.toml --workspace --frozen --all-targets -- -D warnings
+cargo clippy --manifest-path tools/latency-score/Cargo.toml --target-dir .swarm/build/portable/cargo --frozen --all-targets -- -D warnings
+cargo test --manifest-path tests/Cargo.toml --workspace --frozen
+cmake -S tests -B .swarm/build/portable -DCMAKE_BUILD_TYPE=Release
+cmake --build .swarm/build/portable --config Release
+ctest --test-dir .swarm/build/portable --build-config Release --output-on-failure --parallel 2
+```
+
+For the laptop job, use the versions in [`.nvmrc`](apps/laptop/.nvmrc)
+and [`package.json`](apps/laptop/package.json).
+
+```bash
+cd apps/laptop
+node ../../.github/scripts/verify-package-node.ts
+npm ci --ignore-scripts --no-audit --no-fund
+npm exec --no -- tsc --noEmit
+npm run lint
+npm run fmt:check
+npm run test:unit
+```
+
 ## License
 
 The [MIT License](LICENSE.md) covers Stream I/O’s original code and
