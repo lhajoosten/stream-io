@@ -1,11 +1,19 @@
 import { readFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { createAccounts, failure, mailActions } from './accounts.js'
-import { createMail } from './mail.js'
+import { createAccounts, failure, mailActions, type AccountResponse } from './accounts.ts'
+import { createMail, type MailOptions } from './mail.ts'
+
+interface ServiceOptions extends MailOptions {
+  origin?: string
+  databasePath: string
+  secret: string
+  port: number
+  assets?: string
+}
 
 const ui = fileURLToPath(new URL('../../apps/laptop/dist-accounts/', import.meta.url))
 const security = {
@@ -19,7 +27,7 @@ const security = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 }
 
-export function configuration(env) {
+export function configuration(env: NodeJS.ProcessEnv) {
   const domain = z.hostname().refine(host => host.includes('.'))
   const schema = z.object({
     ACCOUNT_ORIGIN: z.url({ protocol: /^https$/ }).refine(url => url === new URL(url).origin),
@@ -42,16 +50,16 @@ export function configuration(env) {
       auth: { user: c.SMTP_USER, pass: c.SMTP_PASSWORD },
       tls: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
     },
-  }
+  } satisfies ServiceOptions
 }
 
-function send(res, { status, data, cookies }) {
+function send(res: ServerResponse, { status, data, cookies }: AccountResponse) {
   if (cookies?.length) res.setHeader('Set-Cookie', cookies)
   res.writeHead(status, { ...security, 'Content-Type': 'application/json' })
   res.end(JSON.stringify(data))
 }
 
-async function serveUI({ method, url }, res, assets) {
+async function serveUI(method: string | undefined, url: string, res: ServerResponse, assets: string) {
   const entry = url === '/' || url === '/index.html'
   if (method !== 'GET' || (!entry && !/^\/assets\/[\w.-]+\.(js|css)$/.test(url))) {
     return send(res, failure(404, 'NOT_FOUND'))
@@ -62,8 +70,8 @@ async function serveUI({ method, url }, res, assets) {
   res.end(content)
 }
 
-async function readBody(req) {
-  const chunks = []
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = []
   let length = 0
   for await (const chunk of req) {
     length += chunk.length
@@ -79,7 +87,7 @@ async function readBody(req) {
 
 // Single-owner service. Do not trust client-supplied forwarding headers as a
 // rate-limit identity. Also limit access at the owner's HTTPS reverse proxy.
-function limit(max) {
+function limit(max: number) {
   let reset = 0
   let count = 0
   return () => {
@@ -91,23 +99,25 @@ function limit(max) {
   }
 }
 
-export async function startService({ origin, databasePath, secret, port, smtp, from, assets = ui }) {
+export async function startService({ origin, databasePath, secret, port, smtp, from, assets = ui }: ServiceOptions) {
   await readFile(join(assets, 'index.html'))
   const database = new DatabaseSync(databasePath)
   const allow = limit(90)
   const allowMail = limit(12)
   const allowLogin = limit(20)
-  let accounts
-  let delivery
-  let queue = Promise.resolve()
+  let accounts: Awaited<ReturnType<typeof createAccounts>> | undefined
+  let delivery: ReturnType<typeof createMail> | undefined
+  let queue: Promise<unknown> = Promise.resolve()
   let queued = 0
 
-  async function serve(req, res) {
-    if (!accounts) return send(res, failure(503, 'SERVICE_UNAVAILABLE'))
+  async function serve(req: IncomingMessage, res: ServerResponse) {
+    const accountRequest = accounts
+    const mailDelivery = delivery
     const { headers, url, method } = req
+    if (!accountRequest || !mailDelivery || !origin || !url) return send(res, failure(503, 'SERVICE_UNAVAILABLE'))
     if (headers.host !== new URL(origin).host ||
         (headers.origin && headers.origin !== origin)) return send(res, failure(403, 'FORBIDDEN'))
-    if (!url.startsWith('/api/auth/')) return serveUI(req, res, assets)
+    if (!url.startsWith('/api/auth/')) return serveUI(method, url, res, assets)
     const path = url.slice('/api/auth'.length)
     const session = path === '/get-session'
     if (method !== (session ? 'GET' : 'POST')) return send(res, failure(405, 'METHOD_NOT_ALLOWED'))
@@ -126,8 +136,8 @@ export async function startService({ origin, databasePath, secret, port, smtp, f
     if (queued >= 8) return send(res, failure(503, 'SERVICE_UNAVAILABLE'))
     queued++
     const result = queue.then(() => {
-      if (res.destroyed || (mailActions.has(path) && !delivery.ready())) return failure(503, 'SERVICE_UNAVAILABLE')
-      return accounts(path, input, headers.cookie)
+      if (res.destroyed || (mailActions.has(path) && !mailDelivery.ready())) return failure(503, 'SERVICE_UNAVAILABLE')
+      return accountRequest(path, input, headers.cookie)
     })
     queue = result.catch(() => {}).finally(() => { queued-- })
     send(res, await result)
@@ -137,21 +147,23 @@ export async function startService({ origin, databasePath, secret, port, smtp, f
     serve(req, res).catch(() => send(res, failure(503, 'SERVICE_UNAVAILABLE')))
   })
   server.maxConnections = 64
-  let closing
+  let closing: Promise<void> | undefined
   function close() {
     return closing ??= (async () => {
-      if (server.listening) await new Promise(resolve => server.close(resolve))
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()))
       await queue
       await delivery?.close()
       database.close()
     })()
   }
   try {
-    await new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
       server.listen(port, '127.0.0.1', resolve)
     })
-    origin ??= `http://127.0.0.1:${server.address().port}`
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener')
+    origin ??= `http://127.0.0.1:${address.port}`
     delivery = createMail(origin, { smtp, from })
     accounts = await createAccounts({ database, origin, secret, mail: delivery.mail })
     return { origin, close }

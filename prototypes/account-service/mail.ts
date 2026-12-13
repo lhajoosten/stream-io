@@ -1,7 +1,20 @@
 import nodemailer from 'nodemailer'
+import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js'
+
+export type MailKind = 'verify' | 'reset'
+
+export interface MailOptions {
+  smtp: SMTPTransport.Options
+  from: string
+}
+
+interface MailRecipient {
+  token: string
+  user: { email: string }
+}
 
 // Never pass mail, recipients, SMTP errors or config to a logger.
-export function createMail(origin, { smtp, from }) {
+export function createMail(origin: string, { smtp, from }: MailOptions) {
   const transport = nodemailer.createTransport({
     ...smtp,
     disableFileAccess: true,
@@ -10,13 +23,13 @@ export function createMail(origin, { smtp, from }) {
     greetingTimeout: 5000,
     socketTimeout: 10000,
   })
-  const pending = new Set()
+  const pending = new Set<Promise<unknown>>()
   let unavailableUntil = 0
 
   // Keep the response independent of SMTP latency and recipient existence.
   // A delivery failure closes *all* mail-producing routes briefly.
-  function mail(kind) {
-    return async ({ token, user }) => {
+  function mail(kind: MailKind) {
+    return async ({ token, user }: MailRecipient) => {
       const verify = kind === 'verify'
       const action = verify ? 'Verify your email' : 'Reset your password'
       const link = `${origin}/#${kind}=${encodeURIComponent(token)}`

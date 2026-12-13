@@ -10,7 +10,7 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm run build:accounts
 npx --no-install playwright install --with-deps --only-shell chromium
 PLAYWRIGHT_NO_COPY_PROMPT=1 npm run test:accounts
-node account-tests/journey.js
+node account-tests/journey.ts
 ```
 
 If Chromium is already installed, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its

@@ -8,7 +8,7 @@ View-only desktop sharing requires device pairing and approval in the installed 
 
 ## Test without sending mail
 
-Use Node 24.22.3 and npm 11.19.1 in this directory.
+Use Node 24.22.3 and npm 11.19.1 in this directory. The pinned Node runtime runs the TypeScript service and tests directly using built-in type stripping.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -17,9 +17,9 @@ npm test
 
 The tests start HTTP and disposable SMTP listeners on random IPv4 loopback ports. No external SMTP host, credentials, real recipients or account build are required. Synthetic mail stays in memory. The tests use Node's test runner, a minimal HTML entry and real HTTP, Better Auth, SQLite and Nodemailer. A simulated clock covers expiration. The restart test removes its own temporary database.
 
-For a browser check, run the same install command and `npm run build:accounts` in `../../apps/laptop`. Import `startFixture` and `currentCode` from `test/fixture.js` in the test process. Use a separate fixture per test.
+For a browser check, run the same install command and `npm run build:accounts` in `../../apps/laptop`. Import `startFixture` and `currentCode` from `test/fixture.ts` in the test process. Use a separate fixture per test.
 
-```js
+```ts
 const service = await startFixture()
 try {
   await page.goto(service.origin)

@@ -9,8 +9,8 @@
     "npm": "11.19.1"
   },
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test test/*.test.js"
+    "start": "node server.ts",
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "better-auth": "1.7.30",

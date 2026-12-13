@@ -1,12 +1,12 @@
 // Use Playwright directly. Test-runner attachments and assertion text can
 // contain form values, recovery codes and mail links, even for passing steps.
 import { randomBytes } from "node:crypto";
-import { chromium, expect } from "@playwright/test";
-import { currentCode, startFixture } from "../../../prototypes/account-service/test/fixture.js";
+import { chromium, expect, type Browser } from "@playwright/test";
+import { currentCode, startFixture } from "../../../prototypes/account-service/test/fixture.ts";
 
 let step = "checking that DEBUG and PWDEBUG are disabled";
 
-async function exercise(browser, fixture) {
+async function exercise(browser: Browser, fixture: Awaited<ReturnType<typeof startFixture>>) {
   const { origin } = fixture;
   const page = await browser.newPage({ serviceWorkers: "block" });
   page.setDefaultTimeout(7500);
@@ -30,13 +30,13 @@ async function exercise(browser, fixture) {
     return route.abort();
   });
 
-  const button = (name) => page.getByRole("button", { name, exact: true });
-  const click = async (...names) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const click = async (...names: string[]) => {
     for (const name of names) await button(name).click();
   };
-  const tab = (name) => page.getByRole("tab", { name, exact: true }).click();
-  const field = (name) => page.getByLabel(name, { exact: true });
-  const heading = (name) => expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  const tab = (name: string) => page.getByRole("tab", { name, exact: true }).click();
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  const heading = (name: string) => expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
 
   step = "opening signed-out settings without an account request";
   await page.goto(origin);
@@ -84,7 +84,7 @@ async function exercise(browser, fixture) {
       );
     const device = await storage();
 
-    async function openMail(kind, action) {
+    async function openMail(kind: Parameters<typeof fixture.nextMail>[0], action: string) {
       const link = new URL(await fixture.nextMail(kind));
       expect(link.origin === origin && link.hash.startsWith(`#${kind}=`) && !link.search).toBe(true);
       // A full navigation, as when opening a link from another app.
@@ -96,7 +96,7 @@ async function exercise(browser, fixture) {
       allowAccounts = true;
     }
 
-    async function signIn(secret) {
+    async function signIn(secret: string) {
       await field("Email address").fill(email);
       await field("Password").fill(secret);
       await click("Sign in");

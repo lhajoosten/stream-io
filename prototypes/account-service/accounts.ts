@@ -1,9 +1,11 @@
 import { createHmac } from 'node:crypto'
-import { betterAuth } from 'better-auth'
+import type { DatabaseSync } from 'node:sqlite'
+import { betterAuth, type BetterAuthOptions, type Session, type User } from 'better-auth'
 import { applySetCookies } from 'better-auth/cookies'
 import { getMigrations } from 'better-auth/db/migration'
 import { twoFactor } from 'better-auth/plugins'
 import { z } from 'zod'
+import type { createMail } from './mail.ts'
 
 const email = z.email().max(254).toLowerCase()
 const name = z.string().trim().min(1).max(64).regex(/^[^\p{Cc}]+$/u)
@@ -14,7 +16,7 @@ const userId = z.string().min(1).max(128)
 
 // Only expose the operations and inputs the player uses. In particular no callback
 // URLs, trust-device option, provider linking, OTP dispatch or secret retrieval.
-const actions = new Map([
+const routes = [
   ['/sign-up/email', ['signUpEmail', { email, name, password: newPassword }]],
   ['/send-verification-email', ['sendVerificationEmail', { email }]],
   ['/verify-email', ['verifyEmail', { token }]],
@@ -28,13 +30,50 @@ const actions = new Map([
   ['/two-factor/verify-backup-code', ['verifyBackupCode', { code: z.string().min(1).max(64) }]],
   ['/two-factor/generate-backup-codes', ['generateBackupCodes', { userId, password }]],
   ['/two-factor/disable', ['disableTwoFactor', { userId, password }]],
-])
+] as const
+const actions = new Map<string, (typeof routes)[number][1]>(routes)
 export const mailActions = new Set(['/sign-up/email', '/send-verification-email', '/request-password-reset'])
 
-const success = (data, cookies = []) => ({ status: 200, data, cookies })
-export const failure = (status, code) => ({ status, data: { code } })
+export interface AccountResponse {
+  status: number
+  data: unknown
+  cookies?: string[]
+}
 
-function profile({ user, session }) {
+interface AccountOptions {
+  database: DatabaseSync
+  origin: string
+  secret: string
+  mail: ReturnType<typeof createMail>['mail']
+}
+
+interface ProfileSession {
+  user: Pick<User, 'id' | 'name' | 'email' | 'emailVerified'> & { twoFactorEnabled?: boolean | null }
+  session: Pick<Session, 'expiresAt'>
+}
+
+interface ActionInput {
+  [field: string]: unknown
+  userId?: string
+  rememberMe?: false
+  code?: string
+}
+
+type EndpointInput = { headers: Headers; asResponse: true } & (
+  { query: ActionInput } | { body: ActionInput }
+)
+
+interface EndpointData {
+  code?: string
+  totpURI?: string
+  backupCodes?: string[]
+  twoFactorRedirect?: boolean
+}
+
+const success = (data: unknown, cookies: string[] = []): AccountResponse => ({ status: 200, data, cookies })
+export const failure = (status: number, code: string): AccountResponse => ({ status, data: { code } })
+
+function profile({ user, session }: ProfileSession) {
   const { id, name, email, emailVerified, twoFactorEnabled } = user
   return {
     user: { id, name, email, emailVerified, twoFactorEnabled: !!twoFactorEnabled },
@@ -42,7 +81,7 @@ function profile({ user, session }) {
   }
 }
 
-export async function createAccounts({ database, origin, secret, mail }) {
+export async function createAccounts({ database, origin, secret, mail }: AccountOptions) {
   const options = {
     database,
     secret,
@@ -78,7 +117,7 @@ export async function createAccounts({ database, origin, secret, mail }) {
       sendVerificationEmail: mail('verify'),
     },
     plugins: [twoFactor({ twoFactorCookieMaxAge: 300 })],
-  }
+  } satisfies BetterAuthOptions
   const migrations = await getMigrations(options)
   await migrations.runMigrations()
   const { api } = betterAuth(options)
@@ -108,19 +147,19 @@ export async function createAccounts({ database, origin, secret, mail }) {
     `)
   }
 
-  function revokeChallenges(id) {
+  function revokeChallenges(id: string) {
     // All outstanding reset grants and sign-in challenges reference the user ID.
     database.prepare('DELETE FROM verification WHERE value = ?').run(id)
   }
 
-  function useOnce(id, code) {
+  function useOnce(id: string, code: string) {
     // The plugin verifies the TOTP. Retain only a keyed replay marker through
     // its full three-step clock-skew window, including across service restarts.
     const digest = createHmac('sha256', secret).update(`used-totp:${id}:${code}`).digest('hex')
     return database.prepare('INSERT OR IGNORE INTO usedTotp VALUES (?, ?)').run(digest, Date.now() + 90000).changes
   }
 
-  return async function accountRequest(path, input, cookie) {
+  return async function accountRequest(path: string, input: unknown, cookie?: string): Promise<AccountResponse> {
     prune()
     const headers = new Headers({ cookie: cookie ?? '', origin })
     if (path === '/get-session') {
@@ -135,7 +174,7 @@ export async function createAccounts({ database, origin, secret, mail }) {
       return failure(400, parsed.error.issues[0]?.path[0] === 'email' ? 'INVALID_EMAIL' : 'INVALID_INPUT')
     }
 
-    const { userId: expected, ...body } = parsed.data
+    const { userId: expected, ...body }: ActionInput = parsed.data
     const active = await api.getSession({ headers })
     if (expected && active?.user.id !== expected) return failure(401, 'UNAUTHORIZED')
     if (method === 'verifyTOTP' || method === 'verifyBackupCode') {
@@ -149,8 +188,11 @@ export async function createAccounts({ database, origin, secret, mail }) {
     if (mailActions.has(path)) headers.delete('cookie')
 
     const params = method === 'verifyEmail' ? { query: body } : { body }
-    const response = await api[method]({ headers, ...params, asResponse: true })
-    const data = await response.json()
+    // The route table supplies the input schema for the selected endpoint.
+    // TypeScript cannot preserve that relation across this dynamic lookup.
+    const endpoint = api[method] as (input: EndpointInput) => Promise<Response>
+    const response = await endpoint.call(api, { headers, ...params, asResponse: true })
+    const data: EndpointData = await response.json()
     const cookies = response.headers.getSetCookie()
     if (!response.ok) {
       if (response.status >= 500) return failure(503, 'SERVICE_UNAVAILABLE')
@@ -158,6 +200,7 @@ export async function createAccounts({ database, origin, secret, mail }) {
     }
 
     if (method === 'enableTwoFactor') {
+      if (!expected || !active) return failure(401, 'UNAUTHORIZED')
       database.prepare('INSERT OR REPLACE INTO enrollment VALUES (?, ?, ?)')
         .run(expected, active.session.id, Date.now() + 600000)
       return success({ totpURI: data.totpURI, backupCodes: data.backupCodes })
@@ -176,7 +219,7 @@ export async function createAccounts({ database, origin, secret, mail }) {
       const session = await api.getSession({ headers })
       if (!session) return failure(503, 'SERVICE_UNAVAILABLE')
       const id = session.user.id
-      if (method === 'verifyTOTP' && !useOnce(id, body.code)) {
+      if (method === 'verifyTOTP' && (!body.code || !useOnce(id, body.code))) {
         database.prepare('DELETE FROM session WHERE id = ?').run(session.session.id)
         return failure(401, 'INVALID_TWO_FACTOR_COOKIE')
       }

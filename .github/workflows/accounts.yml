@@ -65,4 +65,4 @@ jobs:
       - name: Verify account controls with mocked service responses
         run: npm run test:accounts
       - name: Exercise signup, two-factor sign-in and reset through local SMTP
-        run: node account-tests/journey.js
+        run: node account-tests/journey.ts

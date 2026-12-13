@@ -4,11 +4,12 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { applySetCookies } from 'better-auth/cookies'
-import { configuration } from '../server.js'
-import { currentCode, startFixture } from './fixture.js'
+import type { MailKind } from '../mail.ts'
+import { configuration } from '../server.ts'
+import { currentCode, startFixture } from './fixture.ts'
 
 const assets = fileURLToPath(new URL('./assets/', import.meta.url))
 const email = 'player@example.invalid'
@@ -17,15 +18,17 @@ const password = randomUUID()
 const credentials = { email, password }
 const factor = '/two-factor/'
 
-async function fixture(t, options) {
+type Fixture = Awaited<ReturnType<typeof startFixture>>
+
+async function fixture(t: TestContext, options?: Parameters<typeof startFixture>[0]) {
   const instance = await startFixture({ assets, ...options })
   t.after(instance.close)
   return instance
 }
 
-function client({ origin }, previous = {}) {
+function client({ origin }: Fixture, previous: Record<string, string> = {}) {
   const headers = new Headers({ origin, 'content-type': 'application/json', ...previous })
-  async function send(path, input = {}, expected = 200) {
+  async function send(path: string, input: unknown = {}, expected = 200) {
     const response = await fetch(origin + '/api/auth' + path, {
       headers,
       ...(path === '/get-session' ? {} : { method: 'POST', body: JSON.stringify(input) }),
@@ -43,22 +46,22 @@ function client({ origin }, previous = {}) {
   }
   return {
     send,
-    snapshot: () => ({ cookie: headers.get('cookie') }),
+    snapshot: () => ({ cookie: String(headers.get('cookie')) }),
     session: () => send('/get-session'),
     login: () => send('/sign-in/email', { ...credentials, rememberMe: false }),
-    async code(path, body, status, code) {
+    async code(path: string, body: unknown, status: number, code: string) {
       assert.equal((await send(path, body, status)).code, code)
     },
   }
 }
 
-async function token(mail, kind) {
+async function token(mail: Fixture, kind: MailKind) {
   const link = new URL(await mail.nextMail(kind))
   assert.equal(link.search, '')
   return new URLSearchParams(link.hash.slice(1)).get(kind)
 }
 
-async function verified(mail) {
+async function verified(mail: Fixture) {
   const browser = client(mail)
   await browser.send('/sign-up/email', { ...credentials, name })
   await browser.send('/verify-email', { token: await token(mail, 'verify') })
@@ -188,7 +191,7 @@ test('static entry, same-origin requests, explicit API, bounded mail', async t =
   const service = await fixture(t)
   const entry = await fetch(service.origin)
   assert.equal(entry.status, 200)
-  assert.ok(entry.headers.get('content-security-policy').includes("connect-src 'self'"))
+  assert.ok(entry.headers.get('content-security-policy')?.includes("connect-src 'self'"))
   assert.equal(entry.headers.get('referrer-policy'), 'no-referrer')
   const request = client(service)
   await client(service, { origin: 'https://other.invalid' }).code('/sign-up/email', {}, 403, 'FORBIDDEN')
@@ -252,8 +255,8 @@ test('concurrent redemption of one reset link succeeds once', async t => {
 test('mail failure closes delivery routes temporarily without logging recipient or link', { timeout: 10000 }, async t => {
   const service = await fixture(t, { rejectMail: true })
   const { send, code, session } = client(service)
-  const warning = Promise.withResolvers()
-  t.mock.method(console, 'warn', (...args) => warning.resolve(args))
+  const warning = Promise.withResolvers<unknown[]>()
+  t.mock.method(console, 'warn', (...args: unknown[]) => warning.resolve(args))
   await send('/sign-up/email', { ...credentials, name })
   const args = await warning.promise
   assert.ok(args.length === 1 && args[0] === 'Account email delivery failed. Check SMTP configuration and availability.')
@@ -262,7 +265,7 @@ test('mail failure closes delivery routes temporarily without logging recipient 
 })
 
 test('normal entry fails closed without owner configuration', () => {
-  const child = spawnSync(process.execPath, ['server.js'], { env: {}, encoding: 'utf8', timeout: 5000 })
+  const child = spawnSync(process.execPath, ['server.ts'], { env: {}, encoding: 'utf8', timeout: 5000 })
   assert.equal(child.status, 1)
   assert.ok(child.stderr.includes('Unable to start.'))
 })
