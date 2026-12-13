@@ -1,0 +1,5 @@
+name: Verify Windows hardware build inputs
+description: Verify the two pinned checkouts and the hosted Inno Setup compiler path.
+runs:
+  using: node24
+  main: verify.ts

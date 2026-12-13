@@ -97,14 +97,8 @@ jobs:
           ref: ${{ env.TOOLS_SHA }}
           path: tools-revision
           persist-credentials: false
-      - name: Verify source and hosted compiler path
-        shell: pwsh
-        run: |
-          if ((git -C source rev-parse HEAD) -cne $env:SOURCE_SHA) { throw 'Wrong source checkout' }
-          if ((git -C tools-revision rev-parse HEAD) -cne $env:TOOLS_SHA) { throw 'Wrong tools checkout' }
-          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          # installer.iss checks the actual compiler version during each build.
-          if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Expected hosted Inno Setup 6' }
+      - name: Verify pinned checkouts and hosted compiler path
+        uses: ./tools-revision/.github/actions/windows-hardware-inputs
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: source/${{ env.LAPTOP_DIR }}/.nvmrc
