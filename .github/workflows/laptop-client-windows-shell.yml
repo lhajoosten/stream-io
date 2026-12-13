@@ -8,6 +8,9 @@ on:
       - "apps/laptop/**"
       - "crates/session/**"
       - "apps/host/src/bin/stream-io-pair.rs"
+      - "apps/host/src/bin/stream-io-host.rs"
+      - "apps/host/src/bin/stream-io-host/window.rs"
+      - "apps/host/src/bin/stream-io-host/window/displays.rs"
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"
@@ -20,6 +23,9 @@ on:
       - "apps/laptop/**"
       - "crates/session/**"
       - "apps/host/src/bin/stream-io-pair.rs"
+      - "apps/host/src/bin/stream-io-host.rs"
+      - "apps/host/src/bin/stream-io-host/window.rs"
+      - "apps/host/src/bin/stream-io-host/window/displays.rs"
       - ".github/workflows/laptop-client-windows-shell.yml"
       - '.github/scripts/stream-io-msvc.cmd'
       - "prototypes/windows-video/inbox-h264/main.cpp"

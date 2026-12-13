@@ -1,12 +1,18 @@
 use std::ffi::OsStr;
 
-use windows_packages::{HOST, HOST_PAIR_SOURCE, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP};
+use windows_packages::{HOST, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP};
 
 use super::*;
 
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 const TAG: &str = "v0.4.0-rc.9";
 const FIXTURE_NOTICES: &[u8] = b"Third-party notices\nrustls test";
+const HOST_SOURCES: [&str; 4] = [
+    "stream-io-pair.rs",
+    "stream-io-host.rs",
+    "stream-io-host/window.rs",
+    "stream-io-host/window/displays.rs",
+];
 
 fn write_file(path: &Path, data: &[u8]) -> Result<()> {
     fs::create_dir_all(path.parent().context("Expected file parent")?)?;
@@ -16,27 +22,31 @@ fn write_file(path: &Path, data: &[u8]) -> Result<()> {
 
 #[test]
 fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
-    for (host, laptop, relocated) in [
-        (HOST, LAPTOP, true),
-        (HOST, LAPTOP, false),
-        (LEGACY_HOST, LAPTOP, false),
-        (LEGACY_HOST, LEGACY_LAPTOP, false),
+    for (host, laptop, moved_sources) in [
+        (HOST, LAPTOP, &HOST_SOURCES[..]),
+        (HOST, LAPTOP, &["stream-io-pair.rs"][..]),
+        (HOST, LAPTOP, &[]),
+        (LEGACY_HOST, LAPTOP, &[]),
+        (LEGACY_HOST, LEGACY_LAPTOP, &[]),
     ] {
         let root = tempfile::tempdir()?;
         let root = root.path();
         git(root, &["init", "-q"])?;
         git(root, &["config", "core.autocrlf", "true"])?;
         let client = format!("{laptop}/src-tauri");
-        let pair_source = if relocated {
-            HOST_PAIR_SOURCE.to_owned()
-        } else {
-            format!("{host}/src/bin/stream-io-pair.rs")
-        };
-        let neighbor = "apps/host/src/bin/unrelated.rs";
+        let host_sources = HOST_SOURCES.map(|source| {
+            let moved = format!("apps/host/src/bin/{source}");
+            let selected = if moved_sources.contains(&source) {
+                moved.clone()
+            } else {
+                format!("{host}/src/bin/{source}")
+            };
+            (source, moved, selected)
+        });
+        let neighbor = "apps/host/src/bin/stream-io-host/window/unrelated.rs";
         let files = [
             (format!("{host}/Cargo.toml"), "host"),
             (format!("{host}/Cargo.lock"), "host lock\n"),
-            (pair_source.clone(), "pair"),
             (neighbor.to_owned(), "exclude"),
             (format!("{client}/Cargo.toml"), "client"),
             (format!("{client}/Cargo.lock"), "client lock\n"),
@@ -71,8 +81,11 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
         for (path, value) in files {
             write_file(&root.join(path), value.as_bytes())?;
         }
-        if host == LEGACY_HOST {
-            write_file(&root.join(HOST_PAIR_SOURCE).join("unrelated"), b"exclude")?;
+        for (source, moved, selected) in &host_sources {
+            write_file(&root.join(selected), source.as_bytes())?;
+            if host == LEGACY_HOST {
+                write_file(&root.join(moved).join("unrelated"), b"exclude")?;
+            }
         }
         write_file(&root.join("unrelated"), b"exclude")?;
         write_file(&root.join(".gitignore"), b"ignored\n")?;
@@ -98,9 +111,11 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
         assert_eq!(selected.host, host);
         assert_eq!(selected.client, client);
         write_file(&root.join(host).join("Cargo.lock"), b"stale working tree")?;
-        write_file(&root.join(&pair_source), b"stale working tree")?;
-        if host == HOST && !relocated {
-            write_file(&root.join(HOST_PAIR_SOURCE), b"untracked working tree")?;
+        for (source, moved, selected) in &host_sources {
+            write_file(&root.join(selected), b"stale working tree")?;
+            if host == HOST && !moved_sources.contains(source) {
+                write_file(&root.join(moved), b"untracked working tree")?;
+            }
         }
         let archive = tempfile::tempdir()?;
         let mut log = Vec::new();
@@ -113,9 +128,14 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
             fs::read(archive.path().join(&client).join("Cargo.lock"))?,
             b"client lock\n"
         );
-        assert_eq!(fs::read(archive.path().join(pair_source))?, b"pair");
+        for (source, moved, selected) in host_sources {
+            assert_eq!(fs::read(archive.path().join(selected))?, source.as_bytes());
+            assert_eq!(
+                archive.path().join(moved).exists(),
+                moved_sources.contains(&source)
+            );
+        }
         assert!(!archive.path().join(neighbor).exists());
-        assert_eq!(archive.path().join(HOST_PAIR_SOURCE).exists(), relocated);
         assert!(
             archive
                 .path()

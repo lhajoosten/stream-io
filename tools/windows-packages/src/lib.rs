@@ -16,7 +16,12 @@ pub const LAPTOP: &str = "apps/laptop";
 pub const LEGACY_LAPTOP: &str = "prototypes/laptop-client-ui";
 pub const HOST: &str = "crates/session";
 pub const LEGACY_HOST: &str = "prototypes/lan-video-contract/native-session";
-pub const HOST_PAIR_SOURCE: &str = "apps/host/src/bin/stream-io-pair.rs";
+const HOST_APP_SOURCES: [&str; 4] = [
+    "apps/host/src/bin/stream-io-pair.rs",
+    "apps/host/src/bin/stream-io-host.rs",
+    "apps/host/src/bin/stream-io-host/window.rs",
+    "apps/host/src/bin/stream-io-host/window/displays.rs",
+];
 pub const CHECKSUMS: &str = "SHA256SUMS.txt";
 pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -77,9 +82,12 @@ pub fn tracked_files(root: &Path, revision: &str, paths: &[&str]) -> Result<BTre
 
 pub fn source_archive(root: &Path, revision: &str, paths: &[&str]) -> Result<Vec<u8>> {
     let mut paths = paths.to_vec();
-    if tracked_files(root, revision, &[HOST_PAIR_SOURCE])?.contains(HOST_PAIR_SOURCE) {
-        paths.push(HOST_PAIR_SOURCE);
-    }
+    let tracked = tracked_files(root, revision, &HOST_APP_SOURCES)?;
+    paths.extend(
+        HOST_APP_SOURCES
+            .into_iter()
+            .filter(|path| tracked.contains(*path)),
+    );
     git_archive(root, revision, &paths)
 }
 

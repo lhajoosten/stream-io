@@ -43,7 +43,7 @@ From `crates/session` use the [disposable runner prerequisites](../../crates/ses
 ```sh
 cargo test --frozen
 mkdir -p ./target
-rustc --edition 2024 --test src/bin/stream-io-host/window/displays.rs -o ./target/display-tests
+rustc --edition 2024 --test ../../apps/host/src/bin/stream-io-host/window/displays.rs -o ./target/display-tests
 ./target/display-tests
 python3 -E -B - <<'PY'
 import os, subprocess, sys, tempfile

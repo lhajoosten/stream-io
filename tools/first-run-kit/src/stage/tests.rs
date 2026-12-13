@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
-use windows_packages::{HOST_PAIR_SOURCE, SourceCrates};
+use windows_packages::SourceCrates;
 
 use super::*;
 
@@ -12,6 +12,12 @@ const HOST: &str = "crates/session";
 const LAPTOP: &str = "apps/laptop";
 const LEGACY_HOST: &str = "prototypes/lan-video-contract/native-session";
 const LEGACY_LAPTOP: &str = "prototypes/laptop-client-ui";
+const HOST_SOURCES: [&str; 4] = [
+    "stream-io-pair.rs",
+    "stream-io-host.rs",
+    "stream-io-host/window.rs",
+    "stream-io-host/window/displays.rs",
+];
 const HEADERS: &[u8] = b"8664 machine (x64)\r\n  3 subsystem (Windows CUI)\r\n";
 const HOST_FILES: [&str; 5] = [
     "stream-io-first-run.exe",
@@ -146,27 +152,34 @@ struct Checkout {
 }
 
 impl Checkout {
-    fn new(host: &str, app: &str) -> Self {
-        Self::with_pair_source(host, app, &format!("{host}/src/bin/stream-io-pair.rs"))
+    fn new() -> Self {
+        Self::with_host_sources(HOST, LAPTOP, &HOST_SOURCES)
     }
 
-    fn with_pair_source(host: &str, app: &str, pair_source: &str) -> Self {
+    fn with_host_sources(host: &str, app: &str, moved_sources: &[&str]) -> Self {
         let source = tempfile::tempdir().unwrap();
         let root = source.path();
         git(root, &["init", "-q"]).unwrap();
-        let sources = BTreeSet::from([
+        let mut sources = BTreeSet::from([
             format!("{host}/Cargo.toml"),
             format!("{app}/src-tauri/Cargo.toml"),
             format!("{app}/package.json"),
             format!("{VIDEO}/tracked"),
-            pair_source.to_owned(),
         ]);
+        for source in HOST_SOURCES {
+            let directory = if moved_sources.contains(&source) {
+                "apps/host"
+            } else {
+                host
+            };
+            sources.insert(format!("{directory}/src/bin/{source}"));
+        }
         for source in &sources {
             let path = root.join(source);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"fixture").unwrap();
         }
-        let neighbor = root.join("apps/host/src/bin/unrelated.rs");
+        let neighbor = root.join("apps/host/src/bin/stream-io-host/window/unrelated.rs");
         fs::create_dir_all(neighbor.parent().unwrap()).unwrap();
         fs::write(neighbor, b"exclude").unwrap();
         write_package(root, app);
@@ -247,7 +260,7 @@ fn error_contains<T: std::fmt::Debug>(result: Result<T>, expected: &str) {
 
 #[test]
 fn exact_roles_and_independent_digest_inventory() {
-    let checkout = Checkout::with_pair_source(HOST, LAPTOP, HOST_PAIR_SOURCE);
+    let checkout = Checkout::new();
     let log = checkout.stage(fixture_files, HEADERS).unwrap();
     let destination = &checkout.destination;
     assert_eq!(
@@ -292,12 +305,13 @@ fn exact_roles_and_independent_digest_inventory() {
 
 #[test]
 fn archive_uses_the_historical_layouts() {
-    for (host, app) in [
-        (HOST, LAPTOP),
-        (LEGACY_HOST, LAPTOP),
-        (LEGACY_HOST, LEGACY_LAPTOP),
+    for (host, app, moved_sources) in [
+        (HOST, LAPTOP, &["stream-io-pair.rs"][..]),
+        (HOST, LAPTOP, &[]),
+        (LEGACY_HOST, LAPTOP, &[]),
+        (LEGACY_HOST, LEGACY_LAPTOP, &[]),
     ] {
-        let checkout = Checkout::new(host, app);
+        let checkout = Checkout::with_host_sources(host, app, moved_sources);
         checkout.stage(fixture_files, HEADERS).unwrap();
         let inventory = fs::read_to_string(checkout.destination.join("INVENTORY.txt")).unwrap();
         assert!(inventory.starts_with(&format!("Source {}\n", checkout.revision)));
@@ -306,7 +320,7 @@ fn archive_uses_the_historical_layouts() {
 
 #[test]
 fn never_reuse_a_destination_or_build_dirty_source() {
-    let checkout = Checkout::new(HOST, LAPTOP);
+    let checkout = Checkout::new();
     fs::create_dir(&checkout.destination).unwrap();
     fs::write(checkout.source.path().join(".gitignore"), b"edited").unwrap();
     error_contains(
@@ -324,7 +338,7 @@ fn never_reuse_a_destination_or_build_dirty_source() {
 
 #[test]
 fn failures_leave_neither_role() {
-    let checkout = Checkout::new(HOST, LAPTOP);
+    let checkout = Checkout::new();
     error_contains(
         checkout.stage(
             |work| {
@@ -345,7 +359,7 @@ fn failures_leave_neither_role() {
 
 #[test]
 fn rejects_stale_first_run_pins_in_either_role() {
-    let checkout = Checkout::new(HOST, LAPTOP);
+    let checkout = Checkout::new();
     for (_, name) in PINS {
         error_contains(
             checkout.stage(
@@ -365,7 +379,7 @@ fn rejects_stale_first_run_pins_in_either_role() {
 
 #[test]
 fn rejects_desktop_decoders_in_private_kit() {
-    let checkout = Checkout::new(HOST, LAPTOP);
+    let checkout = Checkout::new();
     for marker in [
         &b"--live-display <index>"[..],
         b"--live-display-session <index>",
@@ -388,7 +402,7 @@ fn rejects_desktop_decoders_in_private_kit() {
 
 #[test]
 fn destination_created_during_build_is_preserved() {
-    let checkout = Checkout::new(HOST, LAPTOP);
+    let checkout = Checkout::new();
     error_contains(
         checkout.stage(
             |work| {
@@ -647,7 +661,7 @@ fn desktop_pins_are_distinct_and_precede_motion_pins() {
 
 #[test]
 fn archive_preserves_tracked_lockfile_bytes_with_autocrlf() {
-    let mut checkout = Checkout::with_pair_source(HOST, LAPTOP, HOST_PAIR_SOURCE);
+    let mut checkout = Checkout::new();
     let root = checkout.source.path();
     git(root, &["config", "core.autocrlf", "true"]).unwrap();
     let locks = [

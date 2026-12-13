@@ -38,6 +38,10 @@ name = "stream-io-pair"
 path = "../../apps/host/src/bin/stream-io-pair.rs"
 
 [[bin]]
+name = "stream-io-host"
+path = "../../apps/host/src/bin/stream-io-host.rs"
+
+[[bin]]
 name = "stream-io-setup-test"
 path = "src/bin/stream-io-setup-test.rs"
 required-features = ["setup-test"]
