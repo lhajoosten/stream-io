@@ -1,0 +1,5 @@
+name: Run the offline Upkeep inventory
+description: Record scan coverage and retain the three JSON reports.
+runs:
+  using: node24
+  main: inventory.ts

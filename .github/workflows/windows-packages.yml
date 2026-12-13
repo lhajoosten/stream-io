@@ -106,16 +106,19 @@ jobs:
         with:
           node-version-file: source/${{ steps.source.outputs.laptop }}/.nvmrc
           package-manager-cache: false
-      - name: Generate the native page from the validated source revision
+      - name: Verify the Node and npm versions from the validated source revision
         if: steps.source.outputs.generate_native == 'yes'
         working-directory: source/${{ steps.source.outputs.laptop }}
         shell: pwsh
-        run: |
-          if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
-          if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
-          npm ci --ignore-scripts --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build:native
+        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts"
+      - name: Install locked dependencies for the native page
+        if: steps.source.outputs.generate_native == 'yes'
+        working-directory: source/${{ steps.source.outputs.laptop }}
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Generate the native page from the validated source revision
+        if: steps.source.outputs.generate_native == 'yes'
+        working-directory: source/${{ steps.source.outputs.laptop }}
+        run: npm run build:native
       - name: Build, inspect and verify both portable previews
         id: pack
         shell: cmd
