@@ -20,9 +20,9 @@ cover refusal and stale selection, release on failure, pointer-only,
 protected and stale updates, no credit, saturation, skipped ticks, deadline
 crossings and the existing synthetic wire bytes.
 
-The hosted MSVC video workflow only builds and inspects this additional
-executable. To compile in an x64 Visual Studio 2022 Developer Command Prompt
-with the 10.0.26100 Windows SDK, start at the repository root.
+Build and inspect the executable locally in an x64 Visual Studio 2022
+Developer Command Prompt with the 10.0.26100 Windows SDK. Start at the
+repository root.
 
 ```bat
 set "video_src=%CD%\prototypes\windows-video"
@@ -30,6 +30,8 @@ set "display_build=%TEMP%\stream-io-video-display"
 if not exist "%display_build%" mkdir "%display_build%"
 pushd "%display_build%"
 cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-display.exe "%video_src%\encode\display.cpp" "%video_src%\conversion\synthetic_nv12.cpp" "%video_src%\pattern\pattern.cpp" /link /MACHINE:X64 d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib user32.lib
+dumpbin /headers video-display.exe
+dumpbin /dependents video-display.exe
 popd
 ```
 
