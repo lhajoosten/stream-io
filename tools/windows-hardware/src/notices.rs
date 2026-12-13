@@ -1,0 +1,400 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, ensure};
+use first_run_kit::{Environment, Output};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use windows_packages::build::dependency_notices;
+use windows_packages::{SourceCrates, TARGET, digest, regular_file};
+
+use crate::build::{AUDIO, INPUT};
+
+#[derive(Deserialize, Serialize)]
+struct Metadata {
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Package {
+    name: String,
+    version: String,
+    license: Option<String>,
+    source: Option<String>,
+    manifest_path: PathBuf,
+}
+
+const SUPPLEMENTS: &str = "tools/windows-hardware/notices";
+const PORTABLE_SUPPLEMENTS: &str = "tools/windows-packages/licenses";
+
+// Complete reviewed component sets. See ../notices/README.md.
+const CARGO_SHA: &str = "dc5318da9be336537cff16f817279aa632f149126bae9c73554f3be0c871f9f2";
+const WEB_SHA: &str = "3fc76f0c71c30cda322d822fd50149c8001708c1ec08818ac36394c1833ed7c1";
+const LOADER_SHA: &str = "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8";
+
+const SCOPE: &str = "Third-party notices
+Stream I/O | Windows x64 hardware preview | Host and Laptop
+
+LICENSE.md covers original Stream I/O code and documentation. It excludes
+third-party software, license texts and notices, the concept trailer and
+poster, and brand assets including logos, wordmark and app icon. No trademark
+rights are granted. Third-party material retains its own terms.
+
+This combined inventory includes build dependencies and components specific
+to one role. It does not imply that every listed package ships in each EXE.
+Windows, Evergreen WebView2 Runtime, Media Foundation codecs and graphics
+drivers are supplied separately and remain subject to their own terms.
+The C++ programs link the Microsoft Visual C++ 14.44 runtime statically.
+No standalone Visual C++ redistributable package is included.
+";
+
+pub fn iscc() -> Result<PathBuf> {
+    Ok(
+        PathBuf::from(env::var_os("ProgramFiles(x86)").context("Expected Program Files (x86)")?)
+            .join("Inno Setup 6/ISCC.exe"),
+    )
+}
+
+fn read(path: &Path) -> Result<String> {
+    regular_file(path).with_context(|| format!("Missing or invalid notice {}", path.display()))?;
+    let text = fs::read_to_string(path)?;
+    let text = text
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    ensure!(
+        !text.trim().is_empty() && !text.contains('\0'),
+        "Malformed notice {}",
+        path.display()
+    );
+    Ok(text)
+}
+
+fn cargo(
+    work: &Path,
+    crates: &SourceCrates,
+    env: &Environment,
+    loader_sha: &str,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<String> {
+    let locals = BTreeMap::from([
+        ("stream-io-audio-clock", AUDIO),
+        ("stream-io-audio-output", "prototypes/windows-audio/output"),
+        ("stream-io-input-fixture", INPUT),
+        ("stream-io-native-session", crates.host.as_str()),
+        ("stream-io-laptop-shell", crates.client.as_str()),
+    ]);
+    let mut local = BTreeSet::new();
+    let mut registry = BTreeMap::<_, Package>::new();
+    for (directory, features) in [
+        (crates.host.as_str(), Some("live-test")),
+        (crates.client.as_str(), Some("native-session,setup-window")),
+        ("prototypes/windows-audio/output", None),
+        (INPUT, None),
+    ] {
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(work.join(directory))
+            .env_clear()
+            .envs(env)
+            .args([
+                "metadata",
+                "--frozen",
+                "--format-version",
+                "1",
+                "--filter-platform",
+                TARGET,
+                "--no-default-features",
+            ]);
+        if let Some(features) = features {
+            command.args(["--features", features]);
+        }
+        let metadata: Metadata = serde_json::from_slice(&run(&mut command, Output::Capture)?)?;
+        for package in metadata.packages {
+            if package.source.is_none() {
+                let path = locals
+                    .get(package.name.as_str())
+                    .context("Unknown path dependency")?;
+                let expected = fs::canonicalize(work.join(path).join("Cargo.toml"))?;
+                ensure!(
+                    fs::canonicalize(&package.manifest_path)? == expected,
+                    "Unknown path dependency"
+                );
+                local.insert(package.name);
+                continue;
+            }
+            let key = (package.name.clone(), package.version.clone());
+            if let Some(previous) = registry.get(&key) {
+                ensure!(
+                    previous.source == package.source
+                        && previous.manifest_path == package.manifest_path
+                        && previous.license == package.license,
+                    "Conflicting Cargo metadata for {}",
+                    package.name
+                );
+            } else {
+                registry.insert(key, package);
+            }
+        }
+    }
+    ensure!(
+        local.iter().map(String::as_str).eq(locals.keys().copied()),
+        "Incomplete local Cargo resolution"
+    );
+    let packages: Vec<_> = registry.into_values().collect();
+    let mut extra =
+        vec!["Unmodified MPL-2.0 sources are available under the MPL at these URLs:".to_owned()];
+    for package in &packages {
+        if package.license.as_deref() == Some("MPL-2.0") {
+            extra.push(format!(
+                "https://crates.io/api/v1/crates/{}/{}/download",
+                package.name, package.version
+            ));
+        }
+    }
+    let mut loader = None;
+    for package in &packages {
+        let root = package
+            .manifest_path
+            .parent()
+            .context("Missing Cargo package root")?;
+        let nested = match (package.name.as_str(), package.version.as_str()) {
+            ("ring", "0.17.14") => &[
+                "src/polyfill/once_cell/LICENSE-APACHE",
+                "src/polyfill/once_cell/LICENSE-MIT",
+                "third_party/fiat/LICENSE",
+            ][..],
+            ("regex-syntax", "0.8.12") => &["src/unicode_tables/LICENSE-UNICODE"],
+            ("tracing-core", "0.1.36") => &["src/spin/LICENSE"],
+            ("webview2-com-sys", "0.39.1") => {
+                loader = Some(root.join("x64/WebView2LoaderStatic.lib"));
+                &[]
+            }
+            _ => &[],
+        };
+        let unlicense = root.join("UNLICENSE");
+        let additional = unlicense.exists().then_some("UNLICENSE");
+        for name in nested.iter().copied().chain(additional) {
+            extra.push(format!(
+                "--- {} {} | {name} ---",
+                package.name, package.version
+            ));
+            extra.push(read(&root.join(name))?);
+        }
+    }
+
+    let root_text = dependency_notices(
+        &serde_json::to_vec(&Metadata { packages })?,
+        &work.join(PORTABLE_SUPPLEMENTS),
+    )?;
+    let loader = loader.context("Review Microsoft WebView2 SDK version")?;
+    regular_file(&loader).context("Review changed Microsoft WebView2 loader")?;
+    ensure!(
+        digest(&fs::read(loader)?) == loader_sha,
+        "Review changed Microsoft WebView2 loader"
+    );
+
+    let supplement = |name| read(&work.join(SUPPLEMENTS).join(name));
+    extra.extend([
+        "Additional copyright notices from ring, rustls-webpki and curve25519-dalek".to_owned(),
+        supplement("ring-webpki-copyrights.txt")?,
+        supplement("curve25519-dalek-copyrights.txt")?,
+        "Microsoft WebView2 SDK 1.0.3800.47 | x64 static loader".to_owned(),
+        "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47".to_owned(),
+        supplement("WebView2-LICENSE.txt")?,
+        supplement("WebView2-NOTICE.txt")?,
+        "Microsoft C++ Standard Library | Visual Studio 2022 17.14".to_owned(),
+        supplement("MSVC-STL.txt")?,
+    ]);
+    extra.insert(0, String::from_utf8(root_text)?);
+    Ok(extra.join("\n"))
+}
+
+fn web(work: &Path, ui: &Path) -> Result<String> {
+    let lock: Value = serde_json::from_slice(&fs::read(ui.join("package-lock.json"))?)?;
+    let locked = lock["packages"]
+        .as_object()
+        .context("Missing locked frontend packages")?;
+    let production = BTreeSet::from([
+        "node_modules/qrcode.react",
+        "node_modules/react",
+        "node_modules/react-dom",
+        "node_modules/scheduler",
+    ]);
+    let selected = locked
+        .iter()
+        .filter(|(name, package)| {
+            !name.is_empty() && package.get("dev").and_then(Value::as_bool) != Some(true)
+        })
+        .map(|(name, _)| name.as_str())
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        selected == production,
+        "Review changed frontend dependencies"
+    );
+    let builders = [
+        "node_modules/tailwindcss",
+        "node_modules/vite",
+        "node_modules/rollup",
+        "node_modules/esbuild",
+    ];
+    let mut lines =
+        vec!["Frontend | npm production resolution, Tailwind CSS and bundlers".to_owned()];
+    for key in production
+        .into_iter()
+        .chain(builders)
+        .collect::<BTreeSet<_>>()
+    {
+        let root = ui.join(key);
+        let name = key
+            .strip_prefix("node_modules/")
+            .context("Missing frontend package name")?;
+        let package: Value = serde_json::from_slice(&fs::read(root.join("package.json"))?)?;
+        let version = package["version"]
+            .as_str()
+            .context("Missing frontend version")?;
+        let license = package["license"]
+            .as_str()
+            .context("Missing frontend license")?;
+        ensure!(
+            package["name"] == name
+                && locked[key]["version"] == version
+                && locked[key]["license"] == license,
+            "Wrong frontend package {name}"
+        );
+        let license_file = if matches!(name, "vite" | "rollup" | "esbuild") {
+            "LICENSE.md"
+        } else {
+            "LICENSE"
+        };
+        lines.extend([
+            format!("{name} {version} | {license}"),
+            read(&root.join(license_file))?,
+        ]);
+    }
+    lines.extend([
+        "qrcode.react 4.2.0 | bundled QR Code generator | MIT".to_owned(),
+        read(&work.join(SUPPLEMENTS).join("qrcodegen-MIT.txt"))?,
+    ]);
+    Ok(lines.join("\n"))
+}
+
+fn html_text(mut source: &str) -> Result<String> {
+    let mut text = String::new();
+    while let Some((before, tag)) = source.split_once('<') {
+        text.push_str(before);
+        let end = if tag.starts_with("!--") { "-->" } else { ">" };
+        source = tag
+            .split_once(end)
+            .context("Malformed Rust standard library notices")?
+            .1;
+    }
+    text.push_str(source);
+    // The pinned rustc license template uses these entities in its rendered text.
+    for (entity, value) in [
+        ("&#34;", "\""),
+        ("&#39;", "'"),
+        ("&#60;", "<"),
+        ("&#62;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&amp;", "&"),
+    ] {
+        text = text.replace(entity, value);
+    }
+    Ok(text)
+}
+
+fn runtime(
+    work: &Path,
+    env: &Environment,
+    compiler: &Path,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<String> {
+    let sysroot = run(
+        Command::new("rustc")
+            .current_dir(work)
+            .env_clear()
+            .envs(env)
+            .args(["--print", "sysroot"]),
+        Output::Capture,
+    )?;
+    let docs = Path::new(std::str::from_utf8(&sysroot)?.trim()).join("share/doc/rust");
+    let html = read(&docs.join("COPYRIGHT-library.html"))?;
+    ensure!(
+        [
+            "Copyright notices for The Rust Standard Library",
+            "The Rust Project Developers",
+            "Out-of-tree dependencies",
+            "</pre>",
+            "</html>"
+        ]
+        .into_iter()
+        .all(|marker| html.contains(marker)),
+        "Missing Rust standard library notices"
+    );
+    let mut text =
+        "Rust 1.100.1 | https://github.com/rust-lang/rust/tree/1.100.1/library".to_owned();
+    text.push_str(&html_text(&html)?);
+    for name in [
+        "Apache-2.0",
+        "LLVM-exception",
+        "MIT",
+        "BSD-2-Clause",
+        "ISC",
+        "Unicode-3.0",
+    ] {
+        text.push_str(&format!("\n{name}\n"));
+        text.push_str(&read(&docs.join("licenses").join(format!("{name}.txt")))?);
+    }
+    let license = read(&compiler.with_file_name("license.txt"))?;
+    ensure!(
+        [
+            "Inno Setup License",
+            "Jordan Russell",
+            "Martijn Laan",
+            "Permission is granted",
+            "https://jrsoftware.org"
+        ]
+        .into_iter()
+        .all(|marker| license.contains(marker)),
+        "Unexpected Inno Setup license"
+    );
+    text.push_str("\nInno Setup 6 | https://jrsoftware.org/\n");
+    text.push_str(&license);
+    Ok(text)
+}
+
+pub fn notices(
+    work: &Path,
+    crates: &SourceCrates,
+    env: &Environment,
+    compiler: &Path,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let native = cargo(work, crates, env, LOADER_SHA, run)?;
+    let client = work.join(&crates.client);
+    let frontend = web(work, client.parent().context("Missing laptop directory")?)?;
+    ensure!(
+        digest(native.as_bytes()) == CARGO_SHA,
+        "Review changed Cargo or native notices"
+    );
+    ensure!(
+        digest(frontend.as_bytes()) == WEB_SHA,
+        "Review changed frontend notices"
+    );
+    Ok(format!(
+        "{SCOPE}\n{frontend}\n{native}\n{}\n",
+        runtime(work, env, compiler, run)?
+    )
+    .into_bytes())
+}
+
+#[cfg(test)]
+#[path = "notices_tests.rs"]
+mod tests;

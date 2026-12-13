@@ -1,0 +1,377 @@
+//! Windows installer checks for disposable hosted jobs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use windows_packages::{digest, git};
+
+use crate::{Hashes, INVENTORY, LAUNCHER, Role, build::entries, inventory, release, verify_pins};
+
+#[cfg(windows)]
+mod native;
+#[cfg(test)]
+mod tests;
+
+pub(crate) const SILENT: [&str; 3] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
+pub(crate) const UNINSTALLER: &str = "unins000.exe";
+const UNINSTALL_LOG: &str = "unins000.dat";
+const SMOKE_MARKER: &str = "synthetic-unmanaged-file.txt";
+const UNMANAGED: &[u8] = b"keep";
+
+pub(crate) struct Hosted {
+    pub temp: PathBuf,
+    pub local: PathBuf,
+    roaming: PathBuf,
+}
+
+impl Hosted {
+    pub fn from_environment(smoke_folder: Option<&Path>) -> Result<Self> {
+        Self::checked(cfg!(target_os = "windows"), smoke_folder, |name| {
+            env::var_os(name)
+        })
+    }
+
+    fn checked(
+        windows: bool,
+        smoke_folder: Option<&Path>,
+        value: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Self> {
+        let matches = |name, expected: &str| value(name).as_deref() == Some(OsStr::new(expected));
+        ensure!(
+            windows
+                && matches("RUNNER_ENVIRONMENT", "github-hosted")
+                && matches("RUNNER_OS", "Windows")
+                && (smoke_folder.is_some() || matches("GITHUB_ACTIONS", "true")),
+            "Use the disposable GitHub-hosted Windows installer job"
+        );
+        let path = |name| -> Result<PathBuf> {
+            let path = PathBuf::from(value(name).with_context(|| format!("Missing {name}"))?);
+            ensure!(path.is_absolute(), "Expected an absolute {name}");
+            Ok(path)
+        };
+        let temp = path("RUNNER_TEMP")?;
+        if let Some(folder) = smoke_folder {
+            let expected = temp.join("windows-hardware");
+            #[cfg(windows)]
+            let allowed = native::same_folder(folder, &expected);
+            #[cfg(not(windows))]
+            let allowed = folder == expected;
+            ensure!(allowed, "Unexpected hosted installer folder");
+        }
+        Ok(Self {
+            temp,
+            local: path("LOCALAPPDATA")?,
+            roaming: path("APPDATA")?,
+        })
+    }
+
+    pub fn profile(&self, role: Role) -> Profile {
+        let name = format!("Stream IO {}", role.label());
+        Profile {
+            role,
+            app: self.local.join("Programs").join(&name),
+            menu: self
+                .roaming
+                .join("Microsoft/Windows/Start Menu/Programs")
+                .join(name),
+        }
+    }
+}
+
+pub(crate) struct Profile {
+    pub role: Role,
+    pub app: PathBuf,
+    pub menu: PathBuf,
+}
+
+impl Profile {
+    #[cfg(windows)]
+    fn registry_key(&self) -> String {
+        format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\StreamIOHardware{}_is1",
+            self.role.label()
+        )
+    }
+
+    pub fn launcher(&self) -> PathBuf {
+        self.app.join(LAUNCHER)
+    }
+
+    pub fn registered(&self, runner: &mut impl Runner) -> Result<bool> {
+        ensure!(
+            !runner.registry_exists(self, Hive::Machine)?,
+            "Unexpected machine-wide {} registration",
+            self.role.label()
+        );
+        runner.registry_exists(self, Hive::User)
+    }
+
+    pub fn clean(&self, runner: &mut impl Runner) -> Result<()> {
+        ensure!(
+            !exists(&self.app)? && !exists(&self.menu)? && !self.registered(runner)?,
+            "Expected a clean {} profile",
+            self.role.label()
+        );
+        Ok(())
+    }
+
+    pub fn check_registered_uninstaller(&self, runner: &mut impl Runner) -> Result<()> {
+        let mut expected = OsString::from("\"");
+        expected.push(self.app.join(UNINSTALLER));
+        expected.push("\"");
+        ensure!(
+            runner.registry_value(self, "UninstallString")? == expected,
+            "Unexpected registered {} uninstaller",
+            self.role.label()
+        );
+        Ok(())
+    }
+
+    pub fn check_entries(
+        &self,
+        files: impl IntoIterator<Item = impl Into<String>>,
+        links: &[&str],
+    ) -> Result<()> {
+        let installed: BTreeSet<_> = files
+            .into_iter()
+            .map(Into::into)
+            .chain([UNINSTALLER, UNINSTALL_LOG].map(String::from))
+            .collect();
+        ensure!(
+            entries(&self.app)? == installed,
+            "Unexpected {} installed files",
+            self.role.label()
+        );
+        ensure!(
+            entries(&self.menu)? == links.iter().map(|name| (*name).to_owned()).collect(),
+            "Unexpected {} shortcuts",
+            self.role.label()
+        );
+        Ok(())
+    }
+
+    pub fn uninstall(&self, runner: &mut impl Runner, marker: &str, wait: Duration) -> Result<()> {
+        checked(
+            runner,
+            Command::new(self.launcher()).args(SILENT),
+            Duration::from_secs(15),
+        )?;
+        // Inno removes the managed entries after the launcher itself exits.
+        let deadline = Instant::now() + wait;
+        let expected = BTreeSet::from([marker.to_owned()]);
+        loop {
+            if !exists(&self.menu)?
+                && entries(&self.app)? == expected
+                && !self.registered(runner)?
+            {
+                break;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "{} removal timed out",
+                self.role.label()
+            );
+            thread::sleep(Duration::from_millis(250));
+        }
+        let marker = self.app.join(marker);
+        ensure!(fs::read(&marker)? == UNMANAGED, "Unmanaged data changed");
+        fs::remove_file(marker)?;
+        fs::remove_dir(&self.app)?;
+        self.clean(runner)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Hive {
+    User,
+    Machine,
+}
+
+pub(crate) trait Runner {
+    fn run(&mut self, command: &mut Command, timeout: Duration) -> Result<i32>;
+    fn registry_exists(&mut self, profile: &Profile, hive: Hive) -> Result<bool>;
+    fn registry_value(&mut self, profile: &Profile, name: &str) -> Result<OsString>;
+    fn check_link(
+        &mut self,
+        link: &Path,
+        target: &Path,
+        icon: Option<(&Path, &Path)>,
+    ) -> Result<()>;
+}
+
+pub(crate) fn checked(
+    runner: &mut impl Runner,
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<()> {
+    let status = runner.run(command, timeout)?;
+    ensure!(
+        status == 0,
+        "{:?} failed with status {status}",
+        command.get_program()
+    );
+    Ok(())
+}
+
+pub(crate) fn exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("Could not inspect {}", path.display())),
+    }
+}
+
+pub(crate) struct Real;
+
+impl Runner for Real {
+    fn run(&mut self, command: &mut Command, timeout: Duration) -> Result<i32> {
+        let program = command.get_program().to_owned();
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("Could not start {program:?}"))?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return status
+                        .code()
+                        .with_context(|| format!("{program:?} had no exit code"));
+                }
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                result => {
+                    // The explicit UI probe owns a kill-on-close job for its installer tree.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    result.with_context(|| format!("Could not wait for {program:?}"))?;
+                    bail!("{program:?} timed out after {timeout:?}");
+                }
+            }
+        }
+    }
+
+    fn registry_exists(&mut self, _profile: &Profile, _hive: Hive) -> Result<bool> {
+        #[cfg(windows)]
+        return native::registry_exists(_profile, _hive);
+        #[cfg(not(windows))]
+        bail!("Expected Windows registry");
+    }
+
+    fn registry_value(&mut self, _profile: &Profile, _name: &str) -> Result<OsString> {
+        #[cfg(windows)]
+        return native::registry_value(_profile, _name);
+        #[cfg(not(windows))]
+        bail!("Expected Windows registry");
+    }
+
+    fn check_link(
+        &mut self,
+        _link: &Path,
+        _target: &Path,
+        _icon: Option<(&Path, &Path)>,
+    ) -> Result<()> {
+        #[cfg(windows)]
+        return native::check_link(_link, _target, _icon);
+        #[cfg(not(windows))]
+        bail!("Expected Windows shortcuts");
+    }
+}
+
+pub fn smoke(root: &Path, folder: &Path, tag: &str) -> Result<()> {
+    let hosted = Hosted::from_environment(Some(folder))?;
+    let revision = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?;
+    let revision = revision.trim();
+    ensure!(revision == env::var("SOURCE_SHA")?, "Wrong source checkout");
+    let manifest = release::verify(folder, tag, revision)?
+        .into_iter()
+        .find_map(|(name, bytes)| (name == INVENTORY).then_some(bytes))
+        .context("Missing verified inventory")?;
+    check_installers(&hosted, folder, tag, revision, &manifest, &mut Real)
+}
+
+fn check_installers(
+    hosted: &Hosted,
+    folder: &Path,
+    tag: &str,
+    revision: &str,
+    manifest: &[u8],
+    runner: &mut impl Runner,
+) -> Result<()> {
+    // Check both roles before mutating either one.
+    for role in Role::ALL {
+        hosted.profile(role).clean(runner)?;
+    }
+    let mut hashes = BTreeMap::new();
+    for role in Role::ALL {
+        let profile = hosted.profile(role);
+        profile.clean(runner)?;
+        let installer = folder.join(role.installer());
+        checked(
+            runner,
+            Command::new(installer).arg("/SP-").args(SILENT),
+            Duration::from_secs(180),
+        )?;
+        ensure!(
+            profile.registered(runner)?,
+            "Expected a per-user uninstall entry"
+        );
+        profile.check_registered_uninstaller(runner)?;
+        let app_link = format!("Stream-IO {}.lnk", role.label());
+        let files = role.payload();
+        profile.check_entries(
+            files.iter().copied().chain([INVENTORY]),
+            &[&app_link, "Start Here.lnk", "Stream-IO Uninstaller.lnk"],
+        )?;
+        ensure!(
+            fs::read(profile.app.join(INVENTORY))? == manifest,
+            "Wrong installed inventory"
+        );
+        let installed = files
+            .into_iter()
+            .map(|name| Ok((name.to_owned(), digest(&fs::read(profile.app.join(name))?))))
+            .collect::<Result<Hashes>>()?;
+        verify_pins(&profile.app, role, &installed)?;
+        let expected = format!("{}  {}/{LAUNCHER}", installed[LAUNCHER], role.id());
+        ensure!(
+            manifest
+                .split(|byte| *byte == b'\n')
+                .any(|line| line == expected.as_bytes()),
+            "Wrong installed removal launcher"
+        );
+        hashes.insert(role, installed);
+
+        let invalid = runner.run(
+            Command::new(profile.launcher()).arg("/SILENT"),
+            Duration::from_secs(15),
+        )?;
+        ensure!(invalid == 2, "Launcher accepted arbitrary arguments");
+        let log = profile.app.join(UNINSTALL_LOG);
+        let backup = profile.app.join("test-uninstall-log.dat");
+        fs::rename(&log, &backup)?;
+        let missing = runner.run(
+            Command::new(profile.launcher()).args(SILENT),
+            Duration::from_secs(15),
+        );
+        fs::rename(backup, log).context("Could not restore the uninstall log")?;
+        ensure!(missing? == 1, "Launcher accepted a missing uninstall log");
+        fs::write(profile.app.join(SMOKE_MARKER), UNMANAGED)?;
+        profile.uninstall(runner, SMOKE_MARKER, Duration::from_secs(180))?;
+        println!(
+            "Checked {} per-user install, shortcuts, file list and removal",
+            role.id()
+        );
+    }
+    ensure!(
+        inventory(revision, tag, &hashes)? == manifest,
+        "Installed file digest mismatch"
+    );
+    println!("Both installed payloads match {INVENTORY}");
+    Ok(())
+}
