@@ -67,7 +67,7 @@ Device use requires [physical preflight](../operations/physical-test-handoff.md)
 
 ## Build the native laptop shell locally
 
-The [ordinary laptop workflow](../../.github/workflows/laptop-client-windows-shell.yml) builds the default native connection shell and exercises the session menu. Its [Tauri configuration](../../apps/laptop/src-tauri/tauri.conf.json) disables bundling. The [native startup smoke](../../apps/laptop/tests/windows-shell/Invoke-LaptopShellSmoke.ps1) requires an eligible hosted desktop and may report **NOT RUN**.
+The [ordinary laptop workflow](../../.github/workflows/laptop-client-windows-shell.yml) builds the default native connection shell and exercises the session menu. Its [Tauri configuration](../../apps/laptop/src-tauri/tauri.conf.json) disables bundling. The [native startup smoke](../../apps/laptop/tests/windows-shell/smoke.ts) requires an eligible hosted desktop and may report **NOT RUN**.
 
 Start from an exact reviewed commit in a clean, restricted checkout. Use Windows x64, the versions in [`.nvmrc`](../../apps/laptop/.nvmrc) and [`package.json`](../../apps/laptop/package.json), an x64 Visual Studio 2022 developer prompt with MSVC **14.44** and Windows SDK **10.0.26100.0**, and the Rust toolchain pinned in [`rust-toolchain.toml`](../../apps/laptop/src-tauri/rust-toolchain.toml). The current pins are Node **24.22.3**, npm **11.19.1**, and Rust **1.100.1**. Confirm that the toolchain outputs are the expected native x64 ones before building. Use already provisioned, approved tooling rather than installing into a recipient’s machine.
 

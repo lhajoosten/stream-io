@@ -51,62 +51,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: apps/laptop/.nvmrc
       - name: Classify the exact pull request diff
         id: decision
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 - <<'PY'
-          import os
-          import re
-          import subprocess
-
-          # Only ordinary edits to reviewed prose qualify. Everything else runs.
-          allow = re.compile(rb"apps/laptop/README[.]md")
-          base, head = (os.environ[key] for key in ("BASE_SHA", "HEAD_SHA"))
-          sha = re.compile(r"[0-9a-f]{40}")
-          def exact_diff(base: str, head: str) -> list[bytes] | None:
-              """Use one unambiguous merge base or leave the suite enabled."""
-              if not (sha.fullmatch(base) and sha.fullmatch(head)):
-                  return None
-              merge_base = subprocess.run(
-                  ["git", "merge-base", "--all", base, head],
-                  capture_output=True,
-                  check=False,
-              )
-              bases = merge_base.stdout.splitlines()
-              if (merge_base.returncode != 0 or merge_base.stderr or len(bases) != 1
-                      or not re.fullmatch(rb"[0-9a-f]{40}", bases[0])):
-                  return None
-              result = subprocess.run(
-                  ["git", "diff", "--raw", "--no-renames", "-z", bases[0].decode("ascii"), head, "--"],
-                  capture_output=True,
-                  check=False,
-              )
-              if result.returncode != 0 or result.stderr:
-                  return None
-              return result.stdout.split(b"\0")
-
-          def reviewed_prose_only(records: list[bytes] | None) -> bool:
-              """Recognize nonempty diffs containing only ordinary prose edits."""
-              if records is None or len(records) < 3 or records[-1] != b"":
-                  return False
-              pairs = records[:-1]
-              if len(pairs) % 2:
-                  return False
-              for header, path in zip(pairs[::2], pairs[1::2], strict=True):
-                  if not re.fullmatch(rb":100644 100644 [0-9a-f]+ [0-9a-f]+ M", header):
-                      return False
-                  if not allow.fullmatch(path):
-                      return False
-              return True
-
-          skip = reviewed_prose_only(exact_diff(base, head))
-          print("CI decision: reviewed prose only" if skip else "CI decision: run full suite")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              print(f"run_heavy={'false' if skip else 'true'}", file=output)
-          PY
+        run: node apps/laptop/tests/windows-shell/classify.ts
 
   windows:
     needs: classify
@@ -123,13 +76,6 @@ jobs:
     env:
       STREAM_IO_INTERACTIVE_CI: "1"
     steps:
-      - name: Require an interactive Windows runner session
-        shell: pwsh
-        working-directory: ${{ github.workspace }}
-        run: |
-          if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
-            throw 'These tests require an isolated interactive Windows desktop.'
-          }
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -139,14 +85,24 @@ jobs:
           cache: npm
           cache-dependency-path: apps/laptop/package-lock.json
       - name: Build the native connection page from the npm lock
-        shell: pwsh
+        shell: cmd
+        run: node tests/windows-shell/ci.ts build-native-page
+      - name: Compile the smoke helper and require an interactive runner
+        shell: cmd
         run: |
-          if ((node --version) -ne "v$(Get-Content .nvmrc)") { throw 'Unexpected Node version' }
-          if ((npm --version) -ne (node -p 'require("./package.json").engines.npm')) { throw 'Unexpected npm version' }
-          npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build:native
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @echo off
+          setlocal
+          set "out=%RUNNER_TEMP%\stream-io-shell-harness"
+          mkdir "%out%" || exit /b 1
+          call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
+          set "CL="
+          set "_CL_="
+          set "LINK="
+          set "_LINK_="
+          pushd "%out%" || exit /b 1
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MD /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 "%GITHUB_WORKSPACE%\apps\laptop\tests\windows-shell\smoke-native.cpp" /link /out:smoke-native.exe user32.lib advapi32.lib bcrypt.lib ole32.lib oleaut32.lib uiautomationcore.lib uuid.lib wtsapi32.lib || exit /b 1
+          popd || exit /b 1
+          node tests/windows-shell/ci.ts require-session
       - uses: ./.github/actions/native-cache
         with:
           scope: shell-release-1.100.1-x86_64-pc-windows-msvc
@@ -154,7 +110,7 @@ jobs:
             ${{ hashFiles(
               '.github/workflows/laptop-client-windows-shell.yml',
               '.github/scripts/stream-io-msvc.cmd',
-              'apps/laptop/tests/windows-shell/Build-HostedStatusProof.cmd',
+              'apps/laptop/tests/windows-shell/ci.ts',
               'apps/laptop/src-tauri/rust-toolchain.toml',
               'crates/session/Cargo.toml',
               'apps/laptop/src-tauri/Cargo.lock',
@@ -195,57 +151,19 @@ jobs:
           dumpbin /headers "%out%\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe"
       - name: Verify the default run target and explicit probe feature
         if: matrix.variant == 'default'
-        working-directory: apps/laptop/src-tauri
-        shell: pwsh
-        run: |
-          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $app = $metadata.packages | Where-Object name -eq 'stream-io-laptop-shell'
-          $shell = $app.targets | Where-Object name -eq 'stream-io-laptop-shell'
-          $probe = $app.targets | Where-Object name -eq 'stream-io-layout-probe'
-          $media = $app.targets | Where-Object name -eq 'stream-io-media-probe'
-          $status = $app.targets | Where-Object name -eq 'stream-io-status-proof'
-          $setup = $app.targets | Where-Object name -eq 'stream-io-setup-window'
-          if ($app.default_run -cne 'stream-io-laptop-shell' -or
-              ($shell.'required-features' -join ',') -cne 'native-session' -or
-              ($probe.'required-features' -join ',') -cne 'hosted-layout-probe' -or
-              ($media.'required-features' -join ',') -cne 'hosted-media-probe' -or
-              ($status.'required-features' -join ',') -cne 'hosted-status-proof' -or
-              ($setup.'required-features' -join ',') -cne 'setup-window' -or
-              ($app.features.'private-fixed-preview' -join ',') -cne 'native-session,tauri/unstable' -or
-              ($app.features.default -join ',') -cne 'native-session') {
-            throw 'Unexpected default connection target or implicit setup or probe feature.'
-          }
+        shell: cmd
+        run: node tests/windows-shell/ci.ts verify-metadata
       - name: Verify the GUI subsystem and record the PE hash
         if: matrix.variant == 'default'
         id: pe
-        shell: pwsh
-        run: |
-          $out = Join-Path $env:RUNNER_TEMP 'stream-io-tauri'
-          $binary = Join-Path $out 'x86_64-pc-windows-msvc/release/stream-io-laptop-shell.exe'
-          $pe = [IO.File]::ReadAllBytes($binary)
-          $header = [BitConverter]::ToInt32($pe, 0x3c)
-          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
-              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
-              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664 -or
-              [BitConverter]::ToUInt16($pe, ($header + 24)) -ne 0x20b -or
-              [BitConverter]::ToUInt16($pe, ($header + 92)) -ne 2) {
-            throw 'Expected an AMD64 PE32+ Windows GUI binary'
-          }
-          $unexpected = Get-ChildItem -LiteralPath $out -Recurse |
-            Where-Object { $_.Name -eq 'bundle' -or $_.Extension -in '.msi', '.msix' }
-          if ($unexpected) { throw 'Build must not produce an installer or bundle' }
-          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
-          Write-Output "SHA-256 $hash"
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "sha=$hash"
+        shell: cmd
+        run: node tests/windows-shell/ci.ts record-default-pe
       - name: Verify native connection startup, bundled content, and close
         if: matrix.variant == 'default'
-        shell: pwsh
+        shell: cmd
         env:
           EXPECTED_SHELL_SHA: ${{ steps.pe.outputs.sha }}
-        run: |
-          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe'
-          .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $env:EXPECTED_SHELL_SHA
+        run: node tests/windows-shell/ci.ts smoke-default
       - name: Link the shell with the connection preview release flags
         if: matrix.variant == 'default'
         working-directory: apps/laptop/src-tauri
@@ -275,22 +193,8 @@ jobs:
           git diff --exit-code -- Cargo.lock || exit /b 1
       - name: Verify the opt-in AMD64 GUI geometry experiment
         if: matrix.variant == 'default'
-        shell: pwsh
-        run: |
-          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-layout-probe.exe'
-          $pe = [IO.File]::ReadAllBytes($binary)
-          $header = [BitConverter]::ToInt32($pe, 0x3c)
-          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
-              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
-              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664 -or
-              [BitConverter]::ToUInt16($pe, ($header + 24)) -ne 0x20b -or
-              [BitConverter]::ToUInt16($pe, ($header + 92)) -ne 2) {
-            throw 'Expected an AMD64 PE32+ Windows GUI binary'
-          }
-          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
-          Write-Output "Geometry PE SHA-256 $hash"
-          .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -LayoutProbe
-
+        shell: cmd
+        run: node tests/windows-shell/ci.ts verify-smoke layout
       - name: Compile verified_clip.lib for fixed media and private preview
         if: matrix.variant == 'default' || matrix.variant == 'private-preview'
         working-directory: apps/laptop/src-tauri
@@ -330,22 +234,8 @@ jobs:
           git diff --exit-code -- Cargo.lock || exit /b 1
       - name: Verify native fixed clip start, stop, and restart beside the bundled page
         if: matrix.variant == 'default'
-        shell: pwsh
-        run: |
-          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri\x86_64-pc-windows-msvc\release\stream-io-media-probe.exe'
-          $pe = [IO.File]::ReadAllBytes($binary)
-          $header = [BitConverter]::ToInt32($pe, 0x3c)
-          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
-              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
-              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664 -or
-              [BitConverter]::ToUInt16($pe, ($header + 24)) -ne 0x20b -or
-              [BitConverter]::ToUInt16($pe, ($header + 92)) -ne 2) {
-            throw 'Expected an AMD64 PE32+ Windows GUI binary'
-          }
-          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
-          Write-Output "Fixed-media PE SHA-256 $hash"
-          .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -MediaProbe
-
+        shell: cmd
+        run: node tests/windows-shell/ci.ts verify-smoke media
       - name: Build private preview using the normal app entry point
         if: matrix.variant == 'private-preview'
         working-directory: apps/laptop/src-tauri
@@ -362,71 +252,24 @@ jobs:
           git diff --exit-code -- Cargo.lock || exit /b 1
       - name: Verify the private normal application plays the fixed native preview
         if: matrix.variant == 'private-preview'
-        shell: pwsh
-        run: |
-          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri-private-ui\x86_64-pc-windows-msvc\release\stream-io-laptop-shell.exe'
-          $pe = [IO.File]::ReadAllBytes($binary)
-          $header = [BitConverter]::ToInt32($pe, 0x3c)
-          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
-              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
-              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664 -or
-              [BitConverter]::ToUInt16($pe, ($header + 24)) -ne 0x20b -or
-              [BitConverter]::ToUInt16($pe, ($header + 92)) -ne 2) {
-            throw 'Expected an AMD64 PE32+ Windows GUI binary'
-          }
-          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
-          Write-Output "Private normal app SHA-256 $hash"
-          .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -PrivatePreview
-
+        shell: cmd
+        run: node tests/windows-shell/ci.ts verify-smoke private-preview
       - name: Link the separate hosted-only one-way status proof
         if: matrix.variant == 'status'
-        working-directory: apps/laptop/src-tauri
-        shell: pwsh
+        shell: cmd
         run: |
-          $default = Get-Content -LiteralPath 'tauri.conf.json' -Raw | ConvertFrom-Json
-          $audit = Get-Content -LiteralPath 'tauri.hosted-status.conf.json' -Raw | ConvertFrom-Json
-          # Allow only these fixture-specific differences from the default app.
-          $default.productName = 'Stream I/O Hosted Status Audit'
-          $default.build.frontendDist = '../hosted-status-assets'
-          $default.app.windows[0].title = 'Stream I/O Hosted Status Audit'
-          $compact = $audit | ConvertTo-Json -Depth 20 -Compress
-          if ($compact -cne ($default | ConvertTo-Json -Depth 20 -Compress)) {
-            throw 'Hosted audit config differs from the exact allowed fixture overrides.'
-          }
-          $env:TAURI_CONFIG = $compact
-          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'stream-io-tauri-status'
-          try {
-            & '..\tests\windows-shell\Build-HostedStatusProof.cmd'
-            if ($LASTEXITCODE -ne 0) { throw 'Hosted status proof build failed.' }
-          } finally {
-            Remove-Item Env:TAURI_CONFIG, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
-          }
+          @echo off
+          setlocal
+          call "%GITHUB_WORKSPACE%\.github\scripts\stream-io-msvc.cmd" || exit /b 1
+          node tests/windows-shell/ci.ts build-audit
+      - name: Check the hosted smoke and generated audit with mocks
+        if: matrix.variant == 'status'
+        shell: cmd
+        run: node --test tests/windows-shell/smoke.test.ts tests/windows-shell/audit.test.ts
       - name: Verify the exact owned one-way WebView2 status audit
         if: matrix.variant == 'status'
-        shell: pwsh
-        run: |
-          $default = Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
-          $audit = Get-Content -LiteralPath 'src-tauri/tauri.hosted-status.conf.json' -Raw | ConvertFrom-Json
-          if (($default.app.security | ConvertTo-Json -Depth 20 -Compress) -cne
-              ($audit.app.security | ConvertTo-Json -Depth 20 -Compress) -or
-              $audit.app.withGlobalTauri -or $audit.app.windows.Count -ne 1 -or
-              $audit.app.windows[0].label -cne 'main' -or
-              !$audit.app.windows[0].useHttpsScheme -or $audit.app.windows[0].url -cne 'index.html') {
-            throw 'Hosted audit must retain the exact default origin, CSP and capability boundary.'
-          }
-          $binary = Join-Path $env:RUNNER_TEMP 'stream-io-tauri-status\x86_64-pc-windows-msvc\release\stream-io-status-proof.exe'
-          $pe = [IO.File]::ReadAllBytes($binary)
-          $header = [BitConverter]::ToInt32($pe, 0x3c)
-          if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
-              [BitConverter]::ToUInt32($pe, $header) -ne 0x4550 -or
-              [BitConverter]::ToUInt16($pe, ($header + 4)) -ne 0x8664 -or
-              [BitConverter]::ToUInt16($pe, ($header + 24)) -ne 0x20b -or
-              [BitConverter]::ToUInt16($pe, ($header + 92)) -ne 2) {
-            throw 'Expected an AMD64 PE32+ Windows GUI binary'
-          }
-          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
-          Write-Output "Hosted one-way audit SHA-256 $hash"
-          .\tests\windows-shell\Invoke-LaptopShellSmoke.ps1 -Image $binary -ExpectedSha $hash -StatusProof
+        shell: cmd
+        run: node tests/windows-shell/ci.ts verify-smoke status
       # The default build covers both plain and unstable Tauri dependencies.
       - uses: ./.github/actions/native-cache
         if: matrix.variant == 'default'

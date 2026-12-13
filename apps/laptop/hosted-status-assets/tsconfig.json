@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "target": "ES2022",
+    "module": "none",
+    "strict": true,
+    "noEmitOnError": true,
+    "newLine": "lf",
+    "outFile": "dist/audit.js"
+  },
+  "files": ["audit.ts"]
+}

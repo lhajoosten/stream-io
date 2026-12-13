@@ -192,7 +192,7 @@ fn verify_audit_assets(index: &[u8], script: &[u8]) -> Trial<()> {
         || !html.contains("Fixed preview audit listener ready")
         || !html.contains("src=\"./audit.js\"")
         || html.contains("Connect to your gaming PC")
-        || script != include_bytes!("../../../hosted-status-assets/audit.js")
+        || script != include_bytes!("../../../hosted-status-assets/dist/audit.js")
     {
         return Err("compiled hosted audit assets do not match the fixed fixture".into());
     }
@@ -205,7 +205,7 @@ fn verify_audit_context(context: &tauri::Context<tauri::Wry>) -> Trial<()> {
     let config = context.config();
     if config.product_name.as_deref() != Some("Stream I/O Hosted Status Audit")
         || !matches!(&config.build.frontend_dist, Some(FrontendDist::Directory(path))
-            if path == std::path::Path::new("../hosted-status-assets"))
+            if path == std::path::Path::new("../hosted-status-assets/dist"))
     {
         return Err("compiled Tauri context is not the fixed hosted audit".into());
     }
