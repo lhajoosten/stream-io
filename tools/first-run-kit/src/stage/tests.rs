@@ -632,3 +632,50 @@ fn desktop_pins_are_distinct_and_precede_motion_pins() {
         "distinct hardware codecs",
     );
 }
+
+#[test]
+fn archive_preserves_tracked_lockfile_bytes_with_autocrlf() {
+    let mut checkout = Checkout::new(HOST, LAPTOP);
+    let root = checkout.source.path();
+    git(root, &["config", "core.autocrlf", "true"]).unwrap();
+    let locks = [
+        (format!("{HOST}/Cargo.lock"), b"version = 4\n".as_slice()),
+        (
+            format!("{LAPTOP}/src-tauri/Cargo.lock"),
+            b"version = 3\n".as_slice(),
+        ),
+    ];
+    for (lock, bytes) in &locks {
+        fs::write(root.join(lock), bytes).unwrap();
+    }
+    git(root, &["add", "--", "."]).unwrap();
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "lockfiles",
+        ],
+    )
+    .unwrap();
+    checkout
+        .sources
+        .extend(locks.iter().map(|(lock, _)| lock.clone()));
+    checkout
+        .stage(
+            |work| {
+                for (lock, expected) in &locks {
+                    assert_eq!(fs::read(work.join(lock)).unwrap(), *expected);
+                }
+                fixture_files(work);
+            },
+            HEADERS,
+        )
+        .unwrap();
+}

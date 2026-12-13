@@ -20,12 +20,13 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
         let root = tempfile::tempdir()?;
         let root = root.path();
         git(root, &["init", "-q"])?;
+        git(root, &["config", "core.autocrlf", "true"])?;
         let client = format!("{laptop}/src-tauri");
         let files = [
             (format!("{host}/Cargo.toml"), "host"),
-            (format!("{host}/Cargo.lock"), "host lock"),
+            (format!("{host}/Cargo.lock"), "host lock\n"),
             (format!("{client}/Cargo.toml"), "client"),
-            (format!("{client}/Cargo.lock"), "client lock"),
+            (format!("{client}/Cargo.lock"), "client lock\n"),
             (format!("{VIDEO}/tracked"), "video"),
             (format!("{AUDIO}/tracked"), "audio"),
             (format!("{INPUT}/tracked"), "input"),
@@ -86,11 +87,11 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
         archive_source(root, revision, &selected, archive.path(), &mut log)?;
         assert_eq!(
             fs::read(archive.path().join(host).join("Cargo.lock"))?,
-            b"host lock"
+            b"host lock\n"
         );
         assert_eq!(
             fs::read(archive.path().join(&client).join("Cargo.lock"))?,
-            b"client lock"
+            b"client lock\n"
         );
         assert!(
             archive
@@ -111,8 +112,8 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
             log,
             format!(
                 "{}  {host}/Cargo.lock\n{}  {client}/Cargo.lock\n",
-                digest(b"host lock"),
-                digest(b"client lock")
+                digest(b"host lock\n"),
+                digest(b"client lock\n")
             )
         );
     }

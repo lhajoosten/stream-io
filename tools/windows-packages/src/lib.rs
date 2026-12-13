@@ -40,6 +40,23 @@ pub fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+pub fn git_archive(root: &Path, revision: &str, paths: &[&str]) -> Result<Vec<u8>> {
+    // Git archive applies line-ending conversions. Keep the staging bytes independent
+    // of the checkout's platform settings so the archived lockfiles match the Git blobs.
+    let mut args = vec![
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.eol=lf",
+        "archive",
+        "--format=zip",
+        revision,
+        "--",
+    ];
+    args.extend_from_slice(paths);
+    git(root, &args)
+}
+
 pub fn tracked_files(root: &Path, revision: &str, paths: &[&str]) -> Result<BTreeSet<String>> {
     let mut args = vec!["ls-tree", "-z", revision, "--"];
     args.extend(paths);

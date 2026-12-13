@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
-use windows_packages::{TARGET, check_executable, digest, git, source_crates};
+use windows_packages::{TARGET, check_executable, digest, git, git_archive, source_crates};
 use zip::ZipArchive;
 
 use crate::build::{self, MOTION_PINS, Output, VIDEO, codec_path, program_path, read_program};
@@ -63,18 +63,7 @@ pub fn stage(
                 .context("Expected a destination parent")?,
         )?;
     let work = work.path();
-    let sources = git(
-        root,
-        &[
-            "archive",
-            "--format=zip",
-            revision,
-            "--",
-            &crates.host,
-            ui,
-            VIDEO,
-        ],
-    )?;
+    let sources = git_archive(root, revision, &[&crates.host, ui, VIDEO])?;
     extract_sources(sources, work)?;
     build::build(work, &crates, run)?;
     let inventory = assemble(work, revision, run)?;

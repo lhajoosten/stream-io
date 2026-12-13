@@ -11,7 +11,8 @@ use first_run_kit::{
     build_programs, extract_sources, program_path, publish, read_program, require_new_destination,
 };
 use windows_packages::{
-    CHECKSUMS, SourceCrates, TARGET, check_executable, checksums, digest, git, source_crates,
+    CHECKSUMS, SourceCrates, TARGET, check_executable, checksums, digest, git, git_archive,
+    source_crates,
 };
 
 use crate::{
@@ -434,7 +435,7 @@ fn archive_source(
         .parent()
         .and_then(Path::to_str)
         .context("Missing laptop directory")?;
-    let paths = [
+    let mut paths = vec![
         crates.host.as_str(),
         ui,
         VIDEO,
@@ -452,11 +453,9 @@ fn archive_source(
         .iter()
         .map(|name| format!("{TOOLS}/{name}"))
         .collect();
-    let mut args = vec!["archive", "--format=zip", revision, "--"];
-    args.extend(paths);
-    args.extend(DOCS.iter().map(|(_, source)| *source));
-    args.extend(setup.iter().map(String::as_str));
-    extract_sources(git(root, &args)?, work)?;
+    paths.extend(DOCS.iter().map(|(_, source)| *source));
+    paths.extend(setup.iter().map(String::as_str));
+    extract_sources(git_archive(root, revision, &paths)?, work)?;
     for (role, directory) in [(Role::Host, &crates.host), (Role::Laptop, &crates.client)] {
         let lock = format!("{directory}/Cargo.lock");
         let blob = git(root, &["show", &format!("{revision}:{lock}")])?;
