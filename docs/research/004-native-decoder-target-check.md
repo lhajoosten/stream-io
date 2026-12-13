@@ -33,8 +33,8 @@ mechanism, if needed; do not check it in.
 ## 2. Run on the approved laptop
 
 Build the x64 decoder from the reviewed revision. The
-[shared Windows build entry point](../../prototypes/windows-video/decode/build_target.cmd)
-is also used by the hosted MSVC workflow. In Command Prompt, the desktop
+[shared Windows build entry point](../../prototypes/windows-video/decode/README.md#pinned-windows-builds)
+also builds the kit helpers. Use Rust 1.100.1. In Command Prompt, the desktop
 C++ tools (MSVC 14.44) and Windows SDK 10.0.26100.0 must already be
 installed. Call your Visual Studio installation's
 `VC\Auxiliary\Build\vcvarsall.bat` with
@@ -42,16 +42,16 @@ installed. Call your Visual Studio installation's
 repository root, build into a **new** output directory:
 
 ```bat
-call prototypes\windows-video\decode\build_target.cmd "%TEMP%\stream-io decoder"
+set "STREAM_IO_SYNTHETIC_KIT="
+cargo +1.100.1 run --locked --manifest-path prototypes/windows-video/decode/Cargo.toml --bin stream-io-decoder-build -- "%TEMP%\stream-io decoder"
 ```
 
 A successful build produces `video-decode.exe` and `headers.txt` in
 that directory. Alternatively use the
 [MinGW build recipe](../../prototypes/windows-video/decode/README.md#build-and-run).
-Record compiler, SDK or MinGW version, and binary SHA-256. Hosted CI does
-not publish the binary; a green run establishes build and malformed-input
-rejection, not successful native decode. Use an x64-oriented build only
-if suitable for the target.
+Record the compiler, SDK or MinGW version, and binary SHA-256. Use the
+[local profile guards](../../prototypes/windows-video/decode/README.md#local-profile-guards)
+to check malformed-input rejection separately from the native decode run.
 
 ### Native Windows without WSL
 
@@ -80,8 +80,8 @@ first, then uses a binary temporary file as inherited stdin for
 without a PowerShell text pipeline. Each direct child has a 15-second
 wait; exit 124 means a timeout and the direct child was stopped and
 reaped. This is not a process-tree timeout or a timing result. Preserve
-the console transcript locally. Hosted Windows tests the helper only
-with harmless child processes, not the native GPU decode operation.
+the console transcript locally. The Rust unit tests exercise the helper
+with harmless child processes.
 
 ### WSL alternative
 

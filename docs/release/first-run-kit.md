@@ -40,7 +40,9 @@ node .github\actions\msvc\setup.ts cargo.exe +1.100.1-x86_64-pc-windows-msvc run
 The [builder](../../tools/first-run-kit/src/stage.rs) extracts tracked source at
 that commit into temporary storage. It builds the native and setup pages,
 uses frozen Cargo builds with explicit binaries and features, and builds the
-synthetic encoder and decoder with the pinned MSVC toolchain.
+synthetic encoder and decoder with the pinned MSVC toolchain. The
+[shared decoder builder](../../prototypes/windows-video/decode/README.md#pinned-windows-builds)
+compiles the decoder sources from the selected commit’s archive.
 The builder embeds the setup window, encoder and decoder SHA-256 values
 in First Run so motion checks need no hash entry.
 It requests `STREAM_IO_SYNTHETIC_KIT=1` to omit display modes from decoders

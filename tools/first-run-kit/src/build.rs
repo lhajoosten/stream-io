@@ -1,12 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, ensure};
+pub use stream_io_decoder_tools::build::Environment;
+use stream_io_decoder_tools::build::{NativeBuild, Phase};
 use windows_packages::{MAX_BYTES, SourceCrates, TARGET, digest, regular_file};
 
 pub const VIDEO: &str = "prototypes/windows-video";
@@ -62,8 +64,6 @@ pub enum Output {
     Capture,
     Inherit,
 }
-
-pub type Environment = BTreeMap<OsString, OsString>;
 
 pub fn run_command(command: &mut Command, output: Output) -> Result<Vec<u8>> {
     let result = if output == Output::Inherit {
@@ -289,20 +289,7 @@ pub fn build_programs(
         Output::Inherit,
     )?;
 
-    run(
-        &mut command(
-            work,
-            &environment,
-            "cmd.exe",
-            &[
-                "/d",
-                "/c",
-                r"prototypes\windows-video\decode\build_target.cmd",
-                "decode",
-            ],
-        ),
-        Output::Inherit,
-    )?;
+    build_decoder(work, &environment, None, run)?;
     let sources = work.join(VIDEO);
     let inputs = [
         sources.join("encode/main.cpp"),
@@ -389,6 +376,47 @@ pub fn build_programs(
         ),
         Output::Inherit,
     )?;
+    Ok(())
+}
+
+pub fn build_decoder(
+    work: &Path,
+    environment: &Environment,
+    profile: Option<&str>,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let source = work.join(VIDEO);
+    let output = profile.unwrap_or("decode");
+    let historical = source.join("decode/build_target.cmd");
+    // Previously shipped source revisions have their own decoder build recipe.
+    if !source.join("decode/tools/build.rs").is_file() && historical.is_file() {
+        let mut args = vec![
+            "/d",
+            "/c",
+            r"prototypes\windows-video\decode\build_target.cmd",
+            output,
+        ];
+        args.extend(profile);
+        run(
+            &mut command(work, environment, "cmd.exe", &args),
+            Output::Inherit,
+        )?;
+        return Ok(());
+    }
+
+    let build = NativeBuild::decoder(
+        &source,
+        &work.join(output),
+        profile.map(OsStr::new),
+        environment,
+    )?;
+    build.run(&mut |command, phase| {
+        let output = match phase {
+            Phase::Compile => Output::Inherit,
+            Phase::Inspect => Output::Capture,
+        };
+        run(command, output).map(|bytes| (0, bytes))
+    })?;
     Ok(())
 }
 

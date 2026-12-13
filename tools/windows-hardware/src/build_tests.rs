@@ -396,6 +396,10 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
     let work = tempfile::tempdir()?;
     let root = work.path();
     fixture(root)?;
+    write_file(
+        &root.join(VIDEO).join("decode/build_target.cmd"),
+        b"archived fixture",
+    )?;
     let crates = SourceCrates {
         host: HOST.into(),
         client: format!("{LAPTOP}/src-tauri"),

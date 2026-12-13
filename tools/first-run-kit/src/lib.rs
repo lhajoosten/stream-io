@@ -5,8 +5,8 @@ mod stage;
 mod windows;
 
 pub use build::{
-    DESKTOP_120_HEIGHTS, DESKTOP_PINS, Environment, MOTION_PINS, Output, VIDEO, build_environment,
-    build_programs, program_path, read_program, run_command,
+    DESKTOP_120_HEIGHTS, DESKTOP_PINS, Environment, MOTION_PINS, Output, VIDEO, build_decoder,
+    build_environment, build_programs, program_path, read_program, run_command,
 };
 pub use stage::{extract_sources, publish, require_new_destination, stage, verify_motion_pins};
 

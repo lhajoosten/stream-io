@@ -54,7 +54,8 @@ permission.
 ## Build and software checks
 
 From the repository root in an x64 MSVC 14.44 Developer Command Prompt
-with Windows SDK 10.0.26100.0, use a fresh, private local output directory.
+with Windows SDK 10.0.26100.0 and Rust 1.100.1, use a fresh, private local
+output directory.
 Keep the reviewed executables and their parent directories under the
 owner's control. Leave `STREAM_IO_SYNTHETIC_KIT` unset for this build.
 The first-run kit's decoder excludes both display commands.
@@ -63,7 +64,7 @@ The first-run kit's decoder excludes both display commands.
 set "src=%CD%\prototypes\windows-video"
 set "out=%TEMP%\stream-io-share-%RANDOM%"
 mkdir "%out%" || exit /b 1
-call "%src%\decode\build_target.cmd" "%out%\decode" || exit /b 1
+cargo +1.100.1 run --locked --manifest-path "%src%\decode\Cargo.toml" --bin stream-io-decoder-build -- "%out%\decode" || exit /b 1
 pushd "%out%" || exit /b 1
 cl /nologo /Bv /std:c++17 /utf-8 /EHsc /O2 /MT /W4 /WX /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fevideo-share.exe "%src%\encode\share.cpp" "%src%\conversion\synthetic_nv12.cpp" "%src%\pattern\pattern.cpp" /link /MACHINE:X64 d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib ole32.lib user32.lib gdi32.lib dwmapi.lib || exit /b 1
 powershell -NoProfile -Command "Get-FileHash -Algorithm SHA256 -LiteralPath 'video-share.exe','decode\video-decode.exe' | Format-List"

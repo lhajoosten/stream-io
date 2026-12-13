@@ -117,6 +117,12 @@ fn fixture_files(work: &Path) {
     }
 }
 
+fn write_historical_decoder(work: &Path) {
+    let source = work.join(VIDEO).join("decode/build_target.cmd");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(source, b"archived fixture").unwrap();
+}
+
 fn write_package(work: &Path, ui: &str) {
     fs::create_dir_all(work.join(ui)).unwrap();
     fs::write(
@@ -172,6 +178,7 @@ impl Checkout {
             format!("{app}/src-tauri/Cargo.toml"),
             format!("{app}/package.json"),
             format!("{VIDEO}/tracked"),
+            format!("{VIDEO}/decode/build_target.cmd"),
         ]);
         for source in HOST_SOURCES {
             let directory = if moved_sources.contains(&source) {
@@ -447,6 +454,7 @@ fn offline_build_only_requests_expected_programs() {
     let work = tempfile::tempdir().unwrap();
     let path = work.path();
     write_package(path, LAPTOP);
+    write_historical_decoder(path);
     fixture_files(path);
     let crates = SourceCrates {
         host: HOST.to_owned(),
@@ -606,6 +614,7 @@ fn desktop_pins_are_distinct_and_precede_motion_pins() {
     let work = tempfile::tempdir().unwrap();
     let path = work.path();
     write_package(path, LAPTOP);
+    write_historical_decoder(path);
     fixture_files(path);
     for (_, name) in build::DESKTOP_PINS {
         let helper = program_path(path, name);
@@ -718,4 +727,65 @@ fn archive_preserves_tracked_lockfile_bytes_with_autocrlf() {
             HEADERS,
         )
         .unwrap();
+}
+
+#[test]
+fn current_decoder_uses_archived_sources_and_trusted_rust_build() {
+    let work = tempfile::tempdir().unwrap();
+    let work = work.path();
+    // A current archive uses the Rust build even if it also carries a batch file.
+    write_historical_decoder(work);
+    let source = work.join(VIDEO);
+    for name in [
+        "decode/tools/build.rs",
+        "decode/main.cpp",
+        "conversion/synthetic_nv12.cpp",
+        "pattern/pattern.cpp",
+        "fixture_index.cpp",
+    ] {
+        let path = source.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"archived fixture").unwrap();
+    }
+    let vc = work.join("VC toolchain");
+    let bin = vc.join("bin/Hostx64/x64");
+    fs::create_dir_all(&bin).unwrap();
+    for tool in ["cl.exe", "dumpbin.exe"] {
+        fs::write(bin.join(tool), []).unwrap();
+    }
+    let environment = build::build_environment(
+        [
+            ("VSCMD_ARG_HOST_ARCH", "x64".into()),
+            ("VSCMD_ARG_TGT_ARCH", "x64".into()),
+            ("VCToolsVersion", "14.44.35207".into()),
+            ("WindowsSDKVersion", "10.0.26100.0\\".into()),
+            ("VCToolsInstallDir", vc.into_os_string()),
+        ]
+        .map(|(key, value)| (key.into(), value))
+        .into(),
+        true,
+    );
+    let mut phases = Vec::new();
+    build::build_decoder(work, &environment, None, &mut |command, output| {
+        let path = std::path::Path::new(command.get_program());
+        match output {
+            Output::Inherit => {
+                assert_eq!(path, bin.join("cl.exe"));
+                assert_eq!(command.get_current_dir().unwrap(), work.join("decode"));
+                let args: Vec<_> = command.get_args().collect();
+                assert!(args.contains(&std::ffi::OsStr::new("/DSTREAM_IO_SYNTHETIC_KIT")));
+                assert!(args.contains(&source.join("decode/main.cpp").as_os_str()));
+                phases.push("compile");
+                Ok(Vec::new())
+            }
+            Output::Capture => {
+                assert_eq!(path, bin.join("dumpbin.exe"));
+                phases.push("inspect");
+                Ok(HEADERS.to_vec())
+            }
+        }
+    })
+    .unwrap();
+    assert_eq!(phases, ["compile", "inspect"]);
+    assert_eq!(fs::read(work.join("decode/headers.txt")).unwrap(), HEADERS);
 }

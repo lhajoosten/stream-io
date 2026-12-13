@@ -7,8 +7,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use first_run_kit::{
-    DESKTOP_120_HEIGHTS, DESKTOP_PINS, Environment, Output, VIDEO, build_environment,
-    build_programs, extract_sources, program_path, publish, read_program, require_new_destination,
+    DESKTOP_120_HEIGHTS, DESKTOP_PINS, Environment, Output, VIDEO, build_decoder,
+    build_environment, build_programs, extract_sources, program_path, publish, read_program,
+    require_new_destination,
 };
 use windows_packages::{
     CHECKSUMS, SourceCrates, TARGET, check_executable, checksums, digest, git, source_archive,
@@ -137,16 +138,7 @@ pub fn build(
             Output::Inherit,
         )?;
         let target = format!("decode-{profile}");
-        run(
-            command(work, env, "cmd.exe").args([
-                "/d",
-                "/c",
-                r"prototypes\windows-video\decode\build_target.cmd",
-                &target,
-                &target,
-            ]),
-            Output::Inherit,
-        )?;
+        build_decoder(work, env, Some(&target), run)?;
     }
     build_programs(work, crates, env.clone(), true, run)?;
 

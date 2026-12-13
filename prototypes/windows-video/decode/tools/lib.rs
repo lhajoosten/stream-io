@@ -1,3 +1,5 @@
+pub mod build;
+
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -36,6 +38,7 @@ pub fn wait(child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
 
 #[derive(Clone, Copy)]
 pub enum Input<'a> {
+    Null,
     Disk,
     Pipe(&'a [u8]),
     Stalled,
@@ -44,6 +47,9 @@ pub enum Input<'a> {
 pub fn capture(mut command: Command, input: Input<'_>, timeout: Duration) -> io::Result<Output> {
     let mut pipe_writer = None;
     match input {
+        Input::Null => {
+            command.stdin(Stdio::null());
+        }
         Input::Disk => {
             command.stdin(disk_input(b"")?);
         }
@@ -68,7 +74,7 @@ pub fn capture(mut command: Command, input: Input<'_>, timeout: Duration) -> io:
         let stdout = io_worker(move || drain(stdout))?;
         let stderr = io_worker(move || drain(stderr))?;
         let stdin = match input {
-            Input::Disk => None,
+            Input::Null | Input::Disk => None,
             Input::Stalled => {
                 let writer = pipe_writer.as_mut().expect("stalled pipe has a writer");
                 tolerate_closed_pipe(writer.write_all(b"S"))?;

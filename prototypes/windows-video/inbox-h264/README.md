@@ -21,11 +21,19 @@ See Microsoft's [synchronous MFT registration](https://learn.microsoft.com/en-us
 and [manager-based hardware decode contract](https://learn.microsoft.com/en-us/windows/win32/medfound/supporting-direct3d-11-video-decoding-in-media-foundation).
 The DirectShow DXVA CodecAPI property is not used as evidence in Media Foundation.
 
-Hosted Windows builds with x64 MSVC 14.44 and SDK 10.0.26100.0, checks
-direct imports for D3D/DXGI, bounds the owned child to 15 seconds, and accepts
-only the exact success receipt. Missing synchronous inbox classes report
-`UNAVAILABLE` (nonzero), not a green run. Negotiation, content, and timeout
-failures remain failures. No codec is installed or downloaded.
+Run the local check from the repository root in an x64 Developer Command
+Prompt initialized with MSVC 14.44 and SDK 10.0.26100.0. Use Rust 1.100.1
+and a fresh output directory.
+
+```bat
+cargo +1.100.1 run --locked --manifest-path prototypes/windows-video/decode/Cargo.toml --bin stream-io-inbox-h264-check -- "%TEMP%\stream-io inbox h264"
+```
+
+The checker builds the probe, records `imports.txt`, and rejects direct
+D3D and DXGI imports. It gives the probe 15 seconds and requires the exact
+success receipt with empty stderr. Missing synchronous inbox classes report
+`UNAVAILABLE` and return a nonzero exit code. The check uses only installed
+codecs.
 
 This is local software codec feasibility. It does not use a physical desktop,
 a GPU, any existing fixture pins, UI, streaming, presentation, or owner data;
