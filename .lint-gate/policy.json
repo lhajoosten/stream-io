@@ -1,0 +1,13 @@
+{
+  "mode": "report-only",
+  "include": [
+    "apps/**",
+    "crates/**",
+    "prototypes/account-service/**"
+  ],
+  "exclude": [
+    "**/node_modules/**",
+    "**/target/**",
+    "**/dist/**"
+  ]
+}

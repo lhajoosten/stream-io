@@ -1,0 +1,16 @@
+name: Source complexity
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  complexity:
+    uses: lhajoosten/lint-gate/.github/workflows/source-complexity.yml@8809a56eb842949a75d1848eeca5c7e2e06411ae
+    with:
+      publish-report: true
