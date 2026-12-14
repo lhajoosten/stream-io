@@ -1,37 +1,37 @@
 {
   "schema": 1,
-  "producer": "c798880bc24a88ad5c0d5527019fb9569c555d5a",
+  "producer": "c596f6b0964957b0d01a9fd62cf9c3d1f802fba2",
   "publishImage": false,
   "repository": "lhajoosten/stream-io",
   "branch": "main",
-  "baseline": "3ddc7bf1f9213d391164a32351e11b0540acacca",
-  "source": "3ba3a6dd5743fa1cc1a482fc4532d16baa46ead7",
-  "previousVersion": "0.4.1",
+  "baseline": "97fd55e48de03080c907f8d6545e4c427a5494cf",
+  "source": "0744cad4f7c808cc838871bc3e3921fd6a6fce04",
+  "previousVersion": "0.4.2",
   "changes": [
     {
-      "number": 337,
-      "title": "docs(agents): clean up verified branches after merging to main",
+      "number": 341,
+      "title": "refactor(platform): consolidate Stream I/O source languages",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 338,
-      "title": "fix(release): reconnect the orphaned Stream I/O proposal",
+      "number": 342,
+      "title": "fix(ci): migrate bot secrets and publish lint checks",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 340,
-      "title": "chore(release): remove the one-time proposal recovery workflow",
+      "number": 343,
+      "title": "ci(release): pin Rolling Release workflows to v0.12.1",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.4.2",
+  "version": "0.4.3",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "cbe894a1c8aec98eb8851c595a369a73fd1ac8511a3469b1797c0b7eebaeb9f6"
+      "sha256": "d6a34e869978cc4eff8d7865c1e3a357d427d16c4998d79fe10346dfa970fe75"
     }
   ]
 }
