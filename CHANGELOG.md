@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.3
+
+### 🐛 Fixes
+
+- migrate bot secrets and publish lint checks ([#342](https://github.com/lhajoosten/stream-io/pull/342)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- consolidate Stream I/O source languages ([#341](https://github.com/lhajoosten/stream-io/pull/341)) by [@lhajoosten](https://github.com/lhajoosten)
+- pin Rolling Release workflows to v0.12.1 ([#343](https://github.com/lhajoosten/stream-io/pull/343)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.4.2...v0.4.3](https://github.com/lhajoosten/stream-io/compare/v0.4.2...v0.4.3)
+
 ## v0.4.2
 
 ### 🐛 Fixes
