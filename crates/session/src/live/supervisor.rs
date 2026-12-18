@@ -372,41 +372,25 @@ pub(super) fn run_measured(
         let _ = reader.join();
     }
     let (result, finished) = worker.join().map_err(|_| Failure::Cleanup)?;
-    if matches!(status, Ok(()) | Err(Failure::At(_)))
-        && let Err(error) = &result
-    {
-        if error.is::<DiscoveryAddressInUse>() {
-            return Err(Failure::HostDiscoveryPortInUse);
-        }
-        let socket_timeout = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            )
-        });
-        if channels.is_some()
-            && ((error.is::<crate::ListenerExpired>() && started.elapsed() >= LISTEN)
-                || socket_timeout)
-        {
-            return Err(Failure::Timeout(progress.stage));
-        }
-        // A socket or pipe error may reach us before the next supervisor
-        // poll. Exclude teardown time and never relabel a child exit, local
-        // disconnect or cancellation as a timeout.
-        if !display && (status.is_ok() || aborted.is_some()) {
-            let limit = if socket_timeout
-                && matches!(progress.stage, Stage::Transfer | Stage::Completion)
-            {
-                Some(
-                    progress
-                        .expired(aborted.unwrap_or(finished))
-                        .unwrap_or(super::Limit::Socket),
-                )
-            } else {
-                None
-            };
-            return Err(progress.failure(limit));
-        }
+    let worker_error = result
+        .as_ref()
+        .err()
+        .map(|error| error.as_ref() as &dyn std::error::Error);
+    let listener_expired = matches!(status, Ok(()) | Err(Failure::At(_)))
+        && channels.is_some()
+        && worker_error.is_some_and(|error| error.is::<crate::ListenerExpired>())
+        && started.elapsed() >= LISTEN;
+    if let Some(failure) = terminal_failure(TerminalFacts {
+        status,
+        progress: &progress,
+        display,
+        aborted,
+        finished,
+        worker_error,
+        channels: channels.is_some(),
+        listener_expired,
+    }) {
+        return Err(failure);
     }
     // Preserve the original outcome and stage, including any higher
     // priority cancellation or cleanup failure. Never report our own kill.
@@ -431,4 +415,171 @@ pub(super) fn run_measured(
     }
     report.engine_activity = activity;
     Ok((report, transport))
+}
+
+// Decide only from observations already collected after cleanup. The caller
+// retains all polling, clock sampling, process ownership and cleanup ordering.
+struct TerminalFacts<'a> {
+    status: std::result::Result<(), Failure>,
+    progress: &'a Progress,
+    display: bool,
+    aborted: Option<Instant>,
+    finished: Instant,
+    worker_error: Option<&'a (dyn std::error::Error + 'static)>,
+    channels: bool,
+    listener_expired: bool,
+}
+
+fn terminal_failure(facts: TerminalFacts<'_>) -> Option<Failure> {
+    if !matches!(facts.status, Ok(()) | Err(Failure::At(_))) {
+        return None;
+    }
+    let error = facts.worker_error?;
+    if error.is::<DiscoveryAddressInUse>() {
+        return Some(Failure::HostDiscoveryPortInUse);
+    }
+    let socket_timeout = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        )
+    });
+    if facts.channels && (facts.listener_expired || socket_timeout) {
+        return Some(Failure::Timeout(facts.progress.stage));
+    }
+    // Exclude teardown time and do not relabel a confirmed child exit or
+    // local disconnect as a timeout.
+    if !facts.display && (facts.status.is_ok() || facts.aborted.is_some()) {
+        let limit = if socket_timeout
+            && matches!(facts.progress.stage, Stage::Transfer | Stage::Completion)
+        {
+            Some(
+                facts
+                    .progress
+                    .expired(facts.aborted.unwrap_or(facts.finished))
+                    .unwrap_or(super::Limit::Socket),
+            )
+        } else {
+            None
+        };
+        return Some(facts.progress.failure(limit));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_failure_precedence_for_observed_races() {
+        let now = Instant::now();
+        let mut progress = Progress::new(now + Duration::from_secs(10));
+        progress.stage = Stage::Transfer;
+        let socket = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        let pipe = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        let stale_authority = std::io::Error::other("stale authority");
+        let listener = crate::ListenerExpired;
+        let socket_failure = TerminalFacts {
+            status: Ok(()),
+            progress: &progress,
+            display: false,
+            aborted: None,
+            finished: now,
+            worker_error: Some(&socket),
+            channels: false,
+            listener_expired: false,
+        };
+        // An earlier decision beats even a channel timeout after abort.
+        for prior in [
+            Failure::Cancelled,
+            Failure::Cleanup,
+            Failure::ViewerClosed,
+            Failure::Timeout(Stage::Transfer),
+        ] {
+            assert_eq!(
+                terminal_failure(TerminalFacts {
+                    status: Err(prior),
+                    channels: true,
+                    aborted: Some(now),
+                    ..socket_failure
+                }),
+                None,
+                "{prior:?}"
+            );
+        }
+
+        let child_exit = TerminalFacts {
+            status: Err(Failure::At(Stage::Encode)),
+            ..socket_failure
+        };
+        let timeout = Some(Failure::Timeout(Stage::Transfer));
+        let cases = [
+            (
+                "listener deadline",
+                TerminalFacts {
+                    worker_error: Some(&listener),
+                    channels: true,
+                    listener_expired: true,
+                    ..socket_failure
+                },
+                timeout,
+            ),
+            (
+                "channel timeout after abort",
+                TerminalFacts {
+                    channels: true,
+                    aborted: Some(now),
+                    ..child_exit
+                },
+                timeout,
+            ),
+            (
+                "socket timeout before poll",
+                TerminalFacts { ..socket_failure },
+                timeout,
+            ),
+            (
+                "child exited before socket timeout",
+                TerminalFacts { ..child_exit },
+                None,
+            ),
+            (
+                "supervisor killed child",
+                TerminalFacts {
+                    aborted: Some(now),
+                    ..child_exit
+                },
+                timeout,
+            ),
+            (
+                "display disconnected",
+                TerminalFacts {
+                    display: true,
+                    aborted: Some(now),
+                    ..socket_failure
+                },
+                None,
+            ),
+            (
+                "stale authority",
+                TerminalFacts {
+                    worker_error: Some(&stale_authority),
+                    ..socket_failure
+                },
+                Some(Failure::At(Stage::Transfer)),
+            ),
+            (
+                "pipe closed after child exit",
+                TerminalFacts {
+                    worker_error: Some(&pipe),
+                    ..child_exit
+                },
+                None,
+            ),
+        ];
+        for (scenario, facts, expected) in cases {
+            assert_eq!(terminal_failure(facts), expected, "{scenario}");
+        }
+    }
 }
