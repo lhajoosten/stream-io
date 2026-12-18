@@ -209,7 +209,7 @@ forwarding off for Stream I/O.
 
 1. Open **Test series** on the paired gaming PC. Choose **Find displays**, select a clean 2560 × 1440 display and choose **Allow laptop tests**. Keep the app open. The entire display including notifications can be seen during each run.
 2. Open **Test series** on the paired laptop. Choose **Run at 60 Mbps** or **Run at 120 Mbps**. Each run targets 1440p120 for 15 seconds with automatic diagnostics. Repeat or switch rates from the result. Export the ZIP on the laptop and check runs.csv for missing reports.
-3. End the grant with **Stop allowing tests** on the gaming PC or close the host app. A new app launch requires a new grant. If pairing, display verification or cleanup fails, check the host before continuing. This mode grants no audio, input or extended session.
+3. End the grant with **Stop allowing tests** on the gaming PC or close the host app. A failed or interrupted host run also ends the grant. After a failure or restart, check the pairing, display and cleanup on the gaming PC before granting permission again. This mode grants no audio, input or extended session.
 
 ## 4. Test generated motion
 
