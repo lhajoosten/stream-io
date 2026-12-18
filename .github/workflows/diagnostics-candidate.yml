@@ -18,7 +18,7 @@ jobs:
       TAG: v0.5.0-rc.1
       SOURCE_SHA: 663c2fb7cdedba9919abd841a196ee0716bf0e31
       TOOLS_SHA: ${{ github.sha }}
-      HOST_DIR: apps/host
+      HOST_DIR: crates/session
       LAPTOP_DIR: apps/laptop
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
     steps:
