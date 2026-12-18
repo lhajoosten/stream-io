@@ -5,6 +5,24 @@ The standalone Windows shell tests the encrypted connection between an
 approved gaming PC and laptop. The optional profile and security screens
 use a separate browser build. See the [account guide](ACCOUNTS.md).
 
+## What runs when you click Share?
+
+On both PCs, [Tauri opens a Windows window](src-tauri/src/bin/setup_window.rs)
+and WebView2 displays the React controls inside it. The executable contains
+the HTML, JavaScript and CSS. No separate web server is required.
+
+1. The [React bridge](src/setup/bridge.ts) sends a command name to Rust
+   inside the same app.
+2. The [controller](src-tauri/src/bin/setup_window/control.rs) checks which
+   commands the window can run. The [desktop worker](src-tauri/src/bin/setup_window/desktop.rs)
+   selects the installed helper and starts the session.
+3. The [native session](../../crates/session/src/live.rs) handles communication
+   between PCs. Video stays outside React. The controls poll Rust for status.
+
+The [standalone connection window](src-tauri/src/main.rs) has its own static
+instructions and native menus. Both windows use the [same file loader](src-tauri/src/embedded_page.rs).
+Each can request only the files listed for that window.
+
 ## Test an approved Windows pair
 
 The Windows [hardware test kit](../../docs/release/hardware-test-guide.md)

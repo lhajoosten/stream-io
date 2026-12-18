@@ -7,36 +7,30 @@ compile_error!("The setup window requires Windows.");
 mod control;
 
 #[cfg(windows)]
+#[path = "../embedded_page.rs"]
+mod embedded_page;
+
+#[cfg(windows)]
 #[path = "../offline_navigation.rs"]
 mod offline_navigation;
 
 #[cfg(windows)]
 use offline_navigation::allow_embedded_navigation;
 #[cfg(windows)]
-use std::{
-    borrow::Cow,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 
 #[cfg(windows)]
 use tauri::{
-    Assets, Context, Url, WebviewWindowBuilder, WindowEvent, Wry, generate_context,
-    ipc::InvokeBody,
-    utils::{
-        assets::{AssetKey, AssetsIter, CspHash},
-        config::Csp,
-    },
-    webview::NewWindowResponse,
+    Context, Url, WebviewWindowBuilder, WindowEvent, Wry, generate_context, ipc::InvokeBody,
+    utils::config::Csp, webview::NewWindowResponse,
 };
 
 // The IPC-enabled window serves its own setup assets.
 #[cfg(windows)]
-struct SetupPage;
-#[cfg(windows)]
-const FILES: [(&str, &[u8]); 3] = [
+const SETUP_PAGE: embedded_page::EmbeddedPage = embedded_page::EmbeddedPage(&[
     (
         "/index.html",
         include_bytes!("../../../dist-setup/index.html"),
@@ -46,33 +40,11 @@ const FILES: [(&str, &[u8]); 3] = [
         "/setup.css",
         include_bytes!("../../../dist-setup/setup.css"),
     ),
-];
-
-#[cfg(windows)]
-impl Assets<Wry> for SetupPage {
-    fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
-        FILES
-            .iter()
-            .find(|(path, _)| *path == key.as_ref())
-            .map(|(_, bytes)| Cow::Borrowed(*bytes))
-    }
-
-    fn iter(&self) -> Box<AssetsIter<'_>> {
-        Box::new(
-            FILES
-                .into_iter()
-                .map(|(path, bytes)| (Cow::Borrowed(path), Cow::Borrowed(bytes))),
-        )
-    }
-
-    fn csp_hashes(&self, _: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> {
-        Box::new(std::iter::empty())
-    }
-}
+]);
 
 #[cfg(windows)]
 fn context(title: &str) -> Context<Wry> {
-    let mut context = generate_context!(assets = SetupPage);
+    let mut context = generate_context!(assets = SETUP_PAGE);
     let config = context.config_mut();
     config.identifier = "nl.lucjoosten.stream-io.setup-window".into();
     config.app.windows[0].title = title.into();
@@ -173,6 +145,7 @@ fn main() {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use tauri::utils::assets::AssetKey;
 
     #[test]
     fn only_argument_free_invocations_from_the_main_page() {
@@ -230,6 +203,7 @@ mod tests {
         );
         let assets = context.assets();
         assert_eq!(assets.iter().count(), 3);
+        assert!(assets.get(&AssetKey::from("/session.css")).is_none());
         let html = assets.get(&AssetKey::from("/index.html")).unwrap();
         let html = std::str::from_utf8(&html).unwrap();
         assert!(html.contains("<title>Stream I/O · Setup test</title>"));
