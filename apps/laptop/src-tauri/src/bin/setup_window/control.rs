@@ -30,7 +30,10 @@ pub enum Controller {
 }
 
 pub enum Reply {
-    Export(fn() -> stream_io_native_session::Result<(usize, usize, u64)>),
+    Export(
+        Role,
+        fn(Role) -> stream_io_native_session::Result<desktop::reports::Export>,
+    ),
     Replay(launcher::Snapshot),
     Live(Box<Snapshot>),
     Home(&'static str),

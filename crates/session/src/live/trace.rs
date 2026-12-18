@@ -16,6 +16,7 @@ type Event = (u8, u32, u32, u32);
 pub struct DesktopTrace {
     events: VecDeque<Event>,
     extended: bool,
+    incident: Option<super::Incident>,
     pub(super) attempt: Option<([u8; 16], [u8; 32])>,
     maxima: [Option<Event>; 20],
     total: u32,
@@ -36,6 +37,9 @@ impl std::fmt::Debug for DesktopTrace {
 }
 
 impl DesktopTrace {
+    pub fn incident(&self) -> Option<super::Incident> {
+        self.incident
+    }
     /// Opt in to a larger in-memory trace before launching a desktop attempt.
     pub fn collecting() -> Self {
         Self {
@@ -112,6 +116,10 @@ impl DesktopTrace {
 #[derive(Default)]
 struct History {
     trace: DesktopTrace,
+    operation: Option<(super::Operation, Instant)>,
+    tcp_before: Option<(u32, Option<u32>)>,
+    tcp_end: Option<(u32, Option<u32>)>,
+    exit: Option<u8>,
     pending: VecDeque<(u32, Instant)>,
 }
 
@@ -273,3 +281,76 @@ fn native(line: &[u8], host: bool, ticks: u32) -> Option<Event> {
 
 #[cfg(test)]
 mod tests;
+
+impl Recorder {
+    pub(super) fn begin(&self, op: super::Operation) {
+        self.update(|h| {
+            if h.trace.extended {
+                h.operation = Some((op, Instant::now()));
+            }
+        });
+    }
+
+    pub(super) fn tcp_before(&self, sample: Option<(u32, Option<u32>)>) {
+        self.update(|h| h.tcp_before = sample);
+    }
+
+    pub(super) fn tcp_end(&self, sample: Option<(u32, Option<u32>)>) {
+        self.update(|h| {
+            h.tcp_end = sample;
+            if let Some(i) = &mut h.trace.incident {
+                (i.tcp_retransmitted_bytes, i.tcp_rtt_us) =
+                    super::tcp_summary(h.tcp_before, sample);
+            }
+        });
+    }
+
+    pub(super) fn helper_exit(&self, code: Option<i32>) {
+        self.update(|h| {
+            h.exit = code.and_then(|n| u8::try_from(n).ok()).filter(|n| *n <= 7);
+            if let Some(i) = &mut h.trace.incident {
+                i.helper_exit = h.exit;
+            }
+        });
+    }
+
+    pub(super) fn error(&self, error: &(dyn std::error::Error + 'static)) {
+        if self.enabled() {
+            let (cause, raw) = super::evidence::classify(error);
+            self.interrupt(cause, raw);
+        }
+    }
+
+    pub(super) fn interrupt(&self, cause: super::Cause, os_error: Option<i32>) {
+        self.update(|h| {
+            if !h.trace.extended || h.trace.incident.is_some() {
+                return;
+            }
+            let (operation, at) = h
+                .operation
+                .unwrap_or_else(|| (super::Operation::Setup, Instant::now()));
+            let tick = |code| {
+                h.trace
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|row| row.0 == code)
+                    .map(|row| row.1)
+            };
+            let (tcp_retransmitted_bytes, tcp_rtt_us) = super::tcp_summary(h.tcp_before, h.tcp_end);
+            h.trace.incident = Some(super::Incident {
+                cause,
+                operation,
+                os_error,
+                operation_us: at.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
+                helper_exit: h.exit,
+                last_sent: tick(11),
+                last_ack: tick(12),
+                last_received: tick(13),
+                last_reply: tick(15),
+                tcp_rtt_us,
+                tcp_retransmitted_bytes,
+            });
+        });
+    }
+}

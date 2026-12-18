@@ -74,6 +74,7 @@ struct Selection {
 }
 
 enum Action {
+    Sync,
     List,
     Start(Selection, u32),
     Poll,
@@ -84,6 +85,7 @@ impl Action {
     fn parse(name: &str, role: Role) -> Option<Self> {
         match name {
             "desktop_status" => Some(Self::Poll),
+            "desktop_sync" => Some(Self::Sync),
             "desktop_stop" => Some(Self::Stop),
             "desktop_list" if role == Role::Host => Some(Self::List),
             _ => {
@@ -123,6 +125,7 @@ impl Action {
 }
 
 enum Job {
+    Sync(Role),
     List(PathBuf, [u8; 32], u32),
     Share(Share, Selection),
 }
@@ -140,6 +143,7 @@ pub type History = (
 type Response = (DesktopReply, Option<Box<History>>);
 
 enum Output {
+    Synced(&'static str),
     Inventory(Vec<DisplayChoice>),
     Result(DesktopReply, Box<History>),
 }
@@ -147,6 +151,9 @@ enum Output {
 impl Job {
     fn execute(self, stop: &AtomicBool) -> Result<Output, Failure> {
         match self {
+            Self::Sync(role) => Ok(Output::Synced(reports::recover(role, || {
+                stop.load(Ordering::Acquire)
+            }))),
             Self::List(path, pin, adapter) => {
                 list_displays(&path, pin, adapter).map(Output::Inventory)
             }
@@ -515,6 +522,7 @@ impl Desktop {
         };
         let role = owner.role;
         let job = match action {
+            Action::Sync => Job::Sync(role),
             Action::List => Job::List(self.p1080.executable.clone(), self.p1080.pin, owner.adapter),
             Action::Start(selection, index) => {
                 let profile = selection.profile;
@@ -612,6 +620,7 @@ impl Desktop {
             // drains discards all choices, even if it succeeded.
             _ if stopped && worker.listing => DesktopReply::State("cancelled"),
             Err(reason) => failed(reason, worker.listing),
+            Ok(Output::Synced(label)) => DesktopReply::State(label),
             Ok(Output::Result(reply, history)) => {
                 if matches!(reply, DesktopReply::State("cleanup")) {
                     self.phase = Phase::Cleanup;

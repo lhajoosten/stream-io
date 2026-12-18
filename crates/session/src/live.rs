@@ -4,6 +4,8 @@ pub mod collection;
 mod decoder;
 mod diagnostics;
 mod engine;
+mod evidence;
+pub use evidence::{Cause, Incident, Operation};
 pub mod gameplay;
 mod inventory;
 mod network;
@@ -236,6 +238,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
         }
         profile.try_authorized(|| Ok(()))
     };
+    watch.trace.begin(Operation::Connect);
     watch.admit()?;
     let (profile, gpu, tcp) = match trial.request.role {
         Role::Host => {
@@ -254,8 +257,11 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
             tls.sock.phase(initial, IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
             let before = sample(&tls.sock);
+            watch.trace.tcp_before(before);
+            watch.trace.begin(Operation::Greeting);
             timing.exchange(&profile, &mut tls, &id, (b"PRE1", &[]), None, None)?;
             watch.progress(Stage::Encode)?;
+            watch.trace.begin(Operation::StartHelper);
             let mut pipes = profile.try_authorized(|| watch.start(command))?;
             let mut pipe = pipes.output;
             if display {
@@ -268,6 +274,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                     input.flush()?;
                     Ok(())
                 })?;
+                watch.trace.begin(Operation::DisplayBarrier);
                 pending::host(&watch, &profile, &mut tls, &id, || stream.next(&mut pipe))?;
                 watch.streaming(&mut tls.sock)?;
                 tls.sock.phase(length.transfer(), read_cap);
@@ -291,6 +298,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                     } else {
                         watch
                             .progress(Stage::Encode)
+                            .inspect(|_| watch.trace.begin(Operation::EncoderRead))
                             .and_then(|_| stream.next(&mut pipe))
                     };
                     if let Some(session) = channels {
@@ -333,6 +341,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                 }
                 watch.progress(Stage::Completion)?;
             }
+            watch.trace.begin(Operation::Close);
             timing.exchange(&profile, &mut tls, &id, (b"POST", &[]), None, None)?;
             let tcp = tcp_summary(before, sample(&tls.sock));
             if pipelined && !timing.ordered(true) {
@@ -366,9 +375,12 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
             tls.sock.phase(initial, IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
             let before = sample(&tls.sock);
+            watch.trace.tcp_before(before);
+            watch.trace.begin(Operation::Greeting);
             let h1 = timing.begin(&mut tls, &id, b"PRE1", None)?;
             let c2 = timing.received()?;
             watch.progress(Stage::Decode)?;
+            watch.trace.begin(Operation::StartHelper);
             let pipes = profile.try_authorized(|| watch.start(command))?;
             let mut pipe = pipes.input.ok_or("missing decoder pipe")?;
             let (mut window, progress) = pipelined.then(decoder::window).unzip();
@@ -381,6 +393,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
             let delivery = (|| -> Result<(u64, u64)> {
                 timing.ack(&profile, &mut tls, &id, h1, c2, None)?;
                 if display {
+                    watch.trace.begin(Operation::DisplayBarrier);
                     pending::laptop(&watch, &profile, &mut tls, &id)?;
                     watch.streaming(&mut tls.sock)?;
                     tls.sock.phase(length.transfer(), read_cap);
@@ -393,7 +406,9 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                     }
                     let tag = if pipelined { b"FRM2" } else { b"FRM1" };
                     let receiving = watch.trace.enabled().then(Instant::now);
+                    watch.trace.begin(Operation::ReceiveProbe);
                     let h1 = timing.begin(&mut tls, &id, tag, channels)?;
+                    watch.trace.begin(Operation::ReceiveFrame);
                     let end = stream.next(&mut tls)?;
                     if pipelined && end {
                         timing.previous(&mut tls, h1)?;
@@ -429,10 +444,12 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                     // Await decoder capacity outside the permission check.
                     // END must reach the decoder even with a full window.
                     if !end && let Some(window) = &mut window {
+                        watch.trace.begin(Operation::DecoderSlot);
                         window.reserve(stream.frames.last().ok_or("missing frame")?.tick)?;
                         watch.control.io_phase()?;
                     }
                     profile.try_authorized(|| {
+                        watch.trace.begin(Operation::DecoderWrite);
                         pipe.write_all(&stream.packet)?;
                         Ok(())
                     })?;
@@ -440,6 +457,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                         if !display {
                             watch.observe(Step::DecoderDrain)?;
                         }
+                        watch.trace.begin(Operation::DecoderDrain);
                         drop(pipe);
                         watch.wait()?;
                         return Ok((h1, c2));
@@ -452,17 +470,20 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                         watch.trace.event(14, tick, at.duration_since(start), 0);
                         (tick, at)
                     });
+                    watch.trace.begin(Operation::Reply);
                     timing.ack(&profile, &mut tls, &id, h1, c2, extension)?;
                     if let Some((tick, start)) = replying {
                         watch.trace.event(15, tick, start.elapsed(), 0);
                     }
                 }
             })();
-            if delivery.is_err() {
+            if let Err(error) = &delivery {
+                watch.trace.error(error.as_ref());
                 watch.abort();
             }
             let receipt = reader.join().map_err(|_| "decoder reader stopped")?;
             let (h1, c2) = delivery?;
+            watch.trace.begin(Operation::VerifyReceipt);
             let receipt = receipt?;
             let gpu = receipt.verify(&mut stream.frames)?;
             // Disposable codecs model deterministic timestamps and have
@@ -480,6 +501,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
             } else {
                 watch.observe(Step::Close)?;
             }
+            watch.trace.begin(Operation::Close);
             let h1 = timing.begin(&mut tls, &id, b"POST", None)?;
             let c2 = timing.received()?;
             timing.ack(&profile, &mut tls, &id, h1, c2, None)?;

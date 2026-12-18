@@ -117,8 +117,8 @@ fn main() {
                 None
             };
             match reply {
-                Some(Reply::Export(export)) => {
-                    tauri::async_runtime::spawn_blocking(move || match export() {
+                Some(Reply::Export(role, export)) => {
+                    tauri::async_runtime::spawn_blocking(move || match export(role) {
                         Ok(counts) => invoke.resolver.resolve(counts),
                         Err(_) => invoke.resolver.reject("Diagnostics export unavailable"),
                     });

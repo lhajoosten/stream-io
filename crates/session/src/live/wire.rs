@@ -76,15 +76,19 @@ impl Stream {
         {
             return Err("display source overrun".into());
         }
-        if bitrate != self.bitrate
-            || encoded_us < source_us
+        if bitrate != self.bitrate {
+            return Err("wrong live bitrate".into());
+        }
+        if encoded_us < source_us
             || self
                 .frames
                 .last()
                 .is_some_and(|f| f.source_us > source_us || f.encoded_us > encoded_us)
-            || !(1..=MAX_BODY as u32).contains(&bytes)
         {
-            return Err("invalid live header".into());
+            return Err("invalid live timestamp".into());
+        }
+        if !(1..=MAX_BODY as u32).contains(&bytes) {
+            return Err("invalid live size".into());
         }
         packet.resize(HEADER + bytes as usize, 0);
         input.read_exact(&mut packet[HEADER..])?;

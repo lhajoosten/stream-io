@@ -32,6 +32,7 @@ pub(super) fn host(
                 watch.progress(Stage::Encode)?;
                 let ready = match rx.recv_timeout(INTERVAL) {
                     Ok(Ok(false)) => true,
+                    Ok(Err(error)) => return Err(error),
                     Err(RecvTimeoutError::Timeout) => false,
                     _ => return Err("display source ended".into()),
                 };
@@ -44,7 +45,8 @@ pub(super) fn host(
             }
             Err("display wait expired".into())
         })();
-        if result.is_err() {
+        if let Err(error) = &result {
+            watch.trace.error(error.as_ref());
             watch.abort();
         }
         result

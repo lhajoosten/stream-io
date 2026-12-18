@@ -406,6 +406,22 @@ fn paired_reports_retry_only_requested_attempts_after_reopening() {
     use crate::live::collection::{Id, Pair, Reports};
     struct Cache(Vec<Id>);
     impl Reports for Cache {
+        fn offered(&self) -> crate::Result<Vec<Id>> {
+            Ok(self.0.clone())
+        }
+        fn wanted(&self, offered: &[Id]) -> crate::Result<Vec<Id>> {
+            Ok(offered
+                .iter()
+                .copied()
+                .filter(|id| !self.0.contains(id))
+                .collect())
+        }
+        fn retained(&self, id: Id) -> crate::Result<Vec<u8>> {
+            self.host_report(id)?.ok_or("missing".into())
+        }
+        fn recovered(&mut self, id: Id, data: &[u8]) -> crate::Result<()> {
+            self.accept(id, data)
+        }
         fn missing(&self) -> crate::Result<Vec<Id>> {
             Ok(vec![[1; 16], [2; 16], [3; 16]])
         }
@@ -435,4 +451,11 @@ fn paired_reports_retry_only_requested_attempts_after_reopening() {
         send.join().unwrap().unwrap();
     });
     assert_eq!(received.0, vec![[1; 16], [3; 16]]);
+    stored.0.push([2; 16]);
+    std::thread::scope(|s| {
+        let send = s.spawn(|| host.recover(&mut stored, || false));
+        laptop.recover(&mut received, || false).unwrap();
+        send.join().unwrap().unwrap();
+    });
+    assert_eq!(received.0, vec![[1; 16], [3; 16], [4; 16], [2; 16]]);
 }

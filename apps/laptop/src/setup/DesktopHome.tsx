@@ -44,6 +44,10 @@ type Props = {
 };
 
 const collectionStatus = {
+  sync_timeout: "Saved locally. Report sync timed out. Use Sync saved reports on both PCs.",
+  sync_denied: "Saved locally. Report sync was denied. Check app access on both PCs.",
+  sync_lost: "Saved locally. The report connection closed early. Retry Sync saved reports.",
+  sync_failed: "Saved locally. Report sync failed. Retry Sync saved reports or save the host ZIP.",
   saved: "Host report saved. Check paired status on the laptop.",
   paired: "Both reports saved on the laptop.",
   pending: "Saved locally. Missing reports retry after the next collected share.",
@@ -51,6 +55,25 @@ const collectionStatus = {
   error: "Couldn’t save diagnostics. Copy the comparison report before leaving.",
 };
 const endings = {
+  synced: [
+    "Report sync complete",
+    "Export the ZIP on the laptop. Check runs.csv for missing partners and host-only for unmatched attempts.",
+  ],
+  sync_partial: [
+    "Some reports are still missing",
+    "The gaming PC did not supply all matching reports. Check the original pairing and try Save host ZIP there.",
+  ],
+  sync_unavailable: ["Reports unavailable", "Check pairing and local storage on both PCs."],
+  sync_timeout: [
+    "Report sync timed out",
+    "Start sync on the gaming PC first, then on the laptop within 30 seconds.",
+  ],
+  sync_denied: ["Report access denied", "Check private LAN access and storage permissions on both PCs."],
+  sync_lost: ["Report connection interrupted", "Retry on both devices. Saved reports are retained."],
+  sync_failed: [
+    "Report sync failed",
+    "Check pairing and matching builds. Save the host ZIP if the connection stays unavailable.",
+  ],
   cancelled: ["Stopped on this device", "Check the other device before starting again."],
   viewer: ["Player disconnected", "Check that the gaming PC stopped sharing."],
   cleanup: ["Cleanup unconfirmed", "Close Stream I/O. Verify both devices have stopped before reopening."],
@@ -133,7 +156,9 @@ function DesktopResult({
     <>
       {summary}
       {history?.collection && <Note>{collectionStatus[history.collection]}</Note>}
-      {role === "laptop" && history?.collection && result.reason !== "cleanup" && <DiagnosticExport />}
+      {(history?.collection || result.reason.startsWith("sync")) && result.reason !== "cleanup" && (
+        <DiagnosticExport host={role === "host"} />
+      )}
       {history && <FrameHistory history={history} role={role} settings={settings} result={result} />}
       <p>Check that capture, the player and the gaming PC’s listener have stopped.</p>
       {result.reason !== "cleanup" && result.reason !== "unavailable" && (
@@ -149,16 +174,24 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
   const host = role === "host";
   const [duration, setDuration] = useState<Duration>("trial");
   const [source, setSource] = useState<Source>();
+  const [syncing, setSyncing] = useState(false);
   const [profile, setProfile] = useState<Profile>("1080p");
   const [bitrate, setBitrate] = useState<Bitrate>("default");
   const { label, fps } = profiles[profile];
   const mbps = effectiveMbps(profile, bitrate);
   const experimental = profile !== "1080p" || bitrate !== "default";
   const start = desktopStart(role, source, profile, duration, bitrate, collect);
-  const listing = host && !source;
+  const listing = host && !source && !syncing;
   const read = useCallback(
     (reply: unknown, action: DesktopAction) =>
-      readDesktop(reply, action, role, duration, listing || action === "desktop_list", profile),
+      readDesktop(
+        reply,
+        action,
+        role,
+        duration,
+        (listing && action !== "desktop_sync") || action === "desktop_list",
+        profile,
+      ),
     [role, duration, listing, profile],
   );
   const { session, request } = useSetup<DesktopAction, DesktopSession>({
@@ -220,12 +253,25 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
                 />
                 Collect diagnostics
               </label>
+              {collect && (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setSyncing(true);
+                    void request("desktop_sync", active);
+                  }}
+                >
+                  Sync saved reports
+                </Button>
+              )}
+              {host && collect && <DiagnosticExport host />}
               {!host && <DiagnosticExport />}
             </div>
             {collect && (
               <p className="text-sm">
                 Enable on both PCs. Save the last 20 runs locally and sync numeric reports to the paired
-                laptop after each share. No screen content.
+                laptop after each share. Sync saved reports also sends unmatched host attempts. Start on the
+                gaming PC first. No screen content.
               </p>
             )}
           </fieldset>
@@ -278,9 +324,10 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
   return (
     <Screen ref={main} centered>
       <p className="font-semibold text-teal-700 dark:text-teal-300">
-        Adapter {adapter}
+        {syncing ? "Report recovery" : `Adapter ${adapter}`}
         {source && ` · ${displayName(source.display)}`}
-        {!listing &&
+        {!syncing &&
+          !listing &&
           ` · ${durationLabels[duration]} · ${label} stream${experimental ? " (experimental)" : ""} · ${fps} fps target · ${mbps} Mbps target`}
       </p>
       {session.kind === "ended" ? (
@@ -301,9 +348,11 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
                 ? "Desktop status unavailable"
                 : stopping
                   ? "Stopping"
-                  : listing
-                    ? "Finding displays"
-                    : "Desktop session in progress"}
+                  : syncing
+                    ? "Syncing saved reports"
+                    : listing
+                      ? "Finding displays"
+                      : "Desktop session in progress"}
             </Heading>
           </div>
           <Actions align="end">
@@ -324,6 +373,13 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
             <p>
               Decline open prompts. Check both devices and verify that capture, the player and the listener
               have stopped.
+            </p>
+          ) : syncing ? (
+            <p>
+              {host
+                ? "Select Sync saved reports on the laptop within 30 seconds."
+                : "Start sync on the gaming PC first."}{" "}
+              Screen sharing stays off.
             </p>
           ) : listing ? (
             <p>Checking display information only. Capture stays off.</p>

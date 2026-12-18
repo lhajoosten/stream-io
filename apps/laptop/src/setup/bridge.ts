@@ -4,7 +4,12 @@ import type { LiveAction } from "./live";
 
 export type ReplayAction = "setup_start" | "setup_status" | "setup_stop" | "setup_clear";
 type Action = ReplayAction | LiveAction | DesktopAction;
-type HomeAction = "desktop_export" | "home_status" | "home_manage" | `home_adapter_${number}`;
+type HomeAction =
+  | "desktop_host_export"
+  | "desktop_export"
+  | "home_status"
+  | "home_manage"
+  | `home_adapter_${number}`;
 type Bridge = { invoke(action: Action | HomeAction): Promise<unknown> };
 // The pinned Tauri runtime supplies this argument-free bridge. The role
 // selects the UI only. Rust enforces the launch mode and allowed actions.

@@ -15,6 +15,7 @@ impl Drop for Lab {
 }
 fn fixture(n: u8, host: bool) -> Report {
     Report {
+        incident: None,
         version: 1,
         run: [n; 16],
         paired: true,
@@ -80,19 +81,19 @@ fn retention_expires_both_halves_and_ignores_unrelated_files() {
 fn export_includes_all_three_trials_and_marks_missing_partners() {
     let lab = Lab::new();
     let store = Store(lab.0.clone());
-    assert_eq!(archive::export(&store, &lab.0).unwrap(), (0, 0, 0));
+    assert_eq!(archive::export(&store, &lab.0).unwrap(), (0, 0, 0, 0));
     for n in 0..3 {
         store.save(&fixture(n, false)).unwrap();
         if n != 2 {
             store.save(&fixture(n, true)).unwrap();
         }
     }
-    let (total, paired, stamp) = archive::export(&store, &lab.0).unwrap();
-    assert_eq!((total, paired), (3, 2));
+    let (total, paired, stamp, separate) = archive::export(&store, &lab.0).unwrap();
+    assert_eq!((total, paired, separate), (3, 2, 0));
     let path = lab.0.join(format!("Stream-IO-{stamp}.zip"));
     let bytes = fs::read(&path).unwrap();
     assert!(bytes.windows(15).any(|s| s == b"timeout,missing"));
-    assert_eq!(bytes.windows(4).filter(|s| *s == b"PK\x01\x02").count(), 7);
+    assert_eq!(bytes.windows(4).filter(|s| *s == b"PK\x01\x02").count(), 8);
     #[cfg(target_os = "linux")]
     if PathBuf::from("/usr/bin/unzip").is_file() {
         assert!(
@@ -104,4 +105,56 @@ fn export_includes_all_three_trials_and_marks_missing_partners() {
                 .success()
         );
     }
+}
+
+#[test]
+fn recover_legacy_pair_and_export_unmatched_failure_separately() {
+    use stream_io_native_session::live::{Cause, Incident, Operation};
+    let laptop = Lab::new();
+    let host = Lab::new();
+    let mut store = Store(laptop.0.clone());
+    let source = Store(host.0.clone());
+    store.save(&fixture(1, false)).unwrap();
+    source.save(&fixture(1, true)).unwrap();
+    let mut early = fixture(2, true);
+    early.paired = false;
+    early.incident = Some(Incident {
+        operation: Operation::Connect,
+        cause: Cause::ConnectionReset,
+        os_error: Some(10054),
+        operation_us: 10,
+        helper_exit: None,
+        last_ack: None,
+        last_sent: None,
+        last_reply: None,
+        last_received: None,
+        tcp_rtt_us: None,
+        tcp_retransmitted_bytes: None,
+    });
+    source.save(&early).unwrap();
+    assert!(source.host_report([2; 16]).unwrap().is_none());
+    let offered = source.offered().unwrap();
+    let wanted = store.wanted(&offered).unwrap();
+    assert_eq!(wanted, vec![[1; 16], [2; 16]]);
+    for id in wanted {
+        store.recovered(id, &source.retained(id).unwrap()).unwrap();
+    }
+    assert!(store.wanted(&offered).unwrap().is_empty());
+    assert!(store.missing().unwrap().is_empty());
+    assert!(
+        store
+            .read([1; 16], true)
+            .unwrap()
+            .unwrap()
+            .incident
+            .is_none()
+    );
+    let (total, paired, stamp, separate) = archive::export(&store, &laptop.0).unwrap();
+    assert_eq!((total, paired, separate), (1, 1, 1));
+    let bytes = fs::read(laptop.0.join(format!("Stream-IO-{stamp}.zip"))).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("host,connect,connection_reset,10054,10,"));
+    assert!(text.contains("host-only/02020202020202020202020202020202/host.json"));
+    let (total, paired, _, separate) = archive::export(&source, &host.0).unwrap();
+    assert_eq!((total, paired, separate), (0, 0, 2));
 }

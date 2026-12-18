@@ -1,5 +1,5 @@
 //! Classic ZIP, stored entries only. Fixed ASCII names, sizes and CRC known
-//! before each write. At most 40 reports of 2 MiB plus a small manifest.
+//! before each write. At most 20 pairs and 20 separate host reports.
 use super::{LIMIT, Store, hex, random_id, timestamp};
 use std::{
     fs,
@@ -58,7 +58,10 @@ impl Archive {
     }
 }
 
-fn write(store: &Store, mut zip: Archive) -> Result<(usize, usize)> {
+fn write(store: &Store, mut zip: Archive) -> Result<(usize, usize, usize)> {
+    let mut incidents = String::from(
+        "run,role,operation,cause,os_error,operation_us,helper_exit,last_sent,last_ack,last_received,last_reply,tcp_rtt_us,tcp_retransmitted_bytes\n",
+    );
     let ids = store.recent(false)?;
     let total = ids.len().min(LIMIT);
     let mut paired = 0;
@@ -69,6 +72,7 @@ fn write(store: &Store, mut zip: Archive) -> Result<(usize, usize)> {
         let laptop = store.read(id, false)?.ok_or("missing laptop record")?;
         let host = store.read(id, true)?;
         let name = hex(id);
+        incident_row(&mut incidents, &laptop)?;
         zip.add(
             &format!("{name}/laptop.json"),
             &serde_json::to_vec(&laptop)?,
@@ -80,6 +84,7 @@ fn write(store: &Store, mut zip: Archive) -> Result<(usize, usize)> {
         };
         let mut observations = String::from(",");
         if let Some(report) = &host {
+            incident_row(&mut incidents, report)?;
             if !laptop.paired || !report.paired || report.settings() != laptop.settings() {
                 return Err("mismatched pair".into());
             }
@@ -100,15 +105,58 @@ fn write(store: &Store, mut zip: Archive) -> Result<(usize, usize)> {
             laptop.events.len()
         ));
     }
+    let mut separate = 0;
+    for id in store.extras()?.into_iter().take(LIMIT) {
+        let report = store.read(id, true)?.ok_or("missing host report")?;
+        incident_row(&mut incidents, &report)?;
+        zip.add(
+            &format!("host-only/{}/host.json", hex(id)),
+            &serde_json::to_vec(&report)?,
+        )?;
+        separate += 1;
+    }
+    zip.add("interruptions.csv", incidents.as_bytes())?;
     zip.add("runs.csv", index.as_bytes())?;
     zip.add("README.md", include_bytes!("report-format.md"))?;
     zip.finish()?;
-    Ok((total, paired))
+    Ok((total, paired, separate))
 }
 
-pub(super) fn export(store: &Store, root: &Path) -> Result<(usize, usize, u64)> {
-    if store.recent(false)?.is_empty() {
-        return Ok((0, 0, 0));
+fn incident_row(csv: &mut String, report: &super::Report) -> Result<()> {
+    let Some(incident) = report.incident else {
+        return Ok(());
+    };
+    let role = if report.host { "host" } else { "laptop" };
+    csv.push_str(&format!("{},{role}", hex(report.run)));
+    let values = serde_json::to_value(incident)?;
+    for field in [
+        "operation",
+        "cause",
+        "os_error",
+        "operation_us",
+        "helper_exit",
+        "last_sent",
+        "last_ack",
+        "last_received",
+        "last_reply",
+        "tcp_rtt_us",
+        "tcp_retransmitted_bytes",
+    ] {
+        csv.push(',');
+        match &values[field] {
+            serde_json::Value::String(s) => csv.push_str(s),
+            serde_json::Value::Number(n) => csv.push_str(&n.to_string()),
+            serde_json::Value::Null => (),
+            _ => return Err("invalid incident field".into()),
+        }
+    }
+    csv.push('\n');
+    Ok(())
+}
+
+pub(super) fn export(store: &Store, root: &Path) -> Result<super::Export> {
+    if store.recent(false)?.is_empty() && store.recent(true)?.is_empty() {
+        return Ok((0, 0, 0, 0));
     }
     let stamp = timestamp()?;
     let tmp = root.join(format!("{}.tmp", hex(random_id()?)));
@@ -125,9 +173,9 @@ pub(super) fn export(store: &Store, root: &Path) -> Result<(usize, usize, u64)> 
             count: 0,
         },
     )
-    .and_then(|(total, paired)| {
+    .and_then(|(total, paired, separate)| {
         fs::rename(&tmp, dest)?;
-        Ok((total, paired, stamp))
+        Ok((total, paired, stamp, separate))
     });
     if result.is_err() {
         let _ = fs::remove_file(tmp);

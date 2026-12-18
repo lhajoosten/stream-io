@@ -991,3 +991,29 @@ test("host can enable collection without exposing export", async ({ page }) => {
   await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
   expect(calls).toContainEqual(["desktop_collect_trial_0"]);
 });
+
+for (const role of ["host", "laptop"] as const) {
+  test(`${role} can recover interrupted reports without launching media`, async ({ page }) => {
+    const host = role === "host";
+    const calls = await home(page, role, [
+      "paired",
+      running,
+      [host ? "synced" : "sync_partial", null, null],
+      host ? [0, 0, 123, 2] : [2, 1, 123, 1],
+    ]);
+    await expect(button(page, "Sync saved reports")).toHaveCount(0);
+    await page.getByRole("checkbox", { name: "Collect diagnostics" }).check();
+    await button(page, "Sync saved reports").click();
+    await expect(page.getByRole("heading")).toHaveText(
+      host ? "Report sync complete" : "Some reports are still missing",
+    );
+    await button(page, host ? "Save host ZIP" : "Export diagnostics ZIP").click();
+    await expect(page.getByText(/host-only reports.*Stream-IO-123.zip/)).toBeVisible();
+    expect(calls).toEqual([
+      ["home_status"],
+      ["desktop_sync"],
+      ["desktop_status"],
+      [host ? "desktop_host_export" : "desktop_export"],
+    ]);
+  });
+}

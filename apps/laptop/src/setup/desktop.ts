@@ -21,6 +21,7 @@ export function effectiveMbps(profile: Profile, bitrate: Bitrate) {
 export type Duration = "trial" | "session";
 export const durationLabels = { trial: "15 seconds", session: "Up to 65 minutes" };
 export type DesktopAction =
+  | "desktop_sync"
   | "desktop_list"
   | "desktop_status"
   | "desktop_stop"
@@ -79,7 +80,23 @@ const encoderTimeouts: Record<string, string> = {
 };
 
 export type Result =
-  | { reason: "cancelled" | "viewer" | "cleanup" | "unavailable" | "busy" | "list_failed" | "idle" }
+  | {
+      reason:
+        | "synced"
+        | "sync_partial"
+        | "sync_unavailable"
+        | "sync_timeout"
+        | "sync_denied"
+        | "sync_lost"
+        | "sync_failed"
+        | "cancelled"
+        | "viewer"
+        | "cleanup"
+        | "unavailable"
+        | "busy"
+        | "list_failed"
+        | "idle";
+    }
   | { reason: "failed" | "timeout"; stage: keyof typeof advice; encoderDetail?: string }
   | {
       reason: "complete";
@@ -258,6 +275,13 @@ function readOutcome(
       reason === "cleanup" ||
       reason === "busy" ||
       reason === "cancelled" ||
+      reason === "synced" ||
+      reason === "sync_partial" ||
+      reason === "sync_unavailable" ||
+      reason === "sync_timeout" ||
+      reason === "sync_denied" ||
+      reason === "sync_lost" ||
+      reason === "sync_failed" ||
       (reason === "idle" && action === "desktop_status") ||
       (reason === "viewer" && role === "laptop") ||
       (reason === "list_failed" && listing)

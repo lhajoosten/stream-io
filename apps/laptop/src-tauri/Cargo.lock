@@ -3088,6 +3088,7 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-webpki",
+ "serde",
  "spake2",
  "stream-io-windows",
  "time",

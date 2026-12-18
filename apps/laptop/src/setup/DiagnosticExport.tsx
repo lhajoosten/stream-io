@@ -5,29 +5,33 @@ import { Button } from "./Controls";
 const failed = "Couldn’t export diagnostics. Check pairing and available disk space.";
 
 function describe(reply: unknown) {
-  if (!Array.isArray(reply) || reply.length !== 3) return failed;
-  const [total, paired, stamp] = reply;
+  if (!Array.isArray(reply) || (reply.length !== 3 && reply.length !== 4)) return failed;
+  const [total, paired, stamp, separate = 0] = reply;
   if (
     !reply.every(Number.isSafeInteger) ||
     total < 0 ||
     total > 20 ||
     paired < 0 ||
     paired > total ||
+    separate < 0 ||
+    separate > 20 ||
     stamp < 0
   )
     return failed;
-  if (!total) return "No saved trials for this pair yet. Enable collection on both devices.";
+  if (!total && !separate) return "No saved trials for this pair yet. Enable collection on both devices.";
   const missing = total - paired;
-  return `${paired} of ${total} runs paired. ${missing ? `${missing} missing host reports. ` : ""}Saved to %LOCALAPPDATA%\\StreamIO\\Diagnostics\\Stream-IO-${stamp}.zip`;
+  const summary = total ? `${paired} of ${total} runs paired. ` : "";
+  const extra = separate ? `${separate} host-only reports. ` : "";
+  return `${summary}${extra}${missing ? `${missing} missing host reports. ` : ""}Saved to %LOCALAPPDATA%\\StreamIO\\Diagnostics\\Stream-IO-${stamp}.zip`;
 }
 
-export function DiagnosticExport() {
+export function DiagnosticExport({ host = false }: { host?: boolean }) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   async function save() {
     setBusy(true);
     try {
-      setMessage(describe(await bridge?.invoke("desktop_export")));
+      setMessage(describe(await bridge?.invoke(host ? "desktop_host_export" : "desktop_export")));
     } catch {
       setMessage(failed);
     } finally {
@@ -37,7 +41,7 @@ export function DiagnosticExport() {
   return (
     <div className="space-y-1">
       <Button variant="secondary" disabled={busy} onClick={() => void save()}>
-        {busy ? "Exporting…" : "Export diagnostics ZIP"}
+        {busy ? "Exporting…" : host ? "Save host ZIP" : "Export diagnostics ZIP"}
       </Button>
       {message && (
         <p role="status" className="text-sm break-all select-text">
