@@ -511,15 +511,21 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
         Ok(captured)
     };
     build(root, &crates, &env, &mut run)?;
-    assert_eq!(
-        profile_flags,
-        [
-            "/DSTREAM_IO_DESKTOP_1440=1",
-            "/DSTREAM_IO_DESKTOP_120=1440",
-            "/DSTREAM_IO_DESKTOP_120=1600",
-            "/DSTREAM_IO_DESKTOP_120=1800"
-        ]
-    );
+    let matrix: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/desktop-profiles.json"
+    ))?;
+    let expected_flags: Vec<_> = matrix
+        .iter()
+        .filter_map(|row| row["define"].as_str().filter(|flag| !flag.is_empty()))
+        .collect();
+    assert_eq!(profile_flags, expected_flags);
+    // The default decoder is built last because it is also used for motion.
+    let expected_decoders: Vec<_> = matrix[1..]
+        .iter()
+        .chain(&matrix[..1])
+        .map(|row| row["decoderTarget"].as_str().unwrap())
+        .collect();
+    assert_eq!(decoders, expected_decoders);
     for name in [
         "stream-io-share",
         "stream-io-live-test",

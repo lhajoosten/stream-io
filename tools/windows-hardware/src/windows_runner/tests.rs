@@ -383,3 +383,29 @@ fn smoke_rejects_machine_registration_before_install_and_restores_log_after_prob
     assert!(!host.app.join(SMOKE_MARKER).exists());
     Ok(())
 }
+
+#[test]
+fn desktop_profile_fixture_matches_pins_and_role_payloads() -> Result<()> {
+    use first_run_kit::{DESKTOP_PINS, MOTION_PINS};
+    use std::collections::BTreeSet;
+
+    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/desktop-profiles.json"
+    ))?;
+    assert_eq!(rows.len(), 5);
+    let mut expected = BTreeSet::from([("STREAM_IO_HOME_ENCODE_SHA256", "video-encode.exe")]);
+    for row in &rows {
+        let field = |name| row[name].as_str().expect("profile fixture string");
+        let (host, laptop) = (field("host"), field("laptop"));
+        assert!(Role::Host.payload().contains(host));
+        assert!(!Role::Laptop.payload().contains(host));
+        assert!(Role::Laptop.payload().contains(laptop));
+        assert!(!Role::Host.payload().contains(laptop));
+        assert!(expected.insert((field("hostPin"), host)));
+        assert!(expected.insert((field("laptopPin"), laptop)));
+    }
+    assert_eq!(DESKTOP_PINS.into_iter().collect::<BTreeSet<_>>(), expected);
+    assert!(MOTION_PINS.contains(&("STREAM_IO_ENCODE_SHA256", "video-encode.exe")));
+    assert!(MOTION_PINS.contains(&("STREAM_IO_DECODE_SHA256", "video-decode.exe")));
+    Ok(())
+}

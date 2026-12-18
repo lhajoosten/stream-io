@@ -1,0 +1,7 @@
+[
+  {"id":"1080p","suffix":"","height":1080,"fps":60,"mbps":8,"host":"video-share.exe","laptop":"video-decode.exe","hostPin":"STREAM_IO_SHARE_SHA256","laptopPin":"STREAM_IO_SHARE_DECODE_SHA256","define":"","decoderTarget":"decode"},
+  {"id":"1440p","suffix":"-1440","height":1440,"fps":60,"mbps":8,"host":"video-share-1440.exe","laptop":"video-decode-1440.exe","hostPin":"STREAM_IO_SHARE_1440_SHA256","laptopPin":"STREAM_IO_SHARE_DECODE_1440_SHA256","define":"/DSTREAM_IO_DESKTOP_1440=1","decoderTarget":"decode-1440"},
+  {"id":"1440p120","suffix":"-1440-120","height":1440,"fps":120,"mbps":60,"host":"video-share-1440-120.exe","laptop":"video-decode-1440-120.exe","hostPin":"STREAM_IO_SHARE_1440_120_SHA256","laptopPin":"STREAM_IO_SHARE_DECODE_1440_120_SHA256","define":"/DSTREAM_IO_DESKTOP_120=1440","decoderTarget":"decode-1440-120"},
+  {"id":"1600p120","suffix":"-1600-120","height":1600,"fps":120,"mbps":60,"host":"video-share-1600-120.exe","laptop":"video-decode-1600-120.exe","hostPin":"STREAM_IO_SHARE_1600_120_SHA256","laptopPin":"STREAM_IO_SHARE_DECODE_1600_120_SHA256","define":"/DSTREAM_IO_DESKTOP_120=1600","decoderTarget":"decode-1600-120"},
+  {"id":"1800p120","suffix":"-1800-120","height":1800,"fps":120,"mbps":60,"host":"video-share-1800-120.exe","laptop":"video-decode-1800-120.exe","hostPin":"STREAM_IO_SHARE_1800_120_SHA256","laptopPin":"STREAM_IO_SHARE_DECODE_1800_120_SHA256","define":"/DSTREAM_IO_DESKTOP_120=1800","decoderTarget":"decode-1800-120"}
+]
