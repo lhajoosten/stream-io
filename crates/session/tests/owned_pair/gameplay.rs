@@ -232,9 +232,13 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
     } else {
         (request, 1080, 60)
     };
+    let mut trace = stream_io_native_session::live::DesktopTrace::default();
     let result = match mbps {
+        _ if height == 1440 && fps == 60 => request
+            .run_window_traced(length, height, fps, mbps, stop, &mut trace)
+            .map(|(report, _)| report),
         _ if fps == 120 && height == 1440 => request
-            .run_window_measured(length, height, fps, mbps, stop)
+            .run_window_traced(length, height, fps, mbps, stop, &mut trace)
             .map(|(report, transport)| {
                 if host {
                     assert!(
@@ -259,6 +263,25 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
         None => request.run_window(length, stop),
     };
     assert_eq!(revoked.get(), revoke);
+    if height == 1440
+        && let Ok(report) = &result
+    {
+        if host {
+            assert!(trace.maxima().any(|e| e == (1, 0, 345, 0)));
+        } else {
+            assert_eq!(trace.summary().0, 1);
+            assert_eq!(trace.summary().1, 456);
+        }
+        let stages: &[u8] = if host { &[11, 12, 17] } else { &[13, 14, 15] };
+        for &stage in stages {
+            let ticks = trace.events().filter(|e| e.0 == stage).map(|e| e.1);
+            if stage == 17 {
+                assert_eq!(ticks.count(), report.frames.len());
+            } else {
+                assert!(ticks.eq(report.frames.iter().map(|frame| frame.tick)));
+            }
+        }
+    }
     if stop_after_peer {
         assert_eq!(result.unwrap_err(), Failure::Cancelled);
     } else if mismatched {
@@ -274,6 +297,14 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
             "window-1440-stall" => EncoderObservation::Deadline(Limit::Inactivity),
             _ => EncoderObservation::Interrupted,
         };
+        if case == "window-1440-exit" {
+            assert_eq!(trace.total(), 0);
+        } else {
+            // Both the stalled process and truncated stream fail after a
+            // successful first picture. Its completed ACK must survive.
+            assert!(trace.events().any(|e| e.0 == 12 && e.1 == 0));
+            assert!(trace.events().any(|e| e == (1, 0, 345, 0)));
+        }
         assert_eq!(
             result.unwrap_err(),
             Failure::DesktopEncode {

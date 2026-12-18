@@ -100,13 +100,15 @@ impl Timing {
         profile: &Profile,
         tls: &mut (impl Read + Write),
         id: &SessionId,
-        tag: &[u8; 4],
-        packet: &[u8],
+        message_data: (&[u8; 4], &[u8]),
         channels: Option<(&Session, Frame)>,
+        trace: Option<(&super::trace::Recorder, u32)>,
     ) -> Result<()> {
+        let (tag, packet) = message_data;
         let n = self.probes.len() as u64;
         let previous = self.probes.last().map_or(0, |p| p.h4);
         let (h1, offer) = profile.try_authorized(|| {
+            let start = trace.map(|_| std::time::Instant::now());
             let h1 = stamp(&mut self.host_hz)?;
             tls.write_all(&message(tag, id, [n, self.host_hz, h1, previous]))?;
             tls.write_all(packet)?;
@@ -118,6 +120,9 @@ impl Timing {
                 })
                 .transpose()?;
             tls.flush()?;
+            if let (Some((recorder, tick)), Some(start)) = (trace, start) {
+                recorder.sent(tick, start, std::time::Instant::now());
+            }
             Ok((h1, offer))
         })?;
         let (c2, c3) = self.read_ack(tls, id)?;
@@ -128,6 +133,9 @@ impl Timing {
         self.push(Probe { h1, c2, c3, h4 })?;
         if h4 < h1 {
             return Err("reversed host clock".into());
+        }
+        if let Some((recorder, _)) = trace {
+            recorder.acked(std::time::Instant::now(), None);
         }
         if let Some((session, answer)) = reply {
             profile.try_authorized(|| session.apply(answer, self.roundtrip_us()))?;

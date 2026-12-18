@@ -1,0 +1,228 @@
+//! One attempt, local observation order. Helper stderr can arrive after
+//! transport events. Never compare the two machines' clock origins.
+use std::{
+    collections::VecDeque,
+    io::{ErrorKind, Read},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+const LIMIT: usize = 256;
+type Event = (u8, u32, u32, u32);
+
+/// Bounded tail, including on failure. Counts cover only complete observed
+/// records. A helper may omit samples when its diagnostic pipe is full.
+#[derive(Debug, Default)]
+pub struct DesktopTrace {
+    events: VecDeque<Event>,
+    maxima: [Option<Event>; 20],
+    total: u32,
+    waits: u32,
+    waited_us: u64,
+    withheld: [u32; 3],
+    peak: u32,
+    skipped: u32,
+}
+
+impl DesktopTrace {
+    /// Oldest first: event code, scheduled source tick, local duration
+    /// (microseconds), and event-specific value. See live-diagnostics.md.
+    pub fn events(&self) -> impl Iterator<Item = (u8, u32, u32, u32)> + '_ {
+        self.events.iter().copied()
+    }
+
+    /// First observed maximum for each timed stage, including evicted rows.
+    pub fn maxima(&self) -> impl Iterator<Item = (u8, u32, u32, u32)> + '_ {
+        self.maxima.iter().flatten().copied()
+    }
+
+    /// Includes events evicted from the tail.
+    pub fn total(&self) -> u32 {
+        self.total
+    }
+
+    /// Wait starts, completed wait microseconds, withheld by supersession,
+    /// hidden and other, peak unacknowledged pictures, native skipped ticks.
+    pub fn summary(&self) -> (u32, u64, u32, u32, u32, u32, u32) {
+        let [superseded, hidden, other] = self.withheld;
+        (
+            self.waits,
+            self.waited_us,
+            superseded,
+            hidden,
+            other,
+            self.peak,
+            self.skipped,
+        )
+    }
+
+    fn push(&mut self, row: Event) {
+        let (code, _, us, value) = row;
+        if matches!(code, 1..=3 | 5..=7 | 10..=17 | 19) {
+            let peak = &mut self.maxima[usize::from(code)];
+            if peak.is_none_or(|old| us > old.2) {
+                *peak = Some(row);
+            }
+        }
+        match code {
+            4 => self.skipped = self.skipped.saturating_add(value),
+            8 => {
+                let n = &mut self.withheld[(value - 1) as usize];
+                *n = n.saturating_add(1);
+            }
+            9 => self.waits = self.waits.saturating_add(1),
+            10 => self.waited_us = self.waited_us.saturating_add(us.into()),
+            11 => self.peak = self.peak.max(value),
+            _ => (),
+        }
+        self.total = self.total.saturating_add(1);
+        if self.events.len() == LIMIT {
+            self.events.pop_front();
+        }
+        self.events.push_back(row);
+    }
+}
+
+#[derive(Default)]
+struct History {
+    trace: DesktopTrace,
+    pending: VecDeque<(u32, Instant)>,
+}
+
+impl History {
+    fn elapsed(&mut self, code: u8, tick: u32, elapsed: Duration, value: u32) {
+        if let Ok(us) = elapsed.as_micros().try_into() {
+            self.trace.push((code, tick, us, value));
+        }
+    }
+}
+
+/// Never hold this lock over a read, write, parse or wait. Only the
+/// installed traced path allocates a history.
+#[derive(Clone, Default)]
+pub(super) struct Recorder(Option<Arc<Mutex<History>>>);
+
+impl Recorder {
+    pub fn new() -> Self {
+        let mut history = History::default();
+        history.trace.events.reserve(LIMIT);
+        history.pending.reserve(2);
+        Self(Some(Arc::new(Mutex::new(history))))
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn update(&self, f: impl FnOnce(&mut History)) {
+        if let Some(inner) = &self.0
+            && let Ok(mut state) = inner.lock()
+        {
+            f(&mut state);
+        }
+    }
+
+    pub fn finish(self) -> DesktopTrace {
+        let mut trace = DesktopTrace::default();
+        self.update(|history| trace = std::mem::take(&mut history.trace));
+        trace
+    }
+
+    pub fn event(&self, code: u8, tick: u32, elapsed: Duration, value: u32) {
+        self.update(|h| h.elapsed(code, tick, elapsed, value));
+    }
+
+    pub fn sent(&self, tick: u32, start: Instant, finish: Instant) {
+        self.update(|h| {
+            if h.pending.len() == 2 {
+                return;
+            }
+            h.pending.push_back((tick, start));
+            let depth = h.pending.len() as u32;
+            h.elapsed(11, tick, finish.duration_since(start), depth);
+            if let Some(&(oldest, at)) = h.pending.front() {
+                h.elapsed(17, oldest, finish.duration_since(at), depth);
+            }
+        });
+    }
+
+    pub fn acked(&self, finish: Instant, wait: Option<Duration>) {
+        self.update(|h| {
+            if let Some((tick, start)) = h.pending.pop_front() {
+                if let Some(duration) = wait {
+                    h.elapsed(16, tick, duration, 2);
+                }
+                h.elapsed(
+                    12,
+                    tick,
+                    finish.duration_since(start),
+                    h.pending.len() as u32,
+                );
+            }
+        });
+    }
+
+    // Drain every byte, including unrelated or unbounded stderr, but
+    // discard an entire overlong line and any unterminated suffix at EOF.
+    pub fn read(&self, mut pipe: impl Read, host: bool, ticks: u32) {
+        let mut buffer = [0; 4096];
+        let mut line = [0; 64];
+        let mut len = 0;
+        loop {
+            let count = match pipe.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            for &byte in &buffer[..count] {
+                if byte == b'\n' {
+                    if let Some(bytes) = line.get(..len)
+                        && let Some(row) = native(bytes, host, ticks)
+                    {
+                        self.update(|h| h.trace.push(row));
+                    }
+                    len = 0;
+                } else if let Some(slot) = line.get_mut(len) {
+                    *slot = byte;
+                    len += 1;
+                } else {
+                    len = line.len() + 1;
+                }
+            }
+        }
+    }
+}
+
+fn native(line: &[u8], host: bool, ticks: u32) -> Option<Event> {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let mut fields = line.strip_prefix(b"SIO1 ")?.split(|b| *b == b' ');
+    let mut number = || {
+        let digits = fields.next()?;
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(digits).ok()?.parse::<u32>().ok()
+    };
+    let (event, tick, us, value) = (number()?, number()?, number()?, number()?);
+    if tick >= ticks || fields.next().is_some() {
+        return None;
+    }
+    let allowed = match (host, event) {
+        (true, 1) => value <= 1,
+        (true, 2) | (false, 6 | 7 | 10 | 19) => value == 0,
+        (true, 3) => value <= 16,
+        (true, 4) => us == 0 && (1..=tick).contains(&value),
+        (false, 5) => value <= 15,
+        (false, 8) => us == 0 && (1..=3).contains(&value),
+        (false, 9) => us == 0 && value == 0,
+        (true, 18) => us == 0 && value > 0,
+        (true, 20) => us == 0 && (1..=4).contains(&value),
+        (false, 21) => us == 0 && (1..=16).contains(&value),
+        _ => false,
+    };
+    allowed.then_some((event.try_into().ok()?, tick, us, value))
+}
+
+#[cfg(test)]
+mod tests;

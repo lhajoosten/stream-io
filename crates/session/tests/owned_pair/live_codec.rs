@@ -266,6 +266,19 @@ fn main() {
     }
     let marker = fs::File::create(if encoder { "encoded" } else { "decoded" }).unwrap();
     marker.lock().unwrap();
+    if env::var_os("STREAM_IO_DESKTOP_TRACE").is_some() && case != "15" {
+        assert!(high || output.as_deref() == Some("1440"));
+        // Force concurrent draining. Oversized lines containing a valid
+        // suffix and a transport event from the child must be discarded.
+        let mut errors = io::stderr().lock();
+        errors.write_all(&[b'x'; 100_000]).unwrap();
+        writeln!(errors, "SIO1 1 0 999 0\nSIO1 12 0 999 0").unwrap();
+        if encoder {
+            writeln!(errors, "SIO1 1 0 345 0").unwrap();
+        } else {
+            writeln!(errors, "SIO1 9 0 0 0\nSIO1 10 0 456 0").unwrap();
+        }
+    }
     if case == "10" {
         return burst(encoder);
     }
