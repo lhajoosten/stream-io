@@ -71,11 +71,12 @@ impl Home {
     ) -> Option<Reply> {
         if action.starts_with("desktop_") {
             let desktop = self.desktop.as_mut()?;
-            let reply = desktop.command(action, &self.live, self.manager.is_some(), status)?;
+            let (reply, history) =
+                desktop.command(action, &self.live, self.manager.is_some(), status)?;
             if matches!(reply, DesktopReply::State("cleanup")) {
                 self.live.state = State::Closed;
             }
-            return Some(Reply::Desktop(reply));
+            return Some(Reply::Desktop(reply, history));
         }
         let desktop_busy = self.desktop.as_ref().is_some_and(|d| d.busy());
         if action.starts_with("home_") {

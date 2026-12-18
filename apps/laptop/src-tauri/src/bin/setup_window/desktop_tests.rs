@@ -70,7 +70,7 @@ fn package(live: &Live) -> Desktop {
 fn finish(worker: &mut Desktop) -> DesktopReply {
     let deadline = Instant::now() + Duration::from_secs(5);
     while worker.busy() {
-        let reply = worker.poll();
+        let (reply, _) = worker.poll();
         if !worker.busy() {
             return reply;
         }
@@ -439,7 +439,7 @@ fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
                                 // Exercise the real dispatch with Stop set before any approval.
                                 assert!(matches!(
                                     job.execute(&AtomicBool::new(true)),
-                                    Err(Failure::Cancelled)
+                                    Ok(Output::Result(DesktopReply::State("cancelled"), history)) if history.0 == 0 && history.2.is_empty()
                                 ));
                                 Err(match role {
                                     Role::Host => Failure::At(Stage::Connection),
@@ -518,7 +518,7 @@ fn stop_discards_unreaped_inventory_but_never_masks_uncertain_cleanup() {
         started.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(
             desktop.command("desktop_stop", &live, false, |_| panic!()),
-            Some(DesktopReply::State("stopping"))
+            Some((DesktopReply::State("stopping"), None))
         );
         if clean {
             assert_eq!(finish(&mut desktop), DesktopReply::State("cancelled"));
@@ -732,6 +732,11 @@ fn desktop_stages_match_picture_probes_and_exclude_refreshes_from_capture_latenc
             frame(7, 500, 610, 10520, Some(10700)),
         ],
     };
+    assert_eq!(
+        metrics::capture_gaps(Role::Laptop, &report),
+        (Some((1, 450, 450, 450, 7)), Some(450))
+    );
+    assert_eq!(metrics::capture_gaps(Role::Host, &report), (None, None));
     let transport = TransportMeasurements::default();
     let stages = metrics::desktop(Role::Laptop, &report, true, &transport, Some(7));
     assert_eq!(stages.0, (2, Some(2), Some((3, 1, 1, 1, 0)), Some(7)));
@@ -761,6 +766,7 @@ fn desktop_stages_match_picture_probes_and_exclude_refreshes_from_capture_latenc
     report.frames[1].paint_us = Some(10400);
     let refreshed = metrics::desktop(Role::Laptop, &report, true, &transport, Some(7));
     assert_eq!(refreshed.0.1, Some(1));
+    assert_eq!(metrics::capture_gaps(Role::Laptop, &report), (None, None));
     assert_eq!(refreshed.7, Some((1, 300, 300, 300, 7)));
     report.timing.probes.remove(2);
     let partial = metrics::desktop(Role::Laptop, &report, true, &transport, Some(7));
@@ -839,4 +845,52 @@ fn full_desktop_window_keeps_large_payload_and_all_gap_samples() {
     assert_eq!(metrics.0.3, None);
     assert_eq!(metrics.7, Some((467_999, 8334, 8334, 8334, 3)));
     assert_eq!((metrics.10, metrics.11), (Some(125), Some(0)));
+}
+
+#[test]
+fn recorded_cleanup_survives_stop_and_closes_the_worker() {
+    let live = live(Role::Laptop);
+    let mut desktop = package(&live);
+    let (sent, ready) = std::sync::mpsc::channel();
+    desktop
+        .start(
+            Action::parse("desktop_trial_0", Role::Laptop).unwrap(),
+            &live.owner,
+            |_| "paired",
+            move |_, _| {
+                sent.send(()).unwrap();
+                let history = (
+                    1,
+                    (0, 0, 0, 0, 0, 0, 0),
+                    vec![(13, 0, 100, 0)],
+                    None,
+                    None,
+                    vec![(13, 0, 100, 0)],
+                );
+                Ok(Output::Result(
+                    failed(Failure::Cleanup, false),
+                    Box::new(history),
+                ))
+            },
+        )
+        .unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        desktop.command("desktop_stop", &live, false, |_| panic!()),
+        Some((DesktopReply::State("stopping"), None))
+    );
+    let until = Instant::now() + Duration::from_secs(5);
+    while desktop.busy() {
+        let (reply, history) = desktop.poll();
+        if !desktop.busy() {
+            assert_eq!(reply, DesktopReply::State("cleanup"));
+            assert_eq!(history.unwrap().2, [(13, 0, 100, 0)]);
+        }
+        assert!(Instant::now() < until);
+        thread::yield_now();
+    }
+    assert_eq!(
+        desktop.command("desktop_trial_0", &live, false, |_| panic!()),
+        Some((DesktopReply::State("cleanup"), None))
+    );
 }

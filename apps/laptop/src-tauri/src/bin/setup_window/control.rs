@@ -1,5 +1,5 @@
 //! The native launch fixes both the trial and the commands that window accepts.
-//! No path, pin, peer, raw error, event log or frame data crosses the bridge.
+//! No path, pin, peer, raw error, unvalidated event or frame content crosses the bridge.
 use std::{
     ffi::OsString,
     path::PathBuf,
@@ -32,7 +32,7 @@ pub enum Reply {
     Replay(launcher::Snapshot),
     Live(Box<Snapshot>),
     Home(&'static str),
-    Desktop(DesktopReply),
+    Desktop(DesktopReply, Option<Box<desktop::History>>),
 }
 
 impl Controller {

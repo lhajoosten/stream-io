@@ -1,3 +1,4 @@
+import { readEvents } from "./desktopHistory";
 import type { Role } from "./live";
 
 export const profiles = {
@@ -94,16 +95,18 @@ export type DesktopSession =
   | { kind: "idle" | "unknown" }
   | { kind: "listed"; displays: Display[] }
   | { kind: "active"; stopping: boolean }
-  | { kind: "ended"; result: Result };
+  | { kind: "ended"; result: Result; history?: History };
+
+export type History = NonNullable<ReturnType<typeof readHistory>>;
 
 function counter(n: unknown, max: number): n is number {
   return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= max;
 }
 
 // Each stage can lack observations. A measured zero duration is still valid.
-function readStage(value: unknown, coverage: number, budget: number) {
+function parseStage(value: unknown, coverage: number, budget: number) {
   if (value === null) return null;
-  if (!Array.isArray(value) || value.length !== 5) throw new Error();
+  if (!Array.isArray(value) || value.length !== 5) return;
   const [samples, p95Us, p99Us, maxUs, worstTick] = value;
   if (
     !counter(samples, coverage) ||
@@ -113,8 +116,14 @@ function readStage(value: unknown, coverage: number, budget: number) {
     !counter(p95Us, p99Us) ||
     !counter(worstTick, budget - 1)
   )
-    throw new Error();
+    return;
   return { samples, p95Us, p99Us, maxUs, worstTick };
+}
+
+function readStage(value: unknown, coverage: number, budget: number) {
+  const stage = parseStage(value, coverage, budget);
+  if (stage === undefined) throw new Error();
+  return stage;
 }
 
 function optionalCounter(value: unknown, max: number) {
@@ -196,7 +205,44 @@ export function readDesktop(
   listing: boolean,
   profile: Profile,
 ): DesktopSession {
-  if (!Array.isArray(reply) || reply.length !== 2) throw new Error();
+  if (!Array.isArray(reply) || (reply.length !== 2 && reply.length !== 3)) throw new Error();
+  const outcome = readOutcome(reply, action, role, duration, listing, profile);
+  if (reply.length === 2 || reply[2] === null) return outcome;
+  if (listing || outcome.kind !== "ended" || ["busy", "list_failed", "idle"].includes(outcome.result.reason))
+    throw new Error();
+  // Diagnostics are optional. Never lose a primary outcome to a malformed history.
+  const history = readHistory(reply[2], outcome.result, role, duration, profile);
+  return history ? { ...outcome, history } : outcome;
+}
+
+function readHistory(data: unknown, result: Result, role: Role, duration: Duration, profile: Profile) {
+  const fps = profiles[profile].fps;
+  const budget = (duration === "trial" ? 15 : 3900) * fps;
+  const rows = readEvents(data, role, budget, fps);
+  if (!rows || !Array.isArray(data)) return;
+  const firstPaints = result.reason === "complete" ? (result.timings.acquisitionPaints ?? 0) : 0;
+  const captureGap = parseStage(data[3], Math.max(0, firstPaints - 1), budget);
+  const spanUs: unknown = data[4];
+  if (
+    captureGap === undefined ||
+    (spanUs !== null && (!counter(spanUs, Number.MAX_SAFE_INTEGER) || !spanUs || firstPaints < 2))
+  )
+    return;
+  const cadence =
+    captureGap && captureGap.samples === firstPaints - 1 && spanUs
+      ? (captureGap.samples * 1_000_000) / spanUs
+      : null;
+  return { ...rows, captureGap, spanUs, cadence };
+}
+
+function readOutcome(
+  reply: unknown[],
+  action: DesktopAction,
+  role: Role,
+  duration: Duration,
+  listing: boolean,
+  profile: Profile,
+): DesktopSession {
   const [reason, data] = reply;
   if (listing && role !== "host") throw new Error();
   if (data === null) {

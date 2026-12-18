@@ -879,3 +879,70 @@ test("a private home still requires a separate motion approval", async ({ page }
   await expect(button(page, "Back to presets")).toBeVisible();
   expect(calls).toEqual([["home_status"], ["live_balanced"], ["live_status"]]);
 });
+
+test("completed desktop report exposes local paint cadence and numeric evidence without identity", async ({
+  page,
+}) => {
+  const events = [
+    [5, 800, 17, 1],
+    [6, 800, 21, 0],
+    [7, 800, 2345, 0],
+  ];
+  const history = [3, [0, 0, 0, 0, 0, 0, 0], events, [857, 17000, 18500, 20000, 800], 14_000_000, events];
+  await home(page, "laptop", [
+    "paired",
+    ["running", null, null],
+    ["complete", [15, 880, 20, 876, 20123, 5432100, 4, playback], history],
+    "paired",
+  ]);
+  await button(page, "Watch desktop").click();
+  await page.getByText("Local frame history").click();
+  await expect(page.locator("p").filter({ hasText: "First capture paints: 61.21/s" })).toBeVisible();
+  await expect(page.locator("p").filter({ hasText: "First paint gaps: 857 samples" })).toBeVisible();
+  const report = page.getByLabel("Comparison report");
+  await expect(report).toHaveValue(/GPU readback · 1 pending/);
+  await expect(report).toHaveValue(/"tcpRttUs":300/);
+  await expect(report).toHaveValue(/"worstTick":800/);
+  await expect(report).not.toHaveValue(/Adapter|DISPLAY|paired/);
+  await report.focus();
+  await page.keyboard.press("Control+a");
+  expect(
+    await report.evaluate(
+      (element: HTMLTextAreaElement) =>
+        element.selectionEnd - element.selectionStart === element.value.length,
+    ),
+  ).toBe(true);
+  await page.setViewportSize({ width: 320, height: 480 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await button(page, "Back to home").click();
+  await expect(report).toHaveCount(0);
+});
+
+test("interrupted desktop report keeps the timeout and shows only observed host events", async ({ page }) => {
+  const events = [
+    [11, 0, 40, 1],
+    [17, 0, 40, 1],
+    [12, 0, 500, 0],
+  ];
+  await home(page, "host", [
+    "paired",
+    listed,
+    running,
+    [
+      "timeout",
+      "transfer",
+      [3, [0, 0, 0, 0, 0, 1, 0], events, null, null, [events[0], events[2], events[1]]],
+    ],
+  ]);
+  await button(page, "Find displays").click();
+  await display(page).selectOption("0");
+  await button(page, "Share desktop").click();
+  await expect(page.getByRole("heading")).toHaveText("Desktop session timed out");
+  await page.getByText("Local frame history").click();
+  await expect(page.locator("p").filter({ hasText: "Last observed: Tick 0 · ACK age" })).toBeVisible();
+  await expect(page.getByText("Capture markers unavailable", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Comparison report")).toHaveValue(/"stage":"transfer"/);
+  await expect(page.getByLabel("Comparison report")).toHaveValue(/Oldest age · 1 outstanding/);
+  await expect(page.getByText("Frame timings")).toHaveCount(0);
+  await expect(button(page, "Back to home")).toBeEnabled();
+});

@@ -120,15 +120,21 @@ fn main() {
                 Some(Reply::Replay(reply)) => invoke.resolver.resolve(reply),
                 Some(Reply::Live(reply)) => invoke.resolver.resolve(*reply),
                 Some(Reply::Home(reply)) => invoke.resolver.resolve(reply),
-                Some(Reply::Desktop(reply)) => match reply {
-                    DesktopReply::State(label) => invoke.resolver.resolve((label, ())),
-                    DesktopReply::Failed(label, stage) => invoke.resolver.resolve((label, stage)),
-                    DesktopReply::Encode(label, streaming, detail) => invoke
-                        .resolver
-                        .resolve((label, ("encode", streaming, detail))),
-                    DesktopReply::Listed(list) => invoke.resolver.resolve(("listed", list)),
-                    DesktopReply::Complete(counts) => invoke.resolver.resolve(("complete", counts)),
-                },
+                Some(Reply::Desktop(reply, history)) => {
+                    match reply {
+                        DesktopReply::State(label) => invoke.resolver.resolve((label, (), history)),
+                        DesktopReply::Failed(label, stage) => {
+                            invoke.resolver.resolve((label, stage, history))
+                        }
+                        DesktopReply::Encode(label, streaming, detail) => invoke
+                            .resolver
+                            .resolve((label, ("encode", streaming, detail), history)),
+                        DesktopReply::Listed(list) => invoke.resolver.resolve(("listed", list)),
+                        DesktopReply::Complete(counts) => {
+                            invoke.resolver.resolve(("complete", counts, history))
+                        }
+                    }
+                }
                 None => invoke.resolver.reject("Setup action unavailable"),
             }
             true

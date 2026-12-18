@@ -232,7 +232,8 @@ fn hardware(role: Role) -> Home {
 }
 
 fn desktop(home: &mut Home, action: &str) -> DesktopReply {
-    let Some(Reply::Desktop(reply)) = home.dispatch(action, |_| panic!(), |_| panic!()) else {
+    let Some(Reply::Desktop(reply, None)) = home.dispatch(action, |_| panic!(), |_| panic!())
+    else {
         panic!()
     };
     reply
@@ -276,7 +277,7 @@ fn desktop_requires_hardware_home_and_latest_pairing() {
             ("desktop_session_0", "running")
         };
         assert!(
-            matches!(home.dispatch(action, |_| "review", |_| panic!()), Some(Reply::Desktop(DesktopReply::State(label))) if label == state)
+            matches!(home.dispatch(action, |_| "review", |_| panic!()), Some(Reply::Desktop(DesktopReply::State(label), None)) if label == state)
         );
         wait_until(|| match desktop(&mut home, "desktop_status") {
             DesktopReply::State(label) if label == state => false,
