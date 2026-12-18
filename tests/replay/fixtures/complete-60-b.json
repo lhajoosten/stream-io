@@ -1,0 +1,33 @@
+{
+  "mbps": 60,
+  "outcome": "complete",
+  "inputs": 934,
+  "encoded": 934,
+  "sent": 934,
+  "received": 934,
+  "painted": 934,
+  "last_ack": 1799,
+  "last_sent": 1799,
+  "full_window_wait_us": 13667846,
+  "median_encode_us": 5037,
+  "median_readback_us": 12336,
+  "median_viewer_work_us": 15196,
+  "readbacks_over_budget": 928,
+  "schedule": [
+    "NNNNNNNN..NNNN.......................................................N..NNNNNNNNNNNNNNNNNNNNNNNNNNNNRRRRRRRRRRRRRRRRRRRR",
+    "RRRRRRRNNRNNNNNNNNNNNNNNNNNNNNNNRRRRRRRRRRRRRRRRRRRRRRRRRRRR............................................................",
+    "........RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRNNNNNNNNNNN...N...............N.........R.RRRRRRRRRRRNN......................",
+    "....N...N...........................N..N.NNNRN.NNNNNN....NNRN.......NNNNN...NNRNN.N.N.NN.......NN..NN.NNN..NN...NNNNN.NN",
+    ".....NNRN..NN...NRR...NRRNRNRRRRNRRRN.RRN.....NN...........N.RRRN.RNN....NRRN...NRRRN...NRRRN.....NRN.....NN..RRN.RRN...",
+    "NRRRRN..NNRNNN......NN.....N.NNRNNNRN....NRRN.....NN...NRRRRN.RRN......NRRRRRRRRRRRNNRRRRRRRRRRRRRNNRNNNNRNNNNNNNNNNNNNN",
+    "NNNRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR.RR.R.R.R.R.R.RR.R............",
+    "...................................................................................NRN.RRRNRRRN.......................N.",
+    "RNRRRN............NR.N........NRRRN.RN...N.RRN...RN...N.RRN.NR..N..NRRN..NRRRRN..NRRRN.....NRN.......NRRRNRRRRN...NRRRN.",
+    "......NRRN..R.N.RRN.....NN...N.RR.NRR.NRRN....NRRN...N.RRRNR.N.RRN......NN...N.RRNRRRRN..NRRRN.....N.NRRR..NRRNRRRNR....",
+    "N.....N..N.....N.RN..NRRRRNRRN......N.N..NRRRN..RRN...N.RRN...NRRRN...N.R.N...N.NRN.NRN..NNNNNN...NNRN......NN....N.RRN.",
+    "RN...NRRRN.RRRN...NRRN......NN...N.RRRN.RRN....NRRRRRRNRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
+    "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR.........................................................",
+    "..................................RR.N.NN.N.NN.NNNNR.NNNRNNRNNNNNNNNRRRRN.......................N..NN...................",
+    "............................NNNNNNNNNNN..N.NN..N.N.NN.N.N...N.N...N.NN.NNN.N.N...N..N.NNNNNNN.N.NN.N.N.N.NN.N.RRRRR.RRRN"
+  ]
+}

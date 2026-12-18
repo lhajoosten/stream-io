@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(stream_lab LANGUAGES CXX)
+
+set(video "${CMAKE_CURRENT_LIST_DIR}/../../../prototypes/windows-video")
+add_executable(stream-lab main.cpp "${video}/conversion/synthetic_nv12.cpp" "${video}/pattern/pattern.cpp")
+target_include_directories(stream-lab PRIVATE "${video}")
+target_compile_features(stream-lab PRIVATE cxx_std_17)
+target_compile_definitions(stream-lab PRIVATE STREAM_IO_DESKTOP_120=1440 UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+target_compile_options(stream-lab PRIVATE /W4 /WX /utf-8 /EHsc)
+set_property(TARGET stream-lab PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+target_link_libraries(stream-lab PRIVATE d3d11 dxgi dxguid mfplat mfuuid ole32)

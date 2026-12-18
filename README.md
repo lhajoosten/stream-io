@@ -13,6 +13,8 @@ supports paired, view-only desktop sharing on a private LAN. Audio, remote
 input, sustained frame rate and physical latency remain part of the
 [playable LAN milestone](#first-playable-milestone).
 
+**Working on the code?** [Follow one frame through the system](docs/architecture.md) or [replay the recorded failures locally](tests/replay/README.md).
+
 ## Try Windows desktop sharing
 
 Use two approved Windows x64 devices on the same private LAN. Follow the
