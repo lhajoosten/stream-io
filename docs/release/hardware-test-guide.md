@@ -395,6 +395,17 @@ requested bitrate. To estimate actual throughput, watch network traffic
 in Task Manager during each run with other network activity quiet.
 Those figures include protocol overhead and other applications.
 
+On builds with desktop diagnostics, compare **H.264 payload (bytes)** and
+**Longest skip between pictures** on both completion screens. Both values
+should match across the pair. Payload sums compressed picture bytes,
+including refreshes, without transport overhead. Local time includes
+approval, so dividing by it cannot establish active bitrate.
+
+For source ticks 0, 4 and 5, the longest skip is three ticks. A single
+picture or a contiguous run gives zero. Unused ticks after the last
+picture count toward **Skipped source ticks** only. Neither count
+establishes packet loss, a display stall or its cause.
+
 To check a quiet desktop, start a fresh approved trial with a clean,
 still scene. Leave it untouched for six seconds, move only the pointer,
 then move an approved window. The picture should stay visible without

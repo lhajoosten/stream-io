@@ -79,7 +79,15 @@ const encoderTimeouts: Record<string, string> = {
 export type Result =
   | { reason: "cancelled" | "viewer" | "cleanup" | "unavailable" | "busy" | "list_failed" | "idle" }
   | { reason: "failed" | "timeout"; stage: keyof typeof advice; encoderDetail?: string }
-  | { reason: "complete"; pictures: number; skipped: number; paints: number | null; elapsedMs: number };
+  | {
+      reason: "complete";
+      pictures: number;
+      skipped: number;
+      paints: number | null;
+      elapsedMs: number;
+      payloadBytes: number;
+      longestSkip: number;
+    };
 
 export type DesktopSession =
   | { kind: "idle" | "unknown" }
@@ -170,17 +178,24 @@ export function readDesktop(
   if (reason === "listed" && listing && action !== "desktop_stop") {
     return { kind: "listed", displays: readDisplays(data) };
   }
-  if (reason === "complete" && !listing && Array.isArray(data) && data.length === 5) {
-    const [seconds, pictures, skipped, paints, elapsedMs] = data;
+  if (reason === "complete" && !listing && Array.isArray(data) && data.length === 7) {
+    const [seconds, pictures, skipped, paints, elapsedMs, payloadBytes, longestSkip] = data;
     if (
       seconds === (duration === "trial" ? 15 : 3900) &&
       counter(pictures, seconds * profiles[profile].fps) &&
       pictures > 0 &&
       skipped === seconds * profiles[profile].fps - pictures &&
       (role === "host" ? paints === null : counter(paints, pictures) && paints > 0) &&
-      counter(elapsedMs, Number.MAX_SAFE_INTEGER)
+      counter(elapsedMs, Number.MAX_SAFE_INTEGER) &&
+      // Each coded picture has a nonempty payload of at most 1 MiB.
+      counter(payloadBytes, pictures * 1_048_576) &&
+      payloadBytes >= pictures &&
+      counter(longestSkip, pictures === 1 ? 0 : skipped)
     ) {
-      return { kind: "ended", result: { reason, pictures, skipped, paints, elapsedMs } };
+      return {
+        kind: "ended",
+        result: { reason, pictures, skipped, paints, elapsedMs, payloadBytes, longestSkip },
+      };
     }
   }
   throw new Error();

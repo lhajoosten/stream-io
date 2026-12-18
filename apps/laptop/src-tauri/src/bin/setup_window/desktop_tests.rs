@@ -594,18 +594,30 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             host_hz: 1_000_000,
             probes: vec![],
         },
-        frames: [2, 4, 5]
+        frames: [0, 4, 5]
             .map(|tick| Frame {
                 tick,
                 source_us: 0,
                 encoded_us: 0,
-                bytes: 1,
+                bytes: tick + 1,
                 decoded_us: Some(1),
                 paint_us: (tick != 4).then_some(2),
             })
             .into(),
     };
     let elapsed = Duration::from_millis(28_321);
+    let mut single = report();
+    single.frames.truncate(1);
+    assert_eq!(
+        counts(
+            Role::Host,
+            Profile::P1440_120,
+            ShareLength::Trial,
+            single,
+            elapsed
+        ),
+        (15, 1, 1799, None, 28_321, 1, 0)
+    );
     assert_eq!(
         counts(
             Role::Host,
@@ -614,7 +626,7 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             report(),
             elapsed
         ),
-        (15, 3, 897, None, 28_321)
+        (15, 3, 897, None, 28_321, 12, 3)
     );
     assert_eq!(
         counts(
@@ -624,12 +636,12 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             report(),
             elapsed
         ),
-        (3900, 3, 233997, Some(2), 28_321)
+        (3900, 3, 233997, Some(2), 28_321, 12, 3)
     );
     for profile in [Profile::P1440_120, Profile::P1600_120, Profile::P1800_120] {
         assert_eq!(
             counts(Role::Host, profile, ShareLength::Trial, report(), elapsed),
-            (15, 3, 1797, None, 28_321)
+            (15, 3, 1797, None, 28_321, 12, 3)
         );
         assert_eq!(
             counts(
@@ -639,7 +651,7 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
                 report(),
                 elapsed
             ),
-            (3900, 3, 467997, Some(2), 28_321)
+            (3900, 3, 467997, Some(2), 28_321, 12, 3)
         );
     }
 }
