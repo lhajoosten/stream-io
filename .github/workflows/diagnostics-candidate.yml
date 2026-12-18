@@ -1,0 +1,93 @@
+name: Diagnostics Windows candidate
+
+on:
+  push:
+    branches: [ci/323-windows-candidate]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'lhajoosten/stream-io'
+    runs-on: windows-2022
+    timeout-minutes: 50
+    outputs:
+      manifest: ${{ steps.inspect.outputs.manifest }}
+    env:
+      TAG: v0.5.0-rc.1
+      SOURCE_SHA: 663c2fb7cdedba9919abd841a196ee0716bf0e31
+      TOOLS_SHA: ${{ github.sha }}
+      HOST_DIR: apps/host
+      LAPTOP_DIR: apps/laptop
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 663c2fb7cdedba9919abd841a196ee0716bf0e31
+          path: source
+          persist-credentials: false
+      # Old releases carry product inputs but may predate the current Rust packaging tools.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.TOOLS_SHA }}
+          path: tools-revision
+          persist-credentials: false
+      - name: Verify pinned checkouts and hosted compiler path
+        uses: ./tools-revision/.github/actions/windows-hardware-inputs
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: source/${{ env.LAPTOP_DIR }}/.nvmrc
+          package-manager-cache: false
+      - name: Select the pinned frontend package manager
+        id: frontend
+        working-directory: source/${{ env.LAPTOP_DIR }}
+        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts" --select
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.frontend.outputs.manager == 'pnpm'
+        with:
+          package_json_file: source/${{ env.LAPTOP_DIR }}/package.json
+          version: ${{ steps.frontend.outputs.version }}
+          run_install: false
+      - name: Populate the runner's locked frontend dependency cache
+        working-directory: source/${{ env.LAPTOP_DIR }}
+        run: node "$env:GITHUB_WORKSPACE/tools-revision/.github/scripts/verify-package-node.ts" --install
+      - name: Populate the runner's Cargo cache
+        shell: cmd
+        run: |
+          rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path "tools-revision/tools/windows-hardware/Cargo.toml" || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path "source/%HOST_DIR%/Cargo.toml" || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path "source/%LAPTOP_DIR%/src-tauri/Cargo.toml" || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path source\prototypes\windows-audio\output\Cargo.toml || exit /b 1
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path source\prototypes\windows-input\Cargo.toml || exit /b 1
+      - uses: ./tools-revision/.github/actions/msvc
+      - name: Test staging with synthetic inputs
+        shell: cmd
+        run: cargo test --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml
+      - name: Build both installers offline
+        shell: cmd
+        run: cargo run --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml -- build source "%RUNNER_TEMP%\windows-hardware" "%TAG%" || exit /b 1
+      - name: Require unsigned preview installers
+        shell: pwsh
+        run: |
+          foreach ($name in 'Stream-IO-Desktop.exe', 'Stream-IO-Laptop.exe') {
+            $file = Join-Path $env:RUNNER_TEMP "windows-hardware\$name"
+            $status = (Get-AuthenticodeSignature -LiteralPath $file).Status
+            Write-Output "$name signing status $status"
+            if ($status -ne 'NotSigned') { throw 'Unexpected signature status' }
+          }
+      - name: Install, check payloads and uninstall on this disposable runner without launching the apps
+        shell: cmd
+        run: cargo run --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml -- smoke source "%RUNNER_TEMP%\windows-hardware" "%TAG%"
+      - name: Verify both installers and bind the four file hashes to this job
+        id: inspect
+        shell: cmd
+        run: cargo run --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml -- inspect "%RUNNER_TEMP%\windows-hardware"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-hardware-663c2fb7cdedba9919abd841a196ee0716bf0e31
+          path: ${{ runner.temp }}/windows-hardware/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

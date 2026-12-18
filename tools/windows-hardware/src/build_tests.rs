@@ -852,3 +852,10 @@ fn inno_version_is_validated_by_the_pinned_compiler() {
     assert!(guard.next().unwrap().trim_start().starts_with("#error "));
     assert_eq!(guard.next(), Some("#endif"));
 }
+
+#[test]
+fn diagnostics_candidate_requires_the_merged_revision() -> Result<()> {
+    release::check_tag("v0.5.0-rc.1", "663c2fb7cdedba9919abd841a196ee0716bf0e31")?;
+    assert!(release::check_tag("v0.5.0-rc.1", REVISION).is_err());
+    Ok(())
+}
