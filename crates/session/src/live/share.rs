@@ -1,7 +1,7 @@
 //! A display request is single-use, cannot restore or save synthetic preferences
 //! and cannot be passed to the live test's retry API.
 use super::{
-    Failure, Preset, Profile, Report, Request, Result, Role, Stage,
+    Failure, Preset, Profile, Report, Request, Result, Role, Stage, TransportMeasurements,
     approval::Mode,
     gameplay::{Handle, Reason, Session},
     supervisor,
@@ -37,7 +37,7 @@ impl ShareLength {
         self.seconds() * 60
     }
 
-    /// Tick ceiling for run_window_120 only. Other shares use ticks().
+    /// Tick ceiling for all 120 fps windows. Other shares use ticks().
     pub const fn ticks_120(self) -> u32 {
         self.seconds() * 120
     }
@@ -472,13 +472,28 @@ impl Share {
         mbps: u32,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
+        self.run_window_measured(length, height, fps, Some(mbps), cancel)
+            .map(|(report, _)| report)
+    }
+
+    /// Installed, view-only attempt. None selects the profile default.
+    /// Only 120 fps hosts observe the two-picture send and wait intervals.
+    pub fn run_window_measured(
+        self,
+        length: ShareLength,
+        height: u32,
+        fps: u32,
+        mbps: Option<u32>,
+        cancel: impl Fn() -> bool,
+    ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
         let panel = Panel::select(height, fps)?;
         let rate = match mbps {
-            120 => Bitrate::Mbps120,
-            240 => Bitrate::Mbps240,
+            None => Bitrate::Default,
+            Some(120) => Bitrate::Mbps120,
+            Some(240) => Bitrate::Mbps240,
             _ => return Err(Failure::At(Stage::Approval)),
         };
-        self.execute(length, Surface::Window(panel, rate), cancel)
+        self.execute_measured(length, Surface::Window(panel, rate), cancel)
     }
 
     /// The caller owns a local, attended control surface throughout this
@@ -501,6 +516,16 @@ impl Share {
         surface: Surface,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
+        self.execute_measured(length, surface, cancel)
+            .map(|(report, _)| report)
+    }
+
+    fn execute_measured(
+        self,
+        length: ShareLength,
+        surface: Surface,
+        cancel: impl Fn() -> bool,
+    ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
         let handle = surface.channels().map(Session::handle);
         let stopped = || cancel() || handle.as_ref().is_some_and(Handle::requested);
         if stopped() {
@@ -525,7 +550,7 @@ impl Share {
         let dir = approved.dir.clone();
         let fence = dir.join("share.active");
         File::create_new(&fence).map_err(|_| Failure::Cleanup)?;
-        let result = supervisor::run(approved, stopped);
+        let result = supervisor::run_measured(approved, stopped);
         let result = if !matches!(result, Err(Failure::Cleanup)) && fs::remove_file(&fence).is_err()
         {
             Err(Failure::Cleanup)

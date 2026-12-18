@@ -233,6 +233,26 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
         (request, 1080, 60)
     };
     let result = match mbps {
+        _ if fps == 120 && height == 1440 => request
+            .run_window_measured(length, height, fps, mbps, stop)
+            .map(|(report, transport)| {
+                if host {
+                    assert!(
+                        transport
+                            .writes()
+                            .map(|(tick, _)| tick)
+                            .eq(report.frames.iter().map(|frame| frame.tick))
+                    );
+                    // The first ACK may arrive before the second send. Only
+                    // tick zero can have blocked the two-picture window.
+                    let waits: Vec<_> = transport.ack_waits().collect();
+                    assert!(matches!(waits.as_slice(), [] | [(0, _)]));
+                } else {
+                    assert_eq!(transport.writes().count(), 0);
+                    assert_eq!(transport.ack_waits().count(), 0);
+                }
+                report
+            }),
         Some(rate) => request.run_window_bitrate(length, height, fps, rate, stop),
         None if fps == 120 => request.run_window_120(length, height, stop),
         None if height == 1440 => request.run_window_1440(length, stop),
