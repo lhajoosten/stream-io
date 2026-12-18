@@ -329,7 +329,10 @@ fn main() {
                 "12" => process::exit(5), // explicit local refusal
                 "13" => thread::sleep(Duration::from_secs(30)),
                 "14" => thread::sleep(Duration::from_millis(5_300)),
-                "15" => process::exit(1), // failed source, no known cause
+                "15" => {
+                    eprintln!("category=error stage=process-dxgi-input");
+                    process::exit(1);
+                }
                 _ => (),
             }
             display_rate

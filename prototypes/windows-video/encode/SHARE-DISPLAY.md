@@ -254,6 +254,12 @@ including warm-up, starting at zero and skipping obsolete work. The trial
 has a 20-second encoder deadline and a 25-second budget from approval
 including setup and drain.
 
+If conversion or sample preparation reaches the approved end time, the
+host discards the unsubmitted picture and drains previously accepted inputs.
+No new frame enters the encoder after the final deadline check. A stale
+picture before that deadline still fails the share. Route and owner checks
+remain mandatory, including during drain.
+
 The binary stdout pipe carries the [live SIO1 records](README.md) and
 `END1` count after matched drain and encoder shutdown. Each SIO1 record
 includes the selected bitrate in bps. A mismatch ends the run. One validated unit

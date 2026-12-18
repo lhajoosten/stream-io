@@ -229,7 +229,7 @@ public:
 
     void before_submit() {
         verify();
-        if (!images_.take(encoder::qpc(), deadline_, frequency_)) {
+        if (!images_.before_submit(encoder::qpc(), deadline_, frequency_)) {
             throw Failure{"display-stale-before-submit", Exit::error};
         }
     }

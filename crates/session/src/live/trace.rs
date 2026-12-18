@@ -120,6 +120,7 @@ struct History {
     tcp_before: Option<(u32, Option<u32>)>,
     tcp_end: Option<(u32, Option<u32>)>,
     exit: Option<u8>,
+    encoder: Option<(super::EncoderCategory, super::EncoderStage)>,
     pending: VecDeque<(u32, Instant)>,
 }
 
@@ -179,7 +180,17 @@ impl Recorder {
 
     pub fn finish(self) -> DesktopTrace {
         let mut trace = DesktopTrace::default();
-        self.update(|history| trace = std::mem::take(&mut history.trace));
+        self.update(|history| {
+            trace = std::mem::take(&mut history.trace);
+            // stderr can arrive on either side of the worker's EOF. Join
+            // the two observations only after the supervisor drains the pipe.
+            if let (Some(incident), Some((category, stage))) =
+                (&mut trace.incident, history.encoder)
+            {
+                incident.encoder_category = Some(category);
+                incident.encoder_stage = Some(stage);
+            }
+        });
         trace
     }
 
@@ -232,10 +243,16 @@ impl Recorder {
             };
             for &byte in &buffer[..count] {
                 if byte == b'\n' {
-                    if let Some(bytes) = line.get(..len)
-                        && let Some(row) = native(bytes, host, ticks)
-                    {
-                        self.update(|h| h.trace.push(row));
+                    if let Some(bytes) = line.get(..len) {
+                        if let Some(row) = native(bytes, host, ticks) {
+                            self.update(|h| h.trace.push(row));
+                        } else if host
+                            && let Some(failure) = super::evidence::encoder_failure(bytes)
+                        {
+                            self.update(|h| {
+                                h.encoder.get_or_insert(failure);
+                            });
+                        }
                     }
                     len = 0;
                 } else if let Some(slot) = line.get_mut(len) {
@@ -344,6 +361,8 @@ impl Recorder {
                 os_error,
                 operation_us: at.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
                 helper_exit: h.exit,
+                encoder_category: None,
+                encoder_stage: None,
                 last_sent: tick(11),
                 last_ack: tick(12),
                 last_received: tick(13),

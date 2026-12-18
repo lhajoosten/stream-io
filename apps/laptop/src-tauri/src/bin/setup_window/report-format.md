@@ -48,5 +48,10 @@ retransmitted bytes describe the local socket. Empty fields mean unavailable.
 An observed disconnect can follow a failure on the peer. Check both sides.
 Older reports have no interruption details.
 
+On the host, encoder_category records error, mismatch or unsupported when
+available. encoder_stage names a recognized failure point or reports other.
+These fields supplement the first observed failure. Older reports and lost
+helper messages can leave both blank. Raw helper output is never exported.
+
 host-only/ holds separate PC records without a matching laptop record.
 The PC backup ZIP uses this layout too. Never infer a match from save time.

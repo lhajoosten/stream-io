@@ -60,7 +60,7 @@ impl Archive {
 
 fn write(store: &Store, mut zip: Archive) -> Result<(usize, usize, usize)> {
     let mut incidents = String::from(
-        "run,role,operation,cause,os_error,operation_us,helper_exit,last_sent,last_ack,last_received,last_reply,tcp_rtt_us,tcp_retransmitted_bytes\n",
+        "run,role,operation,cause,os_error,operation_us,helper_exit,last_sent,last_ack,last_received,last_reply,tcp_rtt_us,tcp_retransmitted_bytes,encoder_category,encoder_stage\n",
     );
     let ids = store.recent(false)?;
     let total = ids.len().min(LIMIT);
@@ -141,6 +141,8 @@ fn incident_row(csv: &mut String, report: &super::Report) -> Result<()> {
         "last_reply",
         "tcp_rtt_us",
         "tcp_retransmitted_bytes",
+        "encoder_category",
+        "encoder_stage",
     ] {
         csv.push(',');
         match &values[field] {

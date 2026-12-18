@@ -295,7 +295,7 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
             "window-1440-exit" | "window-1440-stall" | "window-1440-truncated"
         )
     {
-        use stream_io_native_session::live::{Cause, Operation};
+        use stream_io_native_session::live::{Cause, EncoderCategory, EncoderStage, Operation};
         let incident = trace.incident().expect("missing failure evidence");
         if case == "window-1440-truncated" {
             assert_eq!(incident.operation, Operation::EncoderRead);
@@ -306,6 +306,8 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
             assert_eq!(incident.cause, Cause::IdleDeadline);
         } else {
             assert_eq!(incident.helper_exit, Some(1));
+            assert_eq!(incident.encoder_category, Some(EncoderCategory::Error));
+            assert_eq!(incident.encoder_stage, Some(EncoderStage::ProcessDxgiInput));
         }
         let observation = match case {
             "window-1440-exit" => EncoderObservation::ExitError,
