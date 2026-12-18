@@ -1,0 +1,12 @@
+version: 1
+managers:
+  - npm
+updates:
+  groups:
+    react:
+      ecosystem: npm
+      packages:
+        - react
+        - react-dom
+      manifests:
+        - apps/laptop/package.json
