@@ -9,7 +9,7 @@ publish = false
 rcgen = { version = "=0.14.12", default-features = false, features = ["ring", "zeroize"] }
 ring = "=0.17.14"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
-socket2 = "=0.6.5"
+socket2 = "=0.6.6"
 subtle = "=2.6.1"
 time = "=0.3.55"
 zeroize = "=1.9.2"

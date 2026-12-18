@@ -44,6 +44,8 @@ for exclusions, including brand assets and promotional media.
 
 ## Verify the change
 
+For the installed streaming path, start with the [system map and change impact](docs/architecture.md) and [single-machine replay](tests/replay/README.md).
+
 Run the local suites that cover the affected entry points. Use a disposable
 Windows VM for tests that open owned windows, run installer lifecycles, or use
 test profiles and registrations. For changes to physical capture, presentation,
