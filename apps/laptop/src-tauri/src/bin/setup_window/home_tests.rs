@@ -449,7 +449,7 @@ fn hardware_motion_repeated_start_uses_one_worker_and_keeps_stop() {
 fn export_only_from_the_idle_hardware_viewer() {
     assert!(matches!(
         hardware(Role::Laptop).command("desktop_export"),
-        Some(Reply::Export(_))
+        Some(Reply::Export(Role::Laptop, _))
     ));
     assert!(hardware(Role::Host).command("desktop_export").is_none());
     assert!(home(Role::Laptop).command("desktop_export").is_none());
@@ -463,8 +463,22 @@ fn export_only_from_the_idle_hardware_viewer() {
 #[test]
 #[cfg(not(windows))]
 fn export_requires_installed_pair_storage() {
-    let Some(Reply::Export(export)) = hardware(Role::Laptop).command("desktop_export") else {
+    let Some(Reply::Export(role, export)) = hardware(Role::Laptop).command("desktop_export") else {
         panic!()
     };
-    assert!(export().is_err());
+    assert!(export(role).is_err());
+}
+
+#[test]
+fn offline_host_export_is_role_bound() {
+    assert!(matches!(
+        hardware(Role::Host).command("desktop_host_export"),
+        Some(Reply::Export(Role::Host, _))
+    ));
+    assert!(
+        hardware(Role::Laptop)
+            .command("desktop_host_export")
+            .is_none()
+    );
+    assert!(home(Role::Host).command("desktop_host_export").is_none());
 }

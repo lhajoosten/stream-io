@@ -43,12 +43,14 @@ fn next(
     let mut encoded = None;
     loop {
         watch.control.io_phase()?;
-        if ack_ready(tls)? {
+        if ack_ready(tls).inspect_err(|_| watch.trace.begin(super::Operation::Ack))? {
+            watch.trace.begin(super::Operation::Ack);
             timing.confirm_pipelined(&mut tls.conn.reader(), id, h1)?;
             if watch.trace.enabled() {
                 watch.trace.acked(Instant::now(), None);
             }
             *pending = None;
+            watch.trace.begin(super::Operation::EncoderRead);
             break;
         }
         if encoded.is_some() {
@@ -95,6 +97,14 @@ pub(super) fn send(
     let mut transport =
         TransportMeasurements::with_capacity(if display { stream.ticks } else { 0 });
     let observe = |step: Step| {
+        if display {
+            watch.trace.begin(match step {
+                Step::EncoderRead => super::Operation::EncoderRead,
+                Step::EncoderDrain => super::Operation::EncoderDrain,
+                Step::Send => super::Operation::Send,
+                _ => super::Operation::Ack,
+            });
+        }
         if display {
             watch.progress(step.stage())
         } else {
@@ -162,7 +172,8 @@ pub(super) fn send(
     })();
     drop(request);
     drop(ready);
-    if transfer.is_err() {
+    if let Err(error) = &transfer {
+        watch.trace.error(error.as_ref());
         // If a reply failed while the pipe was blocked, the supervisor must
         // terminate the encoder to release the read before we can join it.
         watch.abort();

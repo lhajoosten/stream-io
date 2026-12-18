@@ -21,6 +21,8 @@ mod archive;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Report {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    incident: Option<stream_io_native_session::live::Incident>,
     version: u8,
     run: Id,
     paired: bool,
@@ -121,6 +123,16 @@ fn timestamp() -> Result<u64> {
 struct Store(PathBuf);
 
 impl Store {
+    fn extras(&self) -> Result<Vec<Id>> {
+        let mut ids = Vec::new();
+        for id in self.recent(true)? {
+            if !self.path(id, false).try_exists()? {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
     fn path(&self, id: Id, host: bool) -> PathBuf {
         let role = if host { "host" } else { "laptop" };
         self.0.join(format!("{}-{role}.json", hex(id)))
@@ -197,6 +209,39 @@ impl Store {
 }
 
 impl Reports for Store {
+    fn offered(&self) -> Result<Vec<Id>> {
+        Ok(self.recent(true)?.into_iter().take(LIMIT).collect())
+    }
+    fn wanted(&self, offered: &[Id]) -> Result<Vec<Id>> {
+        let mut pending = Vec::new();
+        for &id in offered {
+            if !self.path(id, true).try_exists()? {
+                pending.push(id);
+            }
+        }
+        // Prioritize matching evidence over host-only records on an unstable link.
+        let local = self.recent(false)?;
+        pending.sort_by_key(|id| !local.contains(id));
+        Ok(pending)
+    }
+    fn retained(&self, id: Id) -> Result<Vec<u8>> {
+        let report = self.read(id, true)?.ok_or("report expired")?;
+        Ok(serde_json::to_vec(&report)?)
+    }
+    fn recovered(&mut self, id: Id, bytes: &[u8]) -> Result<()> {
+        if self.path(id, false).try_exists()? {
+            return self.accept(id, bytes);
+        }
+        let report = Report::parse(bytes, id, true)?;
+        if self.path(id, true).try_exists()? {
+            return Err("duplicate recovery".into());
+        }
+        self.save(&report)?;
+        for old in self.extras()?.into_iter().skip(LIMIT) {
+            fs::remove_file(self.path(old, true))?;
+        }
+        Ok(())
+    }
     fn missing(&self) -> Result<Vec<Id>> {
         let mut missing = Vec::new();
         for id in self.recent(false)?.into_iter().take(LIMIT) {
@@ -255,6 +300,7 @@ pub(super) fn collect(
     let host = role == Role::Host;
     let mut store = Store(pair.directories()?.0);
     store.save(&Report {
+        incident: trace.incident(),
         version: 1,
         run,
         paired: id.is_some(),
@@ -279,8 +325,17 @@ pub(super) fn collect(
     if id.is_none() {
         return Ok("local");
     }
-    if stopped() || outcome == "cleanup" || pair.sync(&mut store, stopped).is_err() {
+    if stopped() || outcome == "cleanup" {
         return Ok("pending");
+    }
+    // Each attempt authenticates afresh. A partially received file never
+    // becomes visible and the next request excludes already saved reports.
+    let mut result = pair.sync(&mut store, &stopped);
+    if result.is_err() && !stopped() {
+        result = pair.sync(&mut store, &stopped);
+    }
+    if let Err(error) = result {
+        return Ok(sync_error(error.as_ref()));
     }
     if !host && !store.path(run, true).try_exists()? {
         return Ok("pending");
@@ -288,10 +343,51 @@ pub(super) fn collect(
     Ok(if host { "saved" } else { "paired" })
 }
 
-pub(crate) fn export() -> Result<(usize, usize, u64)> {
+fn sync_error(error: &(dyn std::error::Error + 'static)) -> &'static str {
+    use std::io::ErrorKind;
+    match error.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+        Some(ErrorKind::TimedOut | ErrorKind::WouldBlock) => "sync_timeout",
+        Some(
+            ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof,
+        ) => "sync_lost",
+        Some(ErrorKind::PermissionDenied) => "sync_denied",
+        _ => "sync_failed",
+    }
+}
+
+pub(super) fn recover(role: Role, stop: impl Fn() -> bool + Sync) -> &'static str {
+    let Ok(pair) = Pair::installed(role) else {
+        return "sync_unavailable";
+    };
+    let Ok((cache, _)) = pair.directories() else {
+        return "sync_unavailable";
+    };
+    let mut store = Store(cache);
+    if let Err(error) = pair.recover(&mut store, &stop) {
+        return if stop() {
+            "cancelled"
+        } else {
+            sync_error(error.as_ref())
+        };
+    }
+    if role == Role::Laptop {
+        match store.missing() {
+            Ok(ids) if !ids.is_empty() => return "sync_partial",
+            Err(_) => return "sync_unavailable",
+            _ => (),
+        }
+    }
+    "synced"
+}
+
+pub(crate) type Export = (usize, usize, u64, usize);
+pub(crate) fn export(role: Role) -> Result<Export> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.try_lock().map_err(|_| "export busy")?;
-    let (cache, exports) = Pair::installed(Role::Laptop)?.directories()?;
+    let (cache, exports) = Pair::installed(role)?.directories()?;
     archive::export(&Store(cache), &exports)
 }
 

@@ -567,11 +567,13 @@ impl Share {
         if stopped() {
             return Err(Failure::Cancelled);
         }
+        recorder.begin(super::Operation::Approval);
         let approval = self.approve(length, surface, &stopped);
         if stopped() {
             return Err(Failure::Cancelled);
         }
         let approved = approval.map_err(|error| {
+            recorder.error(error.as_ref());
             if let Some(refusal) = error.downcast_ref::<WindowRefusal>() {
                 refusal.0
             } else if handle.as_ref().and_then(Handle::reason) == Some(Reason::Timeout) {

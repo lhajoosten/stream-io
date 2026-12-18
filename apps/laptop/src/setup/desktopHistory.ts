@@ -91,6 +91,10 @@ export function readEvents(data: unknown, role: Role, budget: number, fps: numbe
     collection !== "saved" &&
     collection !== "paired" &&
     collection !== "pending" &&
+    collection !== "sync_failed" &&
+    collection !== "sync_timeout" &&
+    collection !== "sync_denied" &&
+    collection !== "sync_lost" &&
     collection !== "local" &&
     collection !== "error"
   )

@@ -1,8 +1,8 @@
 //! The caller owns the only child. The I/O worker can block on pipes or
 //! TLS but cannot launch, save or retry independently after cancellation.
 use super::{
-    Approved, Failure, IO_TIMEOUT, LISTEN, Presenter, Report, Result, Role, Stage, Step,
-    TransportMeasurements,
+    Approved, Cause, Failure, IO_TIMEOUT, LISTEN, Operation, Presenter, Report, Result, Role,
+    Stage, Step, TransportMeasurements,
     diagnostics::{EncoderObservation, Progress},
     engine::Monitor,
     pending,
@@ -135,9 +135,14 @@ pub(super) fn run_measured(
         trace: trace.clone(),
     };
     let control = watch.control.clone();
+    trace.begin(Operation::Setup);
+    let evidence = trace.clone();
     let worker = thread::Builder::new()
         .spawn(move || {
             let result = super::transfer(trial, watch);
+            if let Err(error) = &result {
+                evidence.error(error.as_ref());
+            }
             (result, Instant::now())
         })
         .map_err(|_| Failure::At(Stage::Setup))?;
@@ -154,17 +159,35 @@ pub(super) fn run_measured(
     let mut observation = EncoderObservation::Interrupted;
     let mut status = loop {
         if cancel() {
+            trace.interrupt(Cause::Cancelled, None);
             break Err(Failure::Cancelled);
         }
         if let Some(limit) = progress.expired(Instant::now()) {
             observation = EncoderObservation::Deadline(limit);
+            trace.interrupt(
+                if limit == super::Limit::Total {
+                    Cause::TotalDeadline
+                } else {
+                    Cause::IdleDeadline
+                },
+                None,
+            );
             break Err(progress.failure(Some(limit)));
         }
         if let Some(process) = child.as_mut() {
             // Read first, then confirm the supervised process was still alive
             // after collection. Discard a racing exit, including any PID reuse.
             let snapshot = monitor.as_ref().and_then(Monitor::snapshot);
-            match process.try_wait() {
+            let child_status = process.try_wait();
+            match &child_status {
+                Ok(Some(exit)) if !exit.success() => {
+                    trace.helper_exit(exit.code());
+                    trace.interrupt(Cause::HelperExit, None);
+                }
+                Err(error) => trace.error(error),
+                _ => (),
+            }
+            match child_status {
                 Ok(Some(status)) if status.success() => {
                     monitor = None;
                     if let Some(reply) = waiting.take() {
@@ -203,12 +226,21 @@ pub(super) fn run_measured(
             Ok(Event::Progress(stage, step, at)) => {
                 if let Some(limit) = progress.expired(at) {
                     observation = EncoderObservation::Deadline(limit);
+                    trace.interrupt(
+                        if limit == super::Limit::Total {
+                            Cause::TotalDeadline
+                        } else {
+                            Cause::IdleDeadline
+                        },
+                        None,
+                    );
                     break Err(progress.failure(Some(limit)));
                 }
                 progress.advance(stage, step, at);
             }
             Ok(Event::Launch(mut command, reply)) => {
                 if cancel() {
+                    trace.interrupt(Cause::Cancelled, None);
                     break Err(Failure::Cancelled);
                 }
                 if trace.enabled() {
@@ -257,6 +289,11 @@ pub(super) fn run_measured(
             owner.finish();
         }
     }
+    if trace.enabled()
+        && let Some(tcp) = socket.as_ref()
+    {
+        trace.tcp_end(super::network::tcp_sample(tcp));
+    }
     control.stop();
     drop(rx);
     drop(waiting);
@@ -283,6 +320,7 @@ pub(super) fn run_measured(
             loop {
                 match process.try_wait() {
                     Ok(Some(exit)) if exit.code() == Some(5) => {
+                        trace.helper_exit(exit.code());
                         status = Err(if host {
                             Failure::Cancelled
                         } else {
@@ -291,6 +329,7 @@ pub(super) fn run_measured(
                         break;
                     }
                     Ok(Some(exit)) if window_host && !exit.success() => {
+                        trace.helper_exit(exit.code());
                         observation = EncoderObservation::failed_exit(exit.code());
                         break;
                     }
@@ -383,6 +422,7 @@ pub(super) fn run_measured(
             _ => failure,
         })?;
     if cancel() {
+        trace.interrupt(Cause::Cancelled, None);
         return Err(Failure::Cancelled);
     }
     if save {

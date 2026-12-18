@@ -14,6 +14,7 @@ pub type Id = [u8; 16];
 pub const LIMIT: usize = 20;
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 const OPEN: &[u8; 4] = b"DGN1";
+const RECOVER: &[u8; 4] = b"DGN2";
 
 pub struct Pair {
     dir: PathBuf,
@@ -76,6 +77,25 @@ impl Pair {
         reports: &mut impl Reports,
         stopped: impl Fn() -> bool + Sync,
     ) -> Result<()> {
+        self.run(reports, stopped, false)
+    }
+
+    /// Explicit report-only recovery on both machines. Never implicitly
+    /// offer a host inventory to an automatic post-stream request.
+    pub fn recover(
+        &self,
+        reports: &mut impl Reports,
+        stopped: impl Fn() -> bool + Sync,
+    ) -> Result<()> {
+        self.run(reports, stopped, true)
+    }
+
+    fn run(
+        &self,
+        reports: &mut impl Reports,
+        stopped: impl Fn() -> bool + Sync,
+        recovery: bool,
+    ) -> Result<()> {
         let owner = Control::new();
         // Forward Stop to the same nonblocking I/O control used for streaming,
         // including while a peer is silent in the handshake or close.
@@ -93,7 +113,7 @@ impl Pair {
                     }
                 }
             })?;
-            let result = self.exchange(reports, &stopped, Events::Window(owner));
+            let result = self.exchange(reports, &stopped, Events::Window(owner), recovery);
             drop(done);
             result
         })
@@ -104,21 +124,29 @@ impl Pair {
         reports: &mut impl Reports,
         stopped: impl Fn() -> bool,
         mut control: Events<'_>,
+        recovery: bool,
     ) -> Result<()> {
+        let opening = if recovery { RECOVER } else { OPEN };
+        let budget = if recovery {
+            std::time::Duration::from_secs(30)
+        } else {
+            IO_TIMEOUT
+        };
         let current = |p: &Profile| !stopped() && p.binding() == self.binding;
         match self.role {
             Role::Host => {
                 let (profile, mut stream, id) = open_host_while(
                     &self.dir,
-                    IO_TIMEOUT,
-                    OPEN,
+                    budget,
+                    opening,
                     Route::Discovery,
                     &mut control,
                     None,
                     current,
                 )?;
-                stream.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
-                respond(&mut stream, reports, |stream, bytes| {
+                stream.sock.phase(budget, IO_TIMEOUT);
+                stream.sock.tcp.set_nodelay(true)?;
+                let send = |stream: &mut crate::HostStream, bytes: &[u8]| {
                     profile.try_authorized(|| {
                         if !current(&profile) {
                             return Err("diagnostic transfer stopped".into());
@@ -127,7 +155,15 @@ impl Pair {
                         stream.flush()?;
                         Ok(())
                     })
-                })?;
+                };
+                let offer = if recovery {
+                    let ids = reports.offered()?;
+                    send(&mut stream, &request(ids.clone())?)?;
+                    Some(ids)
+                } else {
+                    None
+                };
+                respond(&mut stream, reports, offer.as_deref(), send)?;
                 receive(&mut stream, b"CLOS", &id)?;
                 close_host_inner(&profile, stream, id, &control)
             }
@@ -139,13 +175,19 @@ impl Pair {
                 let (profile, mut stream, id) = open_client_while(
                     profile,
                     &stopped,
-                    OPEN,
+                    opening,
                     true,
                     Route::Discovery,
                     Some(&control),
                 )?;
-                stream.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
-                let request = request(reports.missing()?)?;
+                stream.sock.phase(budget, IO_TIMEOUT);
+                stream.sock.tcp.set_nodelay(true)?;
+                let request = if recovery {
+                    let offered = read_ids(&mut stream)?;
+                    request(reports.wanted(&offered)?)?
+                } else {
+                    request(reports.missing()?)?
+                };
                 profile.try_authorized(|| {
                     if stopped() {
                         return Err("diagnostic transfer stopped".into());
@@ -161,7 +203,11 @@ impl Pair {
                             if stopped() {
                                 return Err("diagnostic transfer stopped".into());
                             }
-                            reports.accept(*raw, &bytes)
+                            if recovery {
+                                reports.recovered(*raw, &bytes)
+                            } else {
+                                reports.accept(*raw, &bytes)
+                            }
                         })?;
                     }
                 }
@@ -196,6 +242,19 @@ pub trait Reports {
     fn missing(&self) -> Result<Vec<Id>>;
     fn host_report(&self, id: Id) -> Result<Option<Vec<u8>>>;
     fn accept(&mut self, id: Id, bytes: &[u8]) -> Result<()>;
+    // Existing automatic-only stores must explicitly opt in to recovery.
+    fn offered(&self) -> Result<Vec<Id>> {
+        Err("report recovery unavailable".into())
+    }
+    fn wanted(&self, _offered: &[Id]) -> Result<Vec<Id>> {
+        Err("report recovery unavailable".into())
+    }
+    fn retained(&self, _id: Id) -> Result<Vec<u8>> {
+        Err("report recovery unavailable".into())
+    }
+    fn recovered(&mut self, _id: Id, _bytes: &[u8]) -> Result<()> {
+        Err("report recovery unavailable".into())
+    }
 }
 
 fn request(ids: Vec<Id>) -> Result<Vec<u8>> {
@@ -207,24 +266,36 @@ fn request(ids: Vec<Id>) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn respond<S: Read>(
-    stream: &mut S,
-    reports: &impl Reports,
-    mut send: impl FnMut(&mut S, &[u8]) -> Result<()>,
-) -> Result<()> {
+fn read_ids(stream: &mut impl Read) -> Result<Vec<Id>> {
     let mut count = [0];
     stream.read_exact(&mut count)?;
     if count[0] as usize > LIMIT {
         return Err("too many diagnostic requests".into());
     }
-    let mut seen = std::collections::BTreeSet::new();
+    let mut ids = Vec::new();
     for _ in 0..count[0] {
         let mut id = [0; 16];
         stream.read_exact(&mut id)?;
-        if !seen.insert(id) {
+        if ids.contains(&id) {
             return Err("duplicate diagnostic request".into());
         }
-        let data = reports.host_report(id)?.unwrap_or_default();
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+fn respond<S: Read>(
+    stream: &mut S,
+    reports: &impl Reports,
+    offered: Option<&[Id]>,
+    mut send: impl FnMut(&mut S, &[u8]) -> Result<()>,
+) -> Result<()> {
+    for id in read_ids(stream)? {
+        let data = match offered {
+            Some(ids) if ids.contains(&id) => reports.retained(id)?,
+            Some(_) => return Err("diagnostic report not offered".into()),
+            None => reports.host_report(id)?.unwrap_or_default(),
+        };
         if data.len() > MAX_BYTES {
             return Err("oversized diagnostic report".into());
         }
@@ -253,6 +324,8 @@ mod tests {
     use super::*;
     #[test]
     fn bounded_framing_rejects_truncation_and_excess_before_allocation() {
+        assert!(read_ids(&mut request(vec![[1; 16], [1; 16]]).unwrap().as_slice()).is_err());
+        assert!(read_ids(&mut &[1, 2, 3][..]).is_err());
         assert!(request(vec![[0; 16]; LIMIT + 1]).is_err());
         assert!(read_report(&mut &[0, 0, 0, 2, 1][..]).is_err());
         assert!(read_report(&mut &[255; 4][..]).is_err());

@@ -69,3 +69,28 @@ fn collected_trial_retains_extended_history_and_only_derived_correlation() {
     assert_eq!(trace.events().count(), 5400);
     assert_ne!(trace.attempt.unwrap().0, [5; 16]);
 }
+
+#[test]
+fn first_failure_survives_shutdown_and_preserves_partial_progress() {
+    use crate::live::{Cause, Operation};
+    let recorder = Recorder::collecting();
+    recorder.tcp_before(Some((81, Some(300))));
+    recorder.event(13, 8, Duration::ZERO, 0);
+    recorder.event(15, 7, Duration::ZERO, 0);
+    recorder.begin(Operation::Reply);
+    recorder.error(&std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+    recorder.begin(Operation::Close);
+    recorder.interrupt(Cause::Cancelled, None);
+    recorder.tcp_end(Some((117, Some(200))));
+    let incident = recorder.finish().incident().unwrap();
+    assert_eq!(incident.cause, Cause::ConnectionReset);
+    assert_eq!(incident.operation, Operation::Reply);
+    assert_eq!(
+        (incident.last_received, incident.last_reply),
+        (Some(8), Some(7))
+    );
+    assert_eq!(
+        (incident.tcp_retransmitted_bytes, incident.tcp_rtt_us),
+        (Some(36), Some(200))
+    );
+}

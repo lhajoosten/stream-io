@@ -406,6 +406,9 @@ picture count toward **Skipped source ticks** only. Neither count
 establishes packet loss, a display stall or its cause. Review **Frame timings**
 on a successful run. Enable **Collect diagnostics** on both machines before
 testing and choose **Export diagnostics ZIP** on the laptop after the trials.
+If a report is missing, choose **Sync saved reports** on the gaming PC,
+then on the laptop within 30 seconds. Export the ZIP again. If the peer
+is unreachable, select **Save host ZIP** locally on the gaming PC.
 If collection is off, preserve **Local frame history** manually on both
 devices before leaving each result, including after an interruption. See the
 [desktop timing comparison](../measurement/live-diagnostics.md#compare-installed-desktop-sessions)

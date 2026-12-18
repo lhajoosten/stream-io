@@ -107,6 +107,9 @@ impl Timing {
         let (tag, packet) = message_data;
         let n = self.probes.len() as u64;
         let previous = self.probes.last().map_or(0, |p| p.h4);
+        if let Some((recorder, _)) = trace {
+            recorder.begin(super::Operation::Send);
+        }
         let (h1, offer) = profile.try_authorized(|| {
             let start = trace.map(|_| std::time::Instant::now());
             let h1 = stamp(&mut self.host_hz)?;
@@ -125,6 +128,9 @@ impl Timing {
             }
             Ok((h1, offer))
         })?;
+        if let Some((recorder, _)) = trace {
+            recorder.begin(super::Operation::Ack);
+        }
         let (c2, c3) = self.read_ack(tls, id)?;
         let reply = offer
             .map(|(session, challenge)| challenge.answer(tls).map(|answer| (session, answer)))

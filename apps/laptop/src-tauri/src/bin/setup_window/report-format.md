@@ -37,3 +37,16 @@ A failed attempt can have events even without a completion summary.
 12 ACK age, 13 receive, 14 decoder handoff, 15 reply, 16 full-window wait,
 17 oldest outstanding age, 18 rejected updates, 19 decoder output,
 20 encoder input, 21 decoder input. See crates/session/SHARE.md for details.
+
+## Interrupted attempts
+
+interruptions.csv lists the first recorded interruption per device and run.
+operation_us measures time spent in the active operation. Compare the last
+sent and acknowledged ticks with the last received and replied ticks.
+os_error and helper_exit are numeric codes when available. TCP RTT and
+retransmitted bytes describe the local socket. Empty fields mean unavailable.
+An observed disconnect can follow a failure on the peer. Check both sides.
+Older reports have no interruption details.
+
+host-only/ holds separate PC records without a matching laptop record.
+The PC backup ZIP uses this layout too. Never infer a match from save time.

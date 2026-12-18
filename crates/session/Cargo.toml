@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 webpki = { package = "rustls-webpki", version = "=0.103.17", default-features = false, features = ["ring", "std"] }
 ring = "=0.17.14"
@@ -31,6 +32,7 @@ loopback-fixture = []
 setup-test = ["windows-sys/Win32_Storage_FileSystem"]
 # Separate one-shot synthetic and display binaries. No media files or replay.
 live-test = [
+    "dep:serde",
     "dep:rcgen", "dep:spake2", "dep:time", "dep:zeroize", "dep:windows",
     "stream-io-windows/codec", "stream-io-windows/private-directory",
     "windows-sys/Win32_Storage_FileSystem", "windows-sys/Win32_System_Performance",

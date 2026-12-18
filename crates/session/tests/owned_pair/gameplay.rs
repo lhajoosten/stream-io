@@ -232,7 +232,7 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
     } else {
         (request, 1080, 60)
     };
-    let mut trace = stream_io_native_session::live::DesktopTrace::default();
+    let mut trace = stream_io_native_session::live::DesktopTrace::collecting();
     let result = match mbps {
         _ if height == 1440 && fps == 60 => request
             .run_window_traced(length, height, fps, mbps, stop, &mut trace)
@@ -263,6 +263,9 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
         None => request.run_window(length, stop),
     };
     assert_eq!(revoked.get(), revoke);
+    if height == 1440 && result.is_ok() {
+        assert_eq!(trace.incident(), None);
+    }
     if height == 1440
         && let Ok(report) = &result
     {
@@ -292,6 +295,18 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
             "window-1440-exit" | "window-1440-stall" | "window-1440-truncated"
         )
     {
+        use stream_io_native_session::live::{Cause, Operation};
+        let incident = trace.incident().expect("missing failure evidence");
+        if case == "window-1440-truncated" {
+            assert_eq!(incident.operation, Operation::EncoderRead);
+            assert_eq!(incident.cause, Cause::UnexpectedEof);
+            assert_eq!(incident.last_ack, Some(0));
+        } else if case == "window-1440-stall" {
+            assert_eq!(incident.operation, Operation::EncoderRead);
+            assert_eq!(incident.cause, Cause::IdleDeadline);
+        } else {
+            assert_eq!(incident.helper_exit, Some(1));
+        }
         let observation = match case {
             "window-1440-exit" => EncoderObservation::ExitError,
             "window-1440-stall" => EncoderObservation::Deadline(Limit::Inactivity),
