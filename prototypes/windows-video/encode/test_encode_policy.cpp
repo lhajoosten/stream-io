@@ -1,4 +1,5 @@
 #include "annex_b.hpp"
+#include "../desktop_trace.hpp"
 #include "display_policy.hpp"
 #include "encode_policy.hpp"
 #include "live_stream.hpp"
@@ -28,6 +29,78 @@ constexpr std::uint64_t end = 15 * frequency;
 
 void check(bool passed, const char* message) {
     if (!passed) throw std::runtime_error(message);
+}
+
+void check_desktop_trace() {
+    using namespace desktop_trace;
+    static std::string rows;
+    Recorder trace([](const char* line, unsigned size) noexcept {
+        rows.append(line, size);
+        return true;
+    });
+    const Clock::time_point start{};
+    const auto later = start + std::chrono::microseconds(19);
+    trace.acquired(0, 0, 0, start, later);
+    trace.acquired(2, 0, 0, later, later);
+    trace.acquired(3, 5, 2, start, later);
+    trace.acquired(4, 9, 2, start, later);
+    check(rows == "SIO1 1 0 19 0\nSIO1 1 2 0 1\nSIO1 4 2 0 1\n"
+                  "SIO1 1 3 19 0\nSIO1 18 3 0 2\nSIO1 1 4 19 0\n",
+          "refresh, source tick skip and rejected update delta are distinct");
+    rows.clear();
+    trace.input(true, 0, start);
+    trace.input(true, 4, later);
+    trace.output(true, 0, later);
+    trace.output(true, 4, later);
+    check(rows == "SIO1 20 0 0 1\nSIO1 20 4 0 2\nSIO1 3 0 19 1\nSIO1 3 4 0 0\n",
+          "encoder timing must follow input order across skipped ticks");
+    rows.clear();
+    trace.input(false, 5, start);
+    trace.output(false, 5, later);
+    trace.waiting(true, 5, start);
+    trace.waiting(true, 6, later);
+    trace.waiting(false, 8, later);
+    trace.waiting(false, 9, later);
+    check(rows == "SIO1 21 5 0 1\nSIO1 19 5 19 0\nSIO1 9 5 0 0\nSIO1 10 5 19 0\n",
+          "decoder timing and a single wait across repeated paints");
+    rows.clear();
+    trace.interval(Event::readback, 8, later, start);
+    trace.interval(Event::readback, 8, start, start + std::chrono::hours(2));
+    check(rows.empty(), "invalid timing must not wrap");
+    Recorder broken([](const char*, unsigned) noexcept { return false; });
+    broken.input(true, 0, start);
+    check(!broken.enabled(), "failed trace sink disabled");
+
+    trace.input(true, 7, start);
+    trace.output(true, 8, later);
+    check(!trace.enabled() && rows == "SIO1 20 7 0 1\n",
+          "unmatched output cannot acquire another picture's timing");
+}
+
+void check_trace_budget() {
+    using namespace desktop_trace;
+    constexpr unsigned ticks = 120 * 65 * 60;
+    static unsigned lines = 0;
+    Recorder trace([](const char* row, unsigned size) noexcept {
+        if (!size || row[size - 1] != '\n') return false;
+        ++lines;
+        return true;
+    });
+    const auto start = Clock::now();
+    for (unsigned tick = 0; tick < ticks; ++tick) {
+        trace.input(false, tick, Clock::now());
+        trace.output(false, tick, Clock::now());
+        for (const auto stage : {Event::readback, Event::convert, Event::paint}) {
+            const auto begin = Clock::now();
+            trace.interval(stage, tick, begin, Clock::now());
+        }
+    }
+    const auto elapsed = Clock::now() - start;
+    check(lines == ticks * 5 && trace.enabled() && !trace.pending(),
+          "complete decoder trace must remain bounded across a full run");
+    std::cout << "Simulated desktop trace ticks=" << ticks << " rows=" << lines
+              << " format_and_clock_us="
+              << std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() << '\n';
 }
 
 void expect_failure(const Progress& run, std::string_view stage, std::uint64_t now = end) {
@@ -976,6 +1049,8 @@ void check_live_writes() {
 } // namespace
 
 int main() {
+    check_desktop_trace();
+    if constexpr (pattern_rate == 60 && !experimental) check_trace_budget();
     if constexpr (pattern_rate == 60) {
         check_cli();
         check_queue();

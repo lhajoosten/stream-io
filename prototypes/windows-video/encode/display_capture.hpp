@@ -158,6 +158,7 @@ public:
 
     bool live_timing() const { return true; }
     std::uint64_t source_qpc() const { return images_.source_qpc(); }
+    unsigned rejected_updates() const { return images_.updates.skipped; }
 
     std::optional<std::uint64_t> poll(const sustained::Progress& progress, std::uint64_t now,
                                       std::uint64_t epoch) {

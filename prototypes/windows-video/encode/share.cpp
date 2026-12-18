@@ -3,6 +3,7 @@
 #include "display_capture.hpp"
 #include "live_pipe.hpp"
 #include "share_owner.hpp"
+#include "../desktop_trace_pipe.hpp"
 
 namespace {
 
@@ -11,6 +12,7 @@ using namespace windows_video::display;
 using namespace windows_video::encoder;
 
 class ShareSource final : public DisplayCapture<share::Owner, Purpose::share> {
+    using Base = DisplayCapture<share::Owner, Purpose::share>;
 public:
     ShareSource(const VideoDevice& graphics, const share::Owner& owner, const Route& route,
                 live::Pipe& pipe)
@@ -19,8 +21,34 @@ public:
     const char* mode() const { return "share-display"; }
     std::string* payload() { return &payload_; }
 
+    desktop_trace::Recorder trace{desktop_trace::supervisor_sink()};
+
+    std::optional<std::uint64_t> poll(const sustained::Progress& progress, std::uint64_t now,
+                                      std::uint64_t epoch) {
+        if (!trace.enabled()) return Base::poll(progress, now, epoch);
+        const auto start = Clock::now();
+        const auto due = Base::poll(progress, now, epoch);
+        if (due) {
+            poll_start_ = start;
+            poll_end_ = Clock::now();
+        }
+        return due;
+    }
+
+    ComPtr<ID3D11Texture2D> texture(UINT tick) {
+        if (!trace.enabled()) return Base::texture(tick);
+        // The successful poll includes DXGI checks and GPU copy submission.
+        // Conversion covers CPU submission, not completion of GPU work.
+        trace.acquired(tick, source_qpc(), rejected_updates(), poll_start_, poll_end_);
+        const auto start = Clock::now();
+        auto output = Base::texture(tick);
+        trace.interval(desktop_trace::Event::scale, tick, start, Clock::now());
+        return output;
+    }
+
     void frame(UINT tick, std::uint64_t source, std::uint64_t encoded, DWORD bytes,
                const PollTimer& timer) {
+        if (trace.enabled()) trace.output(true, tick, Clock::now());
         verify(); // revalidate route after hardware encode, including drain
         if (payload_.size() != bytes) throw Failure{"share-length", Exit::mismatch};
         pipe_.frame(tick, source, encoded, payload_, [&] { timer.wait(); },
@@ -29,6 +57,7 @@ public:
     }
 
 private:
+    Clock::time_point poll_start_{}, poll_end_{};
     const share::Owner& owner_control_;
     live::Pipe& pipe_;
     std::string payload_; // one bounded, validated access unit
@@ -108,7 +137,8 @@ void trial(const share::Request& request) {
         owner.verify();
         route.verify();
         ShareSource source(graphics, owner, route, pipe);
-        encode_paced(transform, events, streams, graphics, inputs, source, request.duration);
+        encode_paced(transform, events, streams, graphics, inputs, source, request.duration,
+                     source.trace.enabled() ? &source.trace : nullptr);
     });
     route.verify();
     pipe.finish([&] { owner.verify(); }); // only after successful drain and shutdown

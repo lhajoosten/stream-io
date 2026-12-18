@@ -2,6 +2,7 @@
 
 #include "live_contract.hpp"
 #include "received_pipe.hpp"
+#include "../desktop_trace_pipe.hpp"
 
 #include <cinttypes>
 #include <fcntl.h>
@@ -67,7 +68,8 @@ struct PlaybackFor {
     using Clock = std::chrono::steady_clock;
     explicit PlaybackFor(Source source = Source::synthetic, std::uint32_t target = pattern_bitrate)
         : deadline(Clock::now() + std::chrono::seconds(is_display(source) ? 45 : 30)),
-          pipe(duration(source)), stream(source, target) {
+          pipe(duration(source)), stream(source, target),
+          trace(is_display(source) ? desktop_trace::supervisor_sink() : nullptr) {
         if (source == Source::synthetic_d3d11) gpu.emplace();
     }
 
@@ -76,6 +78,7 @@ struct PlaybackFor {
     ReceivedPipe pipe;
     Stream stream;
     Progress progress;
+    desktop_trace::Recorder trace;
     std::vector<std::uint8_t> pixels;
     std::optional<Presenter> gpu;
     // Destroy the HWND before its borrowed pixels, presenter and counters.
@@ -124,7 +127,8 @@ struct PlaybackFor {
         std::uint64_t presented = 0;
         if (!obsolete(tick, stream.tick)) {
             if (!window) {
-                window.emplace(pixels, deadline, &stream, &progress, gpu ? &*gpu : nullptr);
+                window.emplace(pixels, deadline, &stream, &progress, gpu ? &*gpu : nullptr,
+                               trace.enabled() ? &trace : nullptr);
             }
             result = window->present(tick, decoded_at);
             if (result == PresentOutcome::accepted) {
@@ -139,6 +143,11 @@ struct PlaybackFor {
                             result == PresentOutcome::superseded ? Presentation::superseded :
                             Presentation::skipped;
         progress.verified(status, stream.ended);
+        if (trace.enabled() && status != Presentation::accepted) {
+            const auto reason = status == Presentation::superseded ? 1u :
+                                status == Presentation::hidden ? 2u : 3u;
+            trace.emit(desktop_trace::Event::withheld, tick, 0, reason);
+        }
         if (gpu) {
             report.send("GPU %u %" PRIu64 " %" PRIu64 " %s\n", static_cast<unsigned>(tick),
                         decoded, presented, gpu_reason(result));

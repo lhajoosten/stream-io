@@ -1,6 +1,7 @@
 #pragma once
 
 #include "annex_b.hpp"
+#include "../desktop_trace.hpp"
 #include "encode_policy.hpp"
 #include "live_stream.hpp"
 #include "../decode/live_h264.hpp"
@@ -596,7 +597,8 @@ template <typename Source>
 void encode_paced(IMFTransform& transform, IMFMediaEventGenerator& events, Streams streams,
                   const VideoDevice& graphics,
                   std::array<ComPtr<IMFSample>, frame_count>& inputs, Source& source,
-                  ShareDuration length = ShareDuration::trial) {
+                  ShareDuration length = ShareDuration::trial,
+                  desktop_trace::Recorder* trace = nullptr) {
     static_assert(sustained::slots <= frame_count);
     auto& device = *graphics.device.Get();
     const PollTimer timer;
@@ -634,6 +636,7 @@ void encode_paced(IMFTransform& transform, IMFMediaEventGenerator& events, Strea
             check(transform.ProcessInput(streams.input, inputs[slot].Get(), 0),
                   "process-dxgi-input", &device);
             const auto accepted = report.now();
+            if (trace) trace->input(true, tick, Clock::now());
             std::printf("input frame=%u pts=%lld elapsed_qpc=%llu in_flight=%u\n",
                         tick, pts(tick), accepted, progress.pending() + 1);
             return accepted;
