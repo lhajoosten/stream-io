@@ -399,3 +399,40 @@ fn busy_policy_rejects_pairing_without_waiting_or_changing_revocation() {
     assert!(Profile::load(&fresh.dir, Role::Host).unwrap().binding() == old.binding());
     identity::install(&fresh, &replacement).unwrap();
 }
+
+#[cfg(feature = "loopback-fixture")]
+#[test]
+fn paired_reports_retry_only_requested_attempts_after_reopening() {
+    use crate::live::collection::{Id, Pair, Reports};
+    struct Cache(Vec<Id>);
+    impl Reports for Cache {
+        fn missing(&self) -> crate::Result<Vec<Id>> {
+            Ok(vec![[1; 16], [2; 16], [3; 16]])
+        }
+        fn host_report(&self, id: Id) -> crate::Result<Option<Vec<u8>>> {
+            Ok(self.0.contains(&id).then(|| vec![id[0]; 250_000]))
+        }
+        fn accept(&mut self, id: Id, data: &[u8]) -> crate::Result<()> {
+            assert_eq!(data, vec![id[0]; 250_000]);
+            self.0.push(id);
+            Ok(())
+        }
+    }
+    let lab = Lab::new();
+    let host = lab.begin(Role::Host);
+    let laptop = lab.begin(Role::Laptop);
+    let (server, client) = candidates(&host, &laptop);
+    identity::install(&host, &server).unwrap();
+    identity::install(&laptop, &client).unwrap();
+    let host = Pair::load(host.dir.clone(), Role::Host).unwrap();
+    let laptop = Pair::load(laptop.dir.clone(), Role::Laptop).unwrap();
+    let mut stored = Cache(vec![[1; 16], [3; 16], [4; 16]]);
+    let mut received = Cache(vec![]);
+    assert!(host.sync(&mut stored, || true).is_err());
+    std::thread::scope(|s| {
+        let send = s.spawn(|| host.sync(&mut stored, || false));
+        laptop.sync(&mut received, || false).unwrap();
+        send.join().unwrap().unwrap();
+    });
+    assert_eq!(received.0, vec![[1; 16], [3; 16]]);
+}

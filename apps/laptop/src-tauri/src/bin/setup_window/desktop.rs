@@ -18,6 +18,8 @@ use stream_io_native_session::live::{
 
 #[path = "desktop_metrics.rs"]
 mod metrics;
+#[path = "reports.rs"]
+pub(super) mod reports;
 
 // Requested ceiling in seconds, distinct coded pictures, missing source
 // ticks, optional local GDI paints, local attempt ms (including approval).
@@ -65,6 +67,7 @@ impl Profile {
 }
 
 struct Selection {
+    collect: bool,
     profile: Profile,
     length: ShareLength,
     override_mbps: Option<u32>,
@@ -85,6 +88,8 @@ impl Action {
             "desktop_list" if role == Role::Host => Some(Self::List),
             _ => {
                 let command = name.strip_prefix("desktop_")?;
+                let collect = command.starts_with("collect_");
+                let command = command.strip_prefix("collect_").unwrap_or(command);
                 let (override_mbps, start) = match command.split_once('_') {
                     Some(("b120", start)) => (Some(120), start),
                     Some(("b240", start)) => (Some(240), start),
@@ -106,6 +111,7 @@ impl Action {
                 };
                 let n = ordinal(digits)?;
                 let selection = Selection {
+                    collect,
                     profile,
                     length,
                     override_mbps,
@@ -129,6 +135,7 @@ pub type History = (
     metrics::Stage,
     Option<u64>,
     Vec<(u8, u32, u32, u32)>,
+    Option<&'static str>,
 );
 type Response = (DesktopReply, Option<Box<History>>);
 
@@ -145,6 +152,7 @@ impl Job {
             }
             Self::Share(share, selection) => {
                 let Selection {
+                    collect,
                     profile,
                     length,
                     override_mbps,
@@ -153,7 +161,13 @@ impl Job {
                 let start = Instant::now();
                 let cancelled = || stop.load(Ordering::Acquire);
                 let (height, fps) = profile.height_and_fps();
-                let mut trace = DesktopTrace::default();
+                let pair = collect
+                    .then(|| stream_io_native_session::live::collection::Pair::installed(role));
+                let mut trace = if collect {
+                    DesktopTrace::collecting()
+                } else {
+                    DesktopTrace::default()
+                };
                 let result = share.run_window_traced(
                     length,
                     height,
@@ -166,13 +180,17 @@ impl Job {
                 let (gap, span) = result.as_ref().map_or((None, None), |(report, _)| {
                     metrics::capture_gaps(role, report)
                 });
-                let history = Box::new((
+                let mut history = Box::new((
                     trace.total(),
                     trace.summary(),
-                    trace.events().collect(),
+                    trace
+                        .events()
+                        .skip(trace.events().len().saturating_sub(256))
+                        .collect(),
                     gap,
                     span,
                     trace.maxima().collect(),
+                    None,
                 ));
                 let reply = match result {
                     Ok((report, transport)) => DesktopReply::Complete(Box::new(counts(
@@ -180,6 +198,23 @@ impl Job {
                     ))),
                     Err(reason) => failed(reason, false),
                 };
+                if let Some(pair) = pair {
+                    let mbps = override_mbps.unwrap_or(if fps == 120 { 60 } else { 8 });
+                    history.6 = Some(
+                        pair.and_then(|pair| {
+                            reports::collect(
+                                &pair,
+                                role,
+                                (height, fps, mbps, length.seconds()),
+                                &reply,
+                                &history,
+                                &trace,
+                                cancelled,
+                            )
+                        })
+                        .unwrap_or("error"),
+                    );
+                }
                 Ok(Output::Result(reply, history))
             }
         }

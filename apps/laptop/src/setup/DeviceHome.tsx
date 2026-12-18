@@ -38,6 +38,7 @@ const adapters = Array.from({ length: 16 }, (_, index) => index);
 export function DeviceHome({ role, motion, setMotion, adapter, setAdapter, initial, choose }: Props) {
   const [status, setStatus] = useState<Status>("checking");
   const [advanced, setAdvanced] = useState(false);
+  const [collect, setCollect] = useState(false);
   const [selection, setSelection] = useState<"idle" | "changing" | "unchanged">("idle");
   const changing = selection === "changing";
   const main = useRef<HTMLElement>(null);
@@ -158,6 +159,8 @@ export function DeviceHome({ role, motion, setMotion, adapter, setAdapter, initi
   if (status === "paired" && desktopMode && !motion) {
     return (
       <Desktop
+        collect={collect}
+        setCollect={setCollect}
         key={`${adapter}-${selection}`}
         role={role}
         adapter={adapter}

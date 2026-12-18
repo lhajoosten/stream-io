@@ -55,3 +55,17 @@ fn delayed_ack_and_interrupted_second_picture_keep_their_own_ticks() {
     );
     assert_eq!(trace.summary().5, 2);
 }
+
+#[test]
+fn collected_trial_retains_extended_history_and_only_derived_correlation() {
+    let recorder = Recorder::collecting();
+    recorder.identify(&[5; 16], [1; 32]);
+    for tick in 0..1800 {
+        for code in 1..=3 {
+            recorder.event(code, tick, Duration::ZERO, 0);
+        }
+    }
+    let trace = recorder.finish();
+    assert_eq!(trace.events().count(), 5400);
+    assert_ne!(trace.attempt.unwrap().0, [5; 16]);
+}

@@ -1,3 +1,4 @@
+import { DiagnosticExport } from "./DiagnosticExport";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSetup } from "./bridge";
 import { Actions, Button, Heading, Measurements, Note, Screen } from "./Controls";
@@ -32,6 +33,8 @@ const lost = { kind: "unknown" } as const;
 const active = { kind: "active", stopping: false } as const;
 
 type Props = {
+  collect: boolean;
+  setCollect: (enabled: boolean) => void;
   role: Role;
   adapter: number;
   changing: boolean;
@@ -40,6 +43,13 @@ type Props = {
   back: () => void;
 };
 
+const collectionStatus = {
+  saved: "Host report saved. Check paired status on the laptop.",
+  paired: "Both reports saved on the laptop.",
+  pending: "Saved locally. Missing reports retry after the next collected share.",
+  local: "Saved locally only. The devices did not establish a shared run ID.",
+  error: "Couldn’t save diagnostics. Copy the comparison report before leaving.",
+};
 const endings = {
   cancelled: ["Stopped on this device", "Check the other device before starting again."],
   viewer: ["Player disconnected", "Check that the gaming PC stopped sharing."],
@@ -122,6 +132,8 @@ function DesktopResult({
   return (
     <>
       {summary}
+      {history?.collection && <Note>{collectionStatus[history.collection]}</Note>}
+      {role === "laptop" && history?.collection && result.reason !== "cleanup" && <DiagnosticExport />}
       {history && <FrameHistory history={history} role={role} settings={settings} result={result} />}
       <p>Check that capture, the player and the gaming PC’s listener have stopped.</p>
       {result.reason !== "cleanup" && result.reason !== "unavailable" && (
@@ -133,7 +145,7 @@ function DesktopResult({
   );
 }
 
-export function Desktop({ role, adapter, changing, controls, motion, back }: Props) {
+export function Desktop({ collect, setCollect, role, adapter, changing, controls, motion, back }: Props) {
   const host = role === "host";
   const [duration, setDuration] = useState<Duration>("trial");
   const [source, setSource] = useState<Source>();
@@ -142,7 +154,7 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
   const { label, fps } = profiles[profile];
   const mbps = effectiveMbps(profile, bitrate);
   const experimental = profile !== "1080p" || bitrate !== "default";
-  const start = desktopStart(role, source, profile, duration, bitrate);
+  const start = desktopStart(role, source, profile, duration, bitrate, collect);
   const listing = host && !source;
   const read = useCallback(
     (reply: unknown, action: DesktopAction) =>
@@ -199,6 +211,23 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
               changeProfile={setProfile}
               changeDuration={setDuration}
             />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={collect}
+                  onChange={(event) => setCollect(event.target.checked)}
+                />
+                Collect diagnostics
+              </label>
+              {!host && <DiagnosticExport />}
+            </div>
+            {collect && (
+              <p className="text-sm">
+                Enable on both PCs. Save the last 20 runs locally and sync numeric reports to the paired
+                laptop after each share. No screen content.
+              </p>
+            )}
           </fieldset>
         </div>
         <div className="flex items-start gap-2 text-sm leading-5">

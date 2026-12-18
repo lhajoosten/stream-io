@@ -946,3 +946,48 @@ test("interrupted desktop report keeps the timeout and shows only observed host 
   await expect(page.getByText("Frame timings")).toHaveCount(0);
   await expect(button(page, "Back to home")).toBeEnabled();
 });
+
+test("opt-in survives returning home and the laptop exports one archive including partial attempts", async ({
+  page,
+}) => {
+  const history = [0, [0, 0, 0, 0, 0, 0, 0], [], null, null, [], "pending"];
+  const calls = await home(page, "laptop", [
+    "paired",
+    running,
+    ["timeout", "transfer", history],
+    [3, 2, 123456],
+    "paired",
+    [0, 0, 0],
+  ]);
+  const collect = page.getByRole("checkbox", { name: "Collect diagnostics" });
+  await expect(collect).not.toBeChecked();
+  await collect.check();
+  await highRate(page, "2560 × 1440").check();
+  await button(page, "Watch desktop").click();
+  await expect(page.getByText(/Missing reports retry/)).toBeVisible();
+  await button(page, "Export diagnostics ZIP").click();
+  await expect(page.getByText(/2 of 3 runs paired.*Stream-IO-123456.zip/)).toBeVisible();
+  await button(page, "Back to home").click();
+  await expect(collect).toBeChecked();
+  await button(page, "Export diagnostics ZIP").click();
+  await expect(page.getByText(/No saved trials/)).toBeVisible();
+  expect(calls).toEqual([
+    ["home_status"],
+    ["desktop_collect_1440_120_trial_0"],
+    ["desktop_status"],
+    ["desktop_export"],
+    ["home_status"],
+    ["desktop_export"],
+  ]);
+});
+
+test("host can enable collection without exposing export", async ({ page }) => {
+  const calls = await home(page, "host", ["paired", listed, running, ["cancelled", null]]);
+  await expect(button(page, "Export diagnostics ZIP")).toHaveCount(0);
+  await page.getByRole("checkbox", { name: "Collect diagnostics" }).check();
+  await button(page, "Find displays").click();
+  await display(page).selectOption("0");
+  await button(page, "Share desktop").click();
+  await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
+  expect(calls).toContainEqual(["desktop_collect_trial_0"]);
+});

@@ -3072,6 +3072,9 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 name = "stream-io-laptop-shell"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "serde",
+ "serde_json",
  "stream-io-native-session",
  "tauri",
  "tauri-build",

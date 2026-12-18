@@ -24,7 +24,7 @@ export type DesktopAction =
   | "desktop_list"
   | "desktop_status"
   | "desktop_stop"
-  | `desktop_${(typeof bitratePrefixes)[Bitrate]}${(typeof profiles)[Profile]["prefix"]}${Duration}_${number}`;
+  | `desktop_${"" | "collect_"}${(typeof bitratePrefixes)[Bitrate]}${(typeof profiles)[Profile]["prefix"]}${Duration}_${number}`;
 
 export type Display = { number: number; width: number; height: number };
 export const displayName = ({ number, width, height }: Display) => `Display ${number} · ${width} × ${height}`;
@@ -43,11 +43,12 @@ export function desktopStart(
   profile: Profile,
   duration: Duration,
   bitrate: Bitrate = "default",
+  collect = false,
 ): DesktopAction | undefined {
   if (profile !== "1080p" && !supports1440(role, source)) return;
   const index = role === "host" ? source?.index : 0;
   if (!counter(index, 15)) return;
-  return `desktop_${bitratePrefixes[bitrate]}${profiles[profile].prefix}${duration}_${index}`;
+  return `desktop_${collect ? "collect_" : ""}${bitratePrefixes[bitrate]}${profiles[profile].prefix}${duration}_${index}`;
 }
 
 export const advice = {
