@@ -7,6 +7,7 @@ use tauri::{Context, Wry, generate_context};
 #[cfg(not(feature = "private-fixed-preview"))]
 use tauri::{WebviewWindowBuilder, webview::NewWindowResponse};
 
+mod embedded_page;
 mod native_page;
 #[cfg(not(feature = "private-fixed-preview"))]
 mod native_session;
@@ -17,7 +18,7 @@ mod private_fixed_preview;
 use offline_navigation::allow_embedded_navigation;
 
 fn shell_context() -> Context<Wry> {
-    generate_context!(assets = native_page::NativePage)
+    generate_context!(assets = native_page::PAGE)
 }
 
 #[cfg(not(feature = "private-fixed-preview"))]
@@ -122,6 +123,8 @@ mod tests {
         let context = shell_context();
         let assets = context.assets();
         assert_eq!(assets.iter().count(), 2);
+        assert!(assets.get(&AssetKey::from("/setup.js")).is_none());
+        assert!(assets.get(&AssetKey::from("/setup.css")).is_none());
         let html = assets.get(&AssetKey::from("/index.html")).unwrap();
         let html = std::str::from_utf8(&html).unwrap();
         assert!(html.contains("Connect to your gaming PC"));
