@@ -1,7 +1,8 @@
 # Endurance and independent reproduction
 
-Use this offline check for the [playable LAN](../spec/001-playable-lan.md)
-1080p60 gameplay window. Follow [C1–C3](001-capture-to-presentation.md) for
+This offline check supports the historical 1080p60 gameplay window only.
+It cannot qualify the [current 1440p120 targets](../spec/001-playable-lan.md#acceptance)
+or their two latency percentiles. Follow [C1–C3](001-capture-to-presentation.md) for
 approval, clocks, matching, collection, archive and independent reproduction.
 The only supported latency endpoint here is first qualified Windows display
 feedback. The only supported clock method is the measured QPC probe mapping

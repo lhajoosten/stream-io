@@ -69,15 +69,16 @@ The [playable LAN spec](docs/spec/001-playable-lan.md#acceptance) sets
 these targets for the intended Windows PC and laptop. They still need
 independent verification on that hardware.
 
-- Stream 1080p at 60 fps with hardware encoding and decoding. Measure frame
-  delivery, drops and stalls.
-- Keep [capture-to-presentation latency](docs/measurement/001-capture-to-presentation.md)
-  at or below 50 ms at the 95th percentile.
+- Stream 2560 × 1440 at 120 fps with hardware encoding and decoding.
+  Qualify 60 and 120 Mbps separately, including cadence, loss and stalls.
+- Reach the first displayed frame within 2 seconds at p95 on a saved pair,
+  excluding human approval time. Keep [capture-to-presentation latency](docs/measurement/001-capture-to-presentation.md)
+  at or below 30 ms p95 and 50 ms p99.
 - Carry game audio and authorized keyboard and mouse input in the same
   authenticated, encrypted session. Reject unpaired or revoked devices and
   release held inputs on disconnect.
 - Sustain [60 minutes of continuous play](docs/measurement/002-endurance.md)
-  without reconnecting or restarting.
+  per profile without reconnecting or restarting.
 
 ## Contributing
 
