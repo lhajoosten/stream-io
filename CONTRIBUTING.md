@@ -78,6 +78,8 @@ cargo test --manifest-path tests/Cargo.toml --workspace --frozen
 ```
 
 The Linux Quality workflow also runs the session and setup window checks below.
+Install `unzip` for the diagnostic export test, which reads the generated ZIP
+with an independent archive reader.
 These do not replace the native Windows checks described later in this guide.
 
 ```bash
