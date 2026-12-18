@@ -1,0 +1,37 @@
+name: Windows embedded page tests
+
+on:
+  push:
+    branches: [ci/embedded-window-assets]
+
+permissions:
+  contents: read
+
+  setup-tests:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 77fa459709ee3937f0f66482fe9ac89ed243e47d
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: apps/laptop/.nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: apps/laptop/package.json
+          run_install: false
+      - working-directory: apps/laptop
+        run: node ../../.github/scripts/verify-package-node.ts --install
+      - working-directory: apps/laptop
+        run: pnpm run build
+      - uses: ./.github/actions/msvc
+      - name: Run installed setup window tests on Windows
+        shell: cmd
+        run: |
+          rustup toolchain install %RUSTUP_TOOLCHAIN% --profile minimal || exit /b 1
+          cargo test --locked --target x86_64-pc-windows-msvc --manifest-path apps/laptop/src-tauri/Cargo.toml --features setup-window --bin stream-io-setup-window --bin stream-io-laptop-shell
