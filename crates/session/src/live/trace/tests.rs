@@ -138,3 +138,40 @@ fn only_complete_host_failure_lines_supply_allowlisted_fields() {
     );
     assert_eq!(incident.encoder_stage, Some(EncoderStage::Other));
 }
+
+#[test]
+fn desktop_encoder_mismatches_retain_the_native_guard_name() {
+    use crate::live::{Cause, EncoderCategory, EncoderStage};
+    for (stage, expected) in [
+        ("h264-missing-sample", EncoderStage::H264MissingSample),
+        ("output-sequence", EncoderStage::OutputSequence),
+        ("compressed-size", EncoderStage::CompressedSize),
+        (
+            "compressed-buffer-layout",
+            EncoderStage::CompressedBufferLayout,
+        ),
+        ("h264-annex-b-markers", EncoderStage::H264AnnexBMarkers),
+        (
+            "unexpected-input-stream",
+            EncoderStage::UnexpectedInputStream,
+        ),
+        ("input-credit-overflow", EncoderStage::InputCreditOverflow),
+        ("unmatched-output", EncoderStage::UnmatchedOutput),
+        (
+            "display-texture-changed",
+            EncoderStage::DisplayTextureChanged,
+        ),
+        ("share-length", EncoderStage::ShareLength),
+    ] {
+        let recorder = Recorder::collecting();
+        recorder.interrupt(Cause::UnexpectedEof, None);
+        recorder.read(
+            format!("category=mismatch stage={stage}\r\n").as_bytes(),
+            true,
+            1800,
+        );
+        let incident = recorder.finish().incident().unwrap();
+        assert_eq!(incident.encoder_category, Some(EncoderCategory::Mismatch));
+        assert_eq!(incident.encoder_stage, Some(expected), "{stage}");
+    }
+}

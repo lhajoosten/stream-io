@@ -105,6 +105,16 @@ pub enum EncoderCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EncoderStage {
+    H264MissingSample,
+    OutputSequence,
+    CompressedSize,
+    CompressedBufferLayout,
+    H264AnnexBMarkers,
+    UnexpectedInputStream,
+    InputCreditOverflow,
+    UnmatchedOutput,
+    DisplayTextureChanged,
+    ShareLength,
     DisplayStaleBeforeSubmit,
     DisplayConvert,
     DisplayFrame,
