@@ -6,7 +6,7 @@ use stream_io_native_session::live::{Probe, TransportMeasurements};
 // Sample count, nearest-rank p95 and p99, max (all µs), earliest tick
 // attaining that max. The gap belongs to the later painted picture.
 pub(super) type Stage = Option<(usize, u64, u64, u64, u32)>;
-pub type Metrics = (
+pub type MetricsV1 = (
     // Acquisitions, paints of first pictures only, receiver handoff,
     // first tick after the longest skipped run, if present.
     (usize, Option<usize>, Stage, Option<u32>),
@@ -22,6 +22,49 @@ pub type Metrics = (
     Option<u32>, // Local TCP RTT estimate in µs.
     Option<u32>, // Local retransmitted bytes.
 );
+
+#[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
+pub(super) struct Metrics {
+    pub(super) acquisitions: usize,
+    pub(super) acquisition_paints: Option<usize>,
+    pub(super) handoff: Stage,
+    pub(super) skip_end: Option<u32>,
+    pub(super) active: Option<u64>,
+    pub(super) source: Stage,
+    pub(super) queued: Stage,
+    pub(super) exchange: Stage,
+    pub(super) decode: Stage,
+    pub(super) paint: Stage,
+    pub(super) gap: Stage,
+    pub(super) ack_wait: Stage,
+    pub(super) tls_write: Stage,
+    pub(super) tcp_rtt_us: Option<u32>,
+    pub(super) retransmitted_bytes: Option<u32>,
+}
+
+impl Metrics {
+    pub(super) fn into_v1(self) -> MetricsV1 {
+        (
+            (
+                self.acquisitions,
+                self.acquisition_paints,
+                self.handoff,
+                self.skip_end,
+            ),
+            self.active,
+            self.source,
+            self.queued,
+            self.exchange,
+            self.decode,
+            self.paint,
+            self.gap,
+            self.ack_wait,
+            self.tls_write,
+            self.tcp_rtt_us,
+            self.retransmitted_bytes,
+        )
+    }
+}
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
@@ -144,8 +187,11 @@ pub(super) fn desktop(
     } else {
         (None, None, None)
     };
-    (
-        (captures().count(), acquisition_paints, handoff, skip_end),
+    Metrics {
+        acquisitions: captures().count(),
+        acquisition_paints,
+        handoff,
+        skip_end,
         active,
         source,
         queued,
@@ -153,11 +199,11 @@ pub(super) fn desktop(
         decode,
         paint,
         gap,
-        summary(transport.ack_waits()),
-        summary(transport.writes()),
-        report.tcp_rtt_us,
-        report.retransmitted_bytes,
-    )
+        ack_wait: summary(transport.ack_waits()),
+        tls_write: summary(transport.writes()),
+        tcp_rtt_us: report.tcp_rtt_us,
+        retransmitted_bytes: report.retransmitted_bytes,
+    }
 }
 
 #[cfg(test)]

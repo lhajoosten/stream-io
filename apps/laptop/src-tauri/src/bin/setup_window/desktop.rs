@@ -23,11 +23,20 @@ pub(super) mod reports;
 #[path = "desktop_worker.rs"]
 mod worker;
 
-// Requested ceiling in seconds, distinct coded pictures, missing source
-// ticks, optional local GDI paints, local attempt ms (including approval).
-// Followed by compressed payload bytes and longest interior skip in ticks,
-// then post-session measurements.
-type Counts = (
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Counts {
+    seconds: u32,
+    pictures: usize,
+    unused_ticks: usize,
+    paints: Option<usize>,
+    elapsed_ms: u64,
+    payload_bytes: u64,
+    longest_skip: u32,
+    metrics: metrics::Metrics,
+}
+
+// IPC and persisted v1 reports share this positional layout.
+type CountsV1 = (
     u32,
     usize,
     usize,
@@ -35,8 +44,23 @@ type Counts = (
     u64,
     u64,
     u32,
-    metrics::Metrics,
+    metrics::MetricsV1,
 );
+
+impl Counts {
+    fn into_v1(self) -> CountsV1 {
+        (
+            self.seconds,
+            self.pictures,
+            self.unused_ticks,
+            self.paints,
+            self.elapsed_ms,
+            self.payload_bytes,
+            self.longest_skip,
+            self.metrics.into_v1(),
+        )
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DesktopReply {
@@ -44,7 +68,7 @@ pub enum DesktopReply {
     Failed(&'static str, &'static str),
     Encode(&'static str, bool, &'static str),
     Listed(Vec<[u32; 3]>),
-    Complete(Box<Counts>),
+    Complete(Box<CountsV1>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,15 +167,32 @@ enum Job {
 }
 
 // Local observations only. An empty trace is valid on early interruption.
-pub type History = (
-    u32,
-    (u32, u64, u32, u32, u32, u32, u32),
-    Vec<(u8, u32, u32, u32)>,
-    metrics::Stage,
-    Option<u64>,
-    Vec<(u8, u32, u32, u32)>,
-    Option<&'static str>,
-);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    observed: u32,
+    summary: (u32, u64, u32, u32, u32, u32, u32),
+    events: Vec<(u8, u32, u32, u32)>,
+    capture_gap: metrics::Stage,
+    paint_span_us: Option<u64>,
+    maxima: Vec<(u8, u32, u32, u32)>,
+    collection: Option<&'static str>,
+}
+
+impl serde::Serialize for History {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (
+            self.observed,
+            self.summary,
+            &self.events,
+            self.capture_gap,
+            self.paint_span_us,
+            &self.maxima,
+            self.collection,
+        )
+            .serialize(serializer)
+    }
+}
+
 type Response = (DesktopReply, Option<Box<History>>);
 
 enum Output {
@@ -211,22 +252,22 @@ fn counts(
             .filter(|f| f.paint_us.is_some())
             .count()
     });
-    (
-        length.seconds(),
+    Counts {
+        seconds: length.seconds(),
         pictures,
-        ticks as usize - pictures,
+        unused_ticks: ticks as usize - pictures,
         paints,
-        elapsed.as_millis() as u64,
+        elapsed_ms: elapsed.as_millis() as u64,
         payload_bytes,
         longest_skip,
-        metrics::desktop(
+        metrics: metrics::desktop(
             role,
             &report,
             profile.height_and_fps().1 == 120,
             transport,
             (longest_skip > 0).then_some(skip_end),
         ),
-    )
+    }
 }
 
 fn failed(reason: Failure, listing: bool) -> DesktopReply {
