@@ -87,6 +87,7 @@ export type Result =
       elapsedMs: number;
       payloadBytes: number;
       longestSkip: number;
+      timings: ReturnType<typeof readTimings>;
     };
 
 export type DesktopSession =
@@ -97,6 +98,77 @@ export type DesktopSession =
 
 function counter(n: unknown, max: number): n is number {
   return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= max;
+}
+
+// Each stage can lack observations. A measured zero duration is still valid.
+function readStage(value: unknown, coverage: number, budget: number) {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length !== 5) throw new Error();
+  const [samples, p95Us, p99Us, maxUs, worstTick] = value;
+  if (
+    !counter(samples, coverage) ||
+    samples === 0 ||
+    !counter(maxUs, Number.MAX_SAFE_INTEGER) ||
+    !counter(p99Us, maxUs) ||
+    !counter(p95Us, p99Us) ||
+    !counter(worstTick, budget - 1)
+  )
+    throw new Error();
+  return { samples, p95Us, p99Us, maxUs, worstTick };
+}
+
+function optionalCounter(value: unknown, max: number) {
+  if (value === null || counter(value, max)) return value;
+  throw new Error();
+}
+
+function readTimings(
+  value: unknown,
+  pictures: number,
+  paints: number | null,
+  longestSkip: number,
+  seconds: number,
+  fps: FrameRate,
+) {
+  if (!Array.isArray(value) || value.length !== 12) throw new Error();
+  const [capture, active, encoded, send, exchange, decoded, painted, gap, wait, write, rtt, retransmits] =
+    value;
+  if (!Array.isArray(capture) || capture.length !== 4) throw new Error();
+  const [count, firstPaints, handoff, endTick] = capture;
+  if (!counter(count, pictures) || !count) throw new Error();
+  const acquisitionPaints = optionalCounter(firstPaints, Math.min(count, paints ?? 0));
+  const refreshes = pictures - count;
+  if (
+    paints === null
+      ? acquisitionPaints !== null
+      : acquisitionPaints === null || paints - acquisitionPaints > refreshes
+  )
+    throw new Error();
+  const activeUs = optionalCounter(active, Number.MAX_SAFE_INTEGER);
+  if (activeUs === 0) throw new Error();
+
+  const budget = seconds * fps;
+  const skipEndTick = optionalCounter(endTick, budget - 1);
+  if (longestSkip === 0 ? skipEndTick !== null : skipEndTick === null || skipEndTick <= longestSkip)
+    throw new Error();
+  const pipelined = paints === null && fps === 120;
+  return {
+    acquisitions: count,
+    skipEndTick,
+    acquisitionPaints,
+    activeUs,
+    sourceToEncoded: readStage(encoded, count, budget),
+    encodedToSend: readStage(send, pictures, budget),
+    exchange: readStage(exchange, pictures, budget),
+    handoff: readStage(handoff, pictures, budget),
+    receiveToDecode: readStage(decoded, paints === null ? 0 : pictures, budget),
+    decodeToPaint: readStage(painted, paints ?? 0, budget),
+    paintGap: readStage(gap, (paints ?? 1) - 1, budget),
+    ackWait: readStage(wait, pipelined ? pictures : 0, budget),
+    tlsWrite: readStage(write, pipelined ? pictures : 0, budget),
+    tcpRttUs: optionalCounter(rtt, 0xffff_ffff),
+    retransmittedBytes: optionalCounter(retransmits, 0xffff_ffff),
+  };
 }
 
 function readDisplays(data: unknown): Display[] {
@@ -178,8 +250,8 @@ export function readDesktop(
   if (reason === "listed" && listing && action !== "desktop_stop") {
     return { kind: "listed", displays: readDisplays(data) };
   }
-  if (reason === "complete" && !listing && Array.isArray(data) && data.length === 7) {
-    const [seconds, pictures, skipped, paints, elapsedMs, payloadBytes, longestSkip] = data;
+  if (reason === "complete" && !listing && Array.isArray(data) && data.length === 8) {
+    const [seconds, pictures, skipped, paints, elapsedMs, payloadBytes, longestSkip, timings] = data;
     if (
       seconds === (duration === "trial" ? 15 : 3900) &&
       counter(pictures, seconds * profiles[profile].fps) &&
@@ -194,7 +266,16 @@ export function readDesktop(
     ) {
       return {
         kind: "ended",
-        result: { reason, pictures, skipped, paints, elapsedMs, payloadBytes, longestSkip },
+        result: {
+          reason,
+          pictures,
+          skipped,
+          paints,
+          elapsedMs,
+          payloadBytes,
+          longestSkip,
+          timings: readTimings(timings, pictures, paints, longestSkip, seconds, profiles[profile].fps),
+        },
       };
     }
   }

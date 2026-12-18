@@ -17,6 +17,37 @@ const listed = [
   ],
 ];
 const running = ["running", null];
+const missing = [[1, null, null, 800], null, null, null, null, null, null, null, null, null, null, null];
+const laptopMissing = missing.with(0, [1, 1, null, 800]);
+const sample = [850, 3000, 6000, 9275, 800];
+const playback = [
+  [860, 858, sample, 800],
+  14_000_000,
+  sample,
+  sample,
+  sample,
+  sample,
+  sample,
+  sample,
+  null,
+  null,
+  300,
+  0,
+];
+const transport = [
+  [1650, null, sample, 800],
+  15_000_000,
+  sample,
+  sample,
+  sample,
+  null,
+  null,
+  null,
+  sample,
+  sample,
+  null,
+  1040,
+];
 
 async function home(page: Page, role: string, replies: unknown[], enabled: unknown = true) {
   const calls: unknown[][] = [];
@@ -54,7 +85,7 @@ test("gaming PC requires explicit discovery and choice, sends the ordinal and re
     ["listing", null],
     listed,
     running,
-    ["complete", [3900, 230123, 3877, null, 3932000, 9000000000, 34]],
+    ["complete", [3900, 230123, 3877, null, 3932000, 9000000000, 34, missing]],
     "paired",
   ]);
   await expect(page.getByRole("heading")).toHaveText("Share your desktop");
@@ -94,6 +125,9 @@ test("gaming PC requires explicit discovery and choice, sends the ordinal and re
   await expect(page.getByRole("main")).toContainText("Display 1 · 2560 × 1440 · Up to 65 minutes");
   await expect(page.locator("dl")).toContainText("Skipped source ticks3877");
   await expect(page.locator("dl")).not.toContainText("paints");
+  await page.getByText("Frame timings", { exact: true }).click();
+  await expect(page.locator("details")).toContainText("Payload rate unavailable");
+  await expect(page.locator("details")).not.toContainText("GDI paint");
   await button(page, "Back to home").click();
   await expect(trial(page)).toBeChecked();
   await expect(button(page, "Share desktop")).toBeDisabled();
@@ -131,13 +165,32 @@ test("laptop opens the GDI viewer only on request and separates local paints fro
   await expect(button(page, "Motion test")).toHaveCount(0);
   await expect.poll(() => calls.length).toBe(3);
   await page.screenshot({ path: info.outputPath("desktop-running.png"), fullPage: true });
-  result.resolve(["complete", [15, 880, 20, 876, 20123, 5432100, 4]]);
+  result.resolve(["complete", [15, 880, 20, 876, 20123, 5432100, 4, playback]]);
   await expect(page.locator("dl")).toContainText("Distinct GDI paints876");
   await expect(page.locator("dl")).toContainText("Pictures exchanged880");
   await expect(page.locator("dl")).toContainText("20.1 s");
   await expect(page.locator("dl")).toContainText("H.264 payload (bytes)5432100");
   await expect(page.locator("dl")).toContainText("Longest skip between pictures4 ticks");
   await page.screenshot({ path: info.outputPath("desktop-result.png"), fullPage: true });
+  const timings = page.locator("details");
+  await page.getByText("Frame timings", { exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(timings.getByText("Receive to decode")).toBeVisible();
+  await expect(timings).toContainText("860 captures · 20 refreshes");
+  await expect(timings).toContainText("4 pictures without GDI paint");
+  await expect(timings).toContainText("858 first capture paints");
+  await expect(timings).toContainText("Longest skip ended at tick 800");
+  await expect(timings).toContainText("Receive to reply");
+  await expect(timings).toContainText("3.10 Mbps");
+  await expect(timings).toContainText("14.000 s");
+  await expect(timings).toContainText("850 samples");
+  await expect(timings).toContainText("p95 3.000 ms · p99 6.000 ms");
+  await expect(timings).toContainText("9.275 ms at tick 800");
+  await expect(timings).toContainText("0.300 ms");
+  await expect(timings).toContainText("0 bytes retransmitted");
+  await expect(timings).not.toContainText("TLS write");
+  await page.setViewportSize({ width: 320, height: 480 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await button(page, "Back to home").click();
   await expect(button(page, "Pair devices")).toBeVisible();
   expect(calls).toEqual([["home_status"], ["desktop_trial_0"], ["desktop_status"], ["home_status"]]);
@@ -147,7 +200,7 @@ test("a laptop completion without any GDI paint withholds results and restart", 
   const calls = await home(page, "laptop", [
     "paired",
     running,
-    ["complete", [15, 880, 20, 0, 20123, 5432100, 4]],
+    ["complete", [15, 880, 20, 0, 20123, 5432100, 4, missing.with(0, [1, 0, null, 800])]],
   ]);
   await button(page, "Watch desktop").click();
   await expect(page.getByRole("alert")).toHaveText("Desktop status unavailable");
@@ -210,7 +263,7 @@ test("Stop supersedes a pending poll without trusting stale completion or offeri
   await expect.poll(() => calls.length).toBe(3);
   await button(page, "Stop").click();
   await expect(button(page, "Stopping…")).toBeDisabled();
-  poll.resolve(["complete", [3900, 1, 233999, 1, 20, 200, 0]]);
+  poll.resolve(["complete", [3900, 1, 233999, 1, 20, 200, 0, laptopMissing.with(0, [1, 1, null, null])]]);
   await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
   await expect(page.locator("dl")).toHaveCount(0);
   await expect(page.getByRole("button")).toHaveCount(1);
@@ -434,7 +487,10 @@ for (const role of ["host", "laptop"]) {
     await expect(heading).toHaveText("Desktop session in progress");
     expect(Math.abs((await layout()).verticalOffset)).toBeLessThan(2);
 
-    result.resolve(["complete", [15, 880, 20, host ? null : 877, 21901, 46500000, 5]]);
+    result.resolve([
+      "complete",
+      [15, 880, 20, host ? null : 877, 21901, 46500000, 5, host ? missing : laptopMissing],
+    ]);
     await expect(heading).toHaveText("Desktop session complete");
     expect(Math.abs((await layout()).verticalOffset)).toBeLessThan(2);
   });
@@ -451,7 +507,10 @@ for (const role of ["host", "laptop"]) {
         [2, 2560, 1440],
       ],
     ];
-    const complete = ["complete", [15, 880, 20, host ? null : 877, 21901, 46500000, 5]];
+    const complete = [
+      "complete",
+      [15, 880, 20, host ? null : 877, 21901, 46500000, 5, host ? missing : laptopMissing],
+    ];
     const calls = await home(
       page,
       role,
@@ -519,8 +578,8 @@ for (const role of ["host", "laptop"]) {
     const complete = [
       "complete",
       host
-        ? [15, 1700, 100, null, 21901, 46500000, 5]
-        : [3900, 460000, 8000, 440000, 3910000, 18000000000, 23],
+        ? [15, 1700, 100, null, 21901, 46500000, 5, transport]
+        : [3900, 460000, 8000, 440000, 3910000, 18000000000, 23, laptopMissing],
     ];
     const calls = await home(page, role, ["paired", ...(host ? [mixed] : []), running, complete, "paired"]);
     const start = button(page, host ? "Share desktop" : "Watch desktop");
@@ -564,6 +623,13 @@ for (const role of ["host", "laptop"]) {
       `${host ? "2880 × 1600" : "2880 × 1800"} stream (experimental) · 120 fps target · 60 Mbps`,
     );
     await expect(main).toContainText("sustained 120 fps");
+    if (host) {
+      await page.getByText("Frame timings", { exact: true }).click();
+      await expect(page.locator("details")).toContainText("TLS write");
+      await expect(page.locator("details")).toContainText("Full-window ACK wait");
+      await expect(page.locator("details")).toContainText("1040 bytes retransmitted");
+      await expect(page.locator("details")).toContainText("TCP RTT unavailable");
+    }
     await expect(main).toContainText("packet loss");
     await expect(page.locator("dl")).toContainText(host ? "46500000" : "18000000000");
     await expect(page.locator("dl")).toContainText(host ? "5 ticks" : "23 ticks");

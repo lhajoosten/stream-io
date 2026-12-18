@@ -20,6 +20,7 @@ import {
   type Result,
 } from "./desktop";
 import { DesktopHero } from "./DesktopHero";
+import { FrameTimings } from "./FrameTimings";
 import { SetupIcon } from "./SetupIcon";
 import { DisplayPicker, StreamOptions } from "./StreamOptions";
 import type { Role } from "./live";
@@ -78,6 +79,7 @@ function DesktopResult({
       <>
         <Heading>Desktop session complete</Heading>
         <Measurements rows={rows} />
+        <FrameTimings result={result} fps={fps} />
         <Note>
           Compare counts on both devices. Skipped ticks include unused time at the end and do not prove packet
           loss. A clean finish does not confirm streaming duration, physical display timing or sustained {fps}{" "}
