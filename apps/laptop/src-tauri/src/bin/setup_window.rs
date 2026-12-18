@@ -117,6 +117,12 @@ fn main() {
                 None
             };
             match reply {
+                Some(Reply::Export(export)) => {
+                    tauri::async_runtime::spawn_blocking(move || match export() {
+                        Ok(counts) => invoke.resolver.resolve(counts),
+                        Err(_) => invoke.resolver.reject("Diagnostics export unavailable"),
+                    });
+                }
                 Some(Reply::Replay(reply)) => invoke.resolver.resolve(reply),
                 Some(Reply::Live(reply)) => invoke.resolver.resolve(*reply),
                 Some(Reply::Home(reply)) => invoke.resolver.resolve(reply),

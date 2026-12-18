@@ -12,9 +12,11 @@ type Event = (u8, u32, u32, u32);
 
 /// Bounded tail, including on failure. Counts cover only complete observed
 /// records. A helper may omit samples when its diagnostic pipe is full.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct DesktopTrace {
     events: VecDeque<Event>,
+    extended: bool,
+    pub(super) attempt: Option<([u8; 16], [u8; 32])>,
     maxima: [Option<Event>; 20],
     total: u32,
     waits: u32,
@@ -24,10 +26,34 @@ pub struct DesktopTrace {
     skipped: u32,
 }
 
+impl std::fmt::Debug for DesktopTrace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopTrace")
+            .field("total", &self.total)
+            .field("events", &self.events)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DesktopTrace {
+    /// Opt in to a larger in-memory trace before launching a desktop attempt.
+    pub fn collecting() -> Self {
+        Self {
+            extended: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn collecting_enabled(&self) -> bool {
+        self.extended
+    }
+
+    fn limit(&self) -> usize {
+        if self.extended { 32768 } else { LIMIT }
+    }
     /// Oldest first: event code, scheduled source tick, local duration
     /// (microseconds), and event-specific value. See live-diagnostics.md.
-    pub fn events(&self) -> impl Iterator<Item = (u8, u32, u32, u32)> + '_ {
+    pub fn events(&self) -> impl ExactSizeIterator<Item = (u8, u32, u32, u32)> + '_ {
         self.events.iter().copied()
     }
 
@@ -76,7 +102,7 @@ impl DesktopTrace {
             _ => (),
         }
         self.total = self.total.saturating_add(1);
-        if self.events.len() == LIMIT {
+        if self.events.len() == self.limit() {
             self.events.pop_front();
         }
         self.events.push_back(row);
@@ -103,6 +129,27 @@ impl History {
 pub(super) struct Recorder(Option<Arc<Mutex<History>>>);
 
 impl Recorder {
+    pub(super) fn collecting() -> Self {
+        let recorder = Self::new();
+        recorder.update(|h| {
+            h.trace.extended = true;
+            h.trace.events.reserve(h.trace.limit());
+        });
+        recorder
+    }
+
+    pub(super) fn identify(&self, id: &[u8; 16], binding: [u8; 32]) {
+        self.update(|h| {
+            if h.trace.extended {
+                let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+                context.update(b"Stream IO paired diagnostic report v1");
+                context.update(id);
+                let mut key = [0; 16];
+                key.copy_from_slice(&context.finish().as_ref()[..16]);
+                h.trace.attempt = Some((key, binding));
+            }
+        });
+    }
     pub fn new() -> Self {
         let mut history = History::default();
         history.trace.events.reserve(LIMIT);

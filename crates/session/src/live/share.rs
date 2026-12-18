@@ -503,9 +503,14 @@ impl Share {
         cancel: impl Fn() -> bool,
         trace: &mut DesktopTrace,
     ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
+        let collecting = trace.collecting_enabled();
         *trace = DesktopTrace::default();
         let surface = Self::window_surface(height, fps, mbps)?;
-        let recorder = Recorder::new();
+        let recorder = if collecting {
+            Recorder::collecting()
+        } else {
+            Recorder::new()
+        };
         let result = self.execute_measured(length, surface, cancel, recorder.clone());
         *trace = recorder.finish();
         result

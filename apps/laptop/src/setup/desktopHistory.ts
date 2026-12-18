@@ -84,7 +84,17 @@ function readRows(data: unknown, role: Role, budget: number, depth: number, maxi
 }
 
 export function readEvents(data: unknown, role: Role, budget: number, fps: number) {
-  if (!Array.isArray(data) || data.length !== 6) return;
+  if (!Array.isArray(data) || (data.length !== 6 && data.length !== 7)) return;
+  const collection: unknown = data[6];
+  if (
+    collection != null &&
+    collection !== "saved" &&
+    collection !== "paired" &&
+    collection !== "pending" &&
+    collection !== "local" &&
+    collection !== "error"
+  )
+    return;
   const [total, summary, tail, , , worst] = data;
   if (!uint(total) || !Array.isArray(summary) || summary.length !== 7) return;
   const [waits, waitedUs, superseded, hidden, other, peak, skipped] = summary;
@@ -104,5 +114,17 @@ export function readEvents(data: unknown, role: Role, budget: number, fps: numbe
   const events = readRows(tail, role, budget, depth, false);
   const maxima = readRows(worst, role, budget, depth, true);
   if (!events || !maxima || events.length !== Math.min(total, 256) || maxima.length > total) return;
-  return { total, events, maxima, waits, waitedUs, superseded, hidden, other, peak, skipped };
+  return {
+    collection,
+    total,
+    events,
+    maxima,
+    waits,
+    waitedUs,
+    superseded,
+    hidden,
+    other,
+    peak,
+    skipped,
+  } as const;
 }

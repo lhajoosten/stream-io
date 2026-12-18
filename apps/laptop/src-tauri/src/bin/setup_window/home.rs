@@ -71,6 +71,13 @@ impl Home {
     ) -> Option<Reply> {
         if action.starts_with("desktop_") {
             let desktop = self.desktop.as_mut()?;
+            if action == "desktop_export" {
+                return (self.live.owner.role == Role::Laptop
+                    && self.manager.is_none()
+                    && !desktop.busy()
+                    && matches!(self.live.state, State::Ready))
+                .then_some(Reply::Export(super::export));
+            }
             let (reply, history) =
                 desktop.command(action, &self.live, self.manager.is_some(), status)?;
             if matches!(reply, DesktopReply::State("cleanup")) {

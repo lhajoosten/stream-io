@@ -305,6 +305,7 @@ fn inventory_exposes_only_dimensions_and_numbers_and_is_consumed_once() {
                 let Job::Share(
                     share,
                     Selection {
+                        collect: false,
                         length,
                         profile: Profile::P1080,
                         override_mbps: None,
@@ -866,6 +867,7 @@ fn recorded_cleanup_survives_stop_and_closes_the_worker() {
                     None,
                     None,
                     vec![(13, 0, 100, 0)],
+                    None,
                 );
                 Ok(Output::Result(
                     failed(Failure::Cleanup, false),

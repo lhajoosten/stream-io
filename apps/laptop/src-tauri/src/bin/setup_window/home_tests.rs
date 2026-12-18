@@ -444,3 +444,27 @@ fn hardware_motion_repeated_start_uses_one_worker_and_keeps_stop() {
         );
     }
 }
+
+#[test]
+fn export_only_from_the_idle_hardware_viewer() {
+    assert!(matches!(
+        hardware(Role::Laptop).command("desktop_export"),
+        Some(Reply::Export(_))
+    ));
+    assert!(hardware(Role::Host).command("desktop_export").is_none());
+    assert!(home(Role::Laptop).command("desktop_export").is_none());
+    assert!(
+        hardware(Role::Laptop)
+            .command("desktop_export_other")
+            .is_none()
+    );
+}
+
+#[test]
+#[cfg(not(windows))]
+fn export_requires_installed_pair_storage() {
+    let Some(Reply::Export(export)) = hardware(Role::Laptop).command("desktop_export") else {
+        panic!()
+    };
+    assert!(export().is_err());
+}

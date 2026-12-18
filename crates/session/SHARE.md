@@ -264,7 +264,7 @@ hardware use. Keep the approved numeric evidence private.
 
 The setup app uses `Share::run_window_traced` to return a fresh in-memory
 history on completion or interruption. The untraced entry points remain
-available. Neither the LAN messages nor the codec media pipe carry this
+available. Neither the video connection nor the codec media pipe carries this
 history. The supervisor requests fixed numeric lines on the helper's
 local standard error pipe. It discards unrelated text and invalid rows.
 The helper stops reporting if the pipe cannot accept a complete record.
@@ -301,6 +301,12 @@ These durations measure local operations. GPU submissions can finish
 after the CPU returns. Codec times include queueing and output handling.
 A receive includes waiting for the sender. Keep the two clock domains
 separate and use calibrated display feedback for end-to-end claims.
+
+### Optional paired collection
+
+Both installed apps must enable **Collect diagnostics**. The media protocol stays unchanged. After teardown, an opted-in attempt with a shared opening can use one separate signed discovery and mutually authenticated TLS connection (opening `DGN1`). The laptop requests up to 20 missing reports by 16-byte run key derived from the authenticated media opening. The host answers each in order with a four-byte big-endian byte count and canonical JSON, at most 2 MiB per report. Zero means unavailable. Duplicate requests fail. The usual authenticated close follows. The retained cache is scoped to the current local enrollment binding. Reports exclude pairing material, addresses, media and raw session IDs.
+
+Stop suppresses or cancels the exchange. Transfer failure leaves the original stream result intact and the laptop can request missing records after a later opted-in share. A failed opening has no common key. Preserve these attempts locally and never match by wall clock. See [collection and export](../../docs/measurement/live-diagnostics.md#compare-installed-desktop-sessions).
 
 ## Physical evidence still required
 

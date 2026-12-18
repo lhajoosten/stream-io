@@ -1,5 +1,6 @@
 //! Single-use synthetic trials and separately authorized display sharing.
 mod approval;
+pub mod collection;
 mod decoder;
 mod diagnostics;
 mod engine;
@@ -248,6 +249,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                 active,
             )?;
             check(&profile)?;
+            watch.trace.identify(&id, profile.binding());
             watch.connected(&mut tls.sock, display)?;
             tls.sock.phase(initial, IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
@@ -359,6 +361,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
             let (profile, mut tls, id) =
                 open_client_while(profile, cancelled, opening, true, route, Some(&control))?;
             check(&profile)?;
+            watch.trace.identify(&id, profile.binding());
             watch.connected(&mut tls.sock, display)?;
             tls.sock.phase(initial, IO_TIMEOUT);
             watch.progress(Stage::Connection)?;

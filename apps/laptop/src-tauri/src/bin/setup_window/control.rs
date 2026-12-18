@@ -17,6 +17,7 @@ use stream_io_native_session::{
 #[path = "desktop.rs"]
 mod desktop;
 pub use desktop::DesktopReply;
+pub(crate) use desktop::reports::export;
 #[path = "home.rs"]
 mod home;
 use home::Home;
@@ -29,6 +30,7 @@ pub enum Controller {
 }
 
 pub enum Reply {
+    Export(fn() -> stream_io_native_session::Result<(usize, usize, u64)>),
     Replay(launcher::Snapshot),
     Live(Box<Snapshot>),
     Home(&'static str),
