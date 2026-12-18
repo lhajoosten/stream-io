@@ -77,6 +77,16 @@ cargo +1.100.1 clippy --manifest-path tests/Cargo.toml --workspace --frozen --al
 cargo test --manifest-path tests/Cargo.toml --workspace --frozen
 ```
 
+The Linux Quality workflow also runs the session and setup window checks below.
+These do not replace the native Windows checks described later in this guide.
+
+```bash
+cargo +1.100.1 fetch --locked --target x86_64-unknown-linux-gnu --manifest-path crates/session/Cargo.toml
+cargo +1.100.1 fetch --locked --target x86_64-unknown-linux-gnu --manifest-path apps/laptop/src-tauri/Cargo.toml
+cargo +1.100.1 test --frozen --manifest-path crates/session/Cargo.toml --lib --features loopback-fixture,live-test,setup-test
+cargo +1.100.1 test --frozen --manifest-path apps/laptop/src-tauri/Cargo.toml --features setup-window --bin stream-io-setup-window
+```
+
 ### Laptop UI and accounts
 
 Use the Node and pnpm versions pinned in `apps/laptop/.nvmrc` and
