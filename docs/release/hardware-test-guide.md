@@ -189,8 +189,9 @@ The laptop panel may use a different GPU. Choose the approved decoder.
 On the host, verify the intended GPU model independently of vendor
 `0x10DE`. Keep its adapter and attached output rows handy for step 5.
 
-Before a video test, confirm the approved private route. Use one test at
-a time with fresh approval or an active test series. Keep the firewall on and remove any temporary
+Before a video test, confirm the approved private route. Run one test at
+a time. Only the view-only tests described in [Test series](#run-consecutive-tests-from-the-laptop)
+can reuse the host grant. Keep the firewall on and remove any temporary
 rules after the test. Decline broad firewall prompts and keep router port
 forwarding off for Stream I/O.
 
@@ -580,8 +581,9 @@ and matching `observations_sha256`. Confirm cleanup below.
 Complete the separate [audio](../../prototypes/windows-audio/README.md#paired-audio-trial)
 and [input](../../prototypes/windows-input/README.md#paired-trial) checks in the
 [gameplay procedure](../../prototypes/windows-audio/PLAY.md) first.
-Run one test at a time with fresh approval or an active test series. Both test programs are
-installed. Use only your own enrolled folder on each PC.
+End any active Test series first. Its permission covers view-only video.
+Run one test at a time and obtain fresh approval for each audio or input trial.
+Both test programs are installed. Use only your own enrolled folder on each PC.
 
 ```powershell
 $pairFolder = Join-Path $env:LOCALAPPDATA 'StreamIO\Pair'
