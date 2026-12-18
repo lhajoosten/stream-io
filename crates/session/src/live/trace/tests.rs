@@ -94,3 +94,47 @@ fn first_failure_survives_shutdown_and_preserves_partial_progress() {
         (Some(36), Some(200))
     );
 }
+
+#[test]
+fn encoder_category_survives_either_eof_order_without_replacing_the_cause() {
+    use crate::live::{Cause, EncoderCategory, EncoderStage};
+    let line = b"category=error stage=display-stale-before-submit\r\n";
+    for early in [true, false] {
+        let recorder = Recorder::collecting();
+        if early {
+            recorder.read(&line[..], true, 1800);
+        }
+        recorder.interrupt(Cause::UnexpectedEof, None);
+        if !early {
+            recorder.read(&line[..], true, 1800);
+        }
+        recorder.read(&b"category=mismatch stage=command-drain\n"[..], true, 1800);
+        let incident = recorder.finish().incident().unwrap();
+        assert_eq!(incident.cause, Cause::UnexpectedEof);
+        assert_eq!(incident.encoder_category, Some(EncoderCategory::Error));
+        assert_eq!(
+            incident.encoder_stage,
+            Some(EncoderStage::DisplayStaleBeforeSubmit)
+        );
+    }
+}
+
+#[test]
+fn only_complete_host_failure_lines_supply_allowlisted_fields() {
+    use crate::live::{Cause, EncoderCategory, EncoderStage};
+    let recorder = Recorder::collecting();
+    recorder.read(&b"category=error stage=share\n"[..], false, 1);
+    recorder.read(
+        &b"category=error stage=share private\ncategory=error stage=share"[..],
+        true,
+        1,
+    );
+    recorder.read(&b"category=unsupported stage=unknown-device\n"[..], true, 1);
+    recorder.interrupt(Cause::HelperExit, None);
+    let incident = recorder.finish().incident().unwrap();
+    assert_eq!(
+        incident.encoder_category,
+        Some(EncoderCategory::Unsupported)
+    );
+    assert_eq!(incident.encoder_stage, Some(EncoderStage::Other));
+}

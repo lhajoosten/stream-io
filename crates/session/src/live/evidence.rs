@@ -76,6 +76,10 @@ pub enum Cause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Incident {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoder_category: Option<EncoderCategory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoder_stage: Option<EncoderStage>,
     pub operation: Operation,
     pub cause: Cause,
     pub os_error: Option<i32>,
@@ -87,6 +91,62 @@ pub struct Incident {
     pub last_reply: Option<u32>,
     pub tcp_rtt_us: Option<u32>,
     pub tcp_retransmitted_bytes: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EncoderCategory {
+    Error,
+    Unsupported,
+    Mismatch,
+}
+
+// Match only fixed native labels. Never retain arbitrary helper output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderStage {
+    DisplayStaleBeforeSubmit,
+    DisplayConvert,
+    DisplayFrame,
+    AcquireDisplayFrame,
+    ReleaseDisplayFrame,
+    DisplayMonitorChanged,
+    WrapNv12Dxgi,
+    #[serde(rename = "nv12-2d-buffer")]
+    Nv12Buffer2d,
+    Nv12BufferLength,
+    Nv12SetLength,
+    CreateInputSample,
+    AddDxgiBuffer,
+    InputPts,
+    InputDuration,
+    ProcessDxgiInput,
+    DeviceRemoved,
+    SustainedTimeout,
+    EndOfStream,
+    CommandDrain,
+    IncompleteLiveDrain,
+    LiveTimeout,
+    LiveWrite,
+    Share,
+    Other,
+}
+
+pub(super) fn encoder_failure(line: &[u8]) -> Option<(EncoderCategory, EncoderStage)> {
+    use serde::de::value::{Error, StrDeserializer};
+    let text = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line)).ok()?;
+    let (category, stage) = text.strip_prefix("category=")?.split_once(" stage=")?;
+    if stage.is_empty()
+        || !stage
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return None;
+    }
+    let category = EncoderCategory::deserialize(StrDeserializer::<Error>::new(category)).ok()?;
+    let stage = EncoderStage::deserialize(StrDeserializer::<Error>::new(stage))
+        .unwrap_or(EncoderStage::Other);
+    Some((category, stage))
 }
 
 fn io_cause(e: &IoError) -> Cause {

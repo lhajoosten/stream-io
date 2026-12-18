@@ -196,6 +196,16 @@ public:
         return purpose == Purpose::share ? acquisition_.value() : updates.last;
     }
 
+    bool before_submit(std::uint64_t now, std::uint64_t deadline, std::uint64_t frequency) {
+        if constexpr (purpose == Purpose::share) {
+            if (now >= deadline) {
+                stop();
+                throw sustained::ShareDeadline{};
+            }
+        }
+        return take(now, deadline, frequency);
+    }
+
     bool take(std::uint64_t now, std::uint64_t deadline, std::uint64_t frequency) {
         if (!ready_) return false;
         ready_ = false;

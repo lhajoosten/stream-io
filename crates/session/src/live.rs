@@ -5,7 +5,7 @@ mod decoder;
 mod diagnostics;
 mod engine;
 mod evidence;
-pub use evidence::{Cause, Incident, Operation};
+pub use evidence::{Cause, EncoderCategory, EncoderStage, Incident, Operation};
 pub mod gameplay;
 mod inventory;
 mod network;

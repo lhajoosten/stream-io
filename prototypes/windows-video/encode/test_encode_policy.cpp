@@ -779,6 +779,28 @@ void check_display_updates() {
     }, [] { return epoch + 900; }), "submitted with full queue");
 }
 
+void check_conversion_deadline(ShareDuration duration, std::uint64_t late) {
+    using namespace windows_video::display;
+    Progress run(frequency, duration);
+    const auto deadline = run.duration();
+    const auto last = static_cast<unsigned>(deadline / frame_period - 1);
+    submit(run, last - 1, deadline - 2 * frame_period);
+    CaptureUpdates<Purpose::share> share;
+    const auto start = deadline - 3;
+    check(share.observe(start, false, start, start + 1, 0, frequency, [] {}) &&
+          run.request(), "missing final poll or credit");
+    const auto eos = run.advance(start + 1, [&](unsigned tick, unsigned) {
+        check(tick == last, "wrong final tick");
+        check(share.before_submit(deadline + late, deadline, frequency),
+              "conversion crossing the deadline failed the share");
+        return deadline + late;
+    });
+    check(eos && run.submitted() == 1 && run.pending() == 1 && !live::drained(run),
+          "counted an unsubmitted final frame or lost pending output");
+    check(run.output(pts(last - 1), true, deadline + late + 1, 1) &&
+          live::drained(run) && !idle(run, deadline + late + 2), "drain or duplicate EOS");
+}
+
 void check_idle_share(ShareDuration duration) {
     using namespace windows_video::display;
     constexpr std::uint64_t epoch = 20'000;
@@ -816,7 +838,7 @@ void check_idle_share(ShareDuration duration) {
         check(due && !run.advance(*due, [&](unsigned tick, unsigned) {
             check(tick == (i ? i + 900 / frame_period : 0) && share.source_qpc() == acquisition,
                   "idle acquisition timestamp or encode tick changed");
-            check(share.take(started + 2, epoch + run.duration(), frequency) &&
+            check(share.before_submit(started + 2, epoch + run.duration(), frequency) &&
                   !share.take(started + 2, epoch + run.duration(), frequency),
                   "expected exactly one submission per valid poll");
             return elapsed + 2;
@@ -834,7 +856,7 @@ void check_idle_share(ShareDuration duration) {
     check(observe(now + 200, now + 200) && !observe(now + 200, now + 300) &&
           !observe(std::nullopt, now + 400), "submitted after an invalid duplicate");
     check(observe(now + 500, now + 500) && observe(std::nullopt, now + 600) &&
-          !share.take(now + 1201, epoch + end, frequency), "submitted after stalled poll");
+          !share.before_submit(now + 1201, epoch + end, frequency), "submitted after stalled poll");
     check(observe(0, now + 1300) && !share.take(now + 1300, epoch + end, frequency),
           "submitted after clock regression");
     check(observe(std::nullopt, now + 1400) && !share.take(now + 1401, now + 1401, frequency),
@@ -1081,6 +1103,9 @@ int main() {
     check_live_writes();
     check_display_scope();
     check_display_updates();
+    check_conversion_deadline(ShareDuration::trial, 0);
+    check_conversion_deadline(ShareDuration::trial, 1);
+    check_conversion_deadline(ShareDuration::session, 1);
     check_idle_share(ShareDuration::trial);
     check_idle_share(ShareDuration::session);
     std::cout << "PASS local display policy (simulated)\n";

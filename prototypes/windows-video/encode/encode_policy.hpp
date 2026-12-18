@@ -146,6 +146,9 @@ private:
     unsigned submitted_ = 0;
 };
 
+// Only an approved display share may withdraw an unsubmitted sample at EOS.
+struct ShareDeadline {};
+
 // One event-loop owner. All times are monotonic QPC ticks from stream start.
 // A credit is a NeedInput event, not an allocated sample or a scheduled frame.
 class Progress {
@@ -178,7 +181,8 @@ public:
     }
 
     // Submit only the newest due tick, waiting for both a credit and a free slot.
-    // The callback returns the time ProcessInput succeeded. A throw stops the run.
+    // The callback returns the time ProcessInput succeeded. Only ShareDeadline
+    // can end input normally before ProcessInput. All failures propagate.
     // Return true exactly once, immediately before sending EOS.
     template <typename Submit>
     bool advance(std::uint64_t now, Submit submit) {
@@ -200,10 +204,17 @@ public:
             peak_pending_ = std::max(peak_pending_, pending() + 1);
             record(inputs_, tick, accepted);
         };
-        if (session_) {
-            session_->advance(now, frequency_, submit_due);
-        } else {
-            schedule_.advance(now, submit_due);
+        try {
+            if (session_) {
+                session_->advance(now, frequency_, submit_due);
+            } else {
+                schedule_.advance(now, submit_due);
+            }
+        } catch (const ShareDeadline&) {
+            // Both schedules count only completed callbacks. Account for the
+            // remaining trial ticks without consuming a credit or a FIFO slot.
+            now = duration();
+            if (!session_) schedule_.advance(now, submit_due);
         }
         if (now >= duration()) {
             eos_ = now;
