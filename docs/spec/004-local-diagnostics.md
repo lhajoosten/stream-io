@@ -1,10 +1,10 @@
 # Local diagnostics and optional monitoring
 
-**Status:** Design only. No instrumentation, exporter, service installation, or device testing is delivered by this document.
+**Status** · Proposed monitoring and support export design. The installed desktop app already provides a separate [local, per-attempt measurement report](../measurement/live-diagnostics.md#compare-the-two-histories). Its scheduled tick ordinals restart at zero for each attempt and carry no persistent identity. The result screen retains the latest 256 timing observations and per-stage maxima until dismissed or the app exits. It writes no files and sends no telemetry. The log retention and support export rules below apply to the proposed logging feature.
 
 ## Decision
 
-Ship a useful native-client **Diagnostics** panel without a monitoring server. The native session layer owns bounded measurements; the UI reads sanitized snapshots and never receives media, raw packets, or unrestricted log access. Start with a synthetic timeline for the offline pane (#79), then validate the live source boundaries with the approved 1080p60 run (#78). This design does not change the [Playable LAN](001-playable-lan.md) acceptance gates or their [measurement protocol](../measurement/001-capture-to-presentation.md).
+Ship a useful native-client **Diagnostics** panel without a monitoring server. The native session layer owns bounded measurements; the UI reads sanitized snapshots and never receives media, raw packets, or unrestricted log access. Start with a synthetic timeline for the offline pane (#79), then validate the live source boundaries on the approved 1440p120 pair at both target bitrates (#272). This design does not change the [Playable LAN](001-playable-lan.md) acceptance gates or their [measurement protocol](../measurement/001-capture-to-presentation.md).
 
 ```text
 Transport and native render callbacks
