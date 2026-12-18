@@ -384,6 +384,10 @@ fn dedicated_profiles_require_the_exact_selected_source_and_never_reuse_it_for_f
 
 #[test]
 fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
+    let matrix: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../../../tests/fixtures/desktop-profiles.json"
+    ))
+    .unwrap();
     for role in [Role::Host, Role::Laptop] {
         let live = live(role);
         let mut desktop = package(&live);
@@ -395,6 +399,11 @@ fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
             (Profile::P1800_120, "-1800-120", 0x30, 0x31, (1800, 120)),
         ] {
             assert_eq!(profile.height_and_fps(), format);
+            let row = matrix.iter().find(|row| row["suffix"] == suffix).unwrap();
+            assert_eq!(row["height"], format.0);
+            assert_eq!(row["fps"], format.1);
+            assert_eq!(row["host"], format!("video-share{suffix}.exe"));
+            assert_eq!(row["laptop"], format!("video-decode{suffix}.exe"));
             for (prefix, mbps) in [("", None), ("_b120", Some(120)), ("_b240", Some(240))] {
                 for (mode, expected) in [
                     ("trial", ShareLength::Trial),
