@@ -65,6 +65,11 @@ function DesktopResult({
   if (result.reason === "complete") {
     const rows: [string, string][] = [
       ["Pictures exchanged", String(result.pictures)],
+      ["H.264 payload (bytes)", String(result.payloadBytes)],
+      [
+        "Longest skip between pictures",
+        `${result.longestSkip} ${result.longestSkip === 1 ? "tick" : "ticks"}`,
+      ],
       ["Skipped source ticks", String(result.skipped)],
       ["Local time including approval", `${(result.elapsedMs / 1000).toFixed(1)} s`],
     ];
@@ -74,8 +79,9 @@ function DesktopResult({
         <Heading>Desktop session complete</Heading>
         <Measurements rows={rows} />
         <Note>
-          Compare picture and skip counts on both devices. A clean finish does not confirm streaming duration,
-          physical display timing or sustained {fps} fps.
+          Compare counts on both devices. Skipped ticks include unused time at the end and do not prove packet
+          loss. A clean finish does not confirm streaming duration, physical display timing or sustained {fps}{" "}
+          fps.
         </Note>
       </>
     );

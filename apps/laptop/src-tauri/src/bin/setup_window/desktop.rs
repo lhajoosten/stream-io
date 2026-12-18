@@ -17,7 +17,8 @@ use stream_io_native_session::live::{
 
 // Requested ceiling in seconds, distinct coded pictures, missing source
 // ticks, optional local GDI paints, local attempt ms (including approval).
-type Counts = (u32, usize, usize, Option<usize>, u64);
+// Followed by compressed payload bytes and longest interior skip in ticks.
+type Counts = (u32, usize, usize, Option<usize>, u64, u64, u32);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DesktopReply {
@@ -158,6 +159,14 @@ fn counts(
         Profile::P1440_120 | Profile::P1600_120 | Profile::P1800_120 => length.ticks_120(),
     };
     let pictures = report.frames.len();
+    let payload_bytes = report.frames.iter().map(|f| u64::from(f.bytes)).sum();
+    // Trailing ticks count toward the budget but have no following picture.
+    let longest_skip = report
+        .frames
+        .windows(2)
+        .map(|pair| pair[1].tick - pair[0].tick - 1)
+        .max()
+        .unwrap_or(0);
     let paints = (role == Role::Laptop).then(|| {
         report
             .frames
@@ -171,6 +180,8 @@ fn counts(
         ticks as usize - pictures,
         paints,
         elapsed.as_millis() as u64,
+        payload_bytes,
+        longest_skip,
     )
 }
 

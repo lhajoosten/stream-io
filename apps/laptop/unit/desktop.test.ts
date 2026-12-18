@@ -53,7 +53,7 @@ describe("paired desktop bridge", () => {
     for (const reply of [
       ["listed", [], "private"],
       ["running", null],
-      ["complete", [15, 900, 0, null, 0]],
+      ["complete", [15, 900, 0, null, 0, 900, 0]],
     ])
       expect(() => hostList(reply)).toThrow();
     for (const reply of [
@@ -75,30 +75,45 @@ describe("paired desktop bridge", () => {
   });
 
   it("requires the selected budget, local-only paints, integer measurements and consistent tick accounting", () => {
-    expect(host(["complete", [15, 899, 1, null, 17900]])).toEqual({
+    expect(host(["complete", [15, 899, 1, null, 17900, 78654, 1]])).toEqual({
       kind: "ended",
-      result: { reason: "complete", pictures: 899, skipped: 1, paints: null, elapsedMs: 17900 },
+      result: {
+        reason: "complete",
+        pictures: 899,
+        skipped: 1,
+        paints: null,
+        elapsedMs: 17900,
+        payloadBytes: 78654,
+        longestSkip: 1,
+      },
     });
-    expect(laptop(["complete", [3900, 234000, 0, 234000, 3900000]])).toMatchObject({
+    expect(laptop(["complete", [3900, 234000, 0, 234000, 3900000, 8000000000, 0]])).toMatchObject({
       result: { paints: 234000 },
     });
-    expect(laptop(["complete", [3900, 2, 233998, 1, 1]])).toMatchObject({ result: { paints: 1 } });
+    expect(laptop(["complete", [3900, 2, 233998, 1, 1, 20, 0]])).toMatchObject({ result: { paints: 1 } });
     for (const data of [
-      [15, 900, 0, 0, 1],
-      [3900, 0, 234000, 0, 0],
-      [3900, 1, 233999, 0, 1],
-      [3900, 1, 233999, null, 1],
-      [3900, 1, 233999, 2, 1],
-      [3900, 1, 233999, 1.5, 1],
-      [3900, 1, 233999, 1, -1],
-      [3900, 1, 233999, 1, Number.MAX_SAFE_INTEGER + 1],
-      [3900, 1, 233999, 1, 1, "extra"],
-      [3900, 2, 233999, 1, 1],
-      [3900, 234001, -1, 1, 1],
-      [3900, 1.5, 233998.5, 1, 1],
+      [15, 900, 0, 0, 1, 234000, 0],
+      [3900, 0, 234000, 0, 0, 234000, 0],
+      [3900, 1, 233999, 0, 1, 234000, 0],
+      [3900, 1, 233999, null, 1, 234000, 0],
+      [3900, 1, 233999, 2, 1, 234000, 0],
+      [3900, 1, 233999, 1.5, 1, 234000, 0],
+      [3900, 1, 233999, 1, -1, 234000, 0],
+      [3900, 1, 233999, 1, Number.MAX_SAFE_INTEGER + 1, 234000, 0],
+      [3900, 1, 233999, 1, 1, "extra", 234000, 0],
+      [3900, 2, 233999, 1, 1, 234000, 0],
+      [3900, 234001, -1, 1, 1, 234000, 0],
+      [3900, 1.5, 233998.5, 1, 1, 234000, 0],
+      [3900, 2, 233998, 1, 1, 1, 0],
+      [3900, 2, 233998, 1, 1, 2097153, 0],
+      [3900, 2, 233998, 1, 1, 50.5, 0],
+      [3900, 2, 233998, 1, 1, 20, 233999],
+      [3900, 1, 233999, 1, 1, 20, 1],
+      [3900, 2, 233998, 1, 1, 20, -1],
+      [3900, 2, 233998, 1, 1, 20, 0.5],
     ])
       expect(() => laptop(["complete", data])).toThrow();
-    expect(() => host(["complete", [15, 900, 0, 900, 1]])).toThrow();
+    expect(() => host(["complete", [15, 900, 0, 900, 1, 900, 0]])).toThrow();
   });
 
   it("allows only matching host encoder observations and keeps generic results", () => {
@@ -189,7 +204,7 @@ describe("explicit desktop starts", () => {
           const paints = role === "host" ? null : 1;
           const complete = (pictures: number, skipped: number, observedPaints = paints) =>
             readDesktop(
-              ["complete", [seconds, pictures, skipped, observedPaints, 100]],
+              ["complete", [seconds, pictures, skipped, observedPaints, 100, pictures, 0]],
               "desktop_status",
               role,
               duration,
@@ -204,7 +219,7 @@ describe("explicit desktop starts", () => {
           expect(() => complete(0, budget)).toThrow();
           expect(() =>
             readDesktop(
-              ["complete", [seconds, budget, 0, paints, 100]],
+              ["complete", [seconds, budget, 0, paints, 100, budget, 0]],
               "desktop_status",
               role,
               duration,
