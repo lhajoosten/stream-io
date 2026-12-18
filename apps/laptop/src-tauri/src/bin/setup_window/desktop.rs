@@ -169,7 +169,9 @@ impl Job {
             Self::List(path, pin, adapter) => {
                 list_displays(&path, pin, adapter).map(Output::Inventory)
             }
-            Self::Share(share, selection) => worker::attempt(share, selection, None, stop),
+            Self::Share(share, selection) => {
+                Ok(worker::attempt(share, selection, None, stop).into_output())
+            }
             Self::Series(share, rate, inventory, adapter) => {
                 worker::series(share, rate, inventory, adapter, stop)
             }

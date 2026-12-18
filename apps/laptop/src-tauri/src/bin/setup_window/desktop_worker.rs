@@ -1,8 +1,8 @@
 //! Test permission is held by one worker for the selected display. Its
 //! cancellation latch is never reset, even between independent requests.
 use super::{
-    Codec, DesktopReply, Failure, Output, Profile, Role, Selection, Stage, counts, failed, metrics,
-    reports,
+    Codec, Counts, DesktopReply, Failure, History, Output, Profile, Role, Selection, Stage, counts,
+    failed, metrics, reports,
 };
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -48,24 +48,46 @@ pub(super) fn series(
             length: ShareLength::Trial,
             override_mbps: request.rate().override_mbps(),
         };
-        attempt(share.clone(), selection, Some(request), stop)
+        Ok(attempt(share.clone(), selection, Some(request), stop))
     })
+}
+
+// Preserve the session outcome independently of the presentation and
+// collection status. A failed report sync does not invalidate a clean run.
+pub(super) struct Attempt {
+    completed: bool,
+    reply: DesktopReply,
+    history: Box<History>,
+}
+
+impl Attempt {
+    fn new(result: Result<Box<Counts>, Failure>, history: Box<History>) -> Self {
+        Self {
+            completed: result.is_ok(),
+            reply: match result {
+                Ok(counts) => DesktopReply::Complete(counts),
+                Err(reason) => failed(reason, false),
+            },
+            history,
+        }
+    }
+
+    pub(super) fn into_output(self) -> Output {
+        Output::Result(self.reply, self.history)
+    }
 }
 
 fn run_series(
     role: Role,
     stop: &AtomicBool,
-    mut next: impl FnMut() -> Result<Output, Failure>,
+    mut next: impl FnMut() -> Result<Attempt, Failure>,
 ) -> Result<Output, Failure> {
     loop {
-        let result = next()?;
+        let attempt = next()?;
         // A lost display can surface as a codec or pipe failure. Only a
         // completed run confirms the helper finished its final route checks.
-        if role == Role::Laptop
-            || stop.load(Ordering::Acquire)
-            || !matches!(result, Output::Result(DesktopReply::Complete(_), _))
-        {
-            return Ok(result);
+        if role == Role::Laptop || stop.load(Ordering::Acquire) || !attempt.completed {
+            return Ok(attempt.into_output());
         }
     }
 }
@@ -75,7 +97,7 @@ pub(super) fn attempt(
     selection: Selection,
     ticket: Option<TestRun>,
     stop: &AtomicBool,
-) -> Result<Output, Failure> {
+) -> Attempt {
     let Selection {
         collect,
         profile,
@@ -101,7 +123,7 @@ pub(super) fn attempt(
     let (gap, span) = result.as_ref().map_or((None, None), |(report, _)| {
         metrics::capture_gaps(role, report)
     });
-    let mut history = Box::new((
+    let history = Box::new((
         trace.total(),
         trace.summary(),
         trace
@@ -113,22 +135,22 @@ pub(super) fn attempt(
         trace.maxima().collect(),
         None,
     ));
-    let reply = match result {
-        Ok((report, transport)) => DesktopReply::Complete(Box::new(counts(
-            role, profile, length, report, elapsed, &transport,
-        ))),
-        Err(reason) => failed(reason, false),
-    };
+    let mut attempt = Attempt::new(
+        result.map(|(report, transport)| {
+            Box::new(counts(role, profile, length, report, elapsed, &transport))
+        }),
+        history,
+    );
     if let Some(pair) = pair {
         let mbps = override_mbps.unwrap_or(if fps == 120 { 60 } else { 8 });
-        history.6 = Some(
+        attempt.history.6 = Some(
             pair.and_then(|pair| {
                 reports::collect(
                     &pair,
                     role,
                     (height, fps, mbps, length.seconds()),
-                    &reply,
-                    &history,
+                    &attempt.reply,
+                    &attempt.history,
                     &trace,
                     cancelled,
                 )
@@ -136,7 +158,7 @@ pub(super) fn attempt(
             .unwrap_or("error"),
         );
     }
-    Ok(Output::Result(reply, history))
+    attempt
 }
 
 #[cfg(test)]
@@ -144,8 +166,44 @@ mod tests {
     use super::*;
     use stream_io_native_session::live::EncoderObservation;
 
-    fn output(reply: DesktopReply) -> Output {
-        Output::Result(reply, Box::default())
+    fn completed() -> Attempt {
+        Attempt::new(Ok(Box::default()), Box::default())
+    }
+
+    #[test]
+    fn second_run_failure_returns_its_own_diagnostics_and_ends_the_grant() {
+        let mut history = Box::<History>::default();
+        history.0 = 7;
+        history.6 = Some("pending");
+        let mut first = completed();
+        first.history.6 = Some("error");
+        let mut attempts = [
+            first,
+            Attempt::new(Err(Failure::At(Stage::Transfer)), history.clone()),
+        ]
+        .into_iter();
+        let result = run_series(Role::Host, &AtomicBool::new(false), || {
+            Ok(attempts.next().expect("unexpected third request"))
+        });
+        assert!(
+            matches!(result, Ok(Output::Result(DesktopReply::Failed("failed", "transfer"), saved)) if saved == history)
+        );
+    }
+
+    #[test]
+    fn request_errors_after_success_end_the_series() {
+        for reason in [
+            Failure::At(Stage::Connection),
+            Failure::At(Stage::Setup),
+            Failure::At(Stage::Approval),
+            Failure::Cancelled,
+        ] {
+            let mut attempts = [Ok(completed()), Err(reason)].into_iter();
+            let result = run_series(Role::Host, &AtomicBool::new(false), || {
+                attempts.next().expect("unexpected third request")
+            });
+            assert!(matches!(result, Err(error) if error == reason));
+        }
     }
 
     #[test]
@@ -164,7 +222,7 @@ mod tests {
             Failure::Cancelled,
             Failure::Cleanup,
         ] {
-            let mut first = Some(output(failed(reason, false)));
+            let mut first = Some(Attempt::new(Err(reason), Box::default()));
             let result = run_series(Role::Host, &AtomicBool::new(false), || {
                 Ok(first.take().expect("unexpected second request"))
             });
@@ -185,7 +243,7 @@ mod tests {
                 if runs == 2 {
                     stop.store(true, Ordering::Release);
                 }
-                Ok(output(DesktopReply::Complete(Box::default())))
+                Ok(completed())
             });
             assert!(matches!(
                 result,
