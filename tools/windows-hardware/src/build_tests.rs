@@ -254,6 +254,16 @@ fn compiler(command: &mut Command, output: Output) -> Result<Vec<u8>> {
             );
         }
         if command.get_program() == "cl.exe" {
+            let linker: Vec<_> = command
+                .get_args()
+                .skip_while(|arg| *arg != "/link")
+                .collect();
+            assert!(linker.contains(&OsStr::new("/MANIFEST:EMBED")));
+            assert!(linker.iter().any(|arg| {
+                let value = arg.to_string_lossy();
+                value.starts_with("/MANIFESTDEPENDENCY:")
+                    && value.contains("name='Microsoft.Windows.Common-Controls' version='6.0.0.0'")
+            }));
             fs::write(source.join(crate::SETUP), b"MZsetup")?;
         }
         return Ok(Vec::new());

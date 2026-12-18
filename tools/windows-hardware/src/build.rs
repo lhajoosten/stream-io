@@ -557,6 +557,11 @@ fn bundle(
             "setup.res",
             "/link",
             "/SUBSYSTEM:WINDOWS",
+            // Only the EXE ships. Windows must resolve TaskDialogIndirect against
+            // Common Controls v6 before it can enter even the silent install path.
+            "/MANIFEST:EMBED",
+            "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' \
+             version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'",
             "/MACHINE:X64",
             "/MANIFESTUAC:level='asInvoker' uiAccess='false'",
             "user32.lib",
