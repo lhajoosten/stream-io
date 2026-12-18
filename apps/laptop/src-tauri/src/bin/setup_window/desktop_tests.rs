@@ -606,6 +606,21 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             .into(),
     };
     let elapsed = Duration::from_millis(28_321);
+    let transport = TransportMeasurements::default();
+    let mut host = (
+        (1, None, None, None),
+        None,
+        Some((1, 0, 0, 0, 0)),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
     let mut single = report();
     single.frames.truncate(1);
     assert_eq!(
@@ -614,19 +629,26 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             Profile::P1440_120,
             ShareLength::Trial,
             single,
-            elapsed
+            elapsed,
+            &transport
         ),
-        (15, 1, 1799, None, 28_321, 1, 0)
+        (15, 1, 1799, None, 28_321, 1, 0, host)
     );
+    host.0.3 = Some(4);
+    let mut laptop = host;
+    laptop.0.1 = Some(1);
+    laptop.6 = Some((2, 1, 1, 1, 0));
+    laptop.7 = Some((1, 0, 0, 0, 5));
     assert_eq!(
         counts(
             Role::Host,
             Profile::P1080,
             ShareLength::Trial,
             report(),
-            elapsed
+            elapsed,
+            &transport
         ),
-        (15, 3, 897, None, 28_321, 12, 3)
+        (15, 3, 897, None, 28_321, 12, 3, host)
     );
     assert_eq!(
         counts(
@@ -634,14 +656,22 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             Profile::P1440,
             ShareLength::UpTo65Minutes,
             report(),
-            elapsed
+            elapsed,
+            &transport
         ),
-        (3900, 3, 233997, Some(2), 28_321, 12, 3)
+        (3900, 3, 233997, Some(2), 28_321, 12, 3, laptop)
     );
     for profile in [Profile::P1440_120, Profile::P1600_120, Profile::P1800_120] {
         assert_eq!(
-            counts(Role::Host, profile, ShareLength::Trial, report(), elapsed),
-            (15, 3, 1797, None, 28_321, 12, 3)
+            counts(
+                Role::Host,
+                profile,
+                ShareLength::Trial,
+                report(),
+                elapsed,
+                &transport
+            ),
+            (15, 3, 1797, None, 28_321, 12, 3, host)
         );
         assert_eq!(
             counts(
@@ -649,9 +679,164 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
                 profile,
                 ShareLength::UpTo65Minutes,
                 report(),
-                elapsed
+                elapsed,
+                &transport
             ),
-            (3900, 3, 467997, Some(2), 28_321, 12, 3)
+            (3900, 3, 467997, Some(2), 28_321, 12, 3, laptop)
         );
     }
+}
+
+#[test]
+fn desktop_stages_match_picture_probes_and_exclude_refreshes_from_capture_latency() {
+    use stream_io_native_session::live::Probe;
+    // Independent clock rates and epochs. The first two exchanges overlap.
+    let probe = |send: u64, ack: u64, receive: u64| Probe {
+        h1: send * 2,
+        h4: ack * 2,
+        c2: (receive + 10_000) * 3,
+        c3: (receive + 10_001) * 3,
+    };
+    let frame = |tick, source_us, encoded_us, decoded_us, paint_us| Frame {
+        tick,
+        source_us,
+        encoded_us,
+        bytes: 42,
+        decoded_us: Some(decoded_us),
+        paint_us,
+    };
+    let mut report = Report {
+        preset: Preset::Balanced,
+        presenter: Presenter::Reference,
+        saved: false,
+        presentation_stats: None,
+        gpu_misses: None,
+        engine_activity: None,
+        tcp_rtt_us: None,
+        retransmitted_bytes: None,
+        timing: Timing {
+            laptop_hz: 3_000_000,
+            host_hz: 2_000_000,
+            probes: vec![
+                probe(1, 100, 10),
+                probe(200, 400, 200),
+                probe(300, 410, 300),
+                probe(700, 735, 500),
+                probe(800, 900, 800),
+                probe(950, 1000, 900),
+            ],
+        },
+        frames: vec![
+            frame(0, 120, 130, 10230, Some(10250)),
+            frame(3, 120, 295, 10399, None),
+            frame(7, 500, 610, 10520, Some(10700)),
+        ],
+    };
+    let transport = TransportMeasurements::default();
+    let stages = metrics::desktop(Role::Laptop, &report, true, &transport, Some(7));
+    assert_eq!(stages.0, (2, Some(2), Some((3, 1, 1, 1, 0)), Some(7)));
+    assert_eq!(stages.1, Some(535));
+    assert_eq!(stages.2, Some((2, 110, 110, 110, 7)));
+    assert_eq!(stages.3, Some((3, 90, 90, 90, 7)));
+    assert_eq!(stages.4, Some((3, 200, 200, 200, 0)));
+    assert_eq!(stages.5, Some((3, 99, 99, 99, 3)));
+    assert_eq!(stages.6, Some((2, 180, 180, 180, 7)));
+    assert_eq!(stages.7, Some((1, 450, 450, 450, 7)));
+
+    // A one-microsecond inversion within the clock conversion tolerance
+    // should remove one sample, not create a zero or discard the stage.
+    report.frames[1].encoded_us = 301;
+    let inverted = metrics::desktop(Role::Host, &report, true, &transport, Some(7));
+    assert_eq!(inverted.3, Some((2, 90, 90, 90, 7)));
+    assert_eq!(inverted.4, stages.4);
+    assert_eq!((inverted.5, inverted.6, inverted.7), (None, None, None));
+
+    // Serial profiles reject overlapping probes. Independent codec
+    // intervals remain available even if the probe join is incomplete.
+    assert_eq!(
+        metrics::desktop(Role::Host, &report, false, &transport, Some(7)).1,
+        None
+    );
+    report.frames[0].paint_us = None;
+    report.frames[1].paint_us = Some(10400);
+    let refreshed = metrics::desktop(Role::Laptop, &report, true, &transport, Some(7));
+    assert_eq!(refreshed.0.1, Some(1));
+    assert_eq!(refreshed.7, Some((1, 300, 300, 300, 7)));
+    report.timing.probes.remove(2);
+    let partial = metrics::desktop(Role::Laptop, &report, true, &transport, Some(7));
+    assert_eq!(
+        (partial.1, partial.3, partial.4, partial.5),
+        (None, None, None, None)
+    );
+    assert_eq!(
+        (partial.2, partial.6, partial.7),
+        (refreshed.2, refreshed.6, refreshed.7)
+    );
+}
+
+#[test]
+fn full_desktop_window_keeps_large_payload_and_all_gap_samples() {
+    use stream_io_native_session::live::Probe;
+    let length = ShareLength::UpTo65Minutes;
+    let n = length.ticks_120();
+    let mut frames = Vec::with_capacity(n as usize);
+    let probe = |h1| Probe {
+        h1,
+        h4: h1 + 1_500,
+        c2: h1 + 500,
+        c3: h1 + 700,
+    };
+    let mut probes = vec![probe(0)];
+    for tick in 0..n {
+        let start = 10_000 + u64::from(tick) * 1_000_000 / 120;
+        let encoded_us = start + 1_000 + u64::from(tick % 113);
+        frames.push(Frame {
+            tick,
+            source_us: start,
+            encoded_us,
+            bytes: 125_000,
+            decoded_us: Some(start + 4_000),
+            paint_us: Some(start + 6_000),
+        });
+        probes.push(probe(start + 2_000));
+    }
+    probes.extend([probe(3_900_010_000), probe(3_900_012_000)]);
+    let report = Report {
+        preset: Preset::Balanced,
+        presenter: Presenter::Reference,
+        saved: false,
+        presentation_stats: None,
+        gpu_misses: None,
+        engine_activity: None,
+        tcp_rtt_us: Some(125),
+        retransmitted_bytes: Some(0),
+        timing: Timing {
+            laptop_hz: 1_000_000,
+            host_hz: 1_000_000,
+            probes,
+        },
+        frames,
+    };
+    let transport = TransportMeasurements::default();
+    let start = Instant::now();
+    let result = counts(
+        Role::Laptop,
+        Profile::P1440_120,
+        length,
+        report,
+        Duration::from_secs(3901),
+        &transport,
+    );
+    eprintln!(
+        "synthetic desktop summary ({} pictures): {:?}",
+        n,
+        start.elapsed()
+    );
+    assert_eq!(result.5, 58_500_000_000);
+    let metrics = result.7;
+    assert_eq!(metrics.0.0, 468_000);
+    assert_eq!(metrics.0.1, Some(468_000));
+    assert_eq!(metrics.0.3, None);
+    assert_eq!(metrics.7, Some((467_999, 8334, 8334, 8334, 3)));
+    assert_eq!((metrics.10, metrics.11), (Some(125), Some(0)));
 }
