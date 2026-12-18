@@ -1,5 +1,110 @@
 use super::*;
 
+// Handwritten v1 records keep the input independent of the current serializer.
+const LAPTOP_V1: &[u8] = include_bytes!("fixtures/v1-laptop.json");
+const HOST_V1: &[u8] = include_bytes!("fixtures/v1-host.json");
+const RUN: &str = "000102030405060708090a0b0c0d0e0f";
+const RUN_ID: Id = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+fn v1_store(lab: &Lab) -> Store {
+    for (role, bytes) in [("host", HOST_V1), ("laptop", LAPTOP_V1)] {
+        fs::write(lab.0.join(format!("{RUN}-{role}.json")), bytes).unwrap();
+    }
+    Store(lab.0.clone())
+}
+
+#[test]
+fn v1_reports_reopen_with_and_without_incident_details() {
+    use stream_io_native_session::live::{Cause, Operation};
+
+    let lab = Lab::new();
+    let store = v1_store(&lab);
+    let laptop = store.read(RUN_ID, false).unwrap().unwrap();
+    let host = store.read(RUN_ID, true).unwrap().unwrap();
+    assert!(laptop.incident.is_none());
+    let (seconds, pictures, skipped, paints, elapsed, bytes, longest, metrics) =
+        laptop.counts.unwrap();
+    assert_eq!(
+        (seconds, pictures, skipped, paints),
+        (15, 1790, 10, Some(1788))
+    );
+    assert_eq!((elapsed, bytes, longest), (15321, 112500000, 3));
+    assert_eq!(
+        metrics.0,
+        (
+            1785,
+            Some(1783),
+            Some((1790, 1200, 1500, 2000, 42)),
+            Some(73)
+        )
+    );
+    assert_eq!((metrics.10, metrics.11), (Some(1100), Some(2048)));
+    assert!(host.counts.is_none());
+    let incident = host.incident.unwrap();
+    assert_eq!(incident.operation, Operation::Close);
+    assert_eq!(incident.cause, Cause::IdleDeadline);
+    assert_eq!(incident.encoder_stage, None);
+}
+
+#[test]
+fn v1_reader_rejects_wrong_role_version_and_incomplete_history() {
+    assert!(Report::parse(HOST_V1, RUN_ID, false).is_err());
+    for (field, value) in [("version", 2), ("observed", 3)] {
+        let mut record: serde_json::Value = serde_json::from_slice(HOST_V1).unwrap();
+        record[field] = value.into();
+        let bytes = serde_json::to_vec(&record).unwrap();
+        assert!(Report::parse(&bytes, RUN_ID, true).is_err(), "{field}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn v1_zip_preserves_paired_json_and_csv_columns() {
+    use serde_json::Value;
+    let lab = Lab::new();
+    let store = v1_store(&lab);
+    let (total, paired, stamp, separate) = archive::export(&store, &lab.0).unwrap();
+    assert_eq!((total, paired, separate), (1, 1, 0));
+    let path = lab.0.join(format!("Stream-IO-{stamp}.zip"));
+    let extract = |name: &str| {
+        let output = std::process::Command::new("/usr/bin/unzip")
+            .arg("-p")
+            .arg(&path)
+            .arg(name)
+            .output()
+            .expect("unzip required on Linux");
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for (role, expected) in [("host", HOST_V1), ("laptop", LAPTOP_V1)] {
+        let json = extract(&format!("{RUN}/{role}.json"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&json).unwrap(),
+            serde_json::from_slice::<Value>(expected).unwrap()
+        );
+    }
+    assert_eq!(
+        extract("runs.csv"),
+        format!(
+            "run,laptop_unix_ms,height,fps,mbps,seconds,laptop,host,\
+             observed_laptop,retained_laptop,observed_host,retained_host\n\
+             {RUN},1700000000001,1440,120,60,15,complete,timeout,3,3,2,2\n"
+        )
+    );
+    assert_eq!(
+        extract("interruptions.csv"),
+        format!(
+            "run,role,operation,cause,os_error,operation_us,helper_exit,last_sent,last_ack,\
+             last_received,last_reply,tcp_rtt_us,tcp_retransmitted_bytes,encoder_category,encoder_stage\n\
+             {RUN},host,close,idle_deadline,,5000000,,1799,1799,,,840,1440,,\n"
+        )
+    );
+}
+
 struct Lab(PathBuf);
 impl Lab {
     fn new() -> Self {
