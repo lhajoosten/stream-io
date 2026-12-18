@@ -15,8 +15,8 @@ jobs:
     outputs:
       manifest: ${{ steps.inspect.outputs.manifest }}
     env:
-      TAG: hardware-preview-ca5fc1a2a0f9
-      SOURCE_SHA: ca5fc1a2a0f9439ec9da58f043a363bb84b796a7
+      TAG: hardware-preview-125aa59bb91a
+      SOURCE_SHA: 125aa59bb91aa5748b63e3a5ac6db68ddf8f7c99
       TOOLS_SHA: ${{ github.sha }}
       HOST_DIR: crates/session
       LAPTOP_DIR: apps/laptop
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ca5fc1a2a0f9439ec9da58f043a363bb84b796a7
+          ref: 125aa59bb91aa5748b63e3a5ac6db68ddf8f7c99
           path: source
           persist-credentials: false
       # Old releases carry product inputs but may predate the current Rust packaging tools.
@@ -93,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ca5fc1a2a0f9439ec9da58f043a363bb84b796a7
+          ref: 125aa59bb91aa5748b63e3a5ac6db68ddf8f7c99
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
