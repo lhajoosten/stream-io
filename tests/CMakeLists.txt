@@ -4,6 +4,15 @@ project(stream_io_portable_checks LANGUAGES CXX)
 enable_testing()
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../native/windows-video" windows-video)
 
+add_executable(host-routing-test ../prototypes/windows-dxgi-capture/test_host_routing.cpp)
+add_executable(smoke-phases-test ../apps/laptop/tests/windows-shell/smoke-phases-test.cpp)
+foreach(target IN ITEMS host-routing-test smoke-phases-test)
+    target_compile_features(${target} PRIVATE cxx_std_17)
+    # The shell test runs scenarios inside assertions, including in Release.
+    target_compile_options(${target} PRIVATE -O2 -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    add_test(NAME ${target} COMMAND ${target})
+endforeach()
+
 find_program(CARGO_EXECUTABLE NAMES cargo REQUIRED)
 add_test(NAME latency-score-test
     COMMAND "${CMAKE_COMMAND}" -E env

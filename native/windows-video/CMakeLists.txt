@@ -73,3 +73,5 @@ endforeach()
 
 add_portable_test(gpu-pacing-test decode/test_gpu_pacing.cpp)
 add_portable_test(gpu-statistics-test decode/test_gpu_statistics.cpp)
+add_portable_test(nv12-reference-test present/test_nv12_reference.cpp)
+add_portable_test(presentation-bridge-test decode/test_presentation_bridge.cpp)
