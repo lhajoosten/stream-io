@@ -6,6 +6,7 @@ use super::{
     diagnostics::{EncoderObservation, Progress},
     engine::Monitor,
     pending,
+    trace::Recorder,
 };
 use crate::{
     DeadlineSocket,
@@ -13,7 +14,7 @@ use crate::{
 };
 use std::{
     net::{Shutdown, TcpStream},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc,
         mpsc::{self, RecvTimeoutError, Sender, SyncSender},
@@ -43,6 +44,7 @@ enum Event {
 pub(super) struct Watch {
     events: SyncSender<Event>,
     pub control: Arc<Control>,
+    pub trace: Recorder,
 }
 
 impl Watch {
@@ -101,17 +103,26 @@ pub(super) fn run(
     trial: Approved,
     cancel: impl Fn() -> bool,
 ) -> std::result::Result<Report, Failure> {
-    run_measured(trial, cancel).map(|(report, _)| report)
+    run_measured(trial, cancel, Recorder::default()).map(|(report, _)| report)
 }
 
 pub(super) fn run_measured(
     trial: Approved,
     cancel: impl Fn() -> bool,
+    trace: Recorder,
 ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
     let save = trial.request.save_working;
     let host = trial.request.role == Role::Host;
     let display = trial.display();
     let window_host = host && trial.window().is_some();
+    let ticks = if trial
+        .window()
+        .is_some_and(|(panel, _)| panel.fast_height().is_some())
+    {
+        trial.length().ticks_120()
+    } else {
+        trial.length().ticks()
+    };
     let d3d11 = trial.request.presenter == Presenter::D3d11;
     let channels = trial.channels().map(|session| session.handle());
     let started = Instant::now();
@@ -121,6 +132,7 @@ pub(super) fn run_measured(
     let watch = Watch {
         events: tx,
         control: Control::new(),
+        trace: trace.clone(),
     };
     let control = watch.control.clone();
     let worker = thread::Builder::new()
@@ -131,6 +143,7 @@ pub(super) fn run_measured(
         .map_err(|_| Failure::At(Stage::Setup))?;
 
     let mut child: Option<Child> = None;
+    let mut diagnostics = None;
     let mut monitor: Option<Monitor> = None;
     let mut activity = None;
     let mut socket = None;
@@ -198,10 +211,25 @@ pub(super) fn run_measured(
                 if cancel() {
                     break Err(Failure::Cancelled);
                 }
+                if trace.enabled() {
+                    command
+                        .env("STREAM_IO_DESKTOP_TRACE", "1")
+                        .stderr(Stdio::piped());
+                } else {
+                    command.env_remove("STREAM_IO_DESKTOP_TRACE");
+                }
                 let Ok(process) = command.spawn() else {
                     break Err(Failure::At(Stage::Setup));
                 };
                 let process = child.insert(process);
+                if let Some(stderr) = process.stderr.take() {
+                    let sink = trace.clone();
+                    // Best effort only. Closing the pipe on a failed spawn
+                    // must not change authorization or transfer outcomes.
+                    diagnostics = thread::Builder::new()
+                        .spawn(move || sink.read(stderr, host, ticks))
+                        .ok();
+                }
                 let Some(output) = process.stdout.take() else {
                     break Err(Failure::At(Stage::Setup));
                 };
@@ -287,13 +315,22 @@ pub(super) fn run_measured(
         let reaped = child
             .as_mut()
             .is_none_or(|p| matches!(p.try_wait(), Ok(Some(_))));
-        if reaped && worker.is_finished() {
+        if reaped
+            && worker.is_finished()
+            && diagnostics
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished)
+        {
             break;
         }
         if cleanup.elapsed() >= CLEANUP {
             return Err(Failure::Cleanup);
         }
         thread::sleep(POLL);
+    }
+    if let Some(reader) = diagnostics {
+        // Already finished. Diagnostics cannot replace the stream outcome.
+        let _ = reader.join();
     }
     let (result, finished) = worker.join().map_err(|_| Failure::Cleanup)?;
     if matches!(status, Ok(()) | Err(Failure::At(_)))

@@ -357,3 +357,67 @@ describe("explicit desktop starts", () => {
     });
   }
 });
+
+describe("bounded desktop history", () => {
+  const laptopSummary = [1, 52000, 1, 0, 0, 0, 0];
+  const rows = [
+    [9, 3, 0, 0],
+    [10, 4, 52000, 0],
+    [8, 4, 0, 1],
+  ];
+  const history = [3, laptopSummary, rows, null, null, [rows[1]]];
+  it("preserves interrupted outcomes and local event order", () => {
+    expect(laptop(["timeout", "decode", history])).toMatchObject({
+      kind: "ended",
+      result: { reason: "timeout", stage: "decode" },
+      history: { total: 3, events: [{ tick: 3 }, { tick: 4 }, { tick: 4 }] },
+    });
+    expect(laptop(["cleanup", null, history])).toMatchObject({ result: { reason: "cleanup" } });
+  });
+  it("discards malformed diagnostics without masking the original failure", () => {
+    for (const bad of [
+      null,
+      "private",
+      history.with(0, 2),
+      history.with(1, [...laptopSummary, "raw"]),
+      history.with(2, rows.with(0, [1, 1, 0, 0])),
+      history.with(2, rows.with(1, [10, 234000, 1, 0])),
+      history.with(2, rows.with(2, [8, 0, 0, 4])),
+      history.with(2, rows.with(0, [9, 0, 0, 0, "private"])),
+      [257, laptopSummary, Array(257).fill(rows[0]), null, null, []],
+    ]) {
+      expect(laptop(["failed", "decode", bad])).toEqual({
+        kind: "ended",
+        result: { reason: "failed", stage: "decode" },
+      });
+    }
+  });
+});
+
+it("retains a full 120 fps history with earlier maxima and two outstanding sends", () => {
+  const events = Array.from({ length: 256 }, (_, i) => [11, i + 4, 21, 2]);
+  const history = [
+    400,
+    [0, 0, 0, 0, 0, 2, 2],
+    events,
+    null,
+    null,
+    [
+      [3, 1, 2340, 1],
+      [11, 2, 550, 2],
+      [16, 1, 5010, 2],
+      [17, 1, 3340, 2],
+    ],
+  ];
+  const reply = ["failed", "transfer", history];
+  const session = readDesktop(reply, "desktop_status", "host", "trial", false, "1440p120");
+  expect(session).toMatchObject({ history: { total: 400, peak: 2, skipped: 2 } });
+  if (session.kind !== "ended") throw new Error();
+  expect(session.history?.events).toHaveLength(256);
+  expect(session.history?.maxima[2]).toMatchObject({
+    tick: 1,
+    durationUs: 5010,
+    label: "Full-window ACK wait",
+  });
+  expect(host(reply)).toEqual({ kind: "ended", result: { reason: "failed", stage: "transfer" } });
+});

@@ -403,8 +403,10 @@ approval, so dividing by it cannot establish active bitrate.
 For source ticks 0, 4 and 5, the longest skip is three ticks. A single
 picture or a contiguous run gives zero. Unused ticks after the last
 picture count toward **Skipped source ticks** only. Neither count
-establishes packet loss, a display stall or its cause. Open **Frame timings**
-on each completion screen before leaving it. Follow the
+establishes packet loss, a display stall or its cause. Review **Frame timings**
+on a successful run. On both devices, check **Local frame history** before
+leaving the result, including after an interruption. Preserve the two
+numeric reports together for each attempt. Follow the
 [desktop timing comparison](../measurement/live-diagnostics.md#compare-installed-desktop-sessions)
 to locate delays and interpret the worst ticks.
 

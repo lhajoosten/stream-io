@@ -45,6 +45,9 @@ fn next(
         watch.control.io_phase()?;
         if ack_ready(tls)? {
             timing.confirm_pipelined(&mut tls.conn.reader(), id, h1)?;
+            if watch.trace.enabled() {
+                watch.trace.acked(Instant::now(), None);
+            }
             *pending = None;
             break;
         }
@@ -117,6 +120,9 @@ pub(super) fn send(
                 if let Some(h1) = pending.take() {
                     observe(Step::Ack)?;
                     timing.confirm_pipelined(tls, id, h1)?;
+                    if watch.trace.enabled() {
+                        watch.trace.acked(Instant::now(), None);
+                    }
                 }
                 return Ok(stream);
             }
@@ -126,14 +132,26 @@ pub(super) fn send(
                 let start = display.then(Instant::now);
                 let wait =
                     timing.send_pipelined(&mut writer, id, &stream.packet, &mut pending, false)?;
-                Ok((wait, start.map(|s| s.elapsed())))
+                let elapsed = start.map(|at| {
+                    let finish = Instant::now();
+                    if let Some(frame) = stream.frames.last() {
+                        watch.trace.sent(frame.tick, at, finish);
+                    }
+                    finish.duration_since(at)
+                });
+                Ok((wait, elapsed))
             })?;
             let elapsed = if let Some(h1) = wait {
                 // Full window. No third read or send until the oldest ACK.
                 observe(Step::Ack)?;
                 let start = display.then(Instant::now);
                 timing.confirm_pipelined(tls, id, h1)?;
-                start.map(|s| s.elapsed())
+                start.map(|at| {
+                    let finish = Instant::now();
+                    let duration = finish.duration_since(at);
+                    watch.trace.acked(finish, Some(duration));
+                    duration
+                })
             } else {
                 None
             };

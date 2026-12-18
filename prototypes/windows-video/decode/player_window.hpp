@@ -4,6 +4,7 @@
 #include "../present/owned_window.hpp"
 #include "live_controls.hpp"
 #include "gpu_presenter.hpp"
+#include "../desktop_trace.hpp"
 
 #include <cwchar>
 
@@ -24,9 +25,9 @@ public:
 
     PlayerWindowFor(const std::vector<std::uint8_t>& pixels, Clock::time_point deadline,
                     const live::Stream* stream = nullptr, const live::Progress* progress = nullptr,
-                    Presenter* gpu = nullptr)
-        : frame_{pixels}, stream_(stream), progress_(progress), gpu_(gpu), deadline_(deadline),
-          window_{nullptr, frame_} {
+                    Presenter* gpu = nullptr, desktop_trace::Recorder* trace = nullptr)
+        : frame_{pixels}, stream_(stream), progress_(progress), gpu_(gpu), trace_(trace),
+          deadline_(deadline), window_{nullptr, frame_} {
         if ((stream_ == nullptr) != (progress_ == nullptr)) {
             throw Failure{"player-diagnostics", Exit::error};
         }
@@ -203,8 +204,10 @@ public:
         // bridge pixels during the pump. Require our own full synchronous paint.
         const auto revision = layout_revision_;
         frame_.blitted = false;
+        const auto start = trace_ ? Clock::now() : Clock::time_point{};
         const bool drawn = InvalidateRect(window_.handle, nullptr, FALSE) &&
                            UpdateWindow(window_.handle) && frame_.blitted && GdiFlush();
+        const auto painted = trace_ ? Clock::now() : Clock::time_point{};
         check();
         if (stream_ && (minimized() || decoded < picture_.resumed)) {
             return PresentOutcome::hidden;
@@ -221,6 +224,7 @@ public:
         if (!drawn || !IsWindowVisible(window_.handle)) {
             throw Failure{"player-incomplete-paint", Exit::error};
         }
+        if (trace_) trace_->interval(desktop_trace::Event::paint, tick, start, painted);
         return PresentOutcome::accepted;
     }
 
@@ -247,6 +251,7 @@ private:
     friend struct PlayerWindowProbe;
 
     void close() {
+        if (trace_) trace_->waiting(false, 0, Clock::now());
         if (gpu_) gpu_->close();
         if (!window_.close() || !klass_.unregister()) {
             throw Failure{"player-window-cleanup", Exit::error};
@@ -635,6 +640,9 @@ private:
                     static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))) != 0;
                 const bool drawn = draw_waiting(dc, client);
                 frame_.failed = frame_.failed || !cleared || !drawn;
+                if (trace_ && !frame_.failed && IsWindowVisible(hwnd)) {
+                    trace_->waiting(!closing_ && !state_.interruption, stream_->tick, Clock::now());
+                }
                 // The local controls remain operable during a stall. A blank
                 // repaint can arm them but can never count as a video blit.
                 overlay_.on_paint(revision == layout_revision_ && !frame_.failed &&
@@ -642,6 +650,7 @@ private:
             }
         } else if (!IsRectEmpty(&ps.rcPaint)) {
             draw_video(dc, client);
+            if (trace_ && frame_.blitted) trace_->waiting(false, 0, Clock::now());
             overlay_.on_paint(revision == layout_revision_ && frame_.blitted);
         }
         EndPaint(hwnd, &ps);
@@ -782,6 +791,7 @@ private:
                 InvalidateRect(hwnd, nullptr, FALSE);
                 break;
             case WM_SHOWWINDOW:
+                if (!wp && self->trace_) self->trace_->waiting(false, 0, Clock::now());
                 if (self->gpu_started_) {
                     self->gpu_->statistics.discontinuity();
                     self->picture_.restore(Clock::now());
@@ -803,6 +813,7 @@ private:
                 }
                 self->state_.resize(hidden, self->stream_ != nullptr);
                 if (hidden) {
+                    if (self->trace_) self->trace_->waiting(false, 0, Clock::now());
                     self->picture_ = {};
                     self->overlay_ = {};
                 } else {
@@ -853,6 +864,7 @@ private:
     const live::Stream* stream_;
     const live::Progress* progress_;
     Presenter* gpu_;
+    desktop_trace::Recorder* trace_;
     SlotSchedule slots_;
     bool gpu_started_ = false;
     bool gpu_current_ = false;

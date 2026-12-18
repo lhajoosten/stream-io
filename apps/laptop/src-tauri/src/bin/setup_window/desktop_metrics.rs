@@ -5,7 +5,7 @@ use stream_io_native_session::live::{Probe, TransportMeasurements};
 
 // Sample count, nearest-rank p95 and p99, max (all µs), earliest tick
 // attaining that max. The gap belongs to the later painted picture.
-type Stage = Option<(usize, u64, u64, u64, u32)>;
+pub(super) type Stage = Option<(usize, u64, u64, u64, u32)>;
 pub type Metrics = (
     // Acquisitions, paints of first pictures only, receiver handoff,
     // first tick after the longest skipped run, if present.
@@ -61,6 +61,29 @@ fn pictures(report: &Report, pipelined: bool) -> &[Probe] {
         }
         _ => &[],
     }
+}
+
+// Only the first picture of each acquisition can earn credit. The span
+// runs between its first and last credited GDI markers, excluding neither
+// gaps nor idle time. It cannot establish physical scanout or changed pixels.
+pub(super) fn capture_gaps(role: Role, report: &Report) -> (Stage, Option<u64>) {
+    if role != Role::Laptop {
+        return (None, None);
+    }
+    let captures = report.frames.chunk_by(|a, b| a.source_us == b.source_us);
+    let mut previous = None;
+    let mut first = None;
+    let gaps = summary(captures.filter_map(|group| {
+        let f = group.first()?;
+        let at = f.paint_us?;
+        first.get_or_insert(at);
+        Some((f.tick, at.checked_sub(previous.replace(at)?)?))
+    }));
+    let span = previous
+        .zip(first)
+        .and_then(|(end, start)| end.checked_sub(start))
+        .filter(|us| (1..=MAX_SAFE_INTEGER).contains(us));
+    (gaps, span)
 }
 
 pub(super) fn desktop(

@@ -1,0 +1,57 @@
+use super::*;
+
+#[test]
+fn malformed_stderr_and_foreign_events_leave_no_trace() {
+    let recorder = Recorder::new();
+    let mut input = vec![b'x'; 100_000];
+    input.extend_from_slice(b"SIO1 1 1 30 0\nSIO1 5 1 0 0\nSIO1 1 10 5 1\nSIO1 1 -1 4 0\nSIO1 1 +1 4 0\nSIO1 2 0 4 1\nSIO1 1 0 4294967296 0\nSIO1 4 1 0 2\nSIO1 11 0 1 1\nSIO1 1 1 5 0 private\nSIO1 1 0 50 0\r\nSIO1 4 4 0 3\nSIO1 2 4 3 0");
+    recorder.read(&input[..], true, 10);
+    let trace = recorder.finish();
+    assert_eq!(
+        trace.events().collect::<Vec<_>>(),
+        [(1, 0, 50, 0), (4, 4, 0, 3)]
+    );
+    assert_eq!(trace.summary().6, 3);
+}
+
+#[test]
+fn received_order_and_summary_survive_eviction() {
+    let recorder = Recorder::new();
+    recorder.read(&b"SIO1 8 0 0 1\nSIO1 8 1 0 2\nSIO1 8 2 0 3\nSIO1 9 2 0 0\nSIO1 10 2 92000 0\nSIO1 9 3 0 0\n"[..], false, 900);
+    for tick in 0..300 {
+        recorder.event(13, tick, Duration::from_micros(20), 0);
+    }
+    let trace = recorder.finish();
+    assert_eq!(trace.total(), 306);
+    assert_eq!(trace.events().count(), 256);
+    assert_eq!(trace.events().next(), Some((13, 44, 20, 0)));
+    assert_eq!(trace.events().last(), Some((13, 299, 20, 0)));
+    assert_eq!(trace.summary(), (2, 92000, 1, 1, 1, 0, 0));
+    assert_eq!(
+        trace.maxima().collect::<Vec<_>>(),
+        [(10, 2, 92000, 0), (13, 0, 20, 0)]
+    );
+}
+
+#[test]
+fn delayed_ack_and_interrupted_second_picture_keep_their_own_ticks() {
+    let recorder = Recorder::new();
+    let at = Instant::now();
+    let us = |n| at + Duration::from_micros(n);
+    recorder.sent(0, at, us(50));
+    recorder.sent(4, us(1000), us(1300));
+    recorder.acked(us(5100), Some(Duration::from_micros(3700)));
+    let trace = recorder.finish();
+    assert_eq!(
+        trace.events().collect::<Vec<_>>(),
+        [
+            (11, 0, 50, 1),
+            (17, 0, 50, 1),
+            (11, 4, 300, 2),
+            (17, 0, 1300, 2),
+            (16, 0, 3700, 2),
+            (12, 0, 5100, 1)
+        ]
+    );
+    assert_eq!(trace.summary().5, 2);
+}

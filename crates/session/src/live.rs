@@ -12,6 +12,7 @@ mod recovery;
 mod share;
 mod supervisor;
 mod timing;
+mod trace;
 mod transport;
 mod wire;
 
@@ -33,6 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub use timing::{Probe, Timing};
+pub use trace::DesktopTrace;
 pub use transport::TransportMeasurements;
 pub use wire::Frame;
 
@@ -250,7 +252,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
             tls.sock.phase(initial, IO_TIMEOUT);
             watch.progress(Stage::Connection)?;
             let before = sample(&tls.sock);
-            timing.exchange(&profile, &mut tls, &id, b"PRE1", &[], None)?;
+            timing.exchange(&profile, &mut tls, &id, (b"PRE1", &[]), None, None)?;
             watch.progress(Stage::Encode)?;
             let mut pipes = profile.try_authorized(|| watch.start(command))?;
             let mut pipe = pipes.output;
@@ -310,14 +312,26 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                         watch.wait()?;
                     }
                     watch.progress(Stage::Transfer)?;
-                    timing.exchange(&profile, &mut tls, &id, b"FRM1", &stream.packet, extension)?;
+                    let trace = stream
+                        .frames
+                        .last()
+                        .filter(|_| !end && watch.trace.enabled())
+                        .map(|f| (&watch.trace, f.tick));
+                    timing.exchange(
+                        &profile,
+                        &mut tls,
+                        &id,
+                        (b"FRM1", &stream.packet),
+                        extension,
+                        trace,
+                    )?;
                     if end {
                         break;
                     }
                 }
                 watch.progress(Stage::Completion)?;
             }
-            timing.exchange(&profile, &mut tls, &id, b"POST", &[], None)?;
+            timing.exchange(&profile, &mut tls, &id, (b"POST", &[]), None, None)?;
             let tcp = tcp_summary(before, sample(&tls.sock));
             if pipelined && !timing.ordered(true) {
                 return Err("invalid pipeline timing".into());
@@ -375,12 +389,22 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                         watch.observe(Step::Receive)?;
                     }
                     let tag = if pipelined { b"FRM2" } else { b"FRM1" };
+                    let receiving = watch.trace.enabled().then(Instant::now);
                     let h1 = timing.begin(&mut tls, &id, tag, channels)?;
                     let end = stream.next(&mut tls)?;
                     if pipelined && end {
                         timing.previous(&mut tls, h1)?;
                     }
                     let c2 = timing.received()?;
+                    let observed = receiving.zip(stream.frames.last()).filter(|_| !end).map(
+                        |(start, frame)| {
+                            let at = Instant::now();
+                            watch
+                                .trace
+                                .event(13, frame.tick, at.duration_since(start), 0);
+                            (frame.tick, at)
+                        },
+                    );
                     let extension = match (end, channels) {
                         (false, Some(session)) => {
                             let arrived = Instant::now();
@@ -420,7 +444,15 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, Transport
                     if !display {
                         watch.observe(Step::Reply)?;
                     }
+                    let replying = observed.map(|(tick, start)| {
+                        let at = Instant::now();
+                        watch.trace.event(14, tick, at.duration_since(start), 0);
+                        (tick, at)
+                    });
                     timing.ack(&profile, &mut tls, &id, h1, c2, extension)?;
+                    if let Some((tick, start)) = replying {
+                        watch.trace.event(15, tick, start.elapsed(), 0);
+                    }
                 }
             })();
             if delivery.is_err() {

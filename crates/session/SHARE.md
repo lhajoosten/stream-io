@@ -260,6 +260,48 @@ order. It excludes contents, credentials, IDs of sessions and devices,
 and laptop-only observations. It cannot verify paint, elapsed play or
 hardware use. Keep the approved numeric evidence private.
 
+## Installed desktop history
+
+The setup app uses `Share::run_window_traced` to return a fresh in-memory
+history on completion or interruption. The untraced entry points remain
+available. Neither the LAN messages nor the codec media pipe carry this
+history. The supervisor requests fixed numeric lines on the helper's
+local standard error pipe. It discards unrelated text and invalid rows.
+The helper stops reporting if the pipe cannot accept a complete record.
+No screen content, raw packets, pairing material or device identity is
+part of the history.
+
+Each row contains an event code, a zero-based scheduled tick, elapsed
+microseconds and an event-specific value. Untimed events use a zero
+duration. A measured duration may also round down to zero. The bounded
+tail uses local receipt order. Aggregates cover observed events including
+evicted rows. For the test procedure see [live diagnostics](../../docs/measurement/live-diagnostics.md#compare-the-two-histories).
+
+| Code | Local observation | Value |
+| --- | --- | --- |
+| 1 | Successful host capture poll, including applicable copy submission | 0 new acquisition, 1 refresh |
+| 2 | Submit conversion and scaling | 0 |
+| 3 | Encoder input accepted through validated output | Remaining pending inputs |
+| 4 | Gap before this submitted tick | Number of missing scheduled ticks |
+| 5 | Laptop texture readback | Pending decoder inputs |
+| 6 | Convert mapped pixels to BGRA | 0 |
+| 7 | Accepted software paint | 0 |
+| 8 | Withheld picture | 1 superseded, 2 hidden, 3 other |
+| 9, 10 | Waiting screen shown, then elapsed time when it ends | 0 |
+| 11, 12 | Host send, then age from send start at acknowledgement | Outstanding pictures after the operation |
+| 13 | Laptop receive including waiting and framing | 0 |
+| 14, 15 | Decoder handoff and reply | 0 |
+| 16 | Host full-window wait for the older acknowledgement | 2 outstanding at entry |
+| 17 | Age of oldest pending picture at send completion | Outstanding pictures |
+| 18 | Rejected desktop updates since previous report | Count of stale, pre-run or duplicate updates |
+| 19 | Decoder input accepted through output | 0 |
+| 20, 21 | Encoder or decoder input accepted | Pending inputs |
+
+These durations measure local operations. GPU submissions can finish
+after the CPU returns. Codec times include queueing and output handling.
+A receive includes waiting for the sender. Keep the two clock domains
+separate and use calibrated display feedback for end-to-end claims.
+
 ## Physical evidence still required
 
 Before the run freeze the [measurement manifest](../../docs/measurement/001-capture-to-presentation.md)

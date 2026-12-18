@@ -359,8 +359,10 @@ template<class Playback>
 void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame* pattern,
                     std::size_t index, LONGLONG pts, Clock::time_point deadline,
                     fixture::PresentationBridge* bridge, Playback* playback,
-                    std::vector<std::uint8_t>* live_pixels = nullptr, bool stale = false) {
+                    std::vector<std::uint8_t>* live_pixels = nullptr, bool stale = false,
+                    desktop_trace::Recorder* trace = nullptr) {
     const auto [texture, subresource, desc] = validated_surface(sample, graphics, index);
+    const auto read_start = trace ? Clock::now() : Clock::time_point{};
 
     // Only copy the validated decoder array slice. Hold its sample through readback.
     D3D11_TEXTURE2D_DESC staging_desc{};
@@ -379,6 +381,10 @@ void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame
                                              subresource, nullptr);
     graphics.context->Flush();
     const MappedRead mapping(graphics, *staging.Get(), deadline, playback);
+    if (trace) {
+        trace->interval(desktop_trace::Event::readback, static_cast<unsigned>(index),
+                        read_start, Clock::now(), trace->pending());
+    }
     const auto pitch = static_cast<std::size_t>(mapping.data.RowPitch);
     const auto span = (bridge || live_pixels) ? present_reference::nv12_span(pitch, desc.Height) : 0;
     if ((bridge || live_pixels) && (!span || !mapping.data.pData)) {
@@ -392,9 +398,14 @@ void verify_surface(IMFSample& sample, const VideoDevice& graphics, PatternFrame
     // D3D11's mapped NV12 layout supplies RowPitch * (Height + Height/2)
     // bytes; DepthPitch isn't used for row addressing on a 2D resource.
     // Never overwrite the HWND backing pixels with a superseded picture.
-    if (live_pixels && !stale && !present_reference::convert_rows(
-            static_cast<const BYTE*>(mapping.data.pData), span, pitch, desc.Height, *live_pixels)) {
-        throw Failure{"live-conversion", Exit::mismatch};
+    if (live_pixels && !stale) {
+        const auto start = trace ? Clock::now() : Clock::time_point{};
+        if (!present_reference::convert_rows(static_cast<const BYTE*>(mapping.data.pData), span,
+                                             pitch, desc.Height, *live_pixels)) {
+            throw Failure{"live-conversion", Exit::mismatch};
+        }
+        if (trace) trace->interval(desktop_trace::Event::convert, static_cast<unsigned>(index),
+                                   start, Clock::now());
     }
     if (bridge && (pts < 0 ||
                    !bridge->accept(index + 1, static_cast<std::uint64_t>(pts),
@@ -732,12 +743,14 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
             LONGLONG pts = 0;
             check(output->GetSampleTime(&pts), "live-output-pts");
             const auto tick = progress.expected(pts);
+            playback.trace.output(false, tick, decoded_at);
             if (playback.gpu) {
                 verify_gpu_surface(*output.Get(), graphics, *pattern, tick, playback, atlas);
             } else {
                 verify_surface(*output.Get(), graphics, pattern ? &*pattern : nullptr, tick, pts,
                                playback.deadline, nullptr, &playback, &playback.pixels,
-                               fixture::live::obsolete(tick, stream.tick));
+                               fixture::live::obsolete(tick, stream.tick),
+                               playback.trace.enabled() ? &playback.trace : nullptr);
             }
             output.Reset();
             playback.present(tick, decoded, decoded_at);
@@ -755,6 +768,7 @@ void decode_live(IMFTransform& transform, Streams streams, const VideoDevice& gr
             progress.submit(stream.tick);
             check(transform.ProcessInput(streams.input, sample.Get(), 0), "live-process-input",
                   graphics.device.Get());
+            if (playback.trace.enabled()) playback.trace.input(false, stream.tick, Clock::now());
             pull();
         } while (playback.next());
         playback.pump();

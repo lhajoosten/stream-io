@@ -1,10 +1,12 @@
 //! A display request is single-use, cannot restore or save synthetic preferences
 //! and cannot be passed to the live test's retry API.
 use super::{
-    Failure, Preset, Profile, Report, Request, Result, Role, Stage, TransportMeasurements,
+    DesktopTrace, Failure, Preset, Profile, Report, Request, Result, Role, Stage,
+    TransportMeasurements,
     approval::Mode,
     gameplay::{Handle, Reason, Session},
     supervisor,
+    trace::Recorder,
 };
 use crate::{LaptopPairing, SavedPc, policy};
 #[cfg(all(windows, not(feature = "loopback-fixture")))]
@@ -486,6 +488,34 @@ impl Share {
         mbps: Option<u32>,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
+        let surface = Self::window_surface(height, fps, mbps)?;
+        self.execute_measured(length, surface, cancel, Recorder::default())
+    }
+
+    /// As run_window_measured, retaining a bounded numeric history on
+    /// either outcome. Replace any previous attempt even on early refusal.
+    pub fn run_window_traced(
+        self,
+        length: ShareLength,
+        height: u32,
+        fps: u32,
+        mbps: Option<u32>,
+        cancel: impl Fn() -> bool,
+        trace: &mut DesktopTrace,
+    ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
+        *trace = DesktopTrace::default();
+        let surface = Self::window_surface(height, fps, mbps)?;
+        let recorder = Recorder::new();
+        let result = self.execute_measured(length, surface, cancel, recorder.clone());
+        *trace = recorder.finish();
+        result
+    }
+
+    fn window_surface(
+        height: u32,
+        fps: u32,
+        mbps: Option<u32>,
+    ) -> std::result::Result<Surface, Failure> {
         let panel = Panel::select(height, fps)?;
         let rate = match mbps {
             None => Bitrate::Default,
@@ -493,7 +523,7 @@ impl Share {
             Some(240) => Bitrate::Mbps240,
             _ => return Err(Failure::At(Stage::Approval)),
         };
-        self.execute_measured(length, Surface::Window(panel, rate), cancel)
+        Ok(Surface::Window(panel, rate))
     }
 
     /// The caller owns a local, attended control surface throughout this
@@ -516,7 +546,7 @@ impl Share {
         surface: Surface,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
-        self.execute_measured(length, surface, cancel)
+        self.execute_measured(length, surface, cancel, Recorder::default())
             .map(|(report, _)| report)
     }
 
@@ -525,6 +555,7 @@ impl Share {
         length: ShareLength,
         surface: Surface,
         cancel: impl Fn() -> bool,
+        recorder: Recorder,
     ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
         let handle = surface.channels().map(Session::handle);
         let stopped = || cancel() || handle.as_ref().is_some_and(Handle::requested);
@@ -550,7 +581,7 @@ impl Share {
         let dir = approved.dir.clone();
         let fence = dir.join("share.active");
         File::create_new(&fence).map_err(|_| Failure::Cleanup)?;
-        let result = supervisor::run_measured(approved, stopped);
+        let result = supervisor::run_measured(approved, stopped, recorder);
         let result = if !matches!(result, Err(Failure::Cleanup)) && fs::remove_file(&fence).is_err()
         {
             Err(Failure::Cleanup)

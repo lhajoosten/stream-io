@@ -18,8 +18,10 @@ import {
   type FrameRate,
   type Duration,
   type Result,
+  type History,
 } from "./desktop";
 import { DesktopHero } from "./DesktopHero";
+import { FrameHistory } from "./FrameHistory";
 import { FrameTimings } from "./FrameTimings";
 import { SetupIcon } from "./SetupIcon";
 import { DisplayPicker, StreamOptions } from "./StreamOptions";
@@ -52,12 +54,18 @@ const endings = {
 } as const;
 
 function DesktopResult({
+  history,
+  role,
+  settings,
   result,
   fps,
   experimental,
   back,
 }: {
   result: Result;
+  history?: History;
+  role: Role;
+  settings: string;
   fps: FrameRate;
   experimental: boolean;
   back: () => void;
@@ -114,6 +122,7 @@ function DesktopResult({
   return (
     <>
       {summary}
+      {history && <FrameHistory history={history} role={role} settings={settings} result={result} />}
       <p>Check that capture, the player and the gaming PC’s listener have stopped.</p>
       {result.reason !== "cleanup" && result.reason !== "unavailable" && (
         <Actions align="end">
@@ -246,7 +255,15 @@ export function Desktop({ role, adapter, changing, controls, motion, back }: Pro
           ` · ${durationLabels[duration]} · ${label} stream${experimental ? " (experimental)" : ""} · ${fps} fps target · ${mbps} Mbps target`}
       </p>
       {session.kind === "ended" ? (
-        <DesktopResult result={session.result} fps={fps} experimental={experimental} back={back} />
+        <DesktopResult
+          history={session.history}
+          role={role}
+          settings={`${label} · ${fps} fps · ${mbps} Mbps target · ${durationLabels[duration]}`}
+          result={session.result}
+          fps={fps}
+          experimental={experimental}
+          back={back}
+        />
       ) : (
         <>
           <div role={unknown ? "alert" : "status"}>

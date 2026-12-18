@@ -12,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 use stream_io_native_session::live::{
-    DisplayChoice, EncoderObservation, Endpoint, Share, ShareLength, TransportMeasurements,
-    list_displays,
+    DesktopTrace, DisplayChoice, EncoderObservation, Endpoint, Share, ShareLength,
+    TransportMeasurements, list_displays,
 };
 
 #[path = "desktop_metrics.rs"]
@@ -121,9 +121,20 @@ enum Job {
     Share(Share, Selection),
 }
 
+// Local observations only. An empty trace is valid on early interruption.
+pub type History = (
+    u32,
+    (u32, u64, u32, u32, u32, u32, u32),
+    Vec<(u8, u32, u32, u32)>,
+    metrics::Stage,
+    Option<u64>,
+    Vec<(u8, u32, u32, u32)>,
+);
+type Response = (DesktopReply, Option<Box<History>>);
+
 enum Output {
     Inventory(Vec<DisplayChoice>),
-    Result(DesktopReply),
+    Result(DesktopReply, Box<History>),
 }
 
 impl Job {
@@ -142,10 +153,34 @@ impl Job {
                 let start = Instant::now();
                 let cancelled = || stop.load(Ordering::Acquire);
                 let (height, fps) = profile.height_and_fps();
-                let (report, transport) =
-                    share.run_window_measured(length, height, fps, override_mbps, cancelled)?;
-                let counts = counts(role, profile, length, report, start.elapsed(), &transport);
-                Ok(Output::Result(DesktopReply::Complete(Box::new(counts))))
+                let mut trace = DesktopTrace::default();
+                let result = share.run_window_traced(
+                    length,
+                    height,
+                    fps,
+                    override_mbps,
+                    cancelled,
+                    &mut trace,
+                );
+                let elapsed = start.elapsed();
+                let (gap, span) = result.as_ref().map_or((None, None), |(report, _)| {
+                    metrics::capture_gaps(role, report)
+                });
+                let history = Box::new((
+                    trace.total(),
+                    trace.summary(),
+                    trace.events().collect(),
+                    gap,
+                    span,
+                    trace.maxima().collect(),
+                ));
+                let reply = match result {
+                    Ok((report, transport)) => DesktopReply::Complete(Box::new(counts(
+                        role, profile, length, report, elapsed, &transport,
+                    ))),
+                    Err(reason) => failed(reason, false),
+                };
+                Ok(Output::Result(reply, history))
             }
         }
     }
@@ -400,9 +435,9 @@ impl Desktop {
         live: &Live,
         managing: bool,
         status: impl FnOnce(Role) -> &'static str + Send + 'static,
-    ) -> Option<DesktopReply> {
+    ) -> Option<Response> {
         let action = Action::parse(action, live.owner.role)?;
-        let state = |name| Some(DesktopReply::State(name));
+        let state = |name| Some((DesktopReply::State(name), None));
         if matches!(self.phase, Phase::Cleanup) {
             return state("cleanup");
         }
@@ -427,7 +462,9 @@ impl Desktop {
                 state("unavailable")
             }
             _ if self.busy() => state("busy"),
-            _ => self.start(action, &live.owner, status, Job::execute),
+            _ => self
+                .start(action, &live.owner, status, Job::execute)
+                .map(|reply| (reply, None)),
         }
     }
 
@@ -510,25 +547,28 @@ impl Desktop {
         }))
     }
 
-    fn poll(&mut self) -> DesktopReply {
+    fn poll(&mut self) -> Response {
         let Phase::Working(worker) = &self.phase else {
-            return DesktopReply::State("idle");
+            return (DesktopReply::State("idle"), None);
         };
         let stopped = worker.stop.load(Ordering::Acquire);
         if !worker.handle.is_finished() {
-            return DesktopReply::State(if stopped {
-                "stopping"
-            } else if worker.listing {
-                "listing"
-            } else {
-                "running"
-            });
+            return (
+                DesktopReply::State(if stopped {
+                    "stopping"
+                } else if worker.listing {
+                    "listing"
+                } else {
+                    "running"
+                }),
+                None,
+            );
         }
         let Phase::Working(worker) = std::mem::replace(&mut self.phase, Phase::Ready(Vec::new()))
         else {
             unreachable!()
         };
-        match worker.handle.join().unwrap_or(Err(Failure::Cleanup)) {
+        let reply = match worker.handle.join().unwrap_or(Err(Failure::Cleanup)) {
             Err(Failure::Cleanup) => {
                 self.phase = Phase::Cleanup;
                 DesktopReply::State("cleanup")
@@ -537,7 +577,12 @@ impl Desktop {
             // drains discards all choices, even if it succeeded.
             _ if stopped && worker.listing => DesktopReply::State("cancelled"),
             Err(reason) => failed(reason, worker.listing),
-            Ok(Output::Result(reply)) => reply,
+            Ok(Output::Result(reply, history)) => {
+                if matches!(reply, DesktopReply::State("cleanup")) {
+                    self.phase = Phase::Cleanup;
+                }
+                return (reply, Some(history));
+            }
             Ok(Output::Inventory(displays)) => {
                 let list = displays
                     .iter()
@@ -546,7 +591,8 @@ impl Desktop {
                 self.phase = Phase::Ready(displays);
                 DesktopReply::Listed(list)
             }
-        }
+        };
+        (reply, None)
     }
 
     pub(super) fn allow_close(&mut self) -> bool {

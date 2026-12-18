@@ -4,13 +4,29 @@
 
 Use the [installed sharing flow](../release/hardware-test-guide.md#share-your-desktop-from-the-app) on an [approved Windows pair](../operations/physical-test-handoff.md). Use matching builds. On a 2560 × 1440 source, repeat the same 15-second moving scene at 120 fps with **Profile default** (60 Mbps), then **120 Mbps**. Run a 1440p60 control and record its actual target. Repeat with a quiet desktop to separate idle refreshes from motion. Keep the display modes, scaling, workload, power settings and LAN fixed.
 
-For each run record the revision, profile, source and viewer refresh rates, wired or wireless connection, observed symptom and outcome. Copy numeric summaries from **Frame timings** on both devices. Leave unavailable fields blank, including on older releases. Keep failed attempts with their reported stage and outcome. Only successful sessions have these timing summaries. Keep screen content, identifiers, credentials and input out of the evidence.
+For each run record the revision, profile, source and viewer refresh rates, wired or wireless connection, observed symptom and outcome. Before leaving the result screen, open **Local frame history** on both devices. Focus **Comparison report** and press **Ctrl+A**, then **Ctrl+C**. Keep the two numeric reports together. Label each pair by trial number and role. A successful share also has **Frame timings**. Leave unavailable fields blank, including on older releases. Keep failed attempts with their reported stage and outcome. Keep screen content, identifiers, credentials and input out of the evidence.
+
+### Compare the two histories
+
+Start with the same zero-based source tick in both reports. Tick numbering restarts with each attempt. Match ticks within a single run only. The history shows the latest 256 **events** per device, often several events per picture. Use the eviction count and the maximum for each timed stage to check for earlier spikes. The tail cannot reconstruct events already evicted. Native helper records arrive asynchronously, so local receipt order can differ from execution order. The last observed operation is a starting point for investigation. An early refusal can leave the history empty. Closing the app discards its report.
+
+| Observation | What to check on the same tick and surrounding ticks |
+| --- | --- |
+| Source tick gap | On the host, compare new captures, refreshes, rejected desktop updates, conversion submission time, encoder backlog and outstanding sends. A rejected update and a missed scheduled tick are different counts. |
+| Host has two pictures outstanding | Compare oldest pending age at send completion and the wait for the older acknowledgement with laptop receive, decoder handoff and reply. A slow handoff can delay the host even on a healthy LAN. |
+| Laptop receives pictures but motion stops | Check decoder input and output, GPU readback, BGRA conversion, GDI paint and withholding reasons. A hidden window or a superseded picture can explain a missing paint even when decoding succeeded. |
+| Waiting screen flashes | Compare observed starts and completed wait time with the last credited paints. An interruption during a wait can leave a start without a matching end. |
+| One peer stops reporting | Keep both outcomes and last observations. Check whether a send, receive, reply or codec output was actually observed. A missing row can reflect incomplete diagnostics. |
+
+For a completed moving run, compare the laptop's first-capture paint gaps with gaps across **all** GDI paints. The first-capture rate divides the number of intervals between credited first pictures by their elapsed span. A refresh never rescues an unpainted first picture. Fewer than two credits or a zero span cannot establish a rate. Idle periods can lower it even with timely refreshes.
+
+Desktop helper timings are best effort. An unavailable or full diagnostic pipe can stop helper observations without stopping the stream. Treat counts as observations, especially on interrupted runs. Keep missing intervals unknown. The [event definitions](../../crates/session/SHARE.md#installed-desktop-history) describe each boundary.
 
 ### Where did pictures go?
 
 1. Match payload bytes, picture count and skips on the two devices. A missing scheduled tick has no picture in the exchanged sequence. Source inactivity, missed capture opportunities and downstream backpressure can all leave gaps. An unused tail also contributes to the total.
 2. Compare acquisitions with pictures. Repeated acquisition timestamps identify refreshes. They can keep an idle viewer current without providing new motion. A new timestamp alone cannot establish changed pixels.
-3. On the laptop, compare acquisitions with paints of their first pictures. Count refresh paints separately. A picture without a GDI paint credit made it to the decoder but has no credited paint. The summary cannot distinguish every reason a paint was withheld.
+3. On the laptop, compare acquisitions with paints of their first pictures. Count refresh paints separately. A picture without a GDI paint credit made it to the decoder but has no credited paint. Use the history for explicit withholding reasons. Keep any unexplained difference unclassified.
 4. Match the tick following the longest interior skip against the worst tick for each stage. For ticks 0, 4 and 5, ticks 1–3 are absent and 4 ends the gap. A wait on tick 0 can delay later work. A paint gap belongs to its later picture and includes refresh paints. Maxima may describe different events. A matching tick suggests where to investigate. Confirm the cause with an isolated comparison.
 
 ### Where did time accumulate?
