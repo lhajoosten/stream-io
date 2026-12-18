@@ -513,10 +513,10 @@ fn check_installers(
     for role in Role::ALL {
         let profile = hosted.profile(role);
         profile.clean(runner)?;
-        let installer = folder.join(role.installer());
+        let installer = folder.join(crate::SETUP);
         checked(
             runner,
-            Command::new(installer).arg("/SP-").args(SILENT),
+            Command::new(installer).arg(format!("/silent-{}", role.id())),
             Duration::from_secs(180),
         )?;
         ensure!(

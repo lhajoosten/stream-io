@@ -386,7 +386,8 @@ fn assemble(
             "Changed installer {name}"
         );
     }
-    let sums = checksums(assets.iter().map(|(name, data)| (*name, data.as_slice())));
+    let assets = bundle(work, &output, run)?;
+    let sums = checksums([(crate::SETUP, assets.as_slice())]);
     fs::write(output.join(CHECKSUMS), &sums)?;
     log.write_all(&manifest)?;
     log.write_all(&sums)?;
@@ -516,3 +517,56 @@ pub fn package(
 #[cfg(test)]
 #[path = "build_tests.rs"]
 mod tests;
+
+fn bundle(
+    work: &Path,
+    output: &Path,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let source = work.join(TOOLS);
+    // The role picker belongs to the pinned packaging tool, including for older role payloads.
+    fs::write(source.join("setup.cpp"), include_bytes!("../setup.cpp"))?;
+    fs::write(source.join("setup.rc"), include_bytes!("../setup.rc"))?;
+    for role in Role::ALL {
+        fs::rename(output.join(role.installer()), source.join(role.installer()))?;
+    }
+    run(
+        Command::new("rc.exe").current_dir(&source).args([
+            "/nologo",
+            "/fo",
+            "setup.res",
+            "setup.rc",
+        ]),
+        Output::Inherit,
+    )?;
+    run(
+        Command::new("cl.exe").current_dir(&source).args([
+            "/nologo",
+            "/std:c++17",
+            "/utf-8",
+            "/EHsc",
+            "/O2",
+            "/MT",
+            "/W4",
+            "/WX",
+            "/DUNICODE",
+            "/D_UNICODE",
+            "/D_WIN32_WINNT=0x0A00",
+            "/FeStream-IO-Setup.exe",
+            "setup.cpp",
+            "setup.res",
+            "/link",
+            "/SUBSYSTEM:WINDOWS",
+            "/MACHINE:X64",
+            "/MANIFESTUAC:level='asInvoker' uiAccess='false'",
+            "user32.lib",
+            "ole32.lib",
+            "comctl32.lib",
+        ]),
+        Output::Inherit,
+    )?;
+    let data = read_program(&source.join(crate::SETUP))?;
+    ensure!(data.starts_with(b"MZ"), "Invalid combined installer");
+    fs::write(output.join(crate::SETUP), &data)?;
+    Ok(data)
+}

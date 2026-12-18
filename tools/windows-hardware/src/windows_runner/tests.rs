@@ -207,9 +207,7 @@ impl Runner for Fake<'_> {
         for role in Role::ALL {
             let profile = self.hosted.profile(role);
             let payload = files(role);
-            if exe == self.folder.join(role.installer()) {
-                assert_eq!(args[0], "/SP-");
-                assert_eq!(args[1..], SILENT);
+            if exe == self.folder.join(crate::SETUP) && args == [format!("/silent-{}", role.id())] {
                 assert_eq!(timeout, Duration::from_secs(180));
                 fs::create_dir_all(&profile.app)?;
                 fs::create_dir_all(&profile.menu)?;
