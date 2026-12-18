@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.5.0
+
+### ✨ Features
+
+- report desktop payload bytes and source tick gaps ([#352](https://github.com/lhajoosten/stream-io/pull/352)) by [@lhajoosten](https://github.com/lhajoosten)
+- trace desktop frame gaps and stage latency ([#355](https://github.com/lhajoosten/stream-io/pull/355)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 📚 Documentation
+
+- set dual-bitrate 1440p120 LAN acceptance gates ([#351](https://github.com/lhajoosten/stream-io/pull/351)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- pin Rolling Release workflows to v1.1.0 ([#345](https://github.com/lhajoosten/stream-io/pull/345)) by [@lhajoosten](https://github.com/lhajoosten)
+- pin Lint Gate v0.8.0 and report nesting and parameter counts ([#346](https://github.com/lhajoosten/stream-io/pull/346)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.4.3...v0.5.0](https://github.com/lhajoosten/stream-io/compare/v0.4.3...v0.5.0)
+
 ## v0.4.3
 
 ### 🐛 Fixes
