@@ -391,9 +391,8 @@ Run a fresh 15-second trial with **Profile default** and then one for
 each higher target supported by both devices and the LAN. Confirm the
 requested Mbps in both native approvals each time. Compare fine detail
 during motion, received pictures and skips. The approval confirms the
-requested bitrate. To estimate actual throughput, watch network traffic
-in Task Manager during each run with other network activity quiet.
-Those figures include protocol overhead and other applications.
+requested bitrate. Task Manager includes protocol overhead and other
+applications. Use the measured video payload rate below for comparisons.
 
 On builds with desktop diagnostics, compare **H.264 payload (bytes)** and
 **Longest skip between pictures** on both completion screens. Both values
@@ -404,7 +403,10 @@ approval, so dividing by it cannot establish active bitrate.
 For source ticks 0, 4 and 5, the longest skip is three ticks. A single
 picture or a contiguous run gives zero. Unused ticks after the last
 picture count toward **Skipped source ticks** only. Neither count
-establishes packet loss, a display stall or its cause.
+establishes packet loss, a display stall or its cause. Open **Frame timings**
+on each completion screen before leaving it. Follow the
+[desktop timing comparison](../measurement/live-diagnostics.md#compare-installed-desktop-sessions)
+to locate delays and interpret the worst ticks.
 
 To check a quiet desktop, start a fresh approved trial with a clean,
 still scene. Leave it untouched for six seconds, move only the pointer,

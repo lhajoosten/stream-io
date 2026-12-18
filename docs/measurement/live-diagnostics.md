@@ -1,8 +1,42 @@
-# Reading a generated-scene trial
+# Live video diagnostics
+
+## Compare installed desktop sessions
+
+Use the [installed sharing flow](../release/hardware-test-guide.md#share-your-desktop-from-the-app) on an [approved Windows pair](../operations/physical-test-handoff.md). Use matching builds. On a 2560 × 1440 source, repeat the same 15-second moving scene at 120 fps with **Profile default** (60 Mbps), then **120 Mbps**. Run a 1440p60 control and record its actual target. Repeat with a quiet desktop to separate idle refreshes from motion. Keep the display modes, scaling, workload, power settings and LAN fixed.
+
+For each run record the revision, profile, source and viewer refresh rates, wired or wireless connection, observed symptom and outcome. Copy numeric summaries from **Frame timings** on both devices. Leave unavailable fields blank, including on older releases. Keep failed attempts with their reported stage and outcome. Only successful sessions have these timing summaries. Keep screen content, identifiers, credentials and input out of the evidence.
+
+### Where did pictures go?
+
+1. Match payload bytes, picture count and skips on the two devices. A missing scheduled tick has no picture in the exchanged sequence. Source inactivity, missed capture opportunities and downstream backpressure can all leave gaps. An unused tail also contributes to the total.
+2. Compare acquisitions with pictures. Repeated acquisition timestamps identify refreshes. They can keep an idle viewer current without providing new motion. A new timestamp alone cannot establish changed pixels.
+3. On the laptop, compare acquisitions with paints of their first pictures. Count refresh paints separately. A picture without a GDI paint credit made it to the decoder but has no credited paint. The summary cannot distinguish every reason a paint was withheld.
+4. Match the tick following the longest interior skip against the worst tick for each stage. For ticks 0, 4 and 5, ticks 1–3 are absent and 4 ends the gap. A wait on tick 0 can delay later work. A paint gap belongs to its later picture and includes refresh paints. Maxima may describe different events. A matching tick suggests where to investigate. Confirm the cause with an isolated comparison.
+
+### Where did time accumulate?
+
+Read each stage with its sample count. Ticks start at zero. Ties use the earliest tick. Percentiles use nearest rank. At 120 Hz a frame interval is about 8.33 ms. Pipeline work overlaps, so never add stage percentiles. Check the same workload repeatedly before assigning a bottleneck.
+
+| Interval | What it includes |
+| --- | --- |
+| Capture to encoded | First picture per acquisition, including capture, conversion, encoder queue and output. These operations are still grouped. |
+| Encoded to send | Delay before the host starts sending, including pipe and scheduling waits. The first picture can include startup synchronization. |
+| TLS write | Host framing, timing, write and flush at 120 fps. Socket backpressure can extend this interval. |
+| Full-window ACK wait | At 120 fps the host can have two pictures outstanding. This counts only waits for the older reply when the window fills, keyed to that older tick. An early reply or final drain contributes no sample. |
+| Send to acknowledgement | Host send start to observed acknowledgement. Includes receiver handoff and any host delay in reading the reply. Compare with local TCP round-trip estimates and outgoing retransmitted bytes separately. |
+| Receive to reply | Laptop framing complete to reply start, including decoder capacity and pipe write. Acknowledgement can precede decode. |
+| Receive to decode | Laptop framing complete to decoder output, overlapping handoff. |
+| Decode to GDI paint | Laptop decoder output through the credited GDI paint, including any readback and conversion. Does not establish physical display. |
+
+Payload Mbps uses compressed bytes × 8 divided by microseconds from the first picture send to the last picture acknowledgement. This window excludes human approval and may include idle time. TCP observations cover a different interval and are local to each socket. Missing TCP data cannot rule out network problems.
+
+Each interval uses a single machine’s clock. No cross-machine timestamp subtraction or one-way network estimate is implied. Use the [calibrated protocol](001-capture-to-presentation.md) for capture-to-display latency.
+
+## Reading a generated-scene trial
 
 Use the laptop report from one [live synthetic trial](../../crates/session/LIVE-TEST.md) to investigate slow stages, sparse paints or long gaps. Require both endpoints to finish successfully and reconcile their raw probe rows, tick IDs and payload counts. A partial printout, interrupted trial or missing peer result cannot establish completion. Keep only the numeric records with the approved private run manifest.
 
-The trial starts timing each emitted picture before generating its pixels and ends at a successful synchronous GDI paint. Desktop acquisition, Windows display feedback and panel output remain unmeasured. **The 50 ms target stays unverified** regardless of the diagnostic numbers. Qualification needs the separate [capture-to-presentation protocol](001-capture-to-presentation.md), calibrated uncertainty and independent hardware evidence.
+The trial starts timing each emitted picture before generating its pixels and ends at a successful synchronous GDI paint. Desktop acquisition, Windows display feedback and panel output remain unmeasured. **Both display latency targets stay unverified** regardless of the diagnostic numbers. Qualification needs the separate [capture-to-presentation protocol](001-capture-to-presentation.md), calibrated uncertainty and independent hardware evidence.
 
 ## Reconcile the counts
 
