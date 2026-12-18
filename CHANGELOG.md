@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.5.0
+
+### ✨ Features
+
+- report desktop payload bytes and source tick gaps ([#352](https://github.com/lhajoosten/stream-io/pull/352)) by [@lhajoosten](https://github.com/lhajoosten)
+- trace desktop frame gaps and stage latency ([#355](https://github.com/lhajoosten/stream-io/pull/355)) by [@lhajoosten](https://github.com/lhajoosten)
+- retain desktop frame history across interruptions ([#356](https://github.com/lhajoosten/stream-io/pull/356)) by [@lhajoosten](https://github.com/lhajoosten)
+- collect paired reports in a laptop ZIP ([#357](https://github.com/lhajoosten/stream-io/pull/357)) by [@lhajoosten](https://github.com/lhajoosten)
+- unify Windows setup and run tests from the laptop ([#363](https://github.com/lhajoosten/stream-io/pull/363)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- capture transfer failures and recover saved reports ([#358](https://github.com/lhajoosten/stream-io/pull/358)) by [@lhajoosten](https://github.com/lhajoosten)
+- drain late shares and report native failures ([#359](https://github.com/lhajoosten/stream-io/pull/359)) by [@lhajoosten](https://github.com/lhajoosten)
+- embed the Windows role picker manifest ([#365](https://github.com/lhajoosten/stream-io/pull/365)) by [@lhajoosten](https://github.com/lhajoosten)
+- declare the laptop React update group ([#366](https://github.com/lhajoosten/stream-io/pull/366)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 📚 Documentation
+
+- set dual-bitrate 1440p120 LAN acceptance gates ([#351](https://github.com/lhajoosten/stream-io/pull/351)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- pin Rolling Release workflows to v1.1.0 ([#345](https://github.com/lhajoosten/stream-io/pull/345)) by [@lhajoosten](https://github.com/lhajoosten)
+- pin Lint Gate v0.8.0 and report nesting and parameter counts ([#346](https://github.com/lhajoosten/stream-io/pull/346)) by [@lhajoosten](https://github.com/lhajoosten)
+- replay paired diagnostics and isolate GPU stalls ([#360](https://github.com/lhajoosten/stream-io/pull/360)) by [@lhajoosten](https://github.com/lhajoosten)
+- Update socket2 from 0.6.5 to 0.6.6 ([#361](https://github.com/lhajoosten/stream-io/pull/361)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+- share embedded asset loading across Windows apps ([#362](https://github.com/lhajoosten/stream-io/pull/362)) by [@lhajoosten](https://github.com/lhajoosten)
+- Update 2 packages in react ([#367](https://github.com/lhajoosten/stream-io/pull/367)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+
+[Full changelog v0.4.3...v0.5.0](https://github.com/lhajoosten/stream-io/compare/v0.4.3...v0.5.0)
+
 ## v0.4.3
 
 ### 🐛 Fixes
