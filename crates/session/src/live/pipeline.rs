@@ -1,13 +1,16 @@
 //! Synthetic and 120 fps view-only hosts. Keep TLS and both clocks on the transfer worker.
 //! A single pipe reader borrows the sole packet buffer by ownership transfer.
-use super::{Profile, Result, SessionId, Step, Stream, Timing, Watch, timing::MESSAGE_LEN};
+use super::{
+    Profile, Result, SessionId, Step, Stream, Timing, TransportMeasurements, Watch,
+    timing::MESSAGE_LEN,
+};
 use crate::HostStream;
 use std::{
     io::{ErrorKind, Read},
     process::ChildStdout,
     sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 // Inspect already decrypted bytes first. With a partial reply, pull at most
@@ -71,7 +74,7 @@ pub(super) fn send(
     timing: &mut Timing,
     mut stream: Stream,
     mut pipe: ChildStdout,
-) -> Result<Stream> {
+) -> Result<(Stream, TransportMeasurements)> {
     let (request, read) = sync_channel::<Stream>(1);
     let (reply, ready) = sync_channel(1);
     let reader = thread::Builder::new().spawn(move || {
@@ -86,6 +89,8 @@ pub(super) fn send(
     // Display consent already consumed and validated picture zero. Its
     // SEND/HERE barrier has completed. Submit it before reading again.
     let display = !stream.frames.is_empty();
+    let mut transport =
+        TransportMeasurements::with_capacity(if display { stream.ticks } else { 0 });
     let observe = |step: Step| {
         if display {
             watch.progress(step.stage())
@@ -116,14 +121,24 @@ pub(super) fn send(
                 return Ok(stream);
             }
             observe(Step::Send)?;
-            let wait = profile.try_authorized(|| {
+            let (wait, write) = profile.try_authorized(|| {
                 let mut writer = rustls::Stream::new(&mut tls.conn, &mut tls.sock);
-                timing.send_pipelined(&mut writer, id, &stream.packet, &mut pending, false)
+                let start = display.then(Instant::now);
+                let wait =
+                    timing.send_pipelined(&mut writer, id, &stream.packet, &mut pending, false)?;
+                Ok((wait, start.map(|s| s.elapsed())))
             })?;
-            if let Some(h1) = wait {
+            let elapsed = if let Some(h1) = wait {
                 // Full window. No third read or send until the oldest ACK.
                 observe(Step::Ack)?;
+                let start = display.then(Instant::now);
                 timing.confirm_pipelined(tls, id, h1)?;
+                start.map(|s| s.elapsed())
+            } else {
+                None
+            };
+            if let (Some(duration), Some(frame)) = (write, stream.frames.last()) {
+                transport.record(frame.tick, duration, elapsed);
             }
         }
     })();
@@ -146,5 +161,5 @@ pub(super) fn send(
         .try_authorized(|| timing.send_pipelined(tls, id, &stream.packet, &mut pending, true))?;
     observe(Step::DrainAck)?;
     timing.confirm_pipelined(tls, id, end.ok_or("missing END stamp")?)?;
-    Ok(stream)
+    Ok((stream, transport))
 }

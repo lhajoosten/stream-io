@@ -12,6 +12,7 @@ mod recovery;
 mod share;
 mod supervisor;
 mod timing;
+mod transport;
 mod wire;
 
 use self::{approval::Approved, decoder::Receipt, supervisor::Watch, wire::Stream};
@@ -32,6 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub use timing::{Probe, Timing};
+pub use transport::TransportMeasurements;
 pub use wire::Frame;
 
 const LISTEN: Duration = Duration::from_secs(60);
@@ -120,10 +122,11 @@ pub struct Report {
     pub presentation_stats: Option<PresentationStats>,
     /// Local synthetic codec process only. None without valid samples.
     pub engine_activity: Option<EngineActivity>,
-    /// Local TCP RTT estimate at synthetic trial completion, when available.
+    /// Local TCP RTT estimate at trial or window completion, when available.
     pub tcp_rtt_us: Option<u32>,
-    /// Local outgoing TCP bytes retransmitted during a synthetic trial.
-    /// None for display sharing, unavailable samples or a counter decrease.
+    /// Local outgoing TCP bytes retransmitted between PRE and POST snapshots.
+    /// None outside synthetic trials and installed desktop windows, for
+    /// unavailable samples or a counter decrease.
     pub retransmitted_bytes: Option<u32>,
     pub saved: bool,
     pub frames: Vec<Frame>,
@@ -181,7 +184,7 @@ fn tcp_summary_uses_only_the_final_rtt_and_checked_byte_deltas() {
     assert_eq!(tcp_summary(before, None), (None, None));
 }
 
-fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
+fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report, TransportMeasurements)> {
     let (command, _pin) = trial.command()?;
     let opening = &trial.opening();
     let display = trial.display();
@@ -192,7 +195,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
         Route::Saved
     };
     let sample = |socket: &crate::DeadlineSocket| {
-        if display {
+        if display && panel.is_none() {
             None
         } else {
             network::tcp_sample(&socket.tcp)
@@ -220,6 +223,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
     let pipelined = !display || high_rate;
     let mut stream = Stream::new(bitrate, length, high_rate);
     let mut timing = Timing::default();
+    let mut transport = TransportMeasurements::default();
     let mut control = Events::Window(watch.control.clone());
     let cancelled = || watch.control.io_phase().is_err();
     let active = |profile: &Profile| !cancelled() && profile.binding() == trial.binding;
@@ -265,7 +269,7 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
                 tls.sock.phase(length.transfer(), read_cap);
             }
             if pipelined {
-                stream =
+                (stream, transport) =
                     pipeline::send(&watch, &profile, &mut tls, &id, &mut timing, stream, pipe)?;
                 if display {
                     watch.progress(Stage::Completion)?;
@@ -471,5 +475,6 @@ fn transfer(trial: Approved, watch: Watch) -> Result<(Profile, Report)> {
             frames: stream.frames,
             timing,
         },
+        transport,
     ))
 }

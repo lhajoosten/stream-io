@@ -12,13 +12,27 @@ use std::{
     time::{Duration, Instant},
 };
 use stream_io_native_session::live::{
-    DisplayChoice, EncoderObservation, Endpoint, Share, ShareLength, list_displays,
+    DisplayChoice, EncoderObservation, Endpoint, Share, ShareLength, TransportMeasurements,
+    list_displays,
 };
+
+#[path = "desktop_metrics.rs"]
+mod metrics;
 
 // Requested ceiling in seconds, distinct coded pictures, missing source
 // ticks, optional local GDI paints, local attempt ms (including approval).
-// Followed by compressed payload bytes and longest interior skip in ticks.
-type Counts = (u32, usize, usize, Option<usize>, u64, u64, u32);
+// Followed by compressed payload bytes and longest interior skip in ticks,
+// then post-session measurements.
+type Counts = (
+    u32,
+    usize,
+    usize,
+    Option<usize>,
+    u64,
+    u64,
+    u32,
+    metrics::Metrics,
+);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DesktopReply {
@@ -26,7 +40,7 @@ pub enum DesktopReply {
     Failed(&'static str, &'static str),
     Encode(&'static str, bool, &'static str),
     Listed(Vec<[u32; 3]>),
-    Complete(Counts),
+    Complete(Box<Counts>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,18 +142,10 @@ impl Job {
                 let start = Instant::now();
                 let cancelled = || stop.load(Ordering::Acquire);
                 let (height, fps) = profile.height_and_fps();
-                let report = match (override_mbps, profile) {
-                    (Some(mbps), _) => {
-                        share.run_window_bitrate(length, height, fps, mbps, cancelled)
-                    }
-                    (None, Profile::P1080) => share.run_window(length, cancelled),
-                    (None, Profile::P1440) => share.run_window_1440(length, cancelled),
-                    (None, Profile::P1440_120 | Profile::P1600_120 | Profile::P1800_120) => {
-                        share.run_window_120(length, height, cancelled)
-                    }
-                }?;
-                let counts = counts(role, profile, length, report, start.elapsed());
-                Ok(Output::Result(DesktopReply::Complete(counts)))
+                let (report, transport) =
+                    share.run_window_measured(length, height, fps, override_mbps, cancelled)?;
+                let counts = counts(role, profile, length, report, start.elapsed(), &transport);
+                Ok(Output::Result(DesktopReply::Complete(Box::new(counts))))
             }
         }
     }
@@ -151,6 +157,7 @@ fn counts(
     length: ShareLength,
     report: Report,
     elapsed: Duration,
+    transport: &TransportMeasurements,
 ) -> Counts {
     // The native wire validator enforces distinct, increasing ticks inside
     // the selected budget. Paint markers are not physical refresh evidence.
@@ -161,12 +168,14 @@ fn counts(
     let pictures = report.frames.len();
     let payload_bytes = report.frames.iter().map(|f| u64::from(f.bytes)).sum();
     // Trailing ticks count toward the budget but have no following picture.
-    let longest_skip = report
+    // Reverse iteration makes max_by_key retain the earliest tie.
+    let (longest_skip, skip_end) = report
         .frames
         .windows(2)
-        .map(|pair| pair[1].tick - pair[0].tick - 1)
-        .max()
-        .unwrap_or(0);
+        .rev()
+        .map(|pair| (pair[1].tick - pair[0].tick - 1, pair[1].tick))
+        .max_by_key(|&(skip, _)| skip)
+        .unwrap_or_default();
     let paints = (role == Role::Laptop).then(|| {
         report
             .frames
@@ -182,6 +191,13 @@ fn counts(
         elapsed.as_millis() as u64,
         payload_bytes,
         longest_skip,
+        metrics::desktop(
+            role,
+            &report,
+            profile.height_and_fps().1 == 120,
+            transport,
+            (longest_skip > 0).then_some(skip_end),
+        ),
     )
 }
 

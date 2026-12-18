@@ -1,7 +1,8 @@
 //! The caller owns the only child. The I/O worker can block on pipes or
 //! TLS but cannot launch, save or retry independently after cancellation.
 use super::{
-    Approved, Failure, IO_TIMEOUT, LISTEN, Presenter, Profile, Report, Result, Role, Stage, Step,
+    Approved, Failure, IO_TIMEOUT, LISTEN, Presenter, Report, Result, Role, Stage, Step,
+    TransportMeasurements,
     diagnostics::{EncoderObservation, Progress},
     engine::Monitor,
     pending,
@@ -100,6 +101,13 @@ pub(super) fn run(
     trial: Approved,
     cancel: impl Fn() -> bool,
 ) -> std::result::Result<Report, Failure> {
+    run_measured(trial, cancel).map(|(report, _)| report)
+}
+
+pub(super) fn run_measured(
+    trial: Approved,
+    cancel: impl Fn() -> bool,
+) -> std::result::Result<(Report, TransportMeasurements), Failure> {
     let save = trial.request.save_working;
     let host = trial.request.role == Role::Host;
     let display = trial.display();
@@ -326,7 +334,7 @@ pub(super) fn run(
     }
     // Preserve the original outcome and stage, including any higher
     // priority cancellation or cleanup failure. Never report our own kill.
-    let (profile, mut report): (Profile, Report) = status
+    let (profile, mut report, transport) = status
         .and_then(|()| result.map_err(|_| Failure::At(progress.stage)))
         .map_err(|failure| match failure {
             Failure::At(Stage::Encode) | Failure::Timeout(Stage::Encode) if window_host => {
@@ -345,5 +353,5 @@ pub(super) fn run(
         report.saved = true;
     }
     report.engine_activity = activity;
-    Ok(report)
+    Ok((report, transport))
 }
