@@ -182,6 +182,19 @@ fn io_cause(e: &IoError) -> Cause {
 }
 
 pub(super) fn classify(error: &(dyn Error + 'static)) -> (Cause, Option<i32>) {
+    if let Some(frame) = error.downcast_ref::<super::wire::FrameError>() {
+        use super::wire::FrameError;
+        let cause = match frame {
+            FrameError::InvalidTick => Cause::InvalidTick,
+            FrameError::InvalidTotal => Cause::InvalidTotal,
+            FrameError::WrongBitrate => Cause::WrongBitrate,
+            FrameError::InvalidTimestamp => Cause::InvalidTimestamp,
+            FrameError::InvalidSize => Cause::InvalidSize,
+            FrameError::InvalidPicture => Cause::InvalidPicture,
+            FrameError::SourceOverrun => Cause::SourceOverrun,
+        };
+        return (cause, None);
+    }
     if let Some(io) = error.downcast_ref::<IoError>() {
         return (io_cause(io), io.raw_os_error());
     }
@@ -196,13 +209,6 @@ pub(super) fn classify(error: &(dyn Error + 'static)) -> (Cause, Option<i32>) {
         "unexpected acknowledgment" => Cause::InvalidAck,
         "unexpected session record" => Cause::InvalidRecord,
         "unexpected probe" => Cause::InvalidProbe,
-        "invalid tick" => Cause::InvalidTick,
-        "invalid total" => Cause::InvalidTotal,
-        "wrong live bitrate" => Cause::WrongBitrate,
-        "invalid live timestamp" => Cause::InvalidTimestamp,
-        "invalid live size" => Cause::InvalidSize,
-        "unexpected Annex B unit" => Cause::InvalidPicture,
-        "display source overrun" => Cause::SourceOverrun,
         "clock discontinuity" | "clock unavailable" | "reversed host clock" => Cause::Clock,
         "unordered send"
         | "unexpected first stamp"
@@ -234,10 +240,15 @@ mod tests {
     fn distinguishes_transport_protocol_and_local_errors_without_raw_text() {
         let reset = IoError::from(ErrorKind::ConnectionReset);
         assert_eq!(classify(&reset), (Cause::ConnectionReset, None));
+        let tls = IoError::new(
+            ErrorKind::InvalidData,
+            rustls::Error::General("private".into()),
+        );
+        assert_eq!(classify(&tls), (Cause::Tls, None));
         let raw = IoError::from_raw_os_error(10054);
         assert_eq!(classify(&raw).1, Some(10054));
         for (msg, reason) in [
-            ("invalid tick", Cause::InvalidTick),
+            ("invalid tick", Cause::Unknown),
             ("unexpected acknowledgment", Cause::InvalidAck),
             ("private path", Cause::Unknown),
         ] {

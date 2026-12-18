@@ -2,6 +2,33 @@
 use super::{Result, ShareLength};
 use std::io::Read;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FrameError {
+    InvalidTick,
+    InvalidTotal,
+    WrongBitrate,
+    InvalidTimestamp,
+    InvalidSize,
+    InvalidPicture,
+    SourceOverrun,
+}
+
+impl std::fmt::Display for FrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidTick => "invalid tick",
+            Self::InvalidTotal => "invalid total",
+            Self::WrongBitrate => "wrong live bitrate",
+            Self::InvalidTimestamp => "invalid live timestamp",
+            Self::InvalidSize => "invalid live size",
+            Self::InvalidPicture => "unexpected Annex B unit",
+            Self::SourceOverrun => "display source overrun",
+        })
+    }
+}
+
+impl std::error::Error for FrameError {}
+
 const HEADER: usize = 32;
 const MAX_BODY: usize = 1 << 20;
 
@@ -50,7 +77,7 @@ impl Stream {
         let tick = u32::from_be_bytes(packet[4..8].try_into()?);
         if &packet[..4] == b"END1" {
             if tick == 0 || tick as usize != self.frames.len() {
-                return Err("invalid total".into());
+                return Err(FrameError::InvalidTotal.into());
             }
             return Ok(true);
         }
@@ -58,7 +85,7 @@ impl Stream {
             || tick >= self.ticks
             || self.frames.last().map_or(tick != 0, |f| tick <= f.tick)
         {
-            return Err("invalid tick".into());
+            return Err(FrameError::InvalidTick.into());
         }
         packet.resize(HEADER, 0);
         input.read_exact(&mut packet[8..])?;
@@ -74,10 +101,10 @@ impl Stream {
                 .first()
                 .is_some_and(|first| source_us.saturating_sub(first.source_us) > limit)
         {
-            return Err("display source overrun".into());
+            return Err(FrameError::SourceOverrun.into());
         }
         if bitrate != self.bitrate {
-            return Err("wrong live bitrate".into());
+            return Err(FrameError::WrongBitrate.into());
         }
         if encoded_us < source_us
             || self
@@ -85,15 +112,15 @@ impl Stream {
                 .last()
                 .is_some_and(|f| f.source_us > source_us || f.encoded_us > encoded_us)
         {
-            return Err("invalid live timestamp".into());
+            return Err(FrameError::InvalidTimestamp.into());
         }
         if !(1..=MAX_BODY as u32).contains(&bytes) {
-            return Err("invalid live size".into());
+            return Err(FrameError::InvalidSize.into());
         }
         packet.resize(HEADER + bytes as usize, 0);
         input.read_exact(&mut packet[HEADER..])?;
         if !picture(&packet[HEADER..], tick == 0) {
-            return Err("unexpected Annex B unit".into());
+            return Err(FrameError::InvalidPicture.into());
         }
         self.frames.push(Frame {
             tick,
@@ -149,6 +176,40 @@ mod tests {
         ]
         .concat()
     }
+    #[test]
+    fn frame_failures_preserve_typed_evidence_and_transport_errors() {
+        use super::super::evidence::{Cause, classify};
+        let fresh = || Stream::new(8_000_000, ShareLength::Trial, false);
+        let mut cases = Vec::new();
+        let mut bad = packet(1);
+        cases.push((bad.clone(), Cause::InvalidTick));
+        cases.push((b"END1\0\0\0\0".to_vec(), Cause::InvalidTotal));
+        bad = packet(0);
+        bad[8..12].copy_from_slice(&1u32.to_be_bytes());
+        cases.push((bad.clone(), Cause::WrongBitrate));
+        bad = packet(0);
+        bad[20..28].copy_from_slice(&0u64.to_be_bytes());
+        cases.push((bad.clone(), Cause::InvalidTimestamp));
+        bad = packet(0);
+        bad[28..32].copy_from_slice(&0u32.to_be_bytes());
+        cases.push((bad.clone(), Cause::InvalidSize));
+        bad = packet(0);
+        bad[32] = 42;
+        cases.push((bad, Cause::InvalidPicture));
+        cases.push((packet(0)[..10].to_vec(), Cause::UnexpectedEof));
+        for (bytes, cause) in cases {
+            let error = fresh().next(&mut bytes.as_slice()).unwrap_err();
+            assert_eq!(classify(error.as_ref()), (cause, None));
+        }
+        let mut stream = Stream::new(8_000_000, ShareLength::UpTo65Minutes, false);
+        stream.next(&mut packet(0).as_slice()).unwrap();
+        let mut late = packet(1);
+        late[12..20].copy_from_slice(&3_900_000_002u64.to_be_bytes());
+        late[20..28].copy_from_slice(&3_900_000_003u64.to_be_bytes());
+        let error = stream.next(&mut late.as_slice()).unwrap_err();
+        assert_eq!(classify(error.as_ref()), (Cause::SourceOverrun, None));
+    }
+
     #[test]
     fn full_session_preserves_all_ids_with_one_bounded_packet() {
         full_session(false, 60, 234_000);
