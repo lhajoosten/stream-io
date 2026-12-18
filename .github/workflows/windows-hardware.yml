@@ -129,13 +129,13 @@ jobs:
       - name: Test staging with synthetic inputs
         shell: cmd
         run: cargo test --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml
-      - name: Build both installers offline
+      - name: Build unified installer offline
         shell: cmd
         run: cargo run --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml -- build source "%RUNNER_TEMP%\windows-hardware" "%TAG%" || exit /b 1
       - name: Require unsigned preview installers
         shell: pwsh
         run: |
-          foreach ($name in 'Stream-IO-Desktop.exe', 'Stream-IO-Laptop.exe') {
+          foreach ($name in 'Stream-IO-Setup.exe') {
             $file = Join-Path $env:RUNNER_TEMP "windows-hardware\$name"
             $status = (Get-AuthenticodeSignature -LiteralPath $file).Status
             Write-Output "$name signing status $status"
@@ -144,7 +144,7 @@ jobs:
       - name: Install, check payloads and uninstall on this disposable runner without launching the apps
         shell: cmd
         run: cargo run --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml -- smoke source "%RUNNER_TEMP%\windows-hardware" "%TAG%"
-      - name: Verify both installers and bind the four file hashes to this job
+      - name: Verify unified installer and bind the three file hashes to this job
         id: inspect
         shell: cmd
         run: cargo run --frozen --manifest-path tools-revision/tools/windows-hardware/Cargo.toml -- inspect "%RUNNER_TEMP%\windows-hardware"

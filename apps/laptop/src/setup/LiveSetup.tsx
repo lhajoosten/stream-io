@@ -216,7 +216,7 @@ export function LiveSetup({ role }: { role: unknown }) {
       title={valid && homeMode === true ? device : `${valid ? device + " · " : ""}Live setup test`}
       footer={
         desktopMode
-          ? "Each session needs fresh approval on both devices. Pairing alone never starts a stream."
+          ? "Pairing alone never starts a stream. Stop on the gaming PC ends test access."
           : "Each test needs fresh approval on both devices. A saved preset grants no permissions."
       }
     >

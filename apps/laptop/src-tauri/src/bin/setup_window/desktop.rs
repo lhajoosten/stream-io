@@ -9,10 +9,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use stream_io_native_session::live::{
-    DesktopTrace, DisplayChoice, EncoderObservation, Endpoint, Share, ShareLength,
+    DisplayChoice, EncoderObservation, Endpoint, Share, ShareLength, TestRate,
     TransportMeasurements, list_displays,
 };
 
@@ -20,6 +20,8 @@ use stream_io_native_session::live::{
 mod metrics;
 #[path = "reports.rs"]
 pub(super) mod reports;
+#[path = "desktop_worker.rs"]
+mod worker;
 
 // Requested ceiling in seconds, distinct coded pictures, missing source
 // ticks, optional local GDI paints, local attempt ms (including approval).
@@ -77,6 +79,7 @@ enum Action {
     Sync,
     List,
     Start(Selection, u32),
+    Test(u32, Option<TestRate>),
     Poll,
     Stop,
 }
@@ -88,6 +91,14 @@ impl Action {
             "desktop_sync" => Some(Self::Sync),
             "desktop_stop" => Some(Self::Stop),
             "desktop_list" if role == Role::Host => Some(Self::List),
+            "desktop_test_60" if role == Role::Laptop => {
+                Some(Self::Test(0, Some(TestRate::Standard)))
+            }
+            "desktop_test_120" if role == Role::Laptop => Some(Self::Test(0, Some(TestRate::High))),
+            name if role == Role::Host && name.starts_with("desktop_allow_") => Some(Self::Test(
+                ordinal(name.strip_prefix("desktop_allow_")?)?,
+                None,
+            )),
             _ => {
                 let command = name.strip_prefix("desktop_")?;
                 let collect = command.starts_with("collect_");
@@ -128,6 +139,7 @@ enum Job {
     Sync(Role),
     List(PathBuf, [u8; 32], u32),
     Share(Share, Selection),
+    Series(Share, Option<TestRate>, Codec, u32),
 }
 
 // Local observations only. An empty trace is valid on early interruption.
@@ -157,72 +169,9 @@ impl Job {
             Self::List(path, pin, adapter) => {
                 list_displays(&path, pin, adapter).map(Output::Inventory)
             }
-            Self::Share(share, selection) => {
-                let Selection {
-                    collect,
-                    profile,
-                    length,
-                    override_mbps,
-                } = selection;
-                let role = share.endpoint.role();
-                let start = Instant::now();
-                let cancelled = || stop.load(Ordering::Acquire);
-                let (height, fps) = profile.height_and_fps();
-                let pair = collect
-                    .then(|| stream_io_native_session::live::collection::Pair::installed(role));
-                let mut trace = if collect {
-                    DesktopTrace::collecting()
-                } else {
-                    DesktopTrace::default()
-                };
-                let result = share.run_window_traced(
-                    length,
-                    height,
-                    fps,
-                    override_mbps,
-                    cancelled,
-                    &mut trace,
-                );
-                let elapsed = start.elapsed();
-                let (gap, span) = result.as_ref().map_or((None, None), |(report, _)| {
-                    metrics::capture_gaps(role, report)
-                });
-                let mut history = Box::new((
-                    trace.total(),
-                    trace.summary(),
-                    trace
-                        .events()
-                        .skip(trace.events().len().saturating_sub(256))
-                        .collect(),
-                    gap,
-                    span,
-                    trace.maxima().collect(),
-                    None,
-                ));
-                let reply = match result {
-                    Ok((report, transport)) => DesktopReply::Complete(Box::new(counts(
-                        role, profile, length, report, elapsed, &transport,
-                    ))),
-                    Err(reason) => failed(reason, false),
-                };
-                if let Some(pair) = pair {
-                    let mbps = override_mbps.unwrap_or(if fps == 120 { 60 } else { 8 });
-                    history.6 = Some(
-                        pair.and_then(|pair| {
-                            reports::collect(
-                                &pair,
-                                role,
-                                (height, fps, mbps, length.seconds()),
-                                &reply,
-                                &history,
-                                &trace,
-                                cancelled,
-                            )
-                        })
-                        .unwrap_or("error"),
-                    );
-                }
-                Ok(Output::Result(reply, history))
+            Self::Share(share, selection) => worker::attempt(share, selection, None, stop),
+            Self::Series(share, rate, inventory, adapter) => {
+                worker::series(share, rate, inventory, adapter, stop)
             }
         }
     }
@@ -524,6 +473,29 @@ impl Desktop {
         let job = match action {
             Action::Sync => Job::Sync(role),
             Action::List => Job::List(self.p1080.executable.clone(), self.p1080.pin, owner.adapter),
+            Action::Test(index, rate) => {
+                let endpoint = match (role, rate) {
+                    (Role::Host, None) => {
+                        let display = std::mem::take(displays).into_iter().nth(index as usize)?;
+                        if (display.width, display.height) != (2560, 1440) {
+                            return None;
+                        }
+                        Endpoint::Host(display.endpoint)
+                    }
+                    (Role::Laptop, Some(_)) if index == 0 => Endpoint::Laptop(owner.adapter),
+                    _ => return None,
+                };
+                Job::Series(
+                    Share {
+                        endpoint,
+                        executable: self.p1440_120.executable.clone(),
+                        expected_sha256: self.p1440_120.pin,
+                    },
+                    rate,
+                    self.p1080.clone(),
+                    owner.adapter,
+                )
+            }
             Action::Start(selection, index) => {
                 let profile = selection.profile;
                 let endpoint = match role {

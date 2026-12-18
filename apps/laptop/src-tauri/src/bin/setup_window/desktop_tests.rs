@@ -1,5 +1,6 @@
 use super::super::{Presenter, Preset, tests::args};
 use super::*;
+use std::time::Instant;
 use stream_io_native_session::live::{Display, Frame, Timing};
 
 #[test]
@@ -895,4 +896,61 @@ fn recorded_cleanup_survives_stop_and_closes_the_worker() {
         desktop.command("desktop_trial_0", &live, false, |_| panic!()),
         Some((DesktopReply::State("cleanup"), None))
     );
+}
+
+#[test]
+fn series_commands_are_role_scoped_and_never_grant_a_different_display() {
+    for name in ["desktop_test_60", "desktop_test_120"] {
+        assert!(matches!(
+            Action::parse(name, Role::Laptop),
+            Some(Action::Test(0, Some(_)))
+        ));
+        assert!(Action::parse(name, Role::Host).is_none());
+    }
+    for bad in [
+        "desktop_allow_16",
+        "desktop_allow_01",
+        "desktop_test_240",
+        "desktop_test_60_session",
+        "desktop_allow_0_session",
+    ] {
+        for role in [Role::Host, Role::Laptop] {
+            assert!(Action::parse(bad, role).is_none());
+        }
+    }
+    assert!(Action::parse("desktop_allow_0", Role::Laptop).is_none());
+    let live = live(Role::Host);
+    let mut desktop = package(&live);
+    let mut displays = inventory();
+    displays[0].width = 1920;
+    desktop.phase = Phase::Ready(displays);
+    for command in ["desktop_allow_0", "desktop_allow_1"] {
+        assert!(
+            desktop
+                .start(
+                    Action::parse(command, Role::Host).unwrap(),
+                    &live.owner,
+                    |_| "paired",
+                    |_, _| panic!()
+                )
+                .is_none()
+        );
+    }
+    desktop.phase = Phase::Ready(inventory());
+    desktop
+        .start(
+            Action::parse("desktop_allow_1", Role::Host).unwrap(),
+            &live.owner,
+            |_| "paired",
+            |job, _| {
+                let Job::Series(share, None, _, _) = job else {
+                    panic!()
+                };
+                assert!(matches!(share.endpoint,Endpoint::Host(d) if d==inventory()[1].endpoint));
+                assert_eq!(share.expected_sha256, [0x10; 32]);
+                Err(Failure::Cancelled)
+            },
+        )
+        .unwrap();
+    assert_eq!(finish(&mut desktop), DesktopReply::State("cancelled"));
 }

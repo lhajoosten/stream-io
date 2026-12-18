@@ -1017,3 +1017,43 @@ for (const role of ["host", "laptop"] as const) {
     ]);
   });
 }
+
+test("laptop switches test bitrate and repeats from the result", async ({ page }) => {
+  const calls = await home(page, "laptop", [
+    "paired",
+    running,
+    ["failed", "connection"],
+    running,
+    ["complete", [15, 1800, 0, 1800, 15020, 90000000, 0, laptopMissing.with(0, [1800, 1800, null, null])]],
+    running,
+    ["cancelled", null],
+  ]);
+  await button(page, "Test series").click();
+  await button(page, "Run at 60 Mbps").click();
+  await expect(button(page, "Repeat at 60 Mbps")).toBeVisible();
+  await button(page, "Run at 120 Mbps").click();
+  await expect(page.getByRole("heading")).toHaveText("Test complete");
+  await button(page, "Repeat at 120 Mbps").click();
+  await expect(page.getByRole("heading")).toHaveText("Test interrupted");
+  expect(calls).toEqual([
+    ["home_status"],
+    ["desktop_test_60"],
+    ["desktop_status"],
+    ["desktop_test_120"],
+    ["desktop_status"],
+    ["desktop_test_120"],
+    ["desktop_status"],
+  ]);
+});
+
+test("host grants the selected display once and can disarm while idle", async ({ page }) => {
+  const calls = await home(page, "host", ["paired", listed, running, ["cancelled", null]]);
+  await button(page, "Test series").click();
+  await expect(button(page, "Allow laptop tests")).toBeDisabled();
+  await button(page, "Find displays").click();
+  await display(page).selectOption("1");
+  await button(page, "Allow laptop tests").click();
+  await button(page, "Stop allowing tests").click();
+  await expect(page.getByRole("heading")).toHaveText("Laptop tests disabled");
+  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_allow_1"], ["desktop_stop"]]);
+});

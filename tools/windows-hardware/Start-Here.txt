@@ -3,16 +3,16 @@ Stream I/O  |  Windows x64 hardware preview
 Already paired on this verified build? Open Stream-IO Host on the gaming
 PC and Stream-IO Laptop on the laptop, check Review pairing and go to 3.
 Only the device owners should run these tests, in person, on a private
-LAN. Each test needs fresh approval on both PCs.
+LAN. Test series allows repeated trials while the host app stays open.
 
 1. Install one role on each PC. Use the same reviewed release on both.
 
-   Gaming PC   Stream-IO-Desktop.exe installs Host
+   Gaming PC   Stream-IO-Setup.exe installs Host
                %LOCALAPPDATA%\Programs\Stream IO Host
-   Laptop      Stream-IO-Laptop.exe installs Laptop
+   Laptop      Stream-IO-Setup.exe installs Laptop
                %LOCALAPPDATA%\Programs\Stream IO Laptop
 
-   Both installers are unsigned. Their names stay the same across builds.
+   The installer is unsigned. Its name stays the same across builds.
    Check the tag and source commit in INVENTORY.txt on both PCs. Verify
    the inventory and installer SHA-256 hashes against independent build
    records. Stop on any mismatch or warning. Never disable a safeguard.
@@ -51,6 +51,13 @@ LAN. Each test needs fresh approval on both PCs.
    Prepare a clean moving scene. Everything on the chosen monitor can
    be shared, including notifications. Stay present and keep Stop visible.
 
+   For repeated tests, choose Test series on both PCs. On the gaming PC
+   choose Find displays, select one 2560 x 1440 display and choose Allow
+   laptop tests. On the laptop, run or repeat a 15-second test at 60 or
+   120 Mbps. Both reports are collected automatically. Stop allowing tests
+   on the gaming PC to end access. Close the app to discard permission.
+
+   For a single manually approved session instead, use these steps.
    Gaming PC   Choose Find displays. Match the intended Display number
                and size. Use one eligible NVIDIA output in 8-bit SDR,
                1920 x 1080 or 2560 x 1440. Stop if unsure.

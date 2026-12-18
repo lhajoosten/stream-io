@@ -153,7 +153,7 @@ pub fn select(
 
 pub fn verify(folder: &Path, tag: &str, revision: &str) -> Result<Assets> {
     check_tag(tag, revision)?;
-    let installers = Role::ALL.map(Role::installer);
+    let installers = [crate::SETUP];
     let allowed = installers
         .into_iter()
         .chain([INVENTORY, CHECKSUMS])

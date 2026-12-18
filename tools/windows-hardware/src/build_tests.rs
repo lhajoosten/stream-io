@@ -245,6 +245,19 @@ fn fixture(work: &Path) -> Result<()> {
 
 fn compiler(command: &mut Command, output: Output) -> Result<Vec<u8>> {
     assert_eq!(output, Output::Inherit);
+    if command.get_program() == "rc.exe" || command.get_program() == "cl.exe" {
+        let source = command.get_current_dir().unwrap();
+        for role in Role::ALL {
+            assert_eq!(
+                fs::read(source.join(role.installer()))?,
+                format!("MZ{}", role.id()).as_bytes()
+            );
+        }
+        if command.get_program() == "cl.exe" {
+            fs::write(source.join(crate::SETUP), b"MZsetup")?;
+        }
+        return Ok(Vec::new());
+    }
     assert_eq!(command.get_program(), OsStr::new("ISCC.exe"));
     let folder = command
         .get_current_dir()
@@ -298,18 +311,13 @@ fn assemblies_include_exact_role_bytes_and_digest_handoff() -> Result<()> {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        [
-            "Stream-IO-Desktop.exe",
-            "Stream-IO-Laptop.exe",
-            INVENTORY,
-            CHECKSUMS
-        ]
+        [crate::SETUP, INVENTORY, CHECKSUMS]
     );
-    assert!(String::from_utf8(log)?.contains(&digest(&assets[2].1)));
+    assert!(String::from_utf8(log)?.contains(&digest(&assets[1].1)));
     for role in Role::ALL {
         assert_eq!(
             fs::read(work.path().join(role.id()).join(INVENTORY))?,
-            assets[2].1
+            assets[1].1
         );
         for name in role.programs() {
             assert_eq!(

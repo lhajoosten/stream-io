@@ -12,6 +12,7 @@ use anyhow::{Context, Result, ensure};
 use first_run_kit::{read_program, verify_motion_pins};
 use windows_packages::TARGET;
 
+pub const SETUP: &str = "Stream-IO-Setup.exe";
 pub const INVENTORY: &str = "INVENTORY.txt";
 pub const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
 pub const LAUNCHER: &str = "Stream-IO Uninstaller.exe";

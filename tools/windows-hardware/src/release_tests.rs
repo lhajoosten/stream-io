@@ -158,10 +158,7 @@ fn publication_requires_protected_default_main_and_rolling_release_landing() -> 
 }
 
 fn artifacts(dir: &Path, revision: &str) -> Result<Assets> {
-    let mut files = vec![
-        ("Stream-IO-Desktop.exe".to_owned(), b"MZhost".to_vec()),
-        ("Stream-IO-Laptop.exe".to_owned(), b"MZlaptop".to_vec()),
-    ];
+    let mut files = vec![(crate::SETUP.to_owned(), b"MZsetup".to_vec())];
     let sums = checksums(asset_slices(&files));
     let mut inventory = format!(
         "Source {revision}\nTag v1.2.3\nTarget {TARGET}\nUnsigned hardware preview\nSHA-256\n"
@@ -195,12 +192,12 @@ fn handoff_binds_exact_files_tag_role_and_checksums() -> Result<()> {
     assert_eq!(reproduced, files);
     // Reference digests from the original Python verifier's payload allowlists.
     assert_eq!(
-        digest(&reproduced[2].1),
+        digest(&reproduced[1].1),
         "b804a1dae2bf51e61a66828ff4f0a4e7d593077997adae8f2005247569d405a6"
     );
     assert_eq!(
         digest(&checksums(asset_slices(&reproduced))),
-        "ce93b7303f93b447053148480bf4a32e1492c285a8208660629e9275e1abee57"
+        "6ecfa4ef5d4c34a04e5414411eb228fbb2780a9847511f2d552317740a33353f"
     );
     assert!(verify(root, "v1.2.4", revision).is_err());
     assert!(verify(root, "v1.2.3", &"1".repeat(40)).is_err());
@@ -215,11 +212,11 @@ fn handoff_binds_exact_files_tag_role_and_checksums() -> Result<()> {
         assert!(verify(root, "v1.2.3", revision).is_err());
     }
     fs::write(&inventory, original)?;
-    fs::write(root.join("Stream-IO-Desktop.exe"), b"MZlaptop")?;
+    fs::write(root.join(crate::SETUP), b"MZlaptop")?;
     assert!(verify(root, "v1.2.3", revision).is_err());
-    fs::write(root.join("Stream-IO-Desktop.exe"), b"MZhost")?;
+    fs::write(root.join(crate::SETUP), b"MZsetup")?;
     fs::rename(
-        root.join("Stream-IO-Laptop.exe"),
+        root.join(crate::SETUP),
         root.join("Stream-IO-Laptop (1).exe"),
     )?;
     assert!(verify(root, "v1.2.3", revision).is_err());
@@ -250,7 +247,7 @@ fn publisher_checks_author_bytes_and_can_resume_partial_upload() -> Result<()> {
             let name = path
                 .strip_prefix("releases/19/assets?name=")
                 .context("Unexpected write endpoint")?;
-            if fail_second && name == "Stream-IO-Laptop.exe" {
+            if fail_second && name == INVENTORY {
                 fail_second = false;
                 bail!("simulated transport failure");
             }
@@ -307,7 +304,7 @@ fn rejects_mutated_handoff_even_with_rewritten_installer_checksums() -> Result<(
     let assets = artifacts(root, revision)?;
     let handoff = digest(&checksums(asset_slices(&assets)));
     assert_eq!(verify_handoff(root, "v1.2.3", revision, &handoff)?, assets);
-    let installer = "Stream-IO-Desktop.exe";
+    let installer = crate::SETUP;
     fs::write(root.join(installer), b"MZmodified")?;
     assert!(
         verify_handoff(root, "v1.2.3", revision, &handoff)
@@ -317,10 +314,7 @@ fn rejects_mutated_handoff_even_with_rewritten_installer_checksums() -> Result<(
     );
     fs::write(
         root.join(CHECKSUMS),
-        checksums([
-            (installer, b"MZmodified".as_slice()),
-            ("Stream-IO-Laptop.exe", &assets[1].1),
-        ]),
+        checksums([(installer, b"MZmodified".as_slice())]),
     )?;
     assert!(
         verify_handoff(root, "v1.2.3", revision, &handoff)
@@ -345,7 +339,7 @@ fn unchanged_landing_and_existing_assets_must_be_verified_before_any_post() -> R
     });
     let valid_ref =
         json!({"ref": "refs/tags/v1.2.3", "object": {"type": "commit", "sha": selection.revision}});
-    let sums = &assets[3].1;
+    let sums = &assets[2].1;
     let valid_asset = json!({"name": CHECKSUMS, "state": "uploaded", "size": sums.len(),
         "digest": format!("sha256:{}", digest(sums))});
     let valid = json!({"release": valid_release, "ref": valid_ref, "assets": [valid_asset]});

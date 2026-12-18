@@ -459,3 +459,30 @@ fn paired_reports_retry_only_requested_attempts_after_reopening() {
     });
     assert_eq!(received.0, vec![[1; 16], [3; 16], [4; 16], [2; 16]]);
 }
+
+#[cfg(feature = "loopback-fixture")]
+#[test]
+fn paired_tests_change_rate_without_repairing_and_honor_stop() {
+    use crate::live::{TestRate, collection::Pair};
+    let lab = Lab::new();
+    let host = lab.begin(Role::Host);
+    let laptop = lab.begin(Role::Laptop);
+    let (server, client) = candidates(&host, &laptop);
+    identity::install(&host, &server).unwrap();
+    identity::install(&laptop, &client).unwrap();
+    let host = Pair::load(host.dir.clone(), Role::Host).unwrap();
+    let laptop = Pair::load(laptop.dir.clone(), Role::Laptop).unwrap();
+    assert!(host.test_request(Some(TestRate::High), || false).is_err());
+    assert!(laptop.test_request(None, || false).is_err());
+    for rate in [TestRate::Standard, TestRate::High, TestRate::Standard] {
+        std::thread::scope(|s| {
+            let ready = s.spawn(|| host.test_request(None, || false));
+            assert_eq!(
+                laptop.test_request(Some(rate), || false).unwrap().rate(),
+                rate
+            );
+            assert_eq!(ready.join().unwrap().unwrap().rate(), rate);
+        });
+    }
+    assert!(host.test_request(None, || true).is_err());
+}

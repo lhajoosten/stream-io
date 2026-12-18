@@ -1,3 +1,4 @@
+import { TestSeries } from "./TestSeries";
 import { DiagnosticExport } from "./DiagnosticExport";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSetup } from "./bridge";
@@ -172,6 +173,7 @@ function DesktopResult({
 
 export function Desktop({ collect, setCollect, role, adapter, changing, controls, motion, back }: Props) {
   const host = role === "host";
+  const [series, setSeries] = useState(false);
   const [duration, setDuration] = useState<Duration>("trial");
   const [source, setSource] = useState<Source>();
   const [syncing, setSyncing] = useState(false);
@@ -216,6 +218,7 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
     void request("desktop_list", active);
   }
 
+  if (series) return <TestSeries role={role} back={back} />;
   if (session.kind === "idle" || session.kind === "listed") {
     return (
       <Screen ref={main} compact="desktop" centered>
@@ -300,9 +303,12 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
               Motion test
             </span>
           </Button>
-          <span id="pattern" className="text-sm sm:mr-auto">
+          <span id="pattern" className="sr-only">
             Generated pattern only
           </span>
+          <Button variant="secondary" disabled={changing} onClick={() => setSeries(true)}>
+            Test series
+          </Button>
           <Button
             disabled={!start || changing}
             aria-describedby="desktop-permission"

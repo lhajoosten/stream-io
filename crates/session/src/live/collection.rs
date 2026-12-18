@@ -17,9 +17,9 @@ const OPEN: &[u8; 4] = b"DGN1";
 const RECOVER: &[u8; 4] = b"DGN2";
 
 pub struct Pair {
-    dir: PathBuf,
-    binding: [u8; 32],
-    role: Role,
+    pub(super) dir: PathBuf,
+    pub(super) binding: [u8; 32],
+    pub(super) role: Role,
 }
 
 pub fn random_id() -> Result<Id> {
@@ -96,13 +96,22 @@ impl Pair {
         stopped: impl Fn() -> bool + Sync,
         recovery: bool,
     ) -> Result<()> {
+        Self::controlled(&stopped, |events| {
+            self.exchange(reports, &stopped, events, recovery)
+        })
+    }
+
+    pub(super) fn controlled<T>(
+        stopped: &(impl Fn() -> bool + Sync),
+        run: impl FnOnce(Events<'_>) -> Result<T>,
+    ) -> Result<T> {
         let owner = Control::new();
         // Forward Stop to the same nonblocking I/O control used for streaming,
         // including while a peer is silent in the handshake or close.
         std::thread::scope(|scope| {
             let (done, wait) = std::sync::mpsc::channel::<()>();
             let monitor = owner.clone();
-            let cancelled = &stopped;
+            let cancelled = stopped;
             std::thread::Builder::new().spawn_scoped(scope, move || {
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                     wait.recv_timeout(std::time::Duration::from_millis(25))
@@ -113,7 +122,7 @@ impl Pair {
                     }
                 }
             })?;
-            let result = self.exchange(reports, &stopped, Events::Window(owner), recovery);
+            let result = run(Events::Window(owner));
             drop(done);
             result
         })

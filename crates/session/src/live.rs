@@ -1,5 +1,7 @@
 //! Single-use synthetic trials and separately authorized display sharing.
 mod approval;
+mod series;
+pub use series::{TestRate, TestRun};
 pub mod collection;
 mod decoder;
 mod diagnostics;

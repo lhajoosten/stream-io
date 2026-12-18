@@ -43,6 +43,7 @@ public:
     }
 
     ShareDuration duration() const { return duration_; }
+    bool test_series() const { return std::string_view(greeting_, 6) == "T1415 "; }
     std::string_view hint() const { return peer_hint({greeting_, greeting_size}, duration_); }
     void verify() const {
         if (available()) throw Failure{"share-control-extra", Exit::error};
@@ -76,7 +77,7 @@ inline void require_interactive_desktop() {
 // it even among identical displays. No dragging or modal system menu.
 class Window {
 public:
-    Window(Consent& consent, HMONITOR monitor) : consent_(consent), monitor_(monitor) {}
+    Window(Consent& consent, HMONITOR monitor, bool automatic) : consent_(consent), monitor_(monitor) { requested_ = automatic; }
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
     ~Window() {
@@ -300,7 +301,7 @@ public:
         : supervisor_(supervisor), consent_(GetTickCount64(), supervisor.duration()),
           ui_([this, &request, monitor, size, hint = supervisor.hint()] {
               try {
-                  Window(consent_, monitor).run(request, size, hint, closing_, duplicating_);
+                  Window(consent_, monitor, supervisor_.test_series()).run(request, size, hint, closing_, duplicating_);
               } catch (...) {
                   consent_.fail();
               }
