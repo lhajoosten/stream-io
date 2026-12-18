@@ -22,7 +22,7 @@ pub(super) fn series(
     let role = share.endpoint.role();
     let pair = Pair::installed(role).map_err(|_| Failure::At(Stage::Approval))?;
     let stopped = || stop.load(Ordering::Acquire);
-    loop {
+    run_series(role, stop, || {
         let request = pair.test_request(rate, stopped).map_err(|_| {
             if stopped() {
                 Failure::Cancelled
@@ -48,18 +48,22 @@ pub(super) fn series(
             length: ShareLength::Trial,
             override_mbps: request.rate().override_mbps(),
         };
-        let result = attempt(share.clone(), selection, Some(request), stop)?;
+        attempt(share.clone(), selection, Some(request), stop)
+    })
+}
+
+fn run_series(
+    role: Role,
+    stop: &AtomicBool,
+    mut next: impl FnMut() -> Result<Output, Failure>,
+) -> Result<Output, Failure> {
+    loop {
+        let result = next()?;
+        // A lost display can surface as a codec or pipe failure. Only a
+        // completed run confirms the helper finished its final route checks.
         if role == Role::Laptop
-            || stopped()
-            || !matches!(
-                result,
-                Output::Result(
-                    DesktopReply::Complete(_)
-                        | DesktopReply::Encode(..)
-                        | DesktopReply::Failed(_, "transfer" | "completion"),
-                    _
-                )
-            )
+            || stop.load(Ordering::Acquire)
+            || !matches!(result, Output::Result(DesktopReply::Complete(_), _))
         {
             return Ok(result);
         }
@@ -133,4 +137,61 @@ pub(super) fn attempt(
         );
     }
     Ok(Output::Result(reply, history))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stream_io_native_session::live::EncoderObservation;
+
+    fn output(reply: DesktopReply) -> Output {
+        Output::Result(reply, Box::default())
+    }
+
+    #[test]
+    fn failed_host_attempt_never_waits_for_another_request() {
+        for reason in [
+            Failure::DesktopEncode {
+                streaming: false,
+                observation: EncoderObservation::ExitUnsupported,
+            },
+            Failure::DesktopEncode {
+                streaming: true,
+                observation: EncoderObservation::ExitUnsupported,
+            },
+            Failure::At(Stage::Transfer),
+            Failure::Timeout(Stage::Completion),
+            Failure::Cancelled,
+            Failure::Cleanup,
+        ] {
+            let mut first = Some(output(failed(reason, false)));
+            let result = run_series(Role::Host, &AtomicBool::new(false), || {
+                Ok(first.take().expect("unexpected second request"))
+            });
+            assert!(
+                matches!(result, Ok(Output::Result(reply, _)) if reply == failed(reason, false))
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_running_host_repeats_completed_attempts() {
+        for (role, expected) in [(Role::Host, 2), (Role::Laptop, 1)] {
+            let stop = AtomicBool::new(false);
+            let mut runs = 0;
+            let result = run_series(role, &stop, || {
+                runs += 1;
+                assert!(runs <= expected);
+                if runs == 2 {
+                    stop.store(true, Ordering::Release);
+                }
+                Ok(output(DesktopReply::Complete(Box::default())))
+            });
+            assert!(matches!(
+                result,
+                Ok(Output::Result(DesktopReply::Complete(_), _))
+            ));
+            assert_eq!(runs, expected);
+        }
+    }
 }
