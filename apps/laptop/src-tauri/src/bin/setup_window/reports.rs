@@ -1,5 +1,5 @@
 //! Numeric diagnostics only. A peer can request retained IDs but never paths.
-use super::{Counts, DesktopReply, History, Role};
+use super::{CountsV1, DesktopReply, History, Role};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -35,7 +35,7 @@ struct Report {
     outcome: String,
     detail: Option<String>,
     streaming: Option<bool>,
-    counts: Option<Counts>,
+    counts: Option<CountsV1>,
     observed: u32,
     summary: (u32, u64, u32, u32, u32, u32, u32),
     capture_gap: super::metrics::Stage,
@@ -314,11 +314,11 @@ pub(super) fn collect(
         detail,
         streaming,
         counts,
-        observed: history.0,
-        summary: history.1,
-        capture_gap: history.3,
-        paint_span_us: history.4,
-        maxima: history.5.clone(),
+        observed: history.observed,
+        summary: history.summary,
+        capture_gap: history.capture_gap,
+        paint_span_us: history.paint_span_us,
+        maxima: history.maxima.clone(),
         events: trace.events().collect(),
     })?;
     store.retain(host)?;

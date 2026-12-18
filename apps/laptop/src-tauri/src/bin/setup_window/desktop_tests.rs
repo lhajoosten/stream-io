@@ -441,7 +441,7 @@ fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
                                 // Exercise the real dispatch with Stop set before any approval.
                                 assert!(matches!(
                                     job.execute(&AtomicBool::new(true)),
-                                    Ok(Output::Result(DesktopReply::State("cancelled"), history)) if history.0 == 0 && history.2.is_empty()
+                                    Ok(Output::Result(DesktopReply::State("cancelled"), history)) if history.observed == 0 && history.events.is_empty()
                                 ));
                                 Err(match role {
                                     Role::Host => Failure::At(Stage::Connection),
@@ -633,7 +633,8 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             single,
             elapsed,
             &transport
-        ),
+        )
+        .into_v1(),
         (15, 1, 1799, None, 28_321, 1, 0, host)
     );
     host.0.3 = Some(4);
@@ -649,7 +650,8 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             report(),
             elapsed,
             &transport
-        ),
+        )
+        .into_v1(),
         (15, 3, 897, None, 28_321, 12, 3, host)
     );
     assert_eq!(
@@ -660,7 +662,8 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             report(),
             elapsed,
             &transport
-        ),
+        )
+        .into_v1(),
         (3900, 3, 233997, Some(2), 28_321, 12, 3, laptop)
     );
     for profile in [Profile::P1440_120, Profile::P1600_120, Profile::P1800_120] {
@@ -672,7 +675,8 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
                 report(),
                 elapsed,
                 &transport
-            ),
+            )
+            .into_v1(),
             (15, 3, 1797, None, 28_321, 12, 3, host)
         );
         assert_eq!(
@@ -683,7 +687,8 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
                 report(),
                 elapsed,
                 &transport
-            ),
+            )
+            .into_v1(),
             (3900, 3, 467997, Some(2), 28_321, 12, 3, laptop)
         );
     }
@@ -741,44 +746,60 @@ fn desktop_stages_match_picture_probes_and_exclude_refreshes_from_capture_latenc
     assert_eq!(metrics::capture_gaps(Role::Host, &report), (None, None));
     let transport = TransportMeasurements::default();
     let stages = metrics::desktop(Role::Laptop, &report, true, &transport, Some(7));
-    assert_eq!(stages.0, (2, Some(2), Some((3, 1, 1, 1, 0)), Some(7)));
-    assert_eq!(stages.1, Some(535));
-    assert_eq!(stages.2, Some((2, 110, 110, 110, 7)));
-    assert_eq!(stages.3, Some((3, 90, 90, 90, 7)));
-    assert_eq!(stages.4, Some((3, 200, 200, 200, 0)));
-    assert_eq!(stages.5, Some((3, 99, 99, 99, 3)));
-    assert_eq!(stages.6, Some((2, 180, 180, 180, 7)));
-    assert_eq!(stages.7, Some((1, 450, 450, 450, 7)));
+    assert_eq!(
+        (
+            stages.acquisitions,
+            stages.acquisition_paints,
+            stages.handoff,
+            stages.skip_end
+        ),
+        (2, Some(2), Some((3, 1, 1, 1, 0)), Some(7))
+    );
+    assert_eq!(stages.active, Some(535));
+    assert_eq!(stages.source, Some((2, 110, 110, 110, 7)));
+    assert_eq!(stages.queued, Some((3, 90, 90, 90, 7)));
+    assert_eq!(stages.exchange, Some((3, 200, 200, 200, 0)));
+    assert_eq!(stages.decode, Some((3, 99, 99, 99, 3)));
+    assert_eq!(stages.paint, Some((2, 180, 180, 180, 7)));
+    assert_eq!(stages.gap, Some((1, 450, 450, 450, 7)));
 
     // A one-microsecond inversion within the clock conversion tolerance
     // should remove one sample, not create a zero or discard the stage.
     report.frames[1].encoded_us = 301;
     let inverted = metrics::desktop(Role::Host, &report, true, &transport, Some(7));
-    assert_eq!(inverted.3, Some((2, 90, 90, 90, 7)));
-    assert_eq!(inverted.4, stages.4);
-    assert_eq!((inverted.5, inverted.6, inverted.7), (None, None, None));
+    assert_eq!(inverted.queued, Some((2, 90, 90, 90, 7)));
+    assert_eq!(inverted.exchange, stages.exchange);
+    assert_eq!(
+        (inverted.decode, inverted.paint, inverted.gap),
+        (None, None, None)
+    );
 
     // Serial profiles reject overlapping probes. Independent codec
     // intervals remain available even if the probe join is incomplete.
     assert_eq!(
-        metrics::desktop(Role::Host, &report, false, &transport, Some(7)).1,
+        metrics::desktop(Role::Host, &report, false, &transport, Some(7)).active,
         None
     );
     report.frames[0].paint_us = None;
     report.frames[1].paint_us = Some(10400);
     let refreshed = metrics::desktop(Role::Laptop, &report, true, &transport, Some(7));
-    assert_eq!(refreshed.0.1, Some(1));
+    assert_eq!(refreshed.acquisition_paints, Some(1));
     assert_eq!(metrics::capture_gaps(Role::Laptop, &report), (None, None));
-    assert_eq!(refreshed.7, Some((1, 300, 300, 300, 7)));
+    assert_eq!(refreshed.gap, Some((1, 300, 300, 300, 7)));
     report.timing.probes.remove(2);
     let partial = metrics::desktop(Role::Laptop, &report, true, &transport, Some(7));
     assert_eq!(
-        (partial.1, partial.3, partial.4, partial.5),
+        (
+            partial.active,
+            partial.queued,
+            partial.exchange,
+            partial.decode
+        ),
         (None, None, None, None)
     );
     assert_eq!(
-        (partial.2, partial.6, partial.7),
-        (refreshed.2, refreshed.6, refreshed.7)
+        (partial.source, partial.paint, partial.gap),
+        (refreshed.source, refreshed.paint, refreshed.gap)
     );
 }
 
@@ -840,13 +861,16 @@ fn full_desktop_window_keeps_large_payload_and_all_gap_samples() {
         n,
         start.elapsed()
     );
-    assert_eq!(result.5, 58_500_000_000);
-    let metrics = result.7;
-    assert_eq!(metrics.0.0, 468_000);
-    assert_eq!(metrics.0.1, Some(468_000));
-    assert_eq!(metrics.0.3, None);
-    assert_eq!(metrics.7, Some((467_999, 8334, 8334, 8334, 3)));
-    assert_eq!((metrics.10, metrics.11), (Some(125), Some(0)));
+    assert_eq!(result.payload_bytes, 58_500_000_000);
+    let metrics = result.metrics;
+    assert_eq!(metrics.acquisitions, 468_000);
+    assert_eq!(metrics.acquisition_paints, Some(468_000));
+    assert_eq!(metrics.skip_end, None);
+    assert_eq!(metrics.gap, Some((467_999, 8334, 8334, 8334, 3)));
+    assert_eq!(
+        (metrics.tcp_rtt_us, metrics.retransmitted_bytes),
+        (Some(125), Some(0))
+    );
 }
 
 #[test]
@@ -861,15 +885,15 @@ fn recorded_cleanup_survives_stop_and_closes_the_worker() {
             |_| "paired",
             move |_, _| {
                 sent.send(()).unwrap();
-                let history = (
-                    1,
-                    (0, 0, 0, 0, 0, 0, 0),
-                    vec![(13, 0, 100, 0)],
-                    None,
-                    None,
-                    vec![(13, 0, 100, 0)],
-                    None,
-                );
+                let history = History {
+                    observed: 1,
+                    summary: (0, 0, 0, 0, 0, 0, 0),
+                    events: vec![(13, 0, 100, 0)],
+                    capture_gap: None,
+                    paint_span_us: None,
+                    maxima: vec![(13, 0, 100, 0)],
+                    collection: None,
+                };
                 Ok(Output::Result(
                     failed(Failure::Cleanup, false),
                     Box::new(history),
@@ -887,7 +911,7 @@ fn recorded_cleanup_survives_stop_and_closes_the_worker() {
         let (reply, history) = desktop.poll();
         if !desktop.busy() {
             assert_eq!(reply, DesktopReply::State("cleanup"));
-            assert_eq!(history.unwrap().2, [(13, 0, 100, 0)]);
+            assert_eq!(history.unwrap().events, [(13, 0, 100, 0)]);
         }
         assert!(Instant::now() < until);
         thread::yield_now();
@@ -953,4 +977,29 @@ fn series_commands_are_role_scoped_and_never_grant_a_different_display() {
         )
         .unwrap();
     assert_eq!(finish(&mut desktop), DesktopReply::State("cancelled"));
+}
+
+#[test]
+fn history_serialization_preserves_v1_positions() {
+    let history = History {
+        observed: 1,
+        summary: (2, 3, 4, 5, 6, 7, 8),
+        events: vec![(9, 10, 11, 12)],
+        capture_gap: Some((13, 14, 15, 16, 17)),
+        paint_span_us: Some(18),
+        maxima: vec![(19, 20, 21, 22)],
+        collection: Some("complete"),
+    };
+    assert_eq!(
+        serde_json::to_value(history).unwrap(),
+        serde_json::json!([
+            1,
+            [2, 3, 4, 5, 6, 7, 8],
+            [[9, 10, 11, 12]],
+            [13, 14, 15, 16, 17],
+            18,
+            [[19, 20, 21, 22]],
+            "complete"
+        ])
+    );
 }

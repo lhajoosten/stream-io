@@ -61,11 +61,11 @@ pub(super) struct Attempt {
 }
 
 impl Attempt {
-    fn new(result: Result<Box<Counts>, Failure>, history: Box<History>) -> Self {
+    fn new(result: Result<Counts, Failure>, history: Box<History>) -> Self {
         Self {
             completed: result.is_ok(),
             reply: match result {
-                Ok(counts) => DesktopReply::Complete(counts),
+                Ok(counts) => DesktopReply::Complete(Box::new(counts.into_v1())),
                 Err(reason) => failed(reason, false),
             },
             history,
@@ -123,27 +123,26 @@ pub(super) fn attempt(
     let (gap, span) = result.as_ref().map_or((None, None), |(report, _)| {
         metrics::capture_gaps(role, report)
     });
-    let history = Box::new((
-        trace.total(),
-        trace.summary(),
-        trace
+    let history = Box::new(History {
+        observed: trace.total(),
+        summary: trace.summary(),
+        events: trace
             .events()
             .skip(trace.events().len().saturating_sub(256))
             .collect(),
-        gap,
-        span,
-        trace.maxima().collect(),
-        None,
-    ));
+        capture_gap: gap,
+        paint_span_us: span,
+        maxima: trace.maxima().collect(),
+        collection: None,
+    });
     let mut attempt = Attempt::new(
-        result.map(|(report, transport)| {
-            Box::new(counts(role, profile, length, report, elapsed, &transport))
-        }),
+        result
+            .map(|(report, transport)| counts(role, profile, length, report, elapsed, &transport)),
         history,
     );
     if let Some(pair) = pair {
         let mbps = override_mbps.unwrap_or(if fps == 120 { 60 } else { 8 });
-        attempt.history.6 = Some(
+        attempt.history.collection = Some(
             pair.and_then(|pair| {
                 reports::collect(
                     &pair,
@@ -167,16 +166,16 @@ mod tests {
     use stream_io_native_session::live::EncoderObservation;
 
     fn completed() -> Attempt {
-        Attempt::new(Ok(Box::default()), Box::default())
+        Attempt::new(Ok(Counts::default()), Box::default())
     }
 
     #[test]
     fn second_run_failure_returns_its_own_diagnostics_and_ends_the_grant() {
         let mut history = Box::<History>::default();
-        history.0 = 7;
-        history.6 = Some("pending");
+        history.observed = 7;
+        history.collection = Some("pending");
         let mut first = completed();
-        first.history.6 = Some("error");
+        first.history.collection = Some("error");
         let mut attempts = [
             first,
             Attempt::new(Err(Failure::At(Stage::Transfer)), history.clone()),
