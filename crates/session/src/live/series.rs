@@ -29,8 +29,14 @@ impl TestRate {
             .find(|rate| rate.request() == tag)
             .ok_or_else(|| "invalid test rate".into())
     }
+    fn bitrate(self) -> super::share::Bitrate {
+        match self {
+            Self::Standard => super::share::Bitrate::Default,
+            Self::High => super::share::Bitrate::Mbps120,
+        }
+    }
     pub fn override_mbps(self) -> Option<u32> {
-        (self == Self::High).then_some(120)
+        self.bitrate().mbps()
     }
 }
 
@@ -41,6 +47,13 @@ pub struct TestRun {
     pub(super) rate: TestRate,
 }
 impl TestRun {
+    pub fn selection(&self) -> super::DesktopSelection {
+        super::DesktopSelection {
+            panel: super::share::Panel::H1440,
+            rate: self.rate.bitrate(),
+        }
+    }
+
     pub fn rate(&self) -> TestRate {
         self.rate
     }
@@ -129,6 +142,20 @@ impl Pair {
 fn only_two_view_only_requests_are_supported() {
     for rate in [TestRate::Standard, TestRate::High] {
         assert_eq!(TestRate::parse(rate.request()).unwrap(), rate);
+        let ticket = TestRun {
+            binding: [0; 32],
+            role: Role::Laptop,
+            rate,
+        };
+        let selection = ticket.selection();
+        assert_eq!(selection.height_and_fps(), (1440, 120));
+        assert_eq!(
+            selection.mbps(),
+            match rate {
+                TestRate::Standard => 60,
+                TestRate::High => 120,
+            }
+        );
     }
     for tag in [b"T240", b"H141", b"PLY1", b"TS01"] {
         assert!(TestRate::parse(tag).is_err());

@@ -308,13 +308,14 @@ fn inventory_exposes_only_dimensions_and_numbers_and_is_consumed_once() {
                     Selection {
                         collect: false,
                         length,
-                        profile: Profile::P1080,
-                        override_mbps: None,
+                        settings,
                     },
                 ) = job
                 else {
                     panic!()
                 };
+                assert_eq!(settings.profile(), Profile::P1080);
+                assert_eq!(settings.override_mbps(), None);
                 assert_eq!(length, ShareLength::UpTo65Minutes);
                 assert!(matches!(share.endpoint, Endpoint::Host(_)));
                 assert_eq!(
@@ -394,9 +395,9 @@ fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
         for (profile, suffix, host, laptop, format) in [
             (Profile::P1080, "", 0xcd, 0xab, (1080, 60)),
             (Profile::P1440, "-1440", 0xef, 0x89, (1440, 60)),
-            (Profile::P1440_120, "-1440-120", 0x10, 0x11, (1440, 120)),
-            (Profile::P1600_120, "-1600-120", 0x20, 0x21, (1600, 120)),
-            (Profile::P1800_120, "-1800-120", 0x30, 0x31, (1800, 120)),
+            (Profile::H1440, "-1440-120", 0x10, 0x11, (1440, 120)),
+            (Profile::H1600, "-1600-120", 0x20, 0x21, (1600, 120)),
+            (Profile::H1800, "-1800-120", 0x30, 0x31, (1800, 120)),
         ] {
             assert_eq!(profile.height_and_fps(), format);
             let row = matrix.iter().find(|row| row["suffix"] == suffix).unwrap();
@@ -405,6 +406,8 @@ fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
             assert_eq!(row["host"], format!("video-share{suffix}.exe"));
             assert_eq!(row["laptop"], format!("video-decode{suffix}.exe"));
             for (prefix, mbps) in [("", None), ("_b120", Some(120)), ("_b240", Some(240))] {
+                let expected_mbps =
+                    mbps.unwrap_or(u32::try_from(row["mbps"].as_u64().unwrap()).unwrap());
                 for (mode, expected) in [
                     ("trial", ShareLength::Trial),
                     ("session", ShareLength::UpTo65Minutes),
@@ -432,8 +435,10 @@ fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
                                     panic!()
                                 };
                                 assert_eq!(selected.length, expected);
-                                assert_eq!(selected.profile, profile);
-                                assert_eq!(selected.override_mbps, mbps);
+                                assert_eq!(selected.settings.profile(), profile);
+                                assert_eq!(selected.settings.override_mbps(), mbps);
+                                assert_eq!(selected.settings.height_and_fps(), format);
+                                assert_eq!(selected.settings.mbps(), expected_mbps);
                                 match role {
                                     Role::Host => {
                                         assert!(matches!(share.endpoint, Endpoint::Host(_)))
@@ -637,7 +642,7 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
     assert_eq!(
         counts(
             Role::Host,
-            Profile::P1440_120,
+            Profile::H1440,
             ShareLength::Trial,
             single,
             elapsed,
@@ -675,7 +680,7 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
         .into_v1(),
         (3900, 3, 233997, Some(2), 28_321, 12, 3, laptop)
     );
-    for profile in [Profile::P1440_120, Profile::P1600_120, Profile::P1800_120] {
+    for profile in [Profile::H1440, Profile::H1600, Profile::H1800] {
         assert_eq!(
             counts(
                 Role::Host,
@@ -859,7 +864,7 @@ fn full_desktop_window_keeps_large_payload_and_all_gap_samples() {
     let start = Instant::now();
     let result = counts(
         Role::Laptop,
-        Profile::P1440_120,
+        Profile::H1440,
         length,
         report,
         Duration::from_secs(3901),

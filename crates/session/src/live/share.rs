@@ -122,8 +122,8 @@ pub struct Share {
     pub fixture: PathBuf,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Panel {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
     P1080,
     P1440,
     H1440,
@@ -150,23 +150,31 @@ impl Bitrate {
 
 impl Panel {
     fn select(height: u32, fps: u32) -> std::result::Result<Self, Failure> {
-        match (height, fps) {
-            (1080, 60) => Ok(Self::P1080),
-            (1440, 60) => Ok(Self::P1440),
-            (1440, 120) => Ok(Self::H1440),
-            (1600, 120) => Ok(Self::H1600),
-            (1800, 120) => Ok(Self::H1800),
-            _ => Err(Failure::At(Stage::Approval)),
+        [
+            Self::P1080,
+            Self::P1440,
+            Self::H1440,
+            Self::H1600,
+            Self::H1800,
+        ]
+        .into_iter()
+        .find(|panel| panel.height_and_fps() == (height, fps))
+        .ok_or(Failure::At(Stage::Approval))
+    }
+
+    pub fn height_and_fps(self) -> (u32, u32) {
+        match self {
+            Self::P1080 => (1080, 60),
+            Self::P1440 => (1440, 60),
+            Self::H1440 => (1440, 120),
+            Self::H1600 => (1600, 120),
+            Self::H1800 => (1800, 120),
         }
     }
 
     pub(super) fn fast_height(self) -> Option<u32> {
-        match self {
-            Self::P1080 | Self::P1440 => None,
-            Self::H1440 => Some(1440),
-            Self::H1600 => Some(1600),
-            Self::H1800 => Some(1800),
-        }
+        let (height, fps) = self.height_and_fps();
+        (fps == 120).then_some(height)
     }
 
     pub(super) fn mbps(self, rate: Bitrate) -> u32 {
@@ -192,6 +200,41 @@ impl Panel {
             Bitrate::Mbps240 => [b'B', b'2', code, duration],
         };
         (opening, greeting)
+    }
+}
+
+/// Resolved desktop format and rate. The same choice drives execution and evidence.
+#[derive(Clone, Copy)]
+pub struct DesktopSelection {
+    pub(super) panel: Panel,
+    pub(super) rate: Bitrate,
+}
+
+impl DesktopSelection {
+    pub fn new(panel: Panel, mbps: Option<u32>) -> std::result::Result<Self, Failure> {
+        let rate = match mbps {
+            None => Bitrate::Default,
+            Some(120) => Bitrate::Mbps120,
+            Some(240) => Bitrate::Mbps240,
+            _ => return Err(Failure::At(Stage::Approval)),
+        };
+        Ok(Self { panel, rate })
+    }
+
+    pub fn profile(self) -> Panel {
+        self.panel
+    }
+
+    pub fn override_mbps(self) -> Option<u32> {
+        self.rate.mbps()
+    }
+
+    pub fn height_and_fps(self) -> (u32, u32) {
+        self.panel.height_and_fps()
+    }
+
+    pub fn mbps(self) -> u32 {
+        self.panel.mbps(self.rate)
     }
 }
 
@@ -507,9 +550,25 @@ impl Share {
         cancel: impl Fn() -> bool,
         trace: &mut DesktopTrace,
     ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
+        let selection = Panel::select(height, fps)
+            .and_then(|panel| DesktopSelection::new(panel, mbps))
+            .inspect_err(|_| {
+                *trace = DesktopTrace::default();
+            })?;
+        self.run_selected_traced(length, selection, cancel, trace)
+    }
+
+    /// Run a previously resolved choice, retaining the usual trace semantics.
+    pub fn run_selected_traced(
+        self,
+        length: ShareLength,
+        selection: DesktopSelection,
+        cancel: impl Fn() -> bool,
+        trace: &mut DesktopTrace,
+    ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
         let collecting = trace.collecting_enabled();
         *trace = DesktopTrace::default();
-        let surface = Self::window_surface(height, fps, mbps)?;
+        let surface = Surface::Window(selection.panel, selection.rate);
         let recorder = if collecting {
             Recorder::collecting()
         } else {
@@ -542,14 +601,8 @@ impl Share {
         fps: u32,
         mbps: Option<u32>,
     ) -> std::result::Result<Surface, Failure> {
-        let panel = Panel::select(height, fps)?;
-        let rate = match mbps {
-            None => Bitrate::Default,
-            Some(120) => Bitrate::Mbps120,
-            Some(240) => Bitrate::Mbps240,
-            _ => return Err(Failure::At(Stage::Approval)),
-        };
-        Ok(Surface::Window(panel, rate))
+        let selection = DesktopSelection::new(Panel::select(height, fps)?, mbps)?;
+        Ok(Surface::Window(selection.panel, selection.rate))
     }
 
     /// The caller owns a local, attended control surface throughout this
@@ -651,6 +704,22 @@ mod tests {
         assert_eq!(long.ticks(), 234_000);
         assert_eq!(long.transfer(), Duration::from_secs(3915));
         assert_ne!(short.greeting(), long.greeting());
+    }
+
+    #[test]
+    fn manual_selection_rejects_unsupported_formats_and_rates() {
+        for (height, fps, mbps) in [
+            (1080, 120, None),
+            (1600, 60, None),
+            (1440, 90, Some(120)),
+            (1440, 120, Some(60)),
+            (1080, 60, Some(8)),
+        ] {
+            assert!(matches!(
+                Share::window_surface(height, fps, mbps),
+                Err(Failure::At(Stage::Approval))
+            ));
+        }
     }
 
     #[test]

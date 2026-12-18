@@ -12,8 +12,8 @@ use std::{
     time::Duration,
 };
 use stream_io_native_session::live::{
-    DisplayChoice, EncoderObservation, Endpoint, Share, ShareLength, TestRate,
-    TransportMeasurements, list_displays,
+    DesktopProfile as Profile, DesktopSelection, DisplayChoice, EncoderObservation, Endpoint,
+    Share, ShareLength, TestRate, TransportMeasurements, list_displays,
 };
 
 #[path = "desktop_metrics.rs"]
@@ -71,32 +71,10 @@ pub enum DesktopReply {
     Complete(Box<CountsV1>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Profile {
-    P1080,
-    P1440,
-    P1440_120,
-    P1600_120,
-    P1800_120,
-}
-
-impl Profile {
-    fn height_and_fps(self) -> (u32, u32) {
-        match self {
-            Self::P1080 => (1080, 60),
-            Self::P1440 => (1440, 60),
-            Self::P1440_120 => (1440, 120),
-            Self::P1600_120 => (1600, 120),
-            Self::P1800_120 => (1800, 120),
-        }
-    }
-}
-
 struct Selection {
     collect: bool,
-    profile: Profile,
+    settings: DesktopSelection,
     length: ShareLength,
-    override_mbps: Option<u32>,
 }
 
 enum Action {
@@ -136,9 +114,9 @@ impl Action {
                 let (profile, mode) = match start.rsplit_once('_') {
                     None => (Profile::P1080, start),
                     Some(("1440", mode)) => (Profile::P1440, mode),
-                    Some(("1440_120", mode)) => (Profile::P1440_120, mode),
-                    Some(("1600_120", mode)) => (Profile::P1600_120, mode),
-                    Some(("1800_120", mode)) => (Profile::P1800_120, mode),
+                    Some(("1440_120", mode)) => (Profile::H1440, mode),
+                    Some(("1600_120", mode)) => (Profile::H1600, mode),
+                    Some(("1800_120", mode)) => (Profile::H1800, mode),
                     _ => return None,
                 };
                 let length = match mode {
@@ -149,9 +127,8 @@ impl Action {
                 let n = ordinal(digits)?;
                 let selection = Selection {
                     collect,
-                    profile,
+                    settings: DesktopSelection::new(profile, override_mbps).ok()?,
                     length,
-                    override_mbps,
                 };
                 (role == Role::Host || n == 0).then_some(Self::Start(selection, n))
             }
@@ -230,9 +207,11 @@ fn counts(
 ) -> Counts {
     // The native wire validator enforces distinct, increasing ticks inside
     // the selected budget. Paint markers are not physical refresh evidence.
-    let ticks = match profile {
-        Profile::P1080 | Profile::P1440 => length.ticks(),
-        Profile::P1440_120 | Profile::P1600_120 | Profile::P1800_120 => length.ticks_120(),
+    let high_rate = profile.height_and_fps().1 == 120;
+    let ticks = if high_rate {
+        length.ticks_120()
+    } else {
+        length.ticks()
     };
     let pictures = report.frames.len();
     let payload_bytes = report.frames.iter().map(|f| u64::from(f.bytes)).sum();
@@ -263,7 +242,7 @@ fn counts(
         metrics: metrics::desktop(
             role,
             &report,
-            profile.height_and_fps().1 == 120,
+            high_rate,
             transport,
             (longest_skip > 0).then_some(skip_end),
         ),
@@ -540,7 +519,7 @@ impl Desktop {
                 )
             }
             Action::Start(selection, index) => {
-                let profile = selection.profile;
+                let profile = selection.settings.profile();
                 let endpoint = match role {
                     Role::Host => {
                         // Keep the original inventory order across profiles.
@@ -558,9 +537,9 @@ impl Desktop {
                 let codec = match profile {
                     Profile::P1080 => &self.p1080,
                     Profile::P1440 => &self.p1440,
-                    Profile::P1440_120 => &self.p1440_120,
-                    Profile::P1600_120 => &self.p1600_120,
-                    Profile::P1800_120 => &self.p1800_120,
+                    Profile::H1440 => &self.p1440_120,
+                    Profile::H1600 => &self.p1600_120,
+                    Profile::H1800 => &self.p1800_120,
                 };
                 Job::Share(
                     Share {

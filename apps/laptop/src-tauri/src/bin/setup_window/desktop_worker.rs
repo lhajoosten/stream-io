@@ -1,8 +1,8 @@
 //! Test permission is held by one worker for the selected display. Its
 //! cancellation latch is never reset, even between independent requests.
 use super::{
-    Codec, Counts, DesktopReply, Failure, History, Output, Profile, Role, Selection, Stage, counts,
-    failed, metrics, reports,
+    Codec, Counts, DesktopReply, Failure, History, Output, Role, Selection, Stage, counts, failed,
+    metrics, reports,
 };
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -44,9 +44,8 @@ pub(super) fn series(
         }
         let selection = Selection {
             collect: true,
-            profile: Profile::P1440_120,
+            settings: request.selection(),
             length: ShareLength::Trial,
-            override_mbps: request.rate().override_mbps(),
         };
         Ok(attempt(share.clone(), selection, Some(request), stop))
     })
@@ -100,14 +99,13 @@ pub(super) fn attempt(
 ) -> Attempt {
     let Selection {
         collect,
-        profile,
+        settings,
         length,
-        override_mbps,
     } = selection;
     let role = share.endpoint.role();
     let start = Instant::now();
     let cancelled = || stop.load(Ordering::Acquire);
-    let (height, fps) = profile.height_and_fps();
+    let profile = settings.profile();
     let pair = collect.then(|| stream_io_native_session::live::collection::Pair::installed(role));
     let mut trace = if collect {
         DesktopTrace::collecting()
@@ -117,7 +115,7 @@ pub(super) fn attempt(
     let result = if let Some(ticket) = ticket {
         share.run_test(ticket, cancelled, &mut trace)
     } else {
-        share.run_window_traced(length, height, fps, override_mbps, cancelled, &mut trace)
+        share.run_selected_traced(length, settings, cancelled, &mut trace)
     };
     let elapsed = start.elapsed();
     let (gap, span) = result.as_ref().map_or((None, None), |(report, _)| {
@@ -141,9 +139,10 @@ pub(super) fn attempt(
         history,
     );
     if let Some(pair) = pair {
-        let mbps = override_mbps.unwrap_or(if fps == 120 { 60 } else { 8 });
         attempt.history.collection = Some(
             pair.and_then(|pair| {
+                let (height, fps) = settings.height_and_fps();
+                let mbps = settings.mbps();
                 reports::collect(
                     &pair,
                     role,
