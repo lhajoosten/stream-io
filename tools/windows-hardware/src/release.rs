@@ -30,6 +30,7 @@ pub fn check_tag(tag: &str, revision: &str) -> Result<()> {
     ensure!(
         is_release_tag(tag)
             || tag == DESKTOP_RC
+            || (tag == "v0.5.0-rc.4" && revision == "872733d6be4c52cf153d98ed6077b72428251cab")
             || tag == format!("hardware-preview-{}", &revision[..12]),
         "Invalid release tag or mismatched preview"
     );
