@@ -9,5 +9,8 @@
     "**/node_modules/**",
     "**/target/**",
     "**/dist/**"
-  ]
+  ],
+  "nesting_limits": { "rust": 3, "typescript": 3, "tsx": 3 },
+  "parameter_limits": { "rust": 5, "typescript": 5, "tsx": 5 },
+  "severities": { "nesting-depth": "warn", "parameter-count": "warn" }
 }
