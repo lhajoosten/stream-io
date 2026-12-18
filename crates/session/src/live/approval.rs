@@ -264,13 +264,10 @@ impl Approved {
     pub fn window(&self) -> Option<(Panel, Bitrate)> {
         match self.mode {
             Mode::Display(_, _, Surface::Window(panel, rate)) => Some((panel, rate)),
-            Mode::Display(_, _, Surface::Test(ref ticket)) => Some((
-                Panel::H1440,
-                match ticket.rate {
-                    super::TestRate::Standard => Bitrate::Default,
-                    super::TestRate::High => Bitrate::Mbps120,
-                },
-            )),
+            Mode::Display(_, _, Surface::Test(ref ticket)) => {
+                let selection = ticket.selection();
+                Some((selection.panel, selection.rate))
+            }
             _ => None,
         }
     }

@@ -32,7 +32,7 @@ pub use engine::EngineActivity;
 pub use inventory::{DisplayChoice, list_displays};
 pub use network::NetworkMetrics;
 pub use recovery::{Recovery, Retry};
-pub use share::{Display, Endpoint, Share, ShareLength};
+pub use share::{DesktopSelection, Display, Endpoint, Panel as DesktopProfile, Share, ShareLength};
 use std::{
     io::{self, Read, Write},
     thread,
