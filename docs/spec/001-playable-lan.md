@@ -1,25 +1,38 @@
-# First objective · Playable LAN game streaming
+# Playable LAN · 1440p120
 
-Deliver a playable remote gaming session on a local network between a Windows gaming host and a Windows laptop. Prioritize feasibility and an end-to-end video slice, then add the remaining channels and test the integrated experience. The Chief of Staff owns the milestone graph, task decomposition and acceptance.
+Install Stream I/O on two Windows PCs, pair once, select the saved gaming PC and play on the laptop. The host approves the display, audio and input. Disconnecting leaves the game running. No cloud service or internet access is required.
 
-## Environment and direction
+## Roadmap
 
-The target host has an NVIDIA RTX 4080, AMD Ryzen 9 7900X and 64 GB RAM. Confirm host and laptop Windows builds, GPU and driver versions, decoder support, device access and LAN topology before making hardware claims. Record the actual target laptop configuration and whether the baseline uses Ethernet or Wi-Fi. The client must use hardware decoding for acceptance.
+| Milestone | Outcome |
+| --- | --- |
+| v0.5.0 · Reliable play | Diagnose the installed path, correct measured bottlenecks, integrate sound and controls, then qualify both profiles below. Provide local performance diagnostics and a sanitized report. |
+| v0.6.0 · Everyday play | Prototype the complete host and laptop journey during diagnostics. Validate accessibility and recovery before building the redesigned apps. Explore game launch, controllers, Wake-on-LAN and display selection. |
+| v0.7.0 · Advanced streaming | Evaluate adaptive bitrate, newer codecs, HDR and virtual displays against the qualified baseline. Select features based on measured benefit and device support. |
 
-Start by evaluating Rust, DXGI Desktop Duplication or Windows Graphics Capture, Direct3D, NVENC or Media Foundation, WebRTC, WASAPI, Opus and native Windows input APIs as appropriate. Tauri, React and TypeScript are desktop interface candidates after feasibility. Compare against requirements using primary documentation and bounded experiments. Sunshine, Moonlight, Parsec and Steam Remote Play serve as technical references. Record actual architecture choices when justified.
+[Track the release](https://github.com/lhajoosten/stream-io/issues/331). Later features are candidates. Keep 1080p60 and 1440p60 as controls and explicit compatibility options where supported. Neither qualifies a 120 fps profile.
+
+## Diagnostics first
+
+Start with [live desktop measurements](https://github.com/lhajoosten/stream-io/issues/323). Compare matching installed pairs from v0.4.0-rc.9, v0.4.1, v0.4.2 and v0.4.3 where available and approved. No version is presumed healthy. Repeat the same moving workload at both targets and at 1440p60 with its actual settings recorded. Hold devices, drivers, power, network, display configuration and workload constant. Record build and package hashes, negotiated settings, payload rate, duration and failures. Separate upgrade effects from clean installs.
+
+Trace discovery, authentication, user approval, stream startup and first display separately. Correlate scheduled ticks, new captures, repeated images, conversion, encode, send, acknowledgement waits, receive, decode and display. Record queue depth and age, gaps, waiting screens and drops by reason. A skipped tick alone cannot establish packet loss. Use bounded local data without content, credentials, device identifiers or raw input. Compare one change at a time before choosing transport, rendering or pacing changes.
 
 ## Acceptance
 
-Prove all gates on the integrated candidate in the target Windows-to-Windows LAN environment. Before benchmark runs, record the representative game or repeatable workload, LAN baseline, display settings, codec settings, measurement window, frame cadence tolerance and drop/stall limits. Use representative motion and input in the baseline workload. The Chief of Staff approves these test parameters before seeing acceptance-run results. Report deviations and rerun after material method changes.
+Qualify **2560 × 1440 at 120 fps** on a 120 Hz output independently at **60 Mbps** and **120 Mbps** video targets. Record actual throughput separately. No silent fallback or averaging across profiles. Start on wired Ethernet and report Wi-Fi separately. Use the RTX 4080 / Ryzen 9 7900X / 64 GB host and intended laptop. Record OS, adapters, drivers, hardware codec use on both machines, topology, refresh and scaling.
 
-| Gate | Required result and evidence |
+Follow the [owner-operated procedure](../operations/physical-test-handoff.md). Before testing, approve the game and repeatable continuous-motion workload, warm-up, sample windows, limits, clock calibration, drain and coverage requirements. Use nearest-rank percentiles. Retain failed trials. Missing evidence leaves a gate unverified.
+
+| Gate | Required result per profile |
 | --- | --- |
-| Video | 1920 × 1080 host capture streamed and rendered in 60 FPS mode with measured client presentation cadence. Report captured, encoded, decoded, uniquely presented and dropped frames over time. Corroborate that encoding and decoding use hardware on the respective target device. |
-| Latency | Target p95 of 50 ms or less for host capture initiation to corresponding client presentation. Correlate frame IDs and timestamps using a measured cross-machine clock offset with documented uncertainty, or use an independently calibrated method with equivalent boundaries. Record sample count, warm-up, sampling policy, estimator, uncertainty, missed frames and raw samples or a durable reproduction recipe. Describe whether presentation refers to a software marker or measured display output. Report any input-to-display measurement separately. If uncertainty prevents a conclusion against the target, leave the gate unverified. |
-| Audio | Host game audio is audible on the laptop in the integrated session. Exercise start, sustained playback and teardown. Record observed dropouts and the method used to detect them. |
-| Input | Authorized remote keyboard and mouse actions control the game. Demonstrate presses, releases and motion, including release cleanup on disconnect. |
-| Session security | Paired devices establish an authenticated and encrypted session covering media and input/control. Independently demonstrate rejection of unpaired or revoked devices and record protocol, configuration and observed results. |
-| Endurance | A continuous 60-minute representative gaming session with video, audio and input active meets the declared cadence, drop and stall limits. Record interruptions, crashes, resource trends and teardown. A reconnect or process restart invalidates the continuous run. |
-| Reproduction | An independent verifier reproduces the protocol with the exact revision, hardware, driver, topology, run settings and measurement procedure recorded. Preserve the final result and supporting evidence. |
+| Connect | On a saved pair, p95 ≤ 2 seconds from Connect to first displayed frame, excluding only documented human approval time. Include discovery and authentication. Run at least 20 attempts including cold and warm starts, report both groups and wall time, and fail on an unexpected timeout or retry. |
+| Motion | During continuous motion, ≥119.5 unique images displayed per second over the window. At most 0.1% of scheduled frame opportunities may lack a distinct displayed image. Count each missed opportunity once, including source skips. Exclude refresh copies from delivery credit. |
+| Pacing | During motion, p99 absolute deviation of consecutive unique display intervals from 1000/120 ms ≤ 2 ms. No unplanned gap over 50 ms during active motion or unplanned interruption during play. Report static periods separately. |
+| Latency | [Capture to first qualified display](../measurement/001-capture-to-presentation.md) ≤ 30 ms p95 and ≤ 50 ms p99 including uncertainty. Paints, submissions and decoder receipts alone cannot establish display. Report input latency separately. |
+| Gameplay | Synchronized game audio without audible gaps or progressive drift. Record detection method, mute and teardown. Exercise approved keyboard and mouse presses, motion and releases. |
+| Session safety | Authenticate and encrypt media, control and input. Test denial, unpaired and revoked devices, interruption and disconnect. Clear the picture and release held inputs on loss of authority. Require fresh approval before resuming sharing. |
+| Endurance | Sustain all applicable limits for 60 uninterrupted minutes of representative gameplay with audio and input per profile. Include declared continuous-motion segments. Record resource trends and teardown. A reconnect or process restart fails the run. |
+| Reproduction | Independently repeat on the exact packaged candidate and device pair. Preserve sanitized results, settings and reproduction steps. Compare against the last qualified build when available before release. |
 
-The initial objective excludes controller support, a polished UI, internet streaming and any cloud dependency. Connection recovery, broader device support and diagnostic presentation remain product capabilities for later prioritization. The initial spec requires disconnect input cleanup and a reliable LAN baseline.
+The [legacy endurance tool](../measurement/002-endurance.md) covers 1080p60 only. Extend and verify scoring for both profiles before claiming automated qualification. Portable tests and generated scenes cannot establish hardware acceptance.
