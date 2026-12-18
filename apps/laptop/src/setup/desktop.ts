@@ -21,6 +21,9 @@ export function effectiveMbps(profile: Profile, bitrate: Bitrate) {
 export type Duration = "trial" | "session";
 export const durationLabels = { trial: "15 seconds", session: "Up to 65 minutes" };
 export type DesktopAction =
+  | "desktop_test_60"
+  | "desktop_test_120"
+  | `desktop_allow_${number}`
   | "desktop_sync"
   | "desktop_list"
   | "desktop_status"

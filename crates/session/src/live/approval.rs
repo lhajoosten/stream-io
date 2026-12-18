@@ -120,6 +120,10 @@ impl Request {
             Role::Host => "video-encode.exe",
             Role::Laptop => "video-decode.exe",
         };
+        self.matches_installed(window, name, pin)
+    }
+    #[cfg(any(test, all(windows, not(feature = "loopback-fixture"))))]
+    fn matches_installed(&self, window: &std::path::Path, name: &str, pin: Option<&str>) -> bool {
         self.adapter <= 15
             && window.is_absolute()
             && window
@@ -134,6 +138,29 @@ impl Request {
                     .collect();
                 expected.eq_ignore_ascii_case(hex)
             })
+    }
+
+    fn series_allowed(&self) -> bool {
+        #[cfg(all(windows, not(feature = "loopback-fixture")))]
+        {
+            let (name, pin) = match self.role {
+                Role::Host => (
+                    "video-share-1440-120.exe",
+                    option_env!("STREAM_IO_SHARE_1440_120_SHA256"),
+                ),
+                Role::Laptop => (
+                    "video-decode-1440-120.exe",
+                    option_env!("STREAM_IO_SHARE_DECODE_1440_120_SHA256"),
+                ),
+            };
+            std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--home"))
+                && std::env::current_exe()
+                    .is_ok_and(|window| self.matches_installed(&window, name, pin))
+        }
+        #[cfg(not(all(windows, not(feature = "loopback-fixture"))))]
+        {
+            cfg!(feature = "loopback-fixture")
+        }
     }
 
     fn home_motion_allowed(&self) -> bool {
@@ -185,9 +212,20 @@ impl Request {
         }
         let preset = preset?;
         let binding = profile.binding();
+        if let Mode::Display(endpoint, length, Surface::Test(ticket)) = &mode
+            && (ticket.role != self.role
+                || endpoint.role() != self.role
+                || ticket.binding != binding
+                || *length != ShareLength::Trial
+                || !self.series_allowed())
+        {
+            return Err("invalid test ticket".into());
+        }
         #[cfg(all(windows, not(feature = "loopback-fixture")))]
         if let Mode::Display(endpoint, length, surface) = &mode {
-            endpoint.confirm(&profile, &self.expected_sha256, *length, surface, _stopped)?;
+            if !matches!(surface, Surface::Test(_)) {
+                endpoint.confirm(&profile, &self.expected_sha256, *length, surface, _stopped)?;
+            }
         } else if let Mode::Synthetic(MotionReview::Native) = mode {
             let (action, prompt) = self.trial_prompt(preset);
             if !crate::first_run::approve_trial(&prompt, action) {
@@ -226,6 +264,13 @@ impl Approved {
     pub fn window(&self) -> Option<(Panel, Bitrate)> {
         match self.mode {
             Mode::Display(_, _, Surface::Window(panel, rate)) => Some((panel, rate)),
+            Mode::Display(_, _, Surface::Test(ref ticket)) => Some((
+                Panel::H1440,
+                match ticket.rate {
+                    super::TestRate::Standard => Bitrate::Default,
+                    super::TestRate::High => Bitrate::Mbps120,
+                },
+            )),
             _ => None,
         }
     }
@@ -241,6 +286,10 @@ impl Approved {
             Mode::Display(_, ShareLength::Trial, Surface::Console) => *b"DSP1",
             Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Console) => *b"DSP2",
             Mode::Display(_, length, Surface::Window(panel, rate)) => panel.tags(length, rate).0,
+            Mode::Display(_, _, Surface::Test(ref ticket)) => match ticket.rate {
+                super::TestRate::Standard => *b"S060",
+                super::TestRate::High => *b"S120",
+            },
             Mode::Display(_, ShareLength::Trial, Surface::Gameplay(_)) => *b"PLY1",
             Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Gameplay(_)) => *b"PLY2",
         }
@@ -249,6 +298,7 @@ impl Approved {
     pub fn greeting(&self) -> &'static str {
         match self.mode {
             Mode::Display(_, length, Surface::Window(panel, rate)) => panel.tags(length, rate).1,
+            Mode::Display(_, _, Surface::Test(_)) => "T1415",
             _ => self.length().greeting(),
         }
     }
@@ -289,9 +339,9 @@ impl Approved {
                     command.stdin(Stdio::piped());
                 }
             }
-            Mode::Display(endpoint, length, surface) => {
+            Mode::Display(endpoint, length, _) => {
                 endpoint.configure(&mut command, *length);
-                if let Surface::Window(_, rate) = surface
+                if let Some((_, rate)) = self.window()
                     && let Some(mbps) = rate.mbps()
                 {
                     command.arg("--mbps").arg(mbps.to_string());

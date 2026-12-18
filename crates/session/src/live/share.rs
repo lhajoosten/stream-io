@@ -57,6 +57,7 @@ impl ShareLength {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct Display {
     adapter: u32,
     output: u32,
@@ -106,11 +107,13 @@ impl Display {
     }
 }
 
+#[derive(Clone)]
 pub enum Endpoint {
     Host(Display),
     Laptop(u32),
 }
 
+#[derive(Clone)]
 pub struct Share {
     pub endpoint: Endpoint,
     pub executable: PathBuf,
@@ -197,6 +200,7 @@ impl Panel {
 pub(super) enum Surface {
     Console,
     Window(Panel, Bitrate),
+    Test(super::TestRun),
     Gameplay(Session),
 }
 
@@ -512,6 +516,23 @@ impl Share {
             Recorder::new()
         };
         let result = self.execute_measured(length, surface, cancel, recorder.clone());
+        *trace = recorder.finish();
+        result
+    }
+
+    pub fn run_test(
+        self,
+        ticket: super::TestRun,
+        cancel: impl Fn() -> bool,
+        trace: &mut DesktopTrace,
+    ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
+        let recorder = Recorder::collecting();
+        let result = self.execute_measured(
+            ShareLength::Trial,
+            Surface::Test(ticket),
+            cancel,
+            recorder.clone(),
+        );
         *trace = recorder.finish();
         result
     }

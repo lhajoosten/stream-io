@@ -28,10 +28,10 @@ Use only a reviewed build with this guide. If a matching
 [release](https://github.com/lhajoosten/stream-io/releases) is available,
 download SHA256SUMS.txt, INVENTORY.txt and your installer into a fresh folder.
 
-- Gaming PC uses `Stream-IO-Desktop.exe` to install **Host**.
-- Laptop uses `Stream-IO-Laptop.exe` to install **Laptop**.
+- Gaming PC uses `Stream-IO-Setup.exe` to install **Host**.
+- Laptop uses `Stream-IO-Setup.exe` to install **Laptop**.
 
-Installer names stay the same across builds. Keep each build in its own
+The installer name stays the same across builds. Keep each build in its own
 folder. Open ordinary interactive PowerShell in the download folder.
 Run one step at a time and stop on errors, uncertainty, warnings or
 policy blocks. Never bypass Windows security or broaden network access.
@@ -190,7 +190,7 @@ On the host, verify the intended GPU model independently of vendor
 `0x10DE`. Keep its adapter and attached output rows handy for step 5.
 
 Before a video test, confirm the approved private route. Use one test at
-a time with fresh approval. Keep the firewall on and remove any temporary
+a time with fresh approval or an active test series. Keep the firewall on and remove any temporary
 rules after the test. Decline broad firewall prompts and keep router port
 forwarding off for Stream I/O.
 
@@ -204,6 +204,12 @@ forwarding off for Stream I/O.
   address and TCP port, and the paired laptop address.
 - For **separate console tests**, follow their configured endpoint and
   scope any exception to the console executable for that test.
+
+## Run consecutive tests from the laptop
+
+1. Open **Test series** on the paired gaming PC. Choose **Find displays**, select a clean 2560 × 1440 display and choose **Allow laptop tests**. Keep the app open. The entire display including notifications can be seen during each run.
+2. Open **Test series** on the paired laptop. Choose **Run at 60 Mbps** or **Run at 120 Mbps**. Each run targets 1440p120 for 15 seconds with automatic diagnostics. Repeat or switch rates from the result. Export the ZIP on the laptop and check runs.csv for missing reports.
+3. End the grant with **Stop allowing tests** on the gaming PC or close the host app. A new app launch requires a new grant. If pairing, display verification or cleanup fails, check the host before continuing. This mode grants no audio, input or extended session.
 
 ## 4. Test generated motion
 
@@ -574,7 +580,7 @@ and matching `observations_sha256`. Confirm cleanup below.
 Complete the separate [audio](../../prototypes/windows-audio/README.md#paired-audio-trial)
 and [input](../../prototypes/windows-input/README.md#paired-trial) checks in the
 [gameplay procedure](../../prototypes/windows-audio/PLAY.md) first.
-Run one test at a time with fresh approval. Both test programs are
+Run one test at a time with fresh approval or an active test series. Both test programs are
 installed. Use only your own enrolled folder on each PC.
 
 ```powershell

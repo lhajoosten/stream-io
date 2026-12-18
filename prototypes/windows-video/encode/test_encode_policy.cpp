@@ -635,6 +635,8 @@ void check_share_policy() {
     };
     const auto greeting = greet(trials[profile]);
     const auto playing = greet(sessions[profile]);
+    check((!peer_hint(greet("T1415 ")).empty()) == (profile == 2) &&
+          peer_hint(greet("T1415 "), session->duration).empty(), "automatic tests require 1440p120 trial");
     for (unsigned i = 0; i < 5; ++i) {
         if (i == profile) continue;
         check(peer_hint(greet(trials[i])).empty() &&
