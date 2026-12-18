@@ -1,37 +1,55 @@
 {
   "schema": 1,
-  "producer": "c596f6b0964957b0d01a9fd62cf9c3d1f802fba2",
+  "producer": "98d74f7baf4977d3275f63a4dea05804e6fe2d80",
   "publishImage": false,
   "repository": "lhajoosten/stream-io",
   "branch": "main",
-  "baseline": "97fd55e48de03080c907f8d6545e4c427a5494cf",
-  "source": "0744cad4f7c808cc838871bc3e3921fd6a6fce04",
-  "previousVersion": "0.4.2",
+  "baseline": "4bd4f51e814cd70b628d11a790abe1fa5482d2b3",
+  "source": "663c2fb7cdedba9919abd841a196ee0716bf0e31",
+  "previousVersion": "0.4.3",
   "changes": [
     {
-      "number": 341,
-      "title": "refactor(platform): consolidate Stream I/O source languages",
+      "number": 345,
+      "title": "chore(ci): pin Rolling Release workflows to v1.1.0",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 342,
-      "title": "fix(ci): migrate bot secrets and publish lint checks",
+      "number": 346,
+      "title": "chore(ci): pin Lint Gate v0.8.0 and report nesting and parameter counts",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 343,
-      "title": "ci(release): pin Rolling Release workflows to v0.12.1",
+      "number": 351,
+      "title": "docs(streaming): set dual-bitrate 1440p120 LAN acceptance gates",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 352,
+      "title": "feat(diagnostics): report desktop payload bytes and source tick gaps",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 355,
+      "title": "feat(diagnostics): trace desktop frame gaps and stage latency",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 356,
+      "title": "feat(diagnostics): retain desktop frame history across interruptions",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.4.3",
+  "version": "0.5.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "d6a34e869978cc4eff8d7865c1e3a357d427d16c4998d79fe10346dfa970fe75"
+      "sha256": "b9482c57b22664bad453de43823f64dff102276c8f4af5d9bca94f39d3fe6c03"
     }
   ]
 }
