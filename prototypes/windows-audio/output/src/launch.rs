@@ -17,52 +17,65 @@ pub fn mode(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
     if args.next()? != "--owner-approved" || args.next()? != "--play" {
         return None;
     }
-    let role = args.next()?;
-    let adapter = args.next()?;
-    let adapter = adapter.to_str()?;
-    let endpoint = match role.to_str()? {
-        "host" => Endpoint::Host(Display::parse(
-            adapter,
-            args.next()?.to_str()?,
-            args.next()?.to_str()?,
-            args.next()?.to_str()?,
-            args.next()?.to_str()?,
-        )?),
-        "laptop" => {
-            let number: u32 = adapter.parse().ok()?;
-            if number.to_string() != adapter {
-                return None;
-            }
-            Endpoint::Laptop(number)
-        }
-        _ => return None,
-    };
+    let endpoint = endpoint(&mut args)?;
     let executable = args.next()?;
     if executable.is_empty() {
         return None;
     }
-    let digest = args.next()?;
-    let digest = digest.to_str()?;
-    if digest.len() != 64 || !digest.bytes().all(|n| n.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut expected_sha256 = [0; 32];
-    for (i, byte) in expected_sha256.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    let length = match args.next() {
-        None => ShareLength::Trial,
-        Some(arg) if arg == "--up-to-65-minutes" && args.next().is_none() => {
-            ShareLength::UpTo65Minutes
-        }
-        _ => return None,
-    };
+    let expected_sha256 = digest(args.next()?)?;
+    let length = length(&mut args)?;
     Some(Request {
         endpoint,
         executable: executable.into(),
         expected_sha256,
         length,
     })
+}
+
+fn endpoint(args: &mut impl Iterator<Item = OsString>) -> Option<Endpoint> {
+    let role = args.next()?;
+    let adapter = args.next()?;
+    let adapter = adapter.to_str()?;
+    match role.to_str()? {
+        "host" => host_endpoint(adapter, args),
+        "laptop" => {
+            let number: u32 = adapter.parse().ok()?;
+            (number.to_string() == adapter).then_some(Endpoint::Laptop(number))
+        }
+        _ => None,
+    }
+}
+
+fn host_endpoint(adapter: &str, args: &mut impl Iterator<Item = OsString>) -> Option<Endpoint> {
+    Some(Endpoint::Host(Display::parse(
+        adapter,
+        args.next()?.to_str()?,
+        args.next()?.to_str()?,
+        args.next()?.to_str()?,
+        args.next()?.to_str()?,
+    )?))
+}
+
+fn digest(value: OsString) -> Option<[u8; 32]> {
+    let digest = value.to_str()?;
+    if digest.len() != 64 || !digest.bytes().all(|n| n.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut expected = [0; 32];
+    for (i, byte) in expected.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(expected)
+}
+
+fn length(args: &mut impl Iterator<Item = OsString>) -> Option<ShareLength> {
+    match args.next() {
+        None => Some(ShareLength::Trial),
+        Some(arg) if arg == "--up-to-65-minutes" && args.next().is_none() => {
+            Some(ShareLength::UpTo65Minutes)
+        }
+        _ => None,
+    }
 }
 
 impl Request {
