@@ -116,6 +116,7 @@ impl Pair {
             },
             current,
         )?;
+        evidence_phase!(Exchange);
         stream.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
         let mut tag = [0; 4];
         stream.read_exact(&mut tag)?;
@@ -125,6 +126,7 @@ impl Pair {
         if session != id || !current(&profile) {
             return Err("stale test request".into());
         }
+        evidence_phase!(Close);
         receive(&mut stream, b"CLOS", &id)?;
         close_host_inner(&profile, stream, id, control)?;
         Ok(rate)
@@ -151,7 +153,9 @@ impl Pair {
                 control: Some(control),
             },
         )?;
+        evidence_phase!(Exchange);
         profile.try_authorized(|| write_record(&mut stream, rate.request(), &id))?;
+        evidence_phase!(Close);
         close_client_inner(&profile, stream, id, control)?;
         Ok(rate)
     }

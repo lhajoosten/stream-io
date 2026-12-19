@@ -10,6 +10,17 @@ mod discovery;
 #[cfg(all(test, unix, any(feature = "live-test", feature = "setup-test")))]
 static TEST_FORK_ISOLATION: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
+#[cfg(all(test, feature = "loopback-fixture", feature = "live-test"))]
+mod phase;
+
+// Instrument only the loopback test binary; production behavior is unchanged.
+macro_rules! evidence_phase {
+    ($phase:ident) => {
+        #[cfg(all(test, feature = "loopback-fixture", feature = "live-test"))]
+        crate::phase::set(crate::phase::Phase::$phase);
+    };
+}
+
 mod enrollment;
 #[cfg(all(
     feature = "live-test",
@@ -403,9 +414,11 @@ fn open_client_while(
     if cancelled() {
         return Err("cancelled".into());
     }
+    evidence_phase!(Selection);
     let (endpoint, connect_timeout) =
         client_endpoint(&profile, opening, route, &cancelled, &authorize)?;
     let mut s = client_handshake(&profile, endpoint, connect_timeout, control, &cancelled)?;
+    evidence_phase!(Opening);
     let mut id = [0; 16];
     SystemRandom::new()
         .fill(&mut id)
@@ -427,12 +440,14 @@ fn client_handshake(
     control: Option<&Events<'_>>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<ClientStream> {
+    evidence_phase!(Tcp);
     let tcp = TcpStream::connect_timeout(&endpoint, connect_timeout)?;
     validate_client_socket(&tcp, profile, endpoint)?;
     let mut socket = DeadlineSocket::new(tcp);
     if let Some(control) = control {
         control.prepare_io(&mut socket)?;
     }
+    evidence_phase!(Authentication);
     let name = ServerName::IpAddress(profile.host.ip().into());
     let mut conn = ClientConnection::new(profile.client_config()?, name)?;
     while conn.is_handshaking() {
@@ -473,6 +488,7 @@ fn client_endpoint(
         Route::Saved => (profile.host, IO_TIMEOUT),
         #[cfg(feature = "live-test")]
         Route::Discovery => {
+            evidence_phase!(Discovery);
             let active = || {
                 if _cancelled() {
                     return Err("cancelled".into());
@@ -660,11 +676,13 @@ fn open_host_while(
     let mut options = options;
     let (profile, socket, peer, local) = accept_host(dir, window, opening, &mut options, &active)?;
     let HostOptions { status, log, .. } = options;
+    evidence_phase!(Authentication);
     status.authenticating()?;
     if let Some(out) = log {
         Events::Console(out).authenticating()?;
     }
     let mut s = host_handshake(&profile, socket, peer, local, status)?;
+    evidence_phase!(Opening);
     status.authorized(&profile, || Ok(()))?;
     let mut open = [0; 20];
     s.read_exact(&mut open)?;
@@ -712,10 +730,12 @@ fn accept_host(
 ) -> Result<(Profile, TcpStream, SocketAddr, SocketAddr)> {
     let HostOptions { route, status, log } = options;
     let route = *route;
+    evidence_phase!(Selection);
     let profile = host_profile(dir, window, active)?;
     let (listener, deadline) = status.bind(&profile, window, route.listen_address(profile.host))?;
     listener.set_nonblocking(true)?;
     let local = listener.local_addr()?;
+    evidence_phase!(Discovery);
     #[cfg(feature = "live-test")]
     let mut discovery = match route {
         Route::Saved => None,
@@ -729,6 +749,7 @@ fn accept_host(
     if let Some(out) = log.as_mut() {
         Events::Console(out).waiting(window)?;
     }
+    evidence_phase!(Discovery);
     let mut admission = Admission {
         listener: &listener,
         profile: &profile,
@@ -782,12 +803,17 @@ impl Admission<'_, '_> {
             if !active(self.profile) || Instant::now() >= self.deadline {
                 return Err(Box::new(ListenerExpired));
             }
+            #[cfg(feature = "live-test")]
+            if !*self.offered {
+                evidence_phase!(Discovery);
+            }
             self.poll_discovery()?;
             #[cfg(feature = "live-test")]
             if !*self.offered {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
+            evidence_phase!(Tcp);
             if let Some(accepted) = self.accept()? {
                 return Ok(accepted);
             }
