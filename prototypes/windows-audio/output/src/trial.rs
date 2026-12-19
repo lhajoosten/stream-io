@@ -89,20 +89,7 @@ fn attempt(console: &mut impl Console, required_gain: Option<u8>) -> Result<(u8,
     console.check_cancelled()?;
     let (names, mut devices): (Vec<_>, Vec<_>) = console.enumerate()?.into_iter().unzip();
     let choice = if let Some(gain) = required_gain {
-        let code = challenge();
-        let line = console.read(Prompt::Confirm { gain, code: &code })?;
-        if line.trim() == "q" {
-            return Err(Error::Cancelled);
-        }
-        let command = line
-            .strip_prefix(&code)
-            .and_then(|rest| rest.strip_prefix(' '))
-            .ok_or(Error::InvalidChoice)?;
-        let choice = select(command, &names)?;
-        if choice.gain != gain {
-            return Err(Error::InvalidChoice);
-        }
-        choice
+        confirm_gain(console, gain, &names)?
     } else {
         select(&console.read(Prompt::Select)?, &names)?
     };
@@ -110,6 +97,23 @@ fn attempt(console: &mut impl Console, required_gain: Option<u8>) -> Result<(u8,
     console.check_cancelled()?;
     let finished = console.render(devices.swap_remove(choice.index), choice)?;
     Ok((gain, finished))
+}
+
+fn confirm_gain(console: &mut impl Console, gain: u8, names: &[String]) -> Result<Choice> {
+    let code = challenge();
+    let line = console.read(Prompt::Confirm { gain, code: &code })?;
+    if line.trim() == "q" {
+        return Err(Error::Cancelled);
+    }
+    let command = line
+        .strip_prefix(&code)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .ok_or(Error::InvalidChoice)?;
+    let choice = select(command, names)?;
+    if choice.gain != gain {
+        return Err(Error::InvalidChoice);
+    }
+    Ok(choice)
 }
 
 pub fn run(console: &mut impl Console, mode: Mode) -> Result {

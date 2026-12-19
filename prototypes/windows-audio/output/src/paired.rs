@@ -20,22 +20,30 @@ pub fn mode(mut args: impl Iterator<Item = OsString>) -> Option<Mode> {
     if dir.is_empty() || dir == "--allow-reselection" {
         return None;
     }
-    let mode = match args.next() {
-        None => trial::Mode::Single,
-        Some(arg) if arg == "--allow-reselection" && args.next().is_none() => {
-            trial::Mode::AllowReselection
-        }
-        _ => return None,
-    };
-    Some(match flag.to_str()? {
-        "--send-tone" if mode == trial::Mode::Single => Mode::Send(Source::Tone, dir.into()),
+    let mode = reselection_mode(&mut args)?;
+    transfer_mode(flag.to_str()?, dir.into(), mode)
+}
+
+fn transfer_mode(flag: &str, dir: PathBuf, mode: trial::Mode) -> Option<Mode> {
+    Some(match flag {
+        "--send-tone" if mode == trial::Mode::Single => Mode::Send(Source::Tone, dir),
         "--share-system-playback" if mode == trial::Mode::Single => {
-            Mode::Send(Source::SystemPlayback, dir.into())
+            Mode::Send(Source::SystemPlayback, dir)
         }
-        "--receive-tone" => Mode::Receive(Source::Tone, dir.into(), mode),
-        "--receive-system-playback" => Mode::Receive(Source::SystemPlayback, dir.into(), mode),
+        "--receive-tone" => Mode::Receive(Source::Tone, dir, mode),
+        "--receive-system-playback" => Mode::Receive(Source::SystemPlayback, dir, mode),
         _ => return None,
     })
+}
+
+fn reselection_mode(args: &mut impl Iterator<Item = OsString>) -> Option<trial::Mode> {
+    match args.next() {
+        None => Some(trial::Mode::Single),
+        Some(arg) if arg == "--allow-reselection" && args.next().is_none() => {
+            Some(trial::Mode::AllowReselection)
+        }
+        _ => None,
+    }
 }
 
 pub fn approve_share(line: &str, code: &str, names: &[String]) -> Result<usize> {
@@ -62,7 +70,21 @@ fn choose(
         return Err(Error::InvalidChoice);
     }
     let index = output_index(words.next().ok_or(Error::InvalidChoice)?, names)?;
-    match (words.next(), words.next()) {
+    apply_selection(&mut settings, repeat, words.next(), words.next())?;
+    if words.next().is_some() {
+        return Err(Error::InvalidChoice);
+    }
+    let gain = if settings.muted { 0 } else { settings.level };
+    Ok((Choice { index, gain }, settings))
+}
+
+fn apply_selection(
+    settings: &mut Preferences,
+    repeat: bool,
+    action: Option<&str>,
+    value: Option<&str>,
+) -> Result {
+    match (action, value) {
         (Some("mute"), None) => settings.muted = true,
         (Some("unmute"), None) if !repeat => settings.muted = false,
         (Some("saved"), None) if !repeat => {}
@@ -77,11 +99,7 @@ fn choose(
         }
         _ => return Err(Error::InvalidChoice),
     }
-    if words.next().is_some() {
-        return Err(Error::InvalidChoice);
-    }
-    let gain = if settings.muted { 0 } else { settings.level };
-    Ok((Choice { index, gain }, settings))
+    Ok(())
 }
 
 // A transfer owns its device and one grant. It must close both and

@@ -275,23 +275,8 @@ impl Audio {
             panel.status.devices = names;
             panel.status.state = Choosing;
         }
-        let (index, epoch) = loop {
-            {
-                let panel = self.panel.lock().unwrap();
-                let link = self.channel.link();
-                if !link.live || panel.status.state == Closing {
-                    return Ok(());
-                }
-                if let Some(index) = panel.selected {
-                    if !link.local {
-                        return Ok(());
-                    }
-                    if let Some(epoch) = link.epoch {
-                        break (index, epoch);
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        let Some((index, epoch)) = self.wait_for_selection() else {
+            return Ok(());
         };
         let device = snapshot.swap_remove(index);
         drop(snapshot);
@@ -301,6 +286,28 @@ impl Audio {
         match self.role {
             Role::Host => self.send(epoch, devices.capture(&device)?),
             Role::Laptop => self.receive(epoch, devices.render(&device)?, devices, marks),
+        }
+    }
+
+    fn wait_for_selection(&self) -> Option<(usize, u64)> {
+        use AudioState::Closing;
+        loop {
+            {
+                let panel = self.panel.lock().unwrap();
+                let link = self.channel.link();
+                if !link.live || panel.status.state == Closing {
+                    return None;
+                }
+                if let Some(index) = panel.selected {
+                    if !link.local {
+                        return None;
+                    }
+                    if let Some(epoch) = link.epoch {
+                        return Some((index, epoch));
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
