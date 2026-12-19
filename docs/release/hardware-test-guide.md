@@ -354,7 +354,9 @@ Remove the temporary rules when finished. [Microsoft's custom Windows Firewall r
    by its DISPLAY number and size. If two displays have the same size,
    use the exact output from step 3. Stop if the list is empty or unclear.
    Refresh the list after a restart or hardware change.
-3. Choose **15 seconds** on both sides. Start with **1080p** and
+3. Choose **1 minute** on both sides (the default). For longer sharing, both
+   devices must select the same **5 minutes**, **15 minutes**, or **60 minutes**.
+   Start with **1080p** and
    **Profile default**. For later trials with a 2560 × 1440 display,
    choose **1440p · Experimental** for 60 fps or matching dimensions
    in the experimental 120 fps row. Match **Bitrate** on both PCs.
@@ -388,13 +390,13 @@ Remove the temporary rules when finished. [Microsoft's custom Windows Firewall r
    To return to the original settings, choose **1080p** and **Profile
    default** on both PCs and start a fresh attempt.
 7. For a longer attended session, return **Back to home** and repeat
-   with **Up to 65 minutes** chosen on both sides. Check the longer
-   duration at each prompt and choose **Share up to 65 minutes** on
-   the gaming PC. Stay present. Each attempt needs fresh local approvals.
+   with the same **5 minutes**, **15 minutes**, or **60 minutes** selected
+   on both sides. Check the duration at each prompt and approve the display
+   on the gaming PC. Stay present. Each attempt needs fresh local approvals.
    A running session cannot be extended.
 
 To compare bitrates, hold the scene, resolution and frame rate fixed.
-Run a fresh 15-second trial with **Profile default** and then one for
+Run a fresh 1-minute trial with **Profile default** and then one for
 each higher target supported by both devices and the LAN. Confirm the
 requested Mbps in both native approvals each time. Compare fine detail
 during motion, received pictures and skips. The approval confirms the
@@ -436,8 +438,8 @@ Windows and driver versions, adapter models, selected profile, elapsed
 time, received pictures and skips. Use a moving scene with distinct
 corners. Check for missing edges, distortion, stutter and proper Stop
 behavior. Compare against a fresh 60 fps run under the same conditions.
-A 15-second trial has 1,800 scheduled ticks at 120 fps. A full
-65-minute attempt has 468,000. These counts do not measure unique
+A 1-minute trial has 7,200 scheduled ticks at 120 fps. A full
+60-minute attempt has 432,000. These counts do not measure unique
 pictures or screen refreshes. Successful viewing alone cannot establish
 sustained frame rate, hardware acceleration or latency. Keep the
 experiments separate from the 1080p hardware qualification below.

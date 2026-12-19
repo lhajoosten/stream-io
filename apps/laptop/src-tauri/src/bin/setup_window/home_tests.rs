@@ -250,15 +250,15 @@ fn desktop_requires_hardware_home_and_latest_pairing() {
             assert!(!other.initialization().contains("__STREAM_DESKTOP__"));
             for action in [
                 "desktop_list",
-                "desktop_trial_0",
-                "desktop_session_0",
-                "desktop_1440_trial_0",
-                "desktop_1440_session_0",
-                "desktop_1440_120_session_0",
-                "desktop_1600_120_trial_0",
-                "desktop_1800_120_session_0",
-                "desktop_b120_trial_0",
-                "desktop_b240_1440_120_session_0",
+                "desktop_1m_0",
+                "desktop_60m_0",
+                "desktop_1440_1m_0",
+                "desktop_1440_60m_0",
+                "desktop_1440_120_60m_0",
+                "desktop_1600_120_1m_0",
+                "desktop_1800_120_60m_0",
+                "desktop_b120_1m_0",
+                "desktop_b240_1440_120_60m_0",
                 "desktop_status",
                 "desktop_stop",
             ] {
@@ -274,7 +274,7 @@ fn desktop_requires_hardware_home_and_latest_pairing() {
         let (action, state) = if role == Role::Host {
             ("desktop_list", "listing")
         } else {
-            ("desktop_session_0", "running")
+            ("desktop_60m_0", "running")
         };
         assert!(
             matches!(home.dispatch(action, |_| "review", |_| panic!()), Some(Reply::Desktop(DesktopReply::State(label), None)) if label == state)
@@ -313,12 +313,12 @@ fn desktop_requires_hardware_home_and_latest_pairing() {
 #[test]
 fn desktop_stop_and_close_exclude_every_other_worker_until_join() {
     for (close, start) in [
-        (true, "desktop_trial_0"),
-        (false, "desktop_1440_session_0"),
-        (true, "desktop_1600_120_trial_0"),
-        (false, "desktop_1800_120_session_0"),
-        (true, "desktop_b120_1440_trial_0"),
-        (false, "desktop_b240_1600_120_session_0"),
+        (true, "desktop_1m_0"),
+        (false, "desktop_1440_60m_0"),
+        (true, "desktop_1600_120_1m_0"),
+        (false, "desktop_1800_120_60m_0"),
+        (true, "desktop_b120_1440_1m_0"),
+        (false, "desktop_b240_1600_120_60m_0"),
     ] {
         let mut home = hardware(Role::Laptop);
         let (entered, worker) = mpsc::sync_channel(0);
@@ -350,13 +350,13 @@ fn desktop_stop_and_close_exclude_every_other_worker_until_join() {
             DesktopReply::State("stopping")
         );
         for action in [
-            "desktop_trial_0",
-            "desktop_session_0",
-            "desktop_1440_trial_0",
-            "desktop_1440_session_0",
-            "desktop_1440_120_session_0",
-            "desktop_1600_120_trial_0",
-            "desktop_1800_120_session_0",
+            "desktop_1m_0",
+            "desktop_60m_0",
+            "desktop_1440_1m_0",
+            "desktop_1440_60m_0",
+            "desktop_1440_120_60m_0",
+            "desktop_1600_120_1m_0",
+            "desktop_1800_120_60m_0",
         ] {
             assert_eq!(desktop(&mut home, action), DesktopReply::State("busy"));
         }
@@ -376,7 +376,7 @@ fn desktop_stop_and_close_exclude_every_other_worker_until_join() {
         });
         assert!(home.allow_close());
         assert_eq!(
-            desktop(&mut home, "desktop_trial_0"),
+            desktop(&mut home, "desktop_1m_0"),
             DesktopReply::State("unavailable")
         );
     }
@@ -429,7 +429,7 @@ fn hardware_motion_repeated_start_uses_one_worker_and_keeps_stop() {
         assert!(home.command("live_retry").is_none());
         assert_eq!(pairing(&mut home, "home_manage", |_| panic!()), "busy");
         assert_eq!(
-            desktop(&mut home, "desktop_1440_session_0"),
+            desktop(&mut home, "desktop_1440_60m_0"),
             DesktopReply::State("busy")
         );
         assert!(

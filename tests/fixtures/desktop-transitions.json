@@ -3,13 +3,13 @@
   {"name":"stop listing","role":"host","command":"desktop_stop","listing":true,"reply":["stopping",null,null],"profile":"1080p"},
   {"name":"stopped listing","role":"host","command":"desktop_status","listing":true,"reply":["cancelled",null,null],"profile":"1080p"},
   {"name":"listing cleanup","role":"host","command":"desktop_status","listing":true,"reply":["cleanup",null,null],"profile":"1080p"},
-  {"name":"host manual after cleanup","role":"host","command":"desktop_trial_0","listing":false,"reply":["cleanup",null,null],"profile":"1080p"},
+  {"name":"host manual after cleanup","role":"host","command":"desktop_1m_0","listing":false,"reply":["cleanup",null,null],"profile":"1080p"},
   {"name":"host series after cleanup","role":"host","command":"desktop_allow_0","listing":false,"reply":["cleanup",null,null],"profile":"1440p120"},
-  {"name":"host manual started","role":"host","command":"desktop_trial_0","listing":false,"reply":["running",null,null],"profile":"1080p"},
-  {"name":"laptop manual started","role":"laptop","command":"desktop_trial_0","listing":false,"reply":["running",null,null],"profile":"1080p"},
+  {"name":"host manual started","role":"host","command":"desktop_1m_0","listing":false,"reply":["running",null,null],"profile":"1080p"},
+  {"name":"laptop manual started","role":"laptop","command":"desktop_1m_0","listing":false,"reply":["running",null,null],"profile":"1080p"},
   {"name":"laptop series started","role":"laptop","command":"desktop_test_120","listing":false,"reply":["running",null,null],"profile":"1440p120"},
   {"name":"laptop manual cleanup","role":"laptop","command":"desktop_status","listing":false,"reply":["cleanup",null,null],"profile":"1080p"},
   {"name":"laptop series cleanup","role":"laptop","command":"desktop_status","listing":false,"reply":["cleanup",null,null],"profile":"1440p120"},
-  {"name":"laptop manual after cleanup","role":"laptop","command":"desktop_trial_0","listing":false,"reply":["cleanup",null,null],"profile":"1080p"},
+  {"name":"laptop manual after cleanup","role":"laptop","command":"desktop_1m_0","listing":false,"reply":["cleanup",null,null],"profile":"1080p"},
   {"name":"laptop series after cleanup","role":"laptop","command":"desktop_test_120","listing":false,"reply":["cleanup",null,null],"profile":"1440p120"}
 ]

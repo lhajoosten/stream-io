@@ -233,7 +233,7 @@ function ReadyDesktop({ setup, stream, main, displayMenu, setSeries }: ReadyDesk
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
         {controls}
         <fieldset
-          className="min-w-0 space-y-[calc(0.5rem+var(--desktop-spacing))] px-4 py-[calc(0.5rem+var(--desktop-spacing))] sm:px-5"
+          className="min-w-0 space-y-[calc(0.5rem+var(--desktop-spacing))] px-4 py-[calc(0.25rem+var(--desktop-spacing))] sm:px-5"
           disabled={changing}
         >
           {host && <DisplayPicker ref={displayMenu} {...display} />}

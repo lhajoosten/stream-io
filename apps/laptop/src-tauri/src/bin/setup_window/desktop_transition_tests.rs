@@ -107,7 +107,7 @@ fn stopped_listing_discards_inventory_and_cleanup_blocks_both_host_modes() {
                 &mut desktop,
                 &live,
                 "host manual after cleanup",
-                "desktop_trial_0",
+                "desktop_1m_0",
                 false,
             );
             command(
@@ -118,7 +118,7 @@ fn stopped_listing_discards_inventory_and_cleanup_blocks_both_host_modes() {
                 false,
             );
         } else {
-            for action in ["desktop_trial_0", "desktop_allow_0"] {
+            for action in ["desktop_1m_0", "desktop_allow_0"] {
                 assert!(
                     desktop
                         .command(action, &live, false, |_| panic!())
@@ -135,7 +135,7 @@ fn laptop_cleanup_after_either_mode_blocks_manual_and_series_restart() {
     for (start, action, result) in [
         (
             "laptop manual started",
-            "desktop_trial_0",
+            "desktop_1m_0",
             "laptop manual cleanup",
         ),
         (
@@ -152,7 +152,7 @@ fn laptop_cleanup_after_either_mode_blocks_manual_and_series_restart() {
             &mut desktop,
             &live,
             "laptop manual after cleanup",
-            "desktop_trial_0",
+            "desktop_1m_0",
             false,
         );
         command(
@@ -168,7 +168,7 @@ fn laptop_cleanup_after_either_mode_blocks_manual_and_series_restart() {
 #[test]
 fn stale_host_selection_is_consumed_after_a_fresh_incompatible_scan() {
     let live = live(Role::Host);
-    for action in ["desktop_1440_trial_0", "desktop_allow_0"] {
+    for action in ["desktop_1440_1m_0", "desktop_allow_0"] {
         let mut desktop = package(&live);
         desktop
             .start(
@@ -201,7 +201,7 @@ fn stale_host_selection_is_consumed_after_a_fresh_incompatible_scan() {
         // A failed selection consumes the whole scan; even a valid ordinal needs a new scan.
         assert!(
             desktop
-                .command("desktop_trial_1", &live, false, |_| panic!())
+                .command("desktop_1m_1", &live, false, |_| panic!())
                 .is_none()
         );
     }
@@ -227,7 +227,7 @@ fn host_manual_accepts_a_display_that_series_cannot_approve() {
         &mut desktop,
         &live,
         "host manual started",
-        "desktop_trial_0",
+        "desktop_1m_0",
         Failure::Cancelled,
     );
     assert_eq!(finish(&mut desktop), DesktopReply::State("cancelled"));

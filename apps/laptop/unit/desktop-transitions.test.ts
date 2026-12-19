@@ -6,7 +6,7 @@ const actions: DesktopAction[] = [
   "desktop_list",
   "desktop_stop",
   "desktop_status",
-  "desktop_trial_0",
+  "desktop_1m_0",
   "desktop_allow_0",
   "desktop_test_120",
 ];
@@ -31,7 +31,7 @@ describe("desktop transition replies", () => {
         readDesktop(row.reply, {
           action,
           role: row.role,
-          duration: "trial",
+          duration: "1m",
           listing: row.listing,
           profile: row.profile,
         }),
@@ -43,13 +43,11 @@ describe("desktop transition replies", () => {
   it("keeps manual 1080p available for a lower resolution source while series is ineligible", () => {
     const source = { index: 0, display: { number: 7, width: 1920, height: 1080 } };
     expect(supports1440("host", source)).toBe(false);
-    expect(desktopStart({ role: "host", source, profile: "1080p", duration: "trial" })).toBe(
-      "desktop_trial_0",
-    );
-    expect(desktopStart({ role: "host", source, profile: "1440p", duration: "trial" })).toBeUndefined();
+    expect(desktopStart({ role: "host", source, profile: "1080p", duration: "1m" })).toBe("desktop_1m_0");
+    expect(desktopStart({ role: "host", source, profile: "1440p", duration: "1m" })).toBeUndefined();
     expect(supports1440("laptop")).toBe(true);
-    expect(desktopStart({ role: "laptop", source: undefined, profile: "1440p", duration: "trial" })).toBe(
-      "desktop_1440_trial_0",
+    expect(desktopStart({ role: "laptop", source: undefined, profile: "1440p", duration: "1m" })).toBe(
+      "desktop_1440_1m_0",
     );
   });
 });

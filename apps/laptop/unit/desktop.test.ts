@@ -292,7 +292,7 @@ describe("paired desktop bridge", () => {
 describe("explicit desktop starts", () => {
   const full = { index: 0, display: { number: 3, width: 1920, height: 1080 } };
   const high = { index: 15, display: { number: 1, width: 2560, height: 1440 } };
-  for (const duration of ["trial", "session"] as const) {
+  for (const duration of ["1m", "5m", "15m", "60m"] as const) {
     for (const [profile, prefix, mbps] of [
       ["1080p", "", 8],
       ["1440p", "1440_", 8],
@@ -348,8 +348,8 @@ describe("explicit desktop starts", () => {
           expect(desktopStart({ role: "host", source, profile, duration: duration })).toBeUndefined();
       });
       it(`${duration} at ${height}p120 checks 120 fps accounting and refuses 60 fps results`, () => {
-        const seconds = duration === "trial" ? 15 : 3900;
-        const budget = duration === "trial" ? 1800 : 468000;
+        const seconds = { "1m": 60, "5m": 300, "15m": 900, "60m": 3600 }[duration];
+        const budget = seconds * 120;
         for (const role of ["host", "laptop"] as const) {
           const paints = role === "host" ? null : 1;
           const complete = (pictures: number, skipped: number, observedPaints = paints) =>
@@ -496,3 +496,45 @@ it("retains a full 120 fps history with earlier maxima and two outstanding sends
   });
   expect(host(reply)).toEqual({ kind: "ended", result: { reason: "failed", stage: "transfer" } });
 });
+
+it.each([
+  ["1m", 60],
+  ["5m", 300],
+  ["15m", 900],
+  ["60m", 3600],
+] as const)("bounds %s reports and history for both endpoints and frame rates", (duration, seconds) => {
+  for (const profile of ["1080p", "1440p120"] as const) {
+    for (const role of ["host", "laptop"] as const) {
+      checkDurationBoundary(duration, seconds, profile, role);
+    }
+  }
+});
+
+function checkDurationBoundary(
+  duration: import("../src/setup/desktop").Duration,
+  seconds: number,
+  profile: "1080p" | "1440p120",
+  role: "host" | "laptop",
+) {
+  const budget = seconds * (profile === "1080p" ? 60 : 120);
+  const request = { action: "desktop_status", role, duration, listing: false, profile } as const;
+  const timings = role === "host" ? unavailable : noTiming;
+  const paints = role === "host" ? null : 1;
+  const history = (tick: number) => [
+    1,
+    [0, 0, 0, 0, 0, 0, 0],
+    [[role === "host" ? 3 : 9, tick, 0, 0]],
+    null,
+    null,
+    [],
+  ];
+  const reply = (length: number, skipped: number, tick: number) => [
+    "complete",
+    [length, 1, skipped, paints, 1, 1, 0, timings],
+    history(tick),
+  ];
+  expect(readDesktop(reply(seconds, budget - 1, budget - 1), request)).toHaveProperty("history");
+  expect(readDesktop(reply(seconds, budget - 1, budget), request)).not.toHaveProperty("history");
+  expect(() => readDesktop(reply(seconds + 1, budget - 1, 0), request)).toThrow();
+  expect(() => readDesktop(reply(seconds, budget, 0), request)).toThrow();
+}

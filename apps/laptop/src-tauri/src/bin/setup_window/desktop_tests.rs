@@ -145,54 +145,57 @@ fn desktop_only_accepts_canonical_commands_for_each_role() {
         let mut desktop = package(&live);
         for bad in [
             "desktop_list_0",
-            "desktop_trial",
-            "desktop_trial_01",
-            "desktop_trial_16",
-            "desktop_session_",
-            "desktop_session_-1",
-            "desktop_session_１",
-            "desktop_session_+1",
-            "desktop_session_0 ",
+            "desktop_trial_0",
+            "desktop_session_0",
+            "desktop_01m_0",
+            "desktop_1m",
+            "desktop_1m_01",
+            "desktop_1m_16",
+            "desktop_60m_",
+            "desktop_60m_-1",
+            "desktop_60m_１",
+            "desktop_60m_+1",
+            "desktop_60m_0 ",
             "desktop_1440_list",
             "desktop_1440_status",
             "desktop_1440_stop",
-            "desktop_1440_1440_trial_0",
-            "desktop_1440_trial_00",
-            "desktop_1440_session_16",
-            "desktop_1440_session_+1",
-            "desktop_1440_session_1 ",
-            "desktop_1440_session_1_d3d11",
-            "desktop_1080_trial_0",
-            "desktop_1080_120_trial_0",
-            "desktop_1440_60_trial_0",
+            "desktop_1440_1440_1m_0",
+            "desktop_1440_1m_00",
+            "desktop_1440_60m_16",
+            "desktop_1440_60m_+1",
+            "desktop_1440_60m_1 ",
+            "desktop_1440_60m_1_d3d11",
+            "desktop_1080_1m_0",
+            "desktop_1080_120_1m_0",
+            "desktop_1440_60_1m_0",
             "desktop_1440_120_list",
-            "desktop_1440_120_trial_00",
-            "desktop_1600_trial_0",
-            "desktop_1600_120_session_16",
-            "desktop_1600_120_120_trial_0",
-            "desktop_1800_120_session_0_d3d11",
-            "desktop_1800_120_session_+1",
+            "desktop_1440_120_1m_00",
+            "desktop_1600_1m_0",
+            "desktop_1600_120_60m_16",
+            "desktop_1600_120_120_1m_0",
+            "desktop_1800_120_60m_0_d3d11",
+            "desktop_1800_120_60m_+1",
             "desktop_1800_120_status",
             "desktop_1800_120_stop",
             "desktop_b120_status",
             "desktop_b240_list",
             "desktop_b120_stop",
-            "desktop_b120_1440_120_trial_01",
-            "desktop_b240_1800_120_session_16",
-            "desktop_b120_1080_trial_0",
-            "desktop_b240_1800_session_0",
-            "desktop_b120_b240_trial_0",
-            "desktop_1440_b120_trial_0",
-            "desktop_b0120_trial_0",
-            "desktop_b+120_trial_0",
-            "desktop_b２４０_trial_0",
-            "desktop_b8_trial_0",
-            "desktop_b60_1440_120_trial_0",
-            "desktop_b241_1440_trial_0",
-            "desktop_b120_trial_0_d3d11",
+            "desktop_b120_1440_120_1m_01",
+            "desktop_b240_1800_120_60m_16",
+            "desktop_b120_1080_1m_0",
+            "desktop_b240_1800_60m_0",
+            "desktop_b120_b240_1m_0",
+            "desktop_1440_b120_1m_0",
+            "desktop_b0120_1m_0",
+            "desktop_b+120_1m_0",
+            "desktop_b２４０_1m_0",
+            "desktop_b8_1m_0",
+            "desktop_b60_1440_120_1m_0",
+            "desktop_b241_1440_1m_0",
+            "desktop_b120_1m_0_d3d11",
             "desktop_saved",
             "desktop_retry",
-            "desktop_trial_1_d3d11",
+            "desktop_1m_1_d3d11",
             "desktop_status()",
             "desktop_stop_0",
         ] {
@@ -201,22 +204,22 @@ fn desktop_only_accepts_canonical_commands_for_each_role() {
         if role == Role::Laptop {
             for bad in [
                 "desktop_list",
-                "desktop_trial_1",
-                "desktop_session_15",
-                "desktop_1440_trial_1",
-                "desktop_1440_session_15",
-                "desktop_1440_120_trial_1",
-                "desktop_1600_120_session_15",
-                "desktop_1800_120_trial_2",
-                "desktop_b120_trial_1",
-                "desktop_b240_1800_120_session_15",
+                "desktop_1m_1",
+                "desktop_60m_15",
+                "desktop_1440_1m_1",
+                "desktop_1440_60m_15",
+                "desktop_1440_120_1m_1",
+                "desktop_1600_120_60m_15",
+                "desktop_1800_120_1m_2",
+                "desktop_b120_1m_1",
+                "desktop_b240_1800_120_60m_15",
             ] {
                 assert!(Action::parse(bad, role).is_none(), "{bad}");
             }
         } else {
             assert!(
                 desktop
-                    .command("desktop_trial_0", &live, false, |_| panic!())
+                    .command("desktop_1m_0", &live, false, |_| panic!())
                     .is_none()
             );
         }
@@ -287,19 +290,19 @@ fn inventory_exposes_only_dimensions_and_numbers_and_is_consumed_once() {
     desktop.forget_displays();
     assert!(
         desktop
-            .command("desktop_trial_0", &live, false, |_| panic!())
+            .command("desktop_1m_0", &live, false, |_| panic!())
             .is_none()
     );
     scan(&mut desktop);
     assert!(
         desktop
-            .command("desktop_session_2", &live, false, |_| panic!())
+            .command("desktop_60m_2", &live, false, |_| panic!())
             .is_none()
     );
     scan(&mut desktop);
     desktop
         .start(
-            Action::parse("desktop_session_1", Role::Host).unwrap(),
+            Action::parse("desktop_60m_1", Role::Host).unwrap(),
             &live.owner,
             |_| "paired",
             |job, _| {
@@ -316,7 +319,7 @@ fn inventory_exposes_only_dimensions_and_numbers_and_is_consumed_once() {
                 };
                 assert_eq!(settings.profile(), Profile::P1080);
                 assert_eq!(settings.override_mbps(), None);
-                assert_eq!(length, ShareLength::UpTo65Minutes);
+                assert_eq!(length, ShareLength::SixtyMinutes);
                 assert!(matches!(share.endpoint, Endpoint::Host(_)));
                 assert_eq!(
                     share.executable,
@@ -338,7 +341,7 @@ fn inventory_exposes_only_dimensions_and_numbers_and_is_consumed_once() {
     );
     assert!(
         desktop
-            .command("desktop_trial_1", &live, false, |_| panic!())
+            .command("desktop_1m_1", &live, false, |_| panic!())
             .is_none()
     );
 }
@@ -355,7 +358,7 @@ fn dedicated_profiles_require_the_exact_selected_source_and_never_reuse_it_for_f
         "b120_1440",
         "b240_1800_120",
     ] {
-        let start = format!("desktop_{name}_trial_0");
+        let start = format!("desktop_{name}_1m_0");
         for (width, height) in [
             (1920, 1080),
             (2560, 1080),
@@ -376,7 +379,7 @@ fn dedicated_profiles_require_the_exact_selected_source_and_never_reuse_it_for_f
             assert!(!desktop.busy());
             assert!(
                 desktop
-                    .command("desktop_trial_0", &live, false, |_| panic!())
+                    .command("desktop_1m_0", &live, false, |_| panic!())
                     .is_none()
             );
         }
@@ -422,8 +425,10 @@ fn exercise_profile(
     assert_eq!(row["laptop"], format!("video-decode{suffix}.exe"));
     let variants = [("", None), ("_b120", Some(120)), ("_b240", Some(240))];
     let modes = [
-        ("trial", ShareLength::Trial),
-        ("session", ShareLength::UpTo65Minutes),
+        ("1m", ShareLength::OneMinute),
+        ("5m", ShareLength::FiveMinutes),
+        ("15m", ShareLength::FifteenMinutes),
+        ("60m", ShareLength::SixtyMinutes),
     ];
     for ((prefix, mbps), (mode, expected)) in variants
         .into_iter()
@@ -490,7 +495,7 @@ fn exercise_profile(
             );
             assert!(
                 desktop
-                    .command("desktop_session_1", live, false, |_| panic!())
+                    .command("desktop_60m_1", live, false, |_| panic!())
                     .is_none()
             );
         }
@@ -518,7 +523,7 @@ fn empty_inventory_and_failed_scan_are_distinct() {
         assert_eq!(finish(&mut desktop), reply);
         assert!(
             desktop
-                .command("desktop_trial_0", &live, false, |_| panic!())
+                .command("desktop_1m_0", &live, false, |_| panic!())
                 .is_none()
         );
     }
@@ -554,7 +559,7 @@ fn stop_discards_unreaped_inventory_but_never_masks_uncertain_cleanup() {
             assert_eq!(finish(&mut desktop), DesktopReply::State("cancelled"));
             assert!(
                 desktop
-                    .command("desktop_trial_0", &live, false, |_| panic!())
+                    .command("desktop_1m_0", &live, false, |_| panic!())
                     .is_none()
             );
         } else {
@@ -571,7 +576,7 @@ fn high_rate_rechecks_pairing_before_either_role_can_launch() {
         if role == Role::Host {
             desktop.phase = Phase::Ready(inventory());
         }
-        let start = Action::parse("desktop_1800_120_session_0", role).unwrap();
+        let start = Action::parse("desktop_1800_120_60m_0", role).unwrap();
         desktop
             .start(start, &live.owner, |_| "review", |_, _| panic!())
             .unwrap();
@@ -582,7 +587,7 @@ fn high_rate_rechecks_pairing_before_either_role_can_launch() {
         if role == Role::Host {
             assert!(
                 desktop
-                    .command("desktop_1440_120_trial_0", &live, false, |_| panic!())
+                    .command("desktop_1440_120_1m_0", &live, false, |_| panic!())
                     .is_none()
             );
         }
@@ -596,7 +601,7 @@ fn host_share_preserves_the_discovery_port_conflict_result() {
     desktop.phase = Phase::Ready(inventory());
     desktop
         .start(
-            Action::parse("desktop_1440_120_session_0", Role::Host).unwrap(),
+            Action::parse("desktop_1440_120_60m_0", Role::Host).unwrap(),
             &live.owner,
             |_| "paired",
             |_, _| Err(Failure::HostDiscoveryPortInUse),
@@ -920,7 +925,7 @@ fn recorded_cleanup_survives_stop_and_closes_the_worker() {
     let (sent, ready) = std::sync::mpsc::channel();
     desktop
         .start(
-            Action::parse("desktop_trial_0", Role::Laptop).unwrap(),
+            Action::parse("desktop_1m_0", Role::Laptop).unwrap(),
             &live.owner,
             |_| "paired",
             move |_, _| {
@@ -957,7 +962,7 @@ fn recorded_cleanup_survives_stop_and_closes_the_worker() {
         thread::yield_now();
     }
     assert_eq!(
-        desktop.command("desktop_trial_0", &live, false, |_| panic!()),
+        desktop.command("desktop_1m_0", &live, false, |_| panic!()),
         Some((DesktopReply::State("cleanup"), None))
     );
 }
