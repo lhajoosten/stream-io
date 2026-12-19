@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -10,7 +11,7 @@ use windows_packages::{
     CHECKSUMS, MAX_BYTES, REPOSITORY, TARGET, checksums, digest, git, regular_file, tracked_files,
 };
 
-use crate::{INVENTORY, Role, build::entries};
+use crate::{Hashes, INVENTORY, Role, build::entries};
 
 #[cfg(not(windows))]
 const AUTHORS: &[&str] = &["rolling-release-log[bot]", "github-actions[bot]"];
@@ -152,6 +153,14 @@ pub fn select(
 }
 
 pub fn verify(folder: &Path, tag: &str, revision: &str) -> Result<Assets> {
+    Ok(verify_with_inventory(folder, tag, revision)?.0)
+}
+
+pub(crate) fn verify_with_inventory(
+    folder: &Path,
+    tag: &str,
+    revision: &str,
+) -> Result<(Assets, BTreeMap<Role, Hashes>)> {
     check_tag(tag, revision)?;
     let installers = [crate::SETUP];
     let allowed = installers
@@ -194,7 +203,9 @@ pub fn verify(folder: &Path, tag: &str, revision: &str) -> Result<Assets> {
         header.iter().all(|line| lines.next() == Some(line)),
         "Unexpected inventory or source"
     );
+    let mut hashes = BTreeMap::new();
     for role in Role::ALL {
+        let mut role_hashes = Hashes::new();
         for name in role.payload() {
             let line = lines.next().context("Missing installed file")?;
             let (hash, path) = line.split_once("  ").context("Unexpected installed file")?;
@@ -202,7 +213,9 @@ pub fn verify(folder: &Path, tag: &str, revision: &str) -> Result<Assets> {
                 hash.len() == 64 && lower_hex(hash) && path == format!("{}/{name}", role.id()),
                 "Unexpected installed file"
             );
+            role_hashes.insert(name.to_owned(), hash.to_owned());
         }
+        hashes.insert(role, role_hashes);
     }
     ensure!(
         lines.next() == Some("") && lines.next().is_none(),
@@ -210,7 +223,7 @@ pub fn verify(folder: &Path, tag: &str, revision: &str) -> Result<Assets> {
     );
     assets.push((INVENTORY.to_owned(), inventory));
     assets.push((CHECKSUMS.to_owned(), sums));
-    Ok(assets)
+    Ok((assets, hashes))
 }
 
 #[cfg(any(not(windows), test))]

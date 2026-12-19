@@ -1,4 +1,5 @@
 pub mod build;
+pub mod compare;
 pub mod lifecycle;
 pub mod notices;
 pub mod release;
