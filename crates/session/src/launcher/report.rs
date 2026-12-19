@@ -41,24 +41,44 @@ impl Report {
         }
     }
 
-    pub fn text(&self) -> String {
-        let view = if self.windowed { "windowed" } else { "fixed" };
-        if self.reason == Reason::Cleanup {
-            return format!(
-                "Synthetic 1080p60 (600 pictures) - Cleanup unconfirmed - {view} requested\n\
-                All observations withheld. Stop both setup processes and verify listener closure.\n"
-            );
-        }
-        let timing = match &self.summary {
-            Some(s) if self.reason == Reason::Complete && s.within => "within_limits",
-            Some(_) if self.reason == Reason::Complete => "outside_limits",
-            _ => "unknown",
+    fn receiver_outcome(&self) -> (&'static str, &'static str, &'static str) {
+        let reason = if self.reason == Reason::Receiver {
+            "laptop_failed"
+        } else {
+            "inconsistent_or_missing_evidence"
         };
+        if !self.laptop.connected {
+            (
+                reason,
+                "Setup incomplete",
+                "Check approvals, pairing pins and the host listener locally.",
+            )
+        } else if !self.laptop.received {
+            (
+                reason,
+                "Receiver stopped",
+                "Check the host result and both fixture copies.",
+            )
+        } else if self.summary.as_ref().is_some_and(|s| s.blits < 600) {
+            (
+                reason,
+                "Playback incomplete",
+                "Confirm the selected adapter passed the approved decoder check.",
+            )
+        } else {
+            (
+                reason,
+                "Missing evidence",
+                "Verify the reviewed binaries on both PCs.",
+            )
+        }
+    }
+
+    fn outcome(&self, timing: &str) -> (&'static str, &'static str, &'static str) {
         let host = "Confirm the host and listener have stopped.";
-        let fixture = "Check the host result and both fixture copies.";
         let adapter = "Confirm the selected adapter passed the approved decoder check.";
         let binaries = "Verify the reviewed binaries on both PCs.";
-        let (reason, result, action) = match self.reason {
+        match self.reason {
             Reason::Complete => (
                 "complete",
                 "Playback complete",
@@ -82,28 +102,38 @@ impl Report {
             ),
             Reason::Decoder => ("decoder_failed", "Decoder stopped", adapter),
             Reason::Invalid => ("invalid_diagnostics", "Invalid diagnostics", binaries),
-            Reason::Receiver | Reason::Missing => {
-                let reason = if self.reason == Reason::Receiver {
-                    "laptop_failed"
-                } else {
-                    "inconsistent_or_missing_evidence"
-                };
-                if !self.laptop.connected {
-                    (
-                        reason,
-                        "Setup incomplete",
-                        "Check approvals, pairing pins and the host listener locally.",
-                    )
-                } else if !self.laptop.received {
-                    (reason, "Receiver stopped", fixture)
-                } else if self.summary.as_ref().is_some_and(|s| s.blits < 600) {
-                    (reason, "Playback incomplete", adapter)
-                } else {
-                    (reason, "Missing evidence", binaries)
-                }
-            }
+            Reason::Receiver | Reason::Missing => self.receiver_outcome(),
             Reason::Cleanup => unreachable!(),
+        }
+    }
+
+    fn rate(&self) -> String {
+        match &self.summary {
+            Some(s) if s.elapsed > 0 => {
+                let seconds = s.elapsed as f64 / 10_000_000.0;
+                format!(
+                    "{:.4} distinct GDI blits/s over {seconds} s",
+                    s.blits as f64 / seconds
+                )
+            }
+            _ => "Distinct GDI blits/s unknown".into(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let view = if self.windowed { "windowed" } else { "fixed" };
+        if self.reason == Reason::Cleanup {
+            return format!(
+                "Synthetic 1080p60 (600 pictures) - Cleanup unconfirmed - {view} requested\n\
+                All observations withheld. Stop both setup processes and verify listener closure.\n"
+            );
+        }
+        let timing = match &self.summary {
+            Some(s) if self.reason == Reason::Complete && s.within => "within_limits",
+            Some(_) if self.reason == Reason::Complete => "outside_limits",
+            _ => "unknown",
         };
+        let (reason, result, action) = self.outcome(timing);
         let (connection, auth) = if self.laptop.connected {
             ("authenticated", "confirmed")
         } else {
@@ -123,16 +153,7 @@ impl Report {
         let blits = counter(|s| s.blits);
         let drops = counter(|s| s.drops);
         let stalls = counter(|s| s.stalls);
-        let rate = match &self.summary {
-            Some(s) if s.elapsed > 0 => {
-                let seconds = s.elapsed as f64 / 10_000_000.0;
-                format!(
-                    "{:.4} distinct GDI blits/s over {seconds} s",
-                    s.blits as f64 / seconds
-                )
-            }
-            _ => "Distinct GDI blits/s unknown".into(),
-        };
+        let rate = self.rate();
         format!(
             "synthetic_setup={reason} requested_view={view} connection={connection} received={received}\n\
             native_decoded={decoded} distinct_gdi_blits={blits} drops={drops}\n\

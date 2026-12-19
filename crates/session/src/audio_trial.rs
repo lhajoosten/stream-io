@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    ClientStream, Profile, Result, Role, SessionId, close_client, close_host, open_client_inner,
-    open_host, receive, record,
+    ClientStream, HostStream, Profile, Result, Role, SessionId, close_client, close_host,
+    open_client_inner, open_host, receive, record,
 };
 use std::{
     io::{Read, Write},
@@ -172,7 +172,7 @@ impl Host {
         self,
         cancel: &AtomicBool,
         status: &mut impl Write,
-        mut prepare: Option<impl FnOnce() -> Result<F>>,
+        prepare: Option<impl FnOnce() -> Result<F>>,
     ) -> Result<()> {
         let source = if prepare.is_some() {
             Source::SystemPlayback
@@ -181,7 +181,7 @@ impl Host {
         };
         active(cancel)?;
         self.0.try_authorized(|| Ok(()))?;
-        let (profile, mut tls, id) = open_host(
+        let (profile, tls, id) = open_host(
             &self.0.dir,
             Duration::from_secs(30),
             source.opening(),
@@ -191,48 +191,91 @@ impl Host {
             return Err("audio grant expired".into());
         }
         tls.sock.tcp.set_nodelay(true)?;
+        HostTransfer {
+            profile,
+            tls,
+            id,
+            cancel,
+        }
+        .run(prepare)
+    }
+}
+
+struct HostTransfer<'a> {
+    profile: Profile,
+    tls: HostStream,
+    id: SessionId,
+    cancel: &'a AtomicBool,
+}
+
+impl HostTransfer<'_> {
+    fn run<F: FnMut() -> Result<Mono>>(
+        mut self,
+        mut prepare: Option<impl FnOnce() -> Result<F>>,
+    ) -> Result<()> {
         let end = Instant::now() + TRANSFER;
         let mut capture = None;
         for index in 0..BLOCKS {
-            active(cancel)?;
-            tls.sock.deadline = block_deadline(end, index);
-            let mut request = [0; HEADER];
-            tls.read_exact(&mut request)?;
-            if request != header(b"PULL", &id, index) {
-                return Err("unexpected audio request".into());
-            }
+            active(self.cancel)?;
+            self.tls.sock.deadline = block_deadline(end, index);
+            self.read_request(index)?;
             // Never hold the policy lock over a device call or network read.
             // Recheck after capture, under the same lock as the bounded write.
             if let Some(open) = prepare.take() {
-                profile.try_authorized(|| active(cancel))?;
-                tls.sock.remaining(STALL)?;
+                self.profile.try_authorized(|| active(self.cancel))?;
+                self.tls.sock.remaining(STALL)?;
                 capture = Some(open()?);
             }
-            let pcm = if CONTENT.contains(&index)
-                && let Some(read) = &mut capture
-            {
-                profile.try_authorized(|| active(cancel))?;
-                tls.sock.remaining(STALL)?;
-                let pcm = read()?.map(|s| (i32::from(s) * 10_000 / 32768) as i16);
-                if index + 1 == CONTENT.end {
-                    capture.take();
-                }
-                shape(index, pcm)
-            } else {
-                tone(index)
-            };
-            profile.try_authorized(|| {
-                active(cancel)?;
-                tls.sock.remaining(STALL)?;
-                tls.write_all(&frame(&id, index, pcm))?;
-                tls.flush()?;
-                Ok(())
-            })?;
+            let pcm = self.samples(index, &mut capture)?;
+            self.write_block(index, pcm)?;
         }
-        receive(&mut tls, b"CLOS", &id)?;
-        active(cancel)?;
-        tls.sock.remaining(STALL)?;
-        close_host(&profile, tls, id)
+        self.finish()
+    }
+
+    fn finish(mut self) -> Result<()> {
+        receive(&mut self.tls, b"CLOS", &self.id)?;
+        active(self.cancel)?;
+        self.tls.sock.remaining(STALL)?;
+        close_host(&self.profile, self.tls, self.id)
+    }
+
+    fn write_block(&mut self, index: usize, pcm: Mono) -> Result<()> {
+        self.profile.try_authorized(|| {
+            active(self.cancel)?;
+            self.tls.sock.remaining(STALL)?;
+            self.tls.write_all(&frame(&self.id, index, pcm))?;
+            self.tls.flush()?;
+            Ok(())
+        })
+    }
+
+    fn read_request(&mut self, index: usize) -> Result<()> {
+        let mut request = [0; HEADER];
+        self.tls.read_exact(&mut request)?;
+        if request != header(b"PULL", &self.id, index) {
+            return Err("unexpected audio request".into());
+        }
+        Ok(())
+    }
+
+    fn samples<F: FnMut() -> Result<Mono>>(
+        &mut self,
+        index: usize,
+        capture: &mut Option<F>,
+    ) -> Result<Mono> {
+        if CONTENT.contains(&index)
+            && let Some(read) = capture
+        {
+            self.profile.try_authorized(|| active(self.cancel))?;
+            self.tls.sock.remaining(STALL)?;
+            let pcm = read()?.map(|s| (i32::from(s) * 10_000 / 32768) as i16);
+            if index + 1 == CONTENT.end {
+                capture.take();
+            }
+            Ok(shape(index, pcm))
+        } else {
+            Ok(tone(index))
+        }
     }
 }
 

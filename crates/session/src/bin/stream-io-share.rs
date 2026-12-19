@@ -11,26 +11,7 @@ const TRIAL: &str = "live_display";
 
 fn request() -> Option<(Share, ShareLength)> {
     let mut args = std::env::args_os().skip(1);
-    let role = args.next()?;
-    let adapter = args.next()?;
-    let adapter = adapter.to_str()?;
-    let endpoint = match role.to_str()? {
-        "host" => Endpoint::Host(Display::parse(
-            adapter,
-            args.next()?.to_str()?,
-            args.next()?.to_str()?,
-            args.next()?.to_str()?,
-            args.next()?.to_str()?,
-        )?),
-        "laptop" => {
-            let number: u32 = adapter.parse().ok()?;
-            if number.to_string() != adapter {
-                return None;
-            }
-            Endpoint::Laptop(number)
-        }
-        _ => return None,
-    };
+    let endpoint = parse_endpoint(&mut args)?;
     let executable = args.next()?.into();
     let expected_sha256 = console::pin(args.next()?.to_str()?)?;
     #[cfg(feature = "loopback-fixture")]
@@ -40,13 +21,7 @@ fn request() -> Option<(Share, ShareLength)> {
         }
         args.next()?.into()
     };
-    let length = match args.next() {
-        None => ShareLength::Trial,
-        Some(flag) if flag == "--up-to-65-minutes" && args.next().is_none() => {
-            ShareLength::UpTo65Minutes
-        }
-        _ => return None,
-    };
+    let length = parse_length(&mut args)?;
     Some((
         Share {
             endpoint,
@@ -57,6 +32,59 @@ fn request() -> Option<(Share, ShareLength)> {
         },
         length,
     ))
+}
+
+fn parse_length(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Option<ShareLength> {
+    Some(match args.next() {
+        None => ShareLength::Trial,
+        Some(flag) if flag == "--up-to-65-minutes" && args.next().is_none() => {
+            ShareLength::UpTo65Minutes
+        }
+        _ => return None,
+    })
+}
+
+fn parse_endpoint(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Option<Endpoint> {
+    let role = args.next()?;
+    let adapter = args.next()?;
+    let adapter = adapter.to_str()?;
+    Some(match role.to_str()? {
+        "host" => Endpoint::Host(parse_display(adapter, args)?),
+        "laptop" => {
+            let number: u32 = adapter.parse().ok()?;
+            if number.to_string() != adapter {
+                return None;
+            }
+            Endpoint::Laptop(number)
+        }
+        _ => return None,
+    })
+}
+
+fn parse_display(
+    adapter: &str,
+    args: &mut impl Iterator<Item = std::ffi::OsString>,
+) -> Option<Display> {
+    Display::parse(
+        adapter,
+        args.next()?.to_str()?,
+        args.next()?.to_str()?,
+        args.next()?.to_str()?,
+        args.next()?.to_str()?,
+    )
+}
+
+fn advice(reason: Failure) -> &'static str {
+    match reason {
+        Failure::Cleanup => {
+            "Busy or cleanup unconfirmed. Verify both processes and the local share fence before a fresh attempt."
+        }
+        Failure::ViewerClosed => "Disconnected in the local viewer.",
+        Failure::Cancelled => "Stopped locally.",
+        Failure::At(Stage::Approval) => "Check the local pairing and fresh approval.",
+        Failure::At(Stage::Setup) => "Check the reviewed local codec, its path and SHA-256.",
+        _ => "Verify both pairings, builds, display selection and hardware support.",
+    }
 }
 
 fn main() -> ExitCode {
@@ -86,18 +114,7 @@ fn main() -> ExitCode {
             }
         }
         Err(reason) => {
-            let advice = match reason {
-                Failure::Cleanup => {
-                    "Busy or cleanup unconfirmed. Verify both processes and the local share fence before a fresh attempt."
-                }
-                Failure::ViewerClosed => "Disconnected in the local viewer.",
-                Failure::Cancelled => "Stopped locally.",
-                Failure::At(Stage::Approval) => "Check the local pairing and fresh approval.",
-                Failure::At(Stage::Setup) => {
-                    "Check the reviewed local codec, its path and SHA-256."
-                }
-                _ => "Verify both pairings, builds, display selection and hardware support.",
-            };
+            let advice = advice(reason);
             eprintln!("Display share incomplete ({reason:?}). {advice}");
             if reason == Failure::ViewerClosed {
                 ExitCode::from(5)

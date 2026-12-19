@@ -235,6 +235,10 @@ impl Trial {
             }
             PadEvent::Input(action) => action,
         };
+        self.queue_action(state, action)
+    }
+
+    fn queue_action(&self, mut state: MutexGuard<'_, State>, action: Action) -> bool {
         // Ignore repeats and unmatched ups, including the click that focused
         // the pad. A release always belongs to a down from this grant.
         match action {
