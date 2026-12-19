@@ -134,17 +134,23 @@ Before frozen Cargo tests, fetch each manifest's dependencies with
 native C compiler for `ring`. On Windows, run from an x64 MSVC 14.44 developer
 prompt with SDK 10.0.26100.0.
 
-The Linux Quality workflow runs the four standalone tests below for the replay
-contract, audio clock, audio output and input fixture. It fetches each manifest
-with `--target x86_64-unknown-linux-gnu`. These portable tests do not replace
-native Windows or hardware checks.
+The commands below cover the replay contract, session library, disposable
+session runner, audio clock, audio output and input fixture. The Linux Quality
+workflow runs these tests and runner modes, with the synthetic live mode in a
+separate parallel job for measuring its cost. It fetches each manifest with
+`--target x86_64-unknown-linux-gnu`. These portable tests do not replace native
+Windows or hardware checks.
 
 ```text
 cargo +1.100.1 test --frozen --manifest-path prototypes/lan-video-contract/rust/Cargo.toml
 cargo +1.100.1 test --frozen --manifest-path crates/session/Cargo.toml --lib --features loopback-fixture
 cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml
+cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --first-run
+cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --setup-handoff
 cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --control
 cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --audio
+cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --gameplay
+cargo +1.100.1 run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --live-test
 cargo +1.100.1 test --frozen --manifest-path prototypes/windows-audio/Cargo.toml
 cargo +1.100.1 run --frozen --manifest-path prototypes/windows-audio/Cargo.toml --quiet
 cargo +1.100.1 test --frozen --manifest-path prototypes/windows-audio/output/Cargo.toml --bin stream-io-audio-output
