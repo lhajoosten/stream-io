@@ -81,6 +81,50 @@ jobs:
           cargo test --frozen --manifest-path prototypes/windows-audio/output/Cargo.toml --bin stream-io-audio-output
           cargo test --frozen --manifest-path prototypes/windows-input/Cargo.toml --bin stream-io-input-fixture
 
+  session-pairs:
+    name: Disposable session pairs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust and fetch locked Linux dependencies
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path crates/session/Cargo.toml
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path crates/session/tests/runner/Cargo.toml
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path prototypes/windows-audio/output/Cargo.toml
+      - name: Run disposable pair modes serially
+        run: |
+          cargo run --frozen --manifest-path crates/session/tests/runner/Cargo.toml
+          cargo run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --first-run
+          cargo run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --setup-handoff
+          cargo run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --control
+          cargo run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --audio
+          cargo run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --gameplay
+
+  session-live:
+    name: Synthetic live session
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust and fetch locked Linux dependencies
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path crates/session/Cargo.toml
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path crates/session/tests/runner/Cargo.toml
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path prototypes/windows-audio/output/Cargo.toml
+      - name: Run synthetic live session
+        run: cargo run --frozen --manifest-path crates/session/tests/runner/Cargo.toml -- --live-test
+
   laptop:
     name: Laptop TypeScript
     runs-on: ubuntu-24.04
