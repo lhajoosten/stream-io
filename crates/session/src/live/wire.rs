@@ -394,3 +394,6 @@ mod tests {
         assert!(s.next(&mut b"END1\0\0\0\x03".as_slice()).unwrap());
     }
 }
+
+#[cfg(test)]
+mod shared_examples;
