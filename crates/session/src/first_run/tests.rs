@@ -768,7 +768,6 @@ fn startup_scorer_loopback_fixture() {
     use crate::live::{TestRate, collection::Pair};
     use std::{cell::RefCell, rc::Rc, time::Instant};
 
-    let destination = std::env::var_os("STREAM_IO_STARTUP_FIXTURE").expect("fixture output path");
     let lab = Lab::new();
     let host = lab.begin(Role::Host);
     let laptop = lab.begin(Role::Laptop);
@@ -812,10 +811,12 @@ fn startup_scorer_loopback_fixture() {
     assert!(events.iter().any(|(phase, _)| *phase == Phase::Opening));
     assert!(discovery <= tcp && tcp <= authentication);
     let end = u64::try_from(start.elapsed().as_nanos()).unwrap();
-    let json = format!(
-        "{{\"bitrate_mbps\":120,\"scope\":\"simulated\",\"attempts\":[{{\"id\":0,\"group\":\"cold\",\"outcome\":\"incomplete\",\"approval\":\"unknown\",\"unexpected_retries\":null,\"unexpected_timeouts\":null,\"single_clock\":true,\"saved_pair\":true,\"display_qualified\":null,\"markers\":{{\"connect\":0,\"discovery\":{discovery},\"tcp\":{tcp},\"authentication\":{authentication},\"approval_start\":null,\"approval_end\":null,\"helper\":null,\"decode\":null,\"display\":null,\"end\":{end}}}}}]}}"
-    );
-    fs::write(destination, json).unwrap();
+    if let Some(destination) = std::env::var_os("STREAM_IO_STARTUP_FIXTURE") {
+        let json = format!(
+            "{{\"bitrate_mbps\":120,\"scope\":\"simulated\",\"attempts\":[{{\"id\":0,\"group\":\"cold\",\"outcome\":\"incomplete\",\"approval\":\"unknown\",\"unexpected_retries\":null,\"unexpected_timeouts\":null,\"single_clock\":true,\"saved_pair\":true,\"display_qualified\":null,\"markers\":{{\"connect\":0,\"discovery\":{discovery},\"tcp\":{tcp},\"authentication\":{authentication},\"approval_start\":null,\"approval_end\":null,\"helper\":null,\"decode\":null,\"display\":null,\"end\":{end}}}}}]}}"
+        );
+        fs::write(destination, json).unwrap();
+    }
 }
 
 #[cfg(feature = "loopback-fixture")]
