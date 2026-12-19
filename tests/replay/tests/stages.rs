@@ -1,0 +1,240 @@
+use serde_json::{Value, json};
+use std::{cell::Cell, fs, io::Write, path::PathBuf, process::Command};
+
+static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Pair {
+    dir: PathBuf,
+    host: Value,
+    laptop: Value,
+    next_run: Cell<usize>,
+}
+
+impl Pair {
+    fn new(rate: u32) -> Self {
+        let report = |host, stages: &[u8]| {
+            let events: Vec<_> = [0, 3]
+                .into_iter()
+                .flat_map(|tick| {
+                    stages.iter().map(move |&code| {
+                        json!([
+                            code,
+                            tick,
+                            if tick == 3 && code == 3 {
+                                9000
+                            } else if tick == 0 && code == 5 {
+                                12000
+                            } else if matches!(code, 6 | 20) {
+                                0
+                            } else {
+                                1000
+                            },
+                            match code {
+                                1 => u32::from(tick == 3),
+                                11 =>
+                                    if tick == 0 {
+                                        1
+                                    } else {
+                                        2
+                                    },
+                                12 => u32::from(tick == 0),
+                                20 => 1,
+                                _ => 0,
+                            }
+                        ])
+                    })
+                })
+                .collect();
+            json!({"version":1,"paired":true,"run":vec![42; 16],"host":host,"height":1440,"fps":120,"mbps":rate,"seconds":15,"outcome":"complete","observed":events.len(),"events":events,"incident":null,"secret":"private-sentinel"})
+        };
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.swarm");
+        fs::create_dir_all(&root).unwrap();
+        let dir = loop {
+            let candidate = root.join(format!(
+                "stream-replay-stages-{}-{rate}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            match fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("cannot create test directory: {error}"),
+            }
+        };
+        let mut host = report(true, &[1, 20, 3, 11, 12]);
+        let events = host["events"].as_array_mut().unwrap();
+        let first_ack = events.remove(4);
+        events.insert(8, first_ack);
+        Self {
+            dir,
+            host,
+            laptop: report(false, &[13, 19, 5, 6, 7]),
+            next_run: Cell::new(0),
+        }
+    }
+
+    fn run(&self, command: &str) -> std::process::Output {
+        let run = self.next_run.get();
+        self.next_run.set(run + 1);
+        let h = self.dir.join(format!("host-{run}.json"));
+        let l = self.dir.join(format!("laptop-{run}.json"));
+        for (path, report) in [(&h, &self.host), (&l, &self.laptop)] {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap();
+            file.write_all(report.to_string().as_bytes()).unwrap();
+        }
+        Command::new(env!("CARGO_BIN_EXE_stream-replay"))
+            .args([command, h.to_str().unwrap(), l.to_str().unwrap()])
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+fn find<'a>(summary: &'a Value, side: &str, name: &str) -> &'a Value {
+    summary[side]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == name)
+        .unwrap()
+}
+
+#[test]
+fn stages_report_actual_numeric_observations_and_reject_bad_pairs() {
+    for rate in [60, 120] {
+        let mut pair = Pair::new(rate);
+        let output = pair.run("stages");
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains("private-sentinel"));
+        let summary: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(summary["mbps"], rate);
+        assert_eq!(summary["outcome"], "complete");
+        assert_eq!(summary["new_captures"], 1);
+        assert_eq!(summary["refresh_captures"], 1);
+        assert_eq!(
+            summary["peak_outstanding_after_send"],
+            json!({"pictures":2,"tick":3})
+        );
+        assert_eq!(
+            find(&summary, "laptop", "bgra_conversion")["max_duration"],
+            json!({"us":0,"tick":0})
+        );
+        assert!(find(&summary, "host", "encoder_input")["max_duration"].is_null());
+        assert_eq!(
+            find(&summary, "host", "encoder_input_to_output")["max_duration"],
+            json!({"us":9000,"tick":3})
+        );
+        assert_eq!(
+            find(&summary, "laptop", "texture_readback")["max_duration"],
+            json!({"us":12000,"tick":0})
+        );
+        assert_eq!(
+            find(&summary, "host", "capture_poll")["last_observed_tick"],
+            3
+        );
+        assert_eq!(find(&summary, "host", "full_window_ack_wait")["count"], 0);
+        assert!(find(&summary, "host", "full_window_ack_wait")["max_duration"].is_null());
+        // Optional helper rows can arrive out of execution order. Their last tick
+        // follows receipt order, while equal maximum durations choose the earlier tick.
+        pair.host["events"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!([2, 3, 7000, 0]), json!([2, 0, 7000, 0])]);
+        pair.host["observed"] = json!(12);
+        let reordered = pair.run("stages");
+        assert!(reordered.status.success());
+        let reordered: Value = serde_json::from_slice(&reordered.stdout).unwrap();
+        let conversion = find(&reordered, "host", "conversion_submission");
+        assert_eq!(conversion["last_observed_tick"], 0);
+        assert_eq!(conversion["max_duration"], json!({"us":7000,"tick":0}));
+        let legacy = pair.run("import");
+        assert!(legacy.status.success());
+        let legacy: Value = serde_json::from_slice(&legacy.stdout).unwrap();
+        assert!(legacy["schedule"][0].as_str().unwrap().starts_with("N..R"));
+        pair.laptop["events"][1][1] = json!(2);
+        assert!(!pair.run("stages").status.success());
+        pair.laptop["events"][1][1] = json!(0);
+        pair.laptop["observed"] = json!(999);
+        assert!(!pair.run("stages").status.success());
+        pair.laptop["observed"] = json!(10);
+        pair.laptop["run"][0] = json!(43);
+        assert!(!pair.run("stages").status.success());
+    }
+}
+
+#[test]
+fn interruption_and_cancellation_remain_distinct() {
+    let mut pair = Pair::new(60);
+    pair.host["outcome"] = json!("failed");
+    pair.laptop["outcome"] = json!("failed");
+    pair.host["incident"] =
+        json!({"encoder_category":"mismatch","helper_exit":4,"cause":"private-sentinel"});
+    pair.laptop["incident"] = json!({"cause":"unexpected_eof"});
+    pair.host["events"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| !(e[0] == 12 && e[1] == 3));
+    pair.host["observed"] = json!(9);
+    pair.laptop["events"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e[1] == 0 || ![19, 5, 6, 7].contains(&e[0].as_u64().unwrap()));
+    pair.laptop["observed"] = json!(6);
+    let output = pair.run("stages");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("private-sentinel"));
+    let summary: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(summary["outcome"], "encoder_mismatch");
+    assert_eq!(summary["unacknowledged_sends"], 1);
+    assert_eq!(summary["received_without_paint"], 1);
+    pair.host["outcome"] = json!("cancelled");
+    pair.host["incident"] = json!({"helper_exit":5,"cause":"private-sentinel"});
+    pair.host["events"] = json!([]);
+    pair.host["observed"] = json!(0);
+    pair.laptop["events"] = json!([]);
+    pair.laptop["observed"] = json!(0);
+    let output = pair.run("stages");
+    assert!(output.status.success());
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["outcome"], "cancelled_before_video");
+    assert_eq!(find(&summary, "host", "capture_poll")["count"], 0);
+    assert!(summary["peak_outstanding_after_send"].is_null());
+    assert_eq!(summary["new_captures"], 0);
+    assert_eq!(summary["refresh_captures"], 0);
+}
+
+#[test]
+fn stages_reject_unknown_and_wrong_role_events_without_changing_import() {
+    for (host, code) in [(true, 13), (false, 11), (true, 255), (false, 255)] {
+        let mut pair = Pair::new(60);
+        let report = if host {
+            &mut pair.host
+        } else {
+            &mut pair.laptop
+        };
+        report["events"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([code, 0, 0, 0]));
+        report["observed"] = json!(11);
+        assert!(pair.run("import").status.success());
+        let output = pair.run("stages");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}

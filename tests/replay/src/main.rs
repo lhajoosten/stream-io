@@ -50,6 +50,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let t = report::import(host.as_ref(), laptop.as_ref())?;
             println!("{}", serde_json::to_string_pretty(&t)?);
         }
+        [cmd, host, laptop] if cmd == "stages" => {
+            let summary = report::stages(host.as_ref(), laptop.as_ref())?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
         [cmd, exe] if cmd == "verify" => {
             for (name, data) in CASES {
                 let t: Trial = serde_json::from_str(data)?;
@@ -75,7 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {
             return Err(
-                "usage: stream-replay import HOST LAPTOP | verify NATIVE | pair NATIVE HOST LAPTOP"
+                "usage: stream-replay import HOST LAPTOP | stages HOST LAPTOP | verify NATIVE | pair NATIVE HOST LAPTOP"
                     .into(),
             );
         }

@@ -162,6 +162,147 @@ fn viewer_work(l: &Report, paints: &[usize]) -> Result<Vec<u32>> {
     Ok(total)
 }
 
+#[derive(Serialize)]
+pub struct Stages {
+    mbps: u32,
+    outcome: Outcome,
+    unacknowledged_sends: usize,
+    received_without_paint: usize,
+    new_captures: usize,
+    refresh_captures: usize,
+    peak_outstanding_after_send: Option<Peak>,
+    host: Vec<Stage>,
+    laptop: Vec<Stage>,
+}
+
+#[derive(Serialize)]
+struct Stage {
+    name: &'static str,
+    count: usize,
+    last_observed_tick: Option<usize>,
+    max_duration: Option<Duration>,
+}
+
+#[derive(Serialize)]
+struct Peak {
+    pictures: u32,
+    tick: usize,
+}
+
+#[derive(Serialize)]
+struct Duration {
+    us: u32,
+    tick: usize,
+}
+
+// The names and timing eligibility are fixed locally; report strings never enter output.
+fn stage(report: &Report, code: u8, name: &'static str, timed: bool) -> Stage {
+    let mut result = Stage {
+        name,
+        count: 0,
+        last_observed_tick: None,
+        max_duration: None,
+    };
+    for &(_, tick, us, _) in report.events.iter().filter(|e| e.0 == code) {
+        result.count += 1;
+        result.last_observed_tick = Some(tick);
+        if timed
+            && result
+                .max_duration
+                .as_ref()
+                .is_none_or(|max| us > max.us || (us == max.us && tick < max.tick))
+        {
+            result.max_duration = Some(Duration { us, tick });
+        }
+    }
+    result
+}
+
+fn stage_list(report: &Report, definitions: &[(u8, &'static str, bool)]) -> Vec<Stage> {
+    definitions
+        .iter()
+        .map(|&(code, name, timed)| stage(report, code, name, timed))
+        .collect()
+}
+
+fn validate_stage_events(report: &Report, host: bool) -> Result<()> {
+    for &(code, _, _, value) in &report.events {
+        let supported = if host {
+            matches!(code, 1..=4 | 11 | 12 | 16..=18 | 20)
+        } else {
+            matches!(code, 5..=10 | 13..=15 | 19 | 21)
+        };
+        if !supported {
+            return Err("unsupported event code for report role");
+        }
+        if code == 1 && value > 1 {
+            return Err("invalid capture marker");
+        }
+    }
+    Ok(())
+}
+
+fn peak_outstanding(report: &Report) -> Option<Peak> {
+    let mut peak: Option<Peak> = None;
+    for &(_, tick, _, pictures) in report.events.iter().filter(|e| e.0 == 11) {
+        if peak
+            .as_ref()
+            .is_none_or(|p| pictures > p.pictures || (pictures == p.pictures && tick < p.tick))
+        {
+            peak = Some(Peak { pictures, tick });
+        }
+    }
+    peak
+}
+
+pub fn stages(host: &Path, laptop: &Path) -> Result<Stages> {
+    let h = read(host)?;
+    let l = read(laptop)?;
+    let trial = join(&h, &l)?;
+    validate_stage_events(&h, true)?;
+    validate_stage_events(&l, false)?;
+    Ok(Stages {
+        mbps: trial.mbps,
+        outcome: trial.outcome,
+        unacknowledged_sends: trial.sent - h.ticks(12)?.len(),
+        received_without_paint: trial.received - trial.painted,
+        new_captures: h.events.iter().filter(|e| e.0 == 1 && e.3 == 0).count(),
+        refresh_captures: h.events.iter().filter(|e| e.0 == 1 && e.3 == 1).count(),
+        peak_outstanding_after_send: peak_outstanding(&h),
+        host: stage_list(
+            &h,
+            &[
+                (1, "capture_poll", true),
+                (2, "conversion_submission", true),
+                (20, "encoder_input", false),
+                (3, "encoder_input_to_output", true),
+                (4, "scheduled_tick_gap", false),
+                (11, "send", true),
+                (12, "send_to_acknowledgement", true),
+                (16, "full_window_ack_wait", true),
+                (17, "oldest_pending_at_send", true),
+                (18, "rejected_desktop_updates", false),
+            ],
+        ),
+        laptop: stage_list(
+            &l,
+            &[
+                (13, "receive", true),
+                (14, "decoder_handoff", true),
+                (15, "decoder_reply", true),
+                (21, "decoder_input", false),
+                (19, "decoder_input_to_output", true),
+                (5, "texture_readback", true),
+                (6, "bgra_conversion", true),
+                (7, "software_paint", true),
+                (8, "withheld_picture", false),
+                (9, "waiting_screen_start", false),
+                (10, "waiting_screen_end", true),
+            ],
+        ),
+    })
+}
+
 pub fn import(host: &Path, laptop: &Path) -> Result<Trial> {
     let h = read(host)?;
     let l = read(laptop)?;
