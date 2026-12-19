@@ -11,7 +11,7 @@ describe("desktop profile matrix", () => {
       expect(profiles[profile].fps).toBe(row.fps);
       expect(effectiveMbps(profile, "default")).toBe(row.mbps);
       const prefix = row.suffix ? `${row.suffix.slice(1).replaceAll("-", "_")}_` : "";
-      for (const duration of ["trial", "session"] as const) {
+      for (const duration of ["1m", "5m", "15m", "60m"] as const) {
         for (const [bitrate, ratePrefix] of [
           ["default", ""],
           ["120", "b120_"],

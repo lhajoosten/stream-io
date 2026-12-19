@@ -74,8 +74,8 @@ notifications before sharing. Stay present throughout.
    resolution or frame rate before starting. Actual bitrate can vary.
    Use a LAN with headroom above the selected rate. Returning home
    resets the choice to **Profile default**.
-4. On both devices choose **15 seconds** (default) or explicitly opt into
-   **Up to 65 minutes** for this session. Choose **Share desktop** on
+4. On both devices choose the same duration: **1 minute** (default),
+   **5 minutes**, **15 minutes**, or **60 minutes**. Choose **Share desktop** on
    the PC and verify the separate approval prompt. After approval, choose
    **Watch desktop** on the laptop and approve within 60 seconds.
 5. On the PC verify the exact display and paired laptop in the capture

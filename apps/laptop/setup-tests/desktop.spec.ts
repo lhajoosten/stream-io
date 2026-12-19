@@ -7,8 +7,8 @@ const standard = (page: Page) => page.getByRole("radio", { name: "1080p" });
 const experimental = (page: Page) => page.getByRole("radio", { name: /1440p · Experimental/ });
 const highRate = (page: Page, dimensions: string) =>
   page.getByRole("radio", { name: `${dimensions} · 120 fps · 60 Mbps · Experimental`, exact: true });
-const trial = (page: Page) => page.getByRole("radio", { name: "15 seconds" });
-const long = (page: Page) => page.getByRole("radio", { name: "Up to 65 minutes" });
+const trial = (page: Page) => page.getByRole("radio", { name: "1 minute" });
+const long = (page: Page) => page.getByRole("radio", { name: "60 minutes" });
 const listed = [
   "listed",
   [
@@ -85,7 +85,7 @@ test("gaming PC requires explicit discovery and choice, sends the ordinal and re
     ["listing", null],
     listed,
     running,
-    ["complete", [3900, 230123, 3877, null, 3932000, 9000000000, 34, missing]],
+    ["complete", [3600, 212123, 3877, null, 3632000, 9000000000, 34, missing]],
     "paired",
   ]);
   await expect(page.getByRole("heading")).toHaveText("Share your desktop");
@@ -122,7 +122,7 @@ test("gaming PC requires explicit discovery and choice, sends the ordinal and re
   expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_status"]]);
   await button(page, "Share desktop").click();
   await expect(page.getByRole("heading")).toHaveText("Desktop session complete");
-  await expect(page.getByRole("main")).toContainText("Display 1 · 2560 × 1440 · Up to 65 minutes");
+  await expect(page.getByRole("main")).toContainText("Display 1 · 2560 × 1440 · 60 minutes");
   await expect(page.locator("dl")).toContainText("Skipped source ticks3877");
   await expect(page.locator("dl")).not.toContainText("paints");
   await page.getByText("Frame timings", { exact: true }).click();
@@ -136,7 +136,7 @@ test("gaming PC requires explicit discovery and choice, sends the ordinal and re
     ["home_status"],
     ["desktop_list"],
     ["desktop_status"],
-    ["desktop_session_1"],
+    ["desktop_60m_1"],
     ["desktop_status"],
     ["home_status"],
   ]);
@@ -165,7 +165,7 @@ test("laptop opens the GDI viewer only on request and separates local paints fro
   await expect(button(page, "Motion test")).toHaveCount(0);
   await expect.poll(() => calls.length).toBe(3);
   await page.screenshot({ path: info.outputPath("desktop-running.png"), fullPage: true });
-  result.resolve(["complete", [15, 880, 20, 876, 20123, 5432100, 4, playback]]);
+  result.resolve(["complete", [60, 880, 2720, 876, 20123, 5432100, 4, playback]]);
   await expect(page.locator("dl")).toContainText("Distinct GDI paints876");
   await expect(page.locator("dl")).toContainText("Pictures exchanged880");
   await expect(page.locator("dl")).toContainText("20.1 s");
@@ -193,21 +193,21 @@ test("laptop opens the GDI viewer only on request and separates local paints fro
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await button(page, "Back to home").click();
   await expect(button(page, "Pair devices")).toBeVisible();
-  expect(calls).toEqual([["home_status"], ["desktop_trial_0"], ["desktop_status"], ["home_status"]]);
+  expect(calls).toEqual([["home_status"], ["desktop_1m_0"], ["desktop_status"], ["home_status"]]);
 });
 
 test("a laptop completion without any GDI paint withholds results and restart", async ({ page }) => {
   const calls = await home(page, "laptop", [
     "paired",
     running,
-    ["complete", [15, 880, 20, 0, 20123, 5432100, 4, missing.with(0, [1, 0, null, 800])]],
+    ["complete", [60, 880, 2720, 0, 20123, 5432100, 4, missing.with(0, [1, 0, null, 800])]],
   ]);
   await button(page, "Watch desktop").click();
   await expect(page.getByRole("alert")).toHaveText("Desktop status unavailable");
   await expect(page.locator("dl")).toHaveCount(0);
   await expect(button(page, "Watch desktop")).toHaveCount(0);
   await expect(button(page, "Check status")).toBeEnabled();
-  expect(calls).toEqual([["home_status"], ["desktop_trial_0"], ["desktop_status"]]);
+  expect(calls).toEqual([["home_status"], ["desktop_1m_0"], ["desktop_status"]]);
 });
 
 for (const mode of ["missing", "rejected"] as const) {
@@ -239,7 +239,7 @@ for (const mode of ["missing", "rejected"] as const) {
     await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
     expect(calls).toEqual([
       ["home_status"],
-      ["desktop_trial_0"],
+      ["desktop_1m_0"],
       ["desktop_status"],
       ["desktop_stop"],
       ["desktop_status"],
@@ -263,13 +263,13 @@ test("Stop supersedes a pending poll without trusting stale completion or offeri
   await expect.poll(() => calls.length).toBe(3);
   await button(page, "Stop").click();
   await expect(button(page, "Stopping…")).toBeDisabled();
-  poll.resolve(["complete", [3900, 1, 233999, 1, 20, 200, 0, laptopMissing.with(0, [1, 1, null, null])]]);
+  poll.resolve(["complete", [3600, 1, 215999, 1, 20, 200, 0, laptopMissing.with(0, [1, 1, null, null])]]);
   await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
   await expect(page.locator("dl")).toHaveCount(0);
   await expect(page.getByRole("button")).toHaveCount(1);
   expect(calls).toEqual([
     ["home_status"],
-    ["desktop_session_0"],
+    ["desktop_60m_0"],
     ["desktop_status"],
     ["desktop_stop"],
     ["desktop_status"],
@@ -331,7 +331,7 @@ test("list refresh, adapter change, pairing review and motion navigation all inv
     ["home_status"],
     ["desktop_list"],
     ["desktop_list"],
-    ["desktop_trial_0"],
+    ["desktop_1m_0"],
   ]);
 });
 
@@ -489,7 +489,7 @@ for (const role of ["host", "laptop"]) {
 
     result.resolve([
       "complete",
-      [15, 880, 20, host ? null : 877, 21901, 46500000, 5, host ? missing : laptopMissing],
+      [60, 880, 2720, host ? null : 877, 21901, 46500000, 5, host ? missing : laptopMissing],
     ]);
     await expect(heading).toHaveText("Desktop session complete");
     expect(Math.abs((await layout()).verticalOffset)).toBeLessThan(2);
@@ -509,7 +509,7 @@ for (const role of ["host", "laptop"]) {
     ];
     const complete = [
       "complete",
-      [15, 880, 20, host ? null : 877, 21901, 46500000, 5, host ? missing : laptopMissing],
+      [60, 880, 2720, host ? null : 877, 21901, 46500000, 5, host ? missing : laptopMissing],
     ];
     const calls = await home(
       page,
@@ -554,7 +554,7 @@ for (const role of ["host", "laptop"]) {
     expect(calls).toEqual([
       ["home_status"],
       ...(host ? [["desktop_list"]] : []),
-      [host ? "desktop_1440_trial_1" : "desktop_1440_trial_0"],
+      [host ? "desktop_1440_1m_1" : "desktop_1440_1m_0"],
       ["desktop_status"],
       ["home_status"],
     ]);
@@ -565,7 +565,7 @@ async function expectHighRateCounts(page: Page, host: boolean) {
   await expect(page.locator("dl")).toContainText(host ? "46500000" : "18000000000");
   await expect(page.locator("dl")).toContainText(host ? "5 ticks" : "23 ticks");
   await expect(page.locator("dl")).toContainText(
-    host ? "Skipped source ticks100" : "Distinct GDI paints440000",
+    host ? "Skipped source ticks5500" : "Distinct GDI paints420000",
   );
 }
 
@@ -601,8 +601,8 @@ for (const role of ["host", "laptop"]) {
     const complete = [
       "complete",
       host
-        ? [15, 1700, 100, null, 21901, 46500000, 5, transport]
-        : [3900, 460000, 8000, 440000, 3910000, 18000000000, 23, laptopMissing],
+        ? [60, 1700, 5500, null, 21901, 46500000, 5, transport]
+        : [3600, 424000, 8000, 420000, 3610000, 18000000000, 23, laptopMissing],
     ];
     const calls = await home(page, role, ["paired", ...(host ? [mixed] : []), running, complete, "paired"]);
     const start = button(page, host ? "Share desktop" : "Watch desktop");
@@ -650,7 +650,7 @@ for (const role of ["host", "laptop"]) {
     expect(calls).toEqual([
       ["home_status"],
       ...(host ? [["desktop_list"]] : []),
-      [host ? "desktop_1600_120_trial_1" : "desktop_1800_120_session_0"],
+      [host ? "desktop_1600_120_1m_1" : "desktop_1800_120_60m_0"],
       ["desktop_status"],
       ["home_status"],
     ]);
@@ -704,7 +704,7 @@ for (const role of ["host", "laptop"]) {
     expect(calls).toEqual([
       ["home_status"],
       ...(host ? [["desktop_list"]] : []),
-      [host ? "desktop_b240_1600_120_session_1" : "desktop_b120_trial_0"],
+      [host ? "desktop_b240_1600_120_60m_1" : "desktop_b120_1m_0"],
       ["home_status"],
     ]);
   });
@@ -720,7 +720,7 @@ test("a 120 fps decoder failure keeps the requested mode visible and never retri
   await expect(page.getByRole("main")).toContainText("2560 × 1440 stream (experimental) · 120 fps target");
   await expect(page.getByRole("main")).toContainText("support this experimental H.264 profile");
   await expect(button(page, "Watch desktop")).toHaveCount(0);
-  expect(calls).toEqual([["home_status"], ["desktop_1440_120_trial_0"]]);
+  expect(calls).toEqual([["home_status"], ["desktop_1440_120_1m_0"]]);
 });
 
 test("the gaming PC shows a local encoder exit before streaming without retrying", async ({ page }) => {
@@ -734,7 +734,7 @@ test("the gaming PC shows a local encoder exit before streaming without retrying
   await expect(page.getByRole("main")).toContainText("Before streaming · Encoder exited with an error (1).");
   await expect(page.getByRole("main")).toContainText("Keep the approved display connected and visible.");
   await expect(button(page, "Back to home")).toBeInViewport({ ratio: 1 });
-  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_1440_trial_0"]]);
+  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_1440_1m_0"]]);
 });
 
 test("the gaming PC reports when no desktop discovery port is available", async ({ page }) => {
@@ -749,7 +749,7 @@ test("the gaming PC reports when no desktop discovery port is available", async 
   await expect(page.getByRole("main")).toContainText(
     "Close any other Stream I/O pairing or sharing sessions",
   );
-  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_trial_0"]]);
+  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_1m_0"]]);
 });
 
 test("choosing a smaller display cannot silently downgrade the stream", async ({ page }, info) => {
@@ -786,12 +786,12 @@ test("choosing a smaller display cannot silently downgrade the stream", async ({
   await expect(page.getByRole("main")).toContainText(
     "choose the same resolution, frame rate, bitrate and duration",
   );
-  await expect(page.getByRole("main")).toContainText("Up to 65 minutes · 1440p stream");
+  await expect(page.getByRole("main")).toContainText("60 minutes · 1440p stream");
   await button(page, "Back to home").click();
   await expect(standard(page)).toBeChecked();
   await expect(trial(page)).toBeChecked();
   await expect(display(page)).toHaveCount(0);
-  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_1440_session_1"], ["home_status"]]);
+  expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_1440_60m_1"], ["home_status"]]);
 });
 
 test("laptop explicitly starts a long experimental session and can stop while waiting for approval", async ({
@@ -811,7 +811,7 @@ test("laptop explicitly starts a long experimental session and can stop while wa
   await button(page, "Stop").click();
   launch.resolve(["running", null]);
   await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
-  expect(calls).toEqual([["home_status"], ["desktop_1440_session_0"], ["desktop_stop"], ["desktop_status"]]);
+  expect(calls).toEqual([["home_status"], ["desktop_1440_60m_0"], ["desktop_stop"], ["desktop_status"]]);
 });
 
 for (const role of ["host", "laptop"]) {
@@ -900,7 +900,7 @@ test("completed desktop report exposes local paint cadence and numeric evidence 
   await home(page, "laptop", [
     "paired",
     ["running", null, null],
-    ["complete", [15, 880, 20, 876, 20123, 5432100, 4, playback], history],
+    ["complete", [60, 880, 2720, 876, 20123, 5432100, 4, playback], history],
     "paired",
   ]);
   await button(page, "Watch desktop").click();
@@ -981,7 +981,7 @@ test("opt-in survives returning home and the laptop exports one archive includin
   await expect(page.getByText(/No saved trials/)).toBeVisible();
   expect(calls).toEqual([
     ["home_status"],
-    ["desktop_collect_1440_120_trial_0"],
+    ["desktop_collect_1440_120_1m_0"],
     ["desktop_status"],
     ["desktop_export"],
     ["home_status"],
@@ -997,7 +997,7 @@ test("host can enable collection without exposing export", async ({ page }) => {
   await display(page).selectOption("0");
   await button(page, "Share desktop").click();
   await expect(page.getByRole("heading")).toHaveText("Stopped on this device");
-  expect(calls).toContainEqual(["desktop_collect_trial_0"]);
+  expect(calls).toContainEqual(["desktop_collect_1m_0"]);
 });
 
 for (const role of ["host", "laptop"] as const) {
@@ -1079,4 +1079,44 @@ for (const reason of ["cleanup", "busy", "unavailable"] as const) {
     await expect(button(page, "Back to home")).toHaveCount(0);
     expect(calls).toEqual([["home_status"], ["desktop_test_60"]]);
   });
+}
+
+for (const role of ["host", "laptop"] as const) {
+  for (const [label, command] of [
+    ["5 minutes", "5m"],
+    ["15 minutes", "15m"],
+  ] as const) {
+    test(`${role} explicitly selects ${label} for desktop sharing`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 480 });
+      const calls = await home(
+        page,
+        role,
+        role === "host" ? ["paired", listed, running] : ["paired", running],
+      );
+      const group = page.getByRole("radiogroup", { name: "Duration" });
+      await expect(group.getByRole("radio")).toHaveCount(4);
+      await expect(trial(page)).toBeChecked();
+      await page.emulateMedia({ forcedColors: "active" });
+      await expect(trial(page).locator("..").locator("svg")).toBeVisible();
+      for (const width of [320, 860]) {
+        await page.setViewportSize({ width, height: 720 });
+        for (const choice of ["1 minute", "5 minutes", "15 minutes", "60 minutes"]) {
+          const radio = group.getByRole("radio", { name: choice, exact: true });
+          await expect(radio).toBeVisible();
+          const fits = await radio.evaluate((node) => {
+            const box = node.parentElement;
+            return !!box && box.scrollWidth <= box.clientWidth && box.scrollHeight <= box.clientHeight;
+          });
+          expect(fits).toBe(true);
+        }
+      }
+      if (role === "host") {
+        await button(page, "Find displays").click();
+        await display(page).selectOption("0");
+      }
+      await group.getByRole("radio", { name: label, exact: true }).check();
+      await button(page, role === "host" ? "Share desktop" : "Watch desktop").click();
+      expect(calls).toContainEqual([`desktop_${command}_0`]);
+    });
+  }
 }

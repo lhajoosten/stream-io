@@ -18,7 +18,7 @@
   {
     "name": "management blocks manual start",
     "role": "laptop",
-    "command": "desktop_collect_b120_1440_trial_0",
+    "command": "desktop_collect_b120_1440_1m_0",
     "state": "managing",
     "parsed": true,
     "reply": ["busy", null, null]
@@ -50,7 +50,7 @@
   {
     "name": "host selection requires fresh inventory",
     "role": "host",
-    "command": "desktop_collect_b240_1440_session_1",
+    "command": "desktop_collect_b240_1440_60m_1",
     "state": "ready",
     "parsed": true,
     "reply": null

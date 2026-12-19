@@ -63,7 +63,7 @@ fn v1_ticks_use_an_exclusive_frame_budget_without_rewriting_records() {
     let store = Store(lab.0.clone());
     let path = store.path(RUN_ID, true);
     for fps in [60, 120] {
-        for seconds in [15, 3900] {
+        for seconds in [15, 60, 300, 900, 3600, 3900] {
             for field in ["events", "maxima"] {
                 check_v1_ticks(&store, &path, fps, seconds, field);
             }

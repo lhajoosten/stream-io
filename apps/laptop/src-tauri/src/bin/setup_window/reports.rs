@@ -106,7 +106,7 @@ impl Report {
             (self.height, self.fps),
             (1080 | 1440, 60) | (1440 | 1600 | 1800, 120)
         ) && matches!(self.mbps, 8 | 60 | 120 | 240)
-            && matches!(self.seconds, 15 | 3900)
+            && matches!(self.seconds, 15 | 60 | 300 | 900 | 3600 | 3900)
     }
 
     fn valid_events(&self, host: bool) -> bool {

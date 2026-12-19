@@ -18,8 +18,17 @@ export function effectiveMbps(profile: Profile, bitrate: Bitrate) {
   return bitrate === "default" ? profiles[profile].mbps : Number(bitrate);
 }
 
-export type Duration = "trial" | "session";
-export const durationLabels = { trial: "15 seconds", session: "Up to 65 minutes" };
+export const durationSeconds = { "1m": 60, "5m": 300, "15m": 900, "60m": 3600 } as const;
+export type Duration = keyof typeof durationSeconds;
+export const durationLabels: Record<Duration, string> = {
+  "1m": "1 minute",
+  "5m": "5 minutes",
+  "15m": "15 minutes",
+  "60m": "60 minutes",
+};
+type ReadDuration = Duration | "trial" | "session";
+const secondsFor = (duration: ReadDuration) =>
+  duration === "trial" ? 15 : duration === "session" ? 3900 : durationSeconds[duration];
 export type DesktopAction =
   | "desktop_test_60"
   | "desktop_test_120"
@@ -246,7 +255,7 @@ function readDisplay(item: unknown, seen: Set<number>): Display {
 type DesktopRequest = {
   action: DesktopAction;
   role: Role;
-  duration: Duration;
+  duration: ReadDuration;
   listing: boolean;
   profile: Profile;
 };
@@ -263,9 +272,9 @@ export function readDesktop(reply: unknown, request: DesktopRequest): DesktopSes
   return history ? { ...outcome, history } : outcome;
 }
 
-function readHistory(data: unknown, result: Result, role: Role, duration: Duration, profile: Profile) {
+function readHistory(data: unknown, result: Result, role: Role, duration: ReadDuration, profile: Profile) {
   const fps = profiles[profile].fps;
-  const budget = (duration === "trial" ? 15 : 3900) * fps;
+  const budget = secondsFor(duration) * fps;
   const rows = readEvents(data, role, budget, fps);
   if (!rows || !Array.isArray(data)) return;
   const firstPaints = result.reason === "complete" ? (result.timings.acquisitionPaints ?? 0) : 0;
@@ -372,7 +381,7 @@ function readComplete(data: unknown, { role, duration, profile }: DesktopRequest
   const fields: unknown[] = data;
   const [seconds, pictures, skipped, paints, elapsedMs, payloadBytes, longestSkip, timings] = fields;
   const fps = profiles[profile].fps;
-  const expectedSeconds = duration === "trial" ? 15 : 3900;
+  const expectedSeconds = secondsFor(duration);
   if (
     seconds !== expectedSeconds ||
     typeof skipped !== "number" ||

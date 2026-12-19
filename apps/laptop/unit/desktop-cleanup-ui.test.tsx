@@ -12,13 +12,13 @@ function renderCleanup(role: "host" | "laptop", series: boolean) {
   const name = `${role} ${series ? "series" : "manual"} after cleanup`;
   const row = cases.find((entry) => entry.name === name);
   if (!row) throw new Error(name);
-  const action = series ? (role === "host" ? "desktop_allow_0" : "desktop_test_120") : "desktop_trial_0";
+  const action = series ? (role === "host" ? "desktop_allow_0" : "desktop_test_120") : "desktop_1m_0";
   const profile = series ? "1440p120" : "1080p";
   expect(row).toMatchObject({ role, command: action, profile, listing: false });
   const session = readDesktop(row.reply, {
     action,
     role,
-    duration: "trial",
+    duration: "1m",
     listing: false,
     profile,
   });

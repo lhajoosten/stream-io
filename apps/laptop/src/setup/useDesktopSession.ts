@@ -19,7 +19,7 @@ const lost = { kind: "unknown" } as const;
 const active = { kind: "active", stopping: false } as const;
 export function useDesktopSession(role: Role, collect: boolean, changing: boolean) {
   const host = role === "host";
-  const [duration, setDuration] = useState<Duration>("trial");
+  const [duration, setDuration] = useState<Duration>("1m");
   const [source, setSource] = useState<Source>();
   const [syncing, setSyncing] = useState(false);
   const [profile, setProfile] = useState<Profile>("1080p");

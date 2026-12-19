@@ -17,7 +17,7 @@ describe("desktop command and reply cases", () => {
         role: "laptop",
         source: undefined,
         profile: "1440p",
-        duration: "trial",
+        duration: "1m",
         bitrate: "120",
         collect: true,
       }),
@@ -27,7 +27,7 @@ describe("desktop command and reply cases", () => {
         role: "host",
         source: { index: 1, display: { number: 3, width: 2560, height: 1440 } },
         profile: "1440p",
-        duration: "session",
+        duration: "60m",
         bitrate: "240",
         collect: true,
       }),
@@ -38,7 +38,7 @@ describe("desktop command and reply cases", () => {
     const actions: DesktopAction[] = [
       "desktop_status",
       "desktop_stop",
-      "desktop_collect_b120_1440_trial_0",
+      "desktop_collect_b120_1440_1m_0",
       "desktop_test_120",
     ];
     for (const row of cases.filter((entry) => entry.reply !== null)) {
@@ -53,7 +53,7 @@ describe("desktop command and reply cases", () => {
         readDesktop(row.reply, {
           action,
           role: row.role,
-          duration: "trial",
+          duration: "1m",
           listing: false,
           profile: action === "desktop_test_120" ? "1440p120" : "1440p",
         }),

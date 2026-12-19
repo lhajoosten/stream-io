@@ -138,8 +138,10 @@ impl Action {
 
 fn parse_length(mode: &str) -> Option<ShareLength> {
     match mode {
-        "trial" => Some(ShareLength::Trial),
-        "session" => Some(ShareLength::UpTo65Minutes),
+        "1m" => Some(ShareLength::OneMinute),
+        "5m" => Some(ShareLength::FiveMinutes),
+        "15m" => Some(ShareLength::FifteenMinutes),
+        "60m" => Some(ShareLength::SixtyMinutes),
         _ => None,
     }
 }

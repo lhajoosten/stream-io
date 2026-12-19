@@ -105,7 +105,7 @@ function Segments<T extends string>({
 }: Options<T>) {
   const columns =
     name === "duration"
-      ? "min-[24rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]"
+      ? "min-[24rem]:grid-cols-2 md:grid-cols-4"
       : name === "bitrate"
         ? "min-[24rem]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]"
         : values.length === 3
@@ -116,7 +116,7 @@ function Segments<T extends string>({
       {values.map((choice) => (
         <label
           key={choice}
-          className="group relative flex min-h-10 cursor-pointer items-center justify-center gap-1 rounded-lg border border-transparent px-1 py-1 text-center text-sm font-semibold hover:bg-slate-200 has-checked:border-teal-600 has-checked:bg-white has-checked:text-teal-800 has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-disabled:cursor-default has-disabled:text-slate-500 dark:hover:bg-slate-800 dark:has-checked:border-teal-400 dark:has-checked:bg-teal-950 dark:has-checked:text-teal-200 dark:has-disabled:text-slate-400 forced-colors:has-checked:outline"
+          className={`group relative flex min-h-10 cursor-pointer items-center justify-center gap-1 rounded-lg border border-transparent px-1 py-1 text-center text-sm font-semibold hover:bg-slate-200 has-checked:border-teal-600 has-checked:bg-white has-checked:text-teal-800 has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-disabled:cursor-default has-disabled:text-slate-500 dark:hover:bg-slate-800 dark:has-checked:border-teal-400 dark:has-checked:bg-teal-950 dark:has-checked:text-teal-200 dark:has-disabled:text-slate-400 forced-colors:has-checked:outline ${name === "duration" ? "md:pr-3 md:text-xs" : ""}`}
         >
           <input
             type="radio"
@@ -126,7 +126,13 @@ function Segments<T extends string>({
             disabled={disabled?.(choice)}
             onChange={() => change(choice)}
           />
-          <span className="hidden shrink-0 group-has-checked:block">
+          <span
+            className={
+              name === "duration"
+                ? "hidden shrink-0 group-has-checked:block md:absolute md:top-2 md:right-0 md:scale-50"
+                : "hidden shrink-0 group-has-checked:block"
+            }
+          >
             <SetupIcon name="check" />
           </span>
           <span>
@@ -204,7 +210,7 @@ export function StreamOptions({
           />
         </div>
       </div>
-      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+      <div className="grid gap-3 md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-1" role="radiogroup" aria-labelledby="duration">
           <span className={caption} id="duration">
             <SetupIcon name="duration" />
@@ -212,7 +218,7 @@ export function StreamOptions({
           </span>
           <Segments<Duration>
             name="duration"
-            values={["trial", "session"]}
+            values={["1m", "5m", "15m", "60m"]}
             label={(choice) => durationLabels[choice]}
             value={duration}
             change={changeDuration}
