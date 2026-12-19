@@ -473,6 +473,7 @@ fn paired_capture<T: Send, U>(
 struct EndpointOutcome<T> {
     result: std::thread::Result<crate::Result<T>>,
     phase: crate::phase::Phase,
+    opening: Option<crate::phase::OpeningKind>,
 }
 
 #[cfg(feature = "loopback-fixture")]
@@ -488,11 +489,17 @@ impl<T> EndpointOutcome<T> {
 
 #[cfg(feature = "loopback-fixture")]
 fn capture<T>(run: impl FnOnce() -> crate::Result<T>) -> EndpointOutcome<T> {
+    crate::phase::take_opening();
     crate::phase::set(crate::phase::Phase::Start);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
     let phase = crate::phase::current();
     crate::phase::clear_observer();
-    EndpointOutcome { result, phase }
+    let opening = crate::phase::take_opening();
+    EndpointOutcome {
+        result,
+        phase,
+        opening,
+    }
 }
 
 #[cfg(feature = "loopback-fixture")]
@@ -521,6 +528,7 @@ fn paired_outcomes<T: Send, U>(
 fn assert_paired_opening_stop<T: Send, U>(
     host: impl FnOnce(&std::sync::atomic::AtomicBool) -> crate::Result<T> + Send,
     laptop: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> crate::Result<U>,
+    opening: crate::phase::OpeningKind,
 ) {
     use std::{sync::Mutex, time::Duration};
     let (ready, wait) = std::sync::mpsc::channel();
@@ -548,6 +556,7 @@ fn assert_paired_opening_stop<T: Send, U>(
     assert!(matches!(client.result, Ok(Err(_))));
     assert!(matches!(server.result, Ok(Err(_))));
     assert!(stop_requested);
+    assert_eq!(client.opening, Some(opening));
     assert_eq!(client.phase, crate::phase::Phase::Opening);
     assert_eq!(server.phase, crate::phase::Phase::Opening);
 }
@@ -582,6 +591,7 @@ fn paired_rate_and_recovery_report_opening_stop_phases() {
     assert_paired_opening_stop(
         |stop| host.test_request(None, || stop.load(std::sync::atomic::Ordering::Acquire)),
         |stop| laptop.test_request(Some(TestRate::High), stop),
+        crate::phase::OpeningKind::TestRequest,
     );
     assert_paired_opening_stop(
         |stop| {
@@ -590,6 +600,7 @@ fn paired_rate_and_recovery_report_opening_stop_phases() {
             })
         },
         |stop| laptop.recover(&mut Empty, stop),
+        crate::phase::OpeningKind::Recovery,
     );
 }
 
@@ -746,4 +757,128 @@ fn paired_tests_change_rate_without_repairing_and_honor_stop() {
         assert_eq!(ready.rate(), rate);
     }
     assert!(host.test_request(None, || true).is_err());
+}
+
+// Opt-in disposable loopback evidence. The test request is not a displayed frame;
+// only client-side completion boundaries from one clock are exported.
+#[cfg(feature = "loopback-fixture")]
+#[test]
+#[ignore = "writes a disposable startup scorer fixture when explicitly requested"]
+fn startup_scorer_loopback_fixture() {
+    use crate::live::{TestRate, collection::Pair};
+    use std::{cell::RefCell, rc::Rc, time::Instant};
+
+    let destination = std::env::var_os("STREAM_IO_STARTUP_FIXTURE").expect("fixture output path");
+    let lab = Lab::new();
+    let host = lab.begin(Role::Host);
+    let laptop = lab.begin(Role::Laptop);
+    let (server, client) = candidates(&host, &laptop);
+    identity::install(&host, &server).unwrap();
+    identity::install(&laptop, &client).unwrap();
+    let host = Pair::load(host.dir.clone(), Role::Host).unwrap();
+    let laptop = Pair::load(laptop.dir.clone(), Role::Laptop).unwrap();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&events);
+    let start = Instant::now();
+    let (server, client, stop_requested) = paired_capture(
+        |stop| host.test_request(None, || stop.load(std::sync::atomic::Ordering::Acquire)),
+        || {
+            crate::phase::observe(move |phase| {
+                // The bounded phase vocabulary is all that leaves the observer.
+                let mut events = recorded.borrow_mut();
+                assert!(events.len() < 32);
+                events.push((phase, start.elapsed().as_nanos()));
+            });
+            laptop.test_request(Some(TestRate::High), || false)
+        },
+    );
+    assert!(matches!(server.result, Ok(Ok(_))));
+    assert!(matches!(client.result, Ok(Ok(_))));
+    assert!(!stop_requested);
+    assert_eq!(client.opening, Some(crate::phase::OpeningKind::TestRequest));
+    let events = events.borrow();
+    let time = |phase| {
+        let values = events
+            .iter()
+            .filter(|(p, _)| *p == phase)
+            .collect::<Vec<_>>();
+        assert_eq!(values.len(), 1, "expected one completion for {phase:?}");
+        u64::try_from(values[0].1).unwrap()
+    };
+    use crate::phase::Phase;
+    let discovery = time(Phase::DiscoveryComplete);
+    let tcp = time(Phase::TcpComplete);
+    let authentication = time(Phase::AuthenticationComplete);
+    assert!(events.iter().any(|(phase, _)| *phase == Phase::Opening));
+    assert!(discovery <= tcp && tcp <= authentication);
+    let end = u64::try_from(start.elapsed().as_nanos()).unwrap();
+    let json = format!(
+        "{{\"bitrate_mbps\":120,\"scope\":\"simulated\",\"attempts\":[{{\"id\":0,\"group\":\"cold\",\"outcome\":\"incomplete\",\"approval\":\"unknown\",\"unexpected_retries\":null,\"unexpected_timeouts\":null,\"single_clock\":true,\"saved_pair\":true,\"display_qualified\":null,\"markers\":{{\"connect\":0,\"discovery\":{discovery},\"tcp\":{tcp},\"authentication\":{authentication},\"approval_start\":null,\"approval_end\":null,\"helper\":null,\"decode\":null,\"display\":null,\"end\":{end}}}}}]}}"
+    );
+    fs::write(destination, json).unwrap();
+}
+
+#[cfg(feature = "loopback-fixture")]
+#[test]
+fn saved_pair_opening_distinguishes_refused_tcp_from_failed_authentication() {
+    use std::{net::TcpListener, time::Duration};
+    let lab = Lab::new();
+    let host = lab.begin(Role::Host);
+    let laptop = lab.begin(Role::Laptop);
+    let (_, client) = candidates(&host, &laptop);
+    identity::install(&laptop, &client).unwrap();
+    let open = || {
+        let profile = Profile::load(&laptop.dir, Role::Laptop)?;
+        crate::open_client_while(
+            profile,
+            || false,
+            b"TS01",
+            crate::ClientOptions {
+                fail_on_contention: true,
+                route: crate::Route::Saved,
+                control: None,
+            },
+        )
+    };
+    // Reserve the selected port and release it immediately before the dial.
+    let listener = TcpListener::bind(client.host).unwrap();
+    drop(listener);
+    let refused = capture(&open);
+    assert!(matches!(refused.result, Ok(Err(_))));
+    assert_eq!(
+        refused.opening,
+        Some(crate::phase::OpeningKind::TestRequest)
+    );
+    assert_eq!(refused.phase, crate::phase::Phase::Tcp);
+
+    let listener = TcpListener::bind(client.host).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::scope(|scope| {
+        let peer = scope.spawn(|| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                match listener.accept() {
+                    Ok((socket, _)) => {
+                        drop(socket);
+                        return true;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            return false;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => return false,
+                }
+            }
+        });
+        let rejected = capture(open);
+        assert!(matches!(rejected.result, Ok(Err(_))));
+        assert_eq!(
+            rejected.opening,
+            Some(crate::phase::OpeningKind::TestRequest)
+        );
+        assert_eq!(rejected.phase, crate::phase::Phase::Authentication);
+        assert!(peer.join().unwrap(), "peer did not accept the connection");
+    });
 }
