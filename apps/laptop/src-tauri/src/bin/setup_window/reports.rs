@@ -50,6 +50,27 @@ impl Report {
             return Err("oversized diagnostics".into());
         }
         let r: Self = serde_json::from_slice(bytes)?;
+        let (valid_status, valid_detail) = r.valid_outcome();
+        if !r.matches_identity(id, host)
+            || !valid_status
+            || !valid_detail
+            || (r.outcome == "complete") != r.counts.is_some()
+            || !r.valid_settings()
+            || r.events.len() != (r.observed as usize).min(32768)
+            || r.maxima.len() > 21
+            || !r.valid_events(host)
+        {
+            return Err("invalid diagnostic record".into());
+        }
+        Ok(r)
+    }
+
+    fn matches_identity(&self, id: Id, host: bool) -> bool {
+        self.version == 1 && self.run == id && self.host == host
+    }
+
+    fn valid_outcome(&self) -> (bool, bool) {
+        let r = self;
         let valid_status = matches!(
             r.outcome.as_str(),
             "complete" | "failed" | "timeout" | "cancelled" | "viewer" | "cleanup" | "unavailable"
@@ -77,32 +98,30 @@ impl Report {
                     | "socket"
             )
         });
-        if r.version != 1
-            || r.run != id
-            || r.host != host
-            || !valid_status
-            || !valid_detail
-            || (r.outcome == "complete") != r.counts.is_some()
-            || !matches!(
-                (r.height, r.fps),
-                (1080 | 1440, 60) | (1440 | 1600 | 1800, 120)
-            )
-            || !matches!(r.mbps, 8 | 60 | 120 | 240)
-            || !matches!(r.seconds, 15 | 3900)
-            || r.events.len() != (r.observed as usize).min(32768)
-            || r.maxima.len() > 21
-            || r.events.iter().chain(&r.maxima).any(|&(code, tick, _, _)| {
-                tick >= r.seconds * r.fps
+        (valid_status, valid_detail)
+    }
+
+    fn valid_settings(&self) -> bool {
+        matches!(
+            (self.height, self.fps),
+            (1080 | 1440, 60) | (1440 | 1600 | 1800, 120)
+        ) && matches!(self.mbps, 8 | 60 | 120 | 240)
+            && matches!(self.seconds, 15 | 3900)
+    }
+
+    fn valid_events(&self, host: bool) -> bool {
+        !self
+            .events
+            .iter()
+            .chain(&self.maxima)
+            .any(|&(code, tick, _, _)| {
+                tick >= self.seconds * self.fps
                     || !(if host {
-                        matches!(code,1..=4|11|12|16..=18|20)
+                        matches!(code, 1..=4 | 11 | 12 | 16..=18 | 20)
                     } else {
-                        matches!(code,5..=10|13..=15|19|21)
+                        matches!(code, 5..=10 | 13..=15 | 19 | 21)
                     })
             })
-        {
-            return Err("invalid diagnostic record".into());
-        }
-        Ok(r)
     }
 
     fn settings(&self) -> (u32, u32, u32, u32) {
@@ -118,6 +137,20 @@ fn timestamp() -> Result<u64> {
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_millis()
         .try_into()?)
+}
+
+fn parse_record_id(raw: &str, item: &fs::DirEntry) -> Result<Option<Id>> {
+    if raw.len() != 32
+        || !raw.bytes().all(|b| b.is_ascii_hexdigit())
+        || !item.file_type()?.is_file()
+    {
+        return Ok(None);
+    }
+    let mut id = [0; 16];
+    for (i, b) in id.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&raw[2 * i..2 * i + 2], 16)?;
+    }
+    Ok((hex(id) == raw).then_some(id))
 }
 
 struct Store(PathBuf);
@@ -178,17 +211,7 @@ impl Store {
             let Some(raw) = name.to_str().and_then(|s| s.strip_suffix(suffix)) else {
                 continue;
             };
-            if raw.len() != 32
-                || !raw.bytes().all(|b| b.is_ascii_hexdigit())
-                || !item.file_type()?.is_file()
-            {
-                continue;
-            }
-            let mut id = [0; 16];
-            for (i, b) in id.iter_mut().enumerate() {
-                *b = u8::from_str_radix(&raw[2 * i..2 * i + 2], 16)?;
-            }
-            if hex(id) == raw {
+            if let Some(id) = parse_record_id(raw, &item)? {
                 ids.push((item.metadata()?.modified()?, id));
             }
         }
@@ -273,26 +296,65 @@ impl Reports for Store {
     }
 }
 
+struct ReportOutcome {
+    label: &'static str,
+    detail: Option<String>,
+    streaming: Option<bool>,
+    counts: Option<CountsV1>,
+}
+
+fn report_outcome(reply: &DesktopReply) -> Result<ReportOutcome> {
+    let mut outcome = ReportOutcome {
+        label: "complete",
+        detail: None,
+        streaming: None,
+        counts: None,
+    };
+    match reply {
+        DesktopReply::State(label) => outcome.label = label,
+        DesktopReply::Failed(label, stage) => {
+            outcome.label = label;
+            outcome.detail = Some(stage.to_string());
+        }
+        DesktopReply::Encode(label, active, detail) => {
+            outcome.label = label;
+            outcome.detail = Some(detail.to_string());
+            outcome.streaming = Some(*active);
+        }
+        DesktopReply::Complete(counts) => outcome.counts = Some(**counts),
+        DesktopReply::Listed(_) => return Err("no attempt".into()),
+    }
+    Ok(outcome)
+}
+
+pub(super) struct Collection<'a> {
+    pub role: Role,
+    pub settings: (u32, u32, u32, u32),
+    pub reply: &'a DesktopReply,
+    pub history: &'a History,
+    pub trace: &'a DesktopTrace,
+}
+
 pub(super) fn collect(
     pair: &Pair,
-    role: Role,
-    settings: (u32, u32, u32, u32),
-    reply: &DesktopReply,
-    history: &History,
-    trace: &DesktopTrace,
+    collection: Collection<'_>,
     stopped: impl Fn() -> bool + Sync,
 ) -> Result<&'static str> {
+    let Collection {
+        role,
+        settings,
+        reply,
+        history,
+        trace,
+    } = collection;
     let id = pair.attempt(trace)?;
     let (height, fps, mbps, seconds) = settings;
-    let (outcome, detail, streaming, counts) = match reply {
-        DesktopReply::State(label) => (*label, None, None, None),
-        DesktopReply::Failed(label, stage) => (*label, Some(stage.to_string()), None, None),
-        DesktopReply::Encode(label, active, detail) => {
-            (*label, Some(detail.to_string()), Some(*active), None)
-        }
-        DesktopReply::Complete(counts) => ("complete", None, None, Some(**counts)),
-        DesktopReply::Listed(_) => return Err("no attempt".into()),
-    };
+    let ReportOutcome {
+        label: outcome,
+        detail,
+        streaming,
+        counts,
+    } = report_outcome(reply)?;
     let run = match id {
         Some(id) => id,
         None => random_id()?,
@@ -322,6 +384,38 @@ pub(super) fn collect(
         events: trace.events().collect(),
     })?;
     store.retain(host)?;
+    sync_collection(
+        pair,
+        &mut store,
+        SyncAttempt {
+            id,
+            run,
+            host,
+            outcome,
+        },
+        stopped,
+    )
+}
+
+struct SyncAttempt<'a> {
+    id: Option<Id>,
+    run: Id,
+    host: bool,
+    outcome: &'a str,
+}
+
+fn sync_collection(
+    pair: &Pair,
+    store: &mut Store,
+    attempt: SyncAttempt<'_>,
+    stopped: impl Fn() -> bool + Sync,
+) -> Result<&'static str> {
+    let SyncAttempt {
+        id,
+        run,
+        host,
+        outcome,
+    } = attempt;
     if id.is_none() {
         return Ok("local");
     }
@@ -330,9 +424,9 @@ pub(super) fn collect(
     }
     // Each attempt authenticates afresh. A partially received file never
     // becomes visible and the next request excludes already saved reports.
-    let mut result = pair.sync(&mut store, &stopped);
+    let mut result = pair.sync(store, &stopped);
     if result.is_err() && !stopped() {
-        result = pair.sync(&mut store, &stopped);
+        result = pair.sync(store, &stopped);
     }
     if let Err(error) = result {
         return Ok(sync_error(error.as_ref()));

@@ -65,8 +65,26 @@ fn allowed(label: &str, url: &Url, body: &InvokeBody) -> bool {
 }
 
 #[cfg(windows)]
+fn resolve_desktop(
+    resolver: tauri::ipc::InvokeResolver<Wry>,
+    reply: control::DesktopReply,
+    history: Option<Box<control::History>>,
+) {
+    use control::DesktopReply;
+    match reply {
+        DesktopReply::State(label) => resolver.resolve((label, (), history)),
+        DesktopReply::Failed(label, stage) => resolver.resolve((label, stage, history)),
+        DesktopReply::Encode(label, streaming, detail) => {
+            resolver.resolve((label, ("encode", streaming, detail), history))
+        }
+        DesktopReply::Listed(list) => resolver.resolve(("listed", list)),
+        DesktopReply::Complete(counts) => resolver.resolve(("complete", counts, history)),
+    }
+}
+
+#[cfg(windows)]
 fn main() {
-    use control::{Controller, DesktopReply, Reply};
+    use control::{Controller, Reply};
     let controller = Controller::new(std::env::args_os().skip(1));
     let script = controller.initialization();
     let title = controller.title();
@@ -99,19 +117,7 @@ fn main() {
                 Some(Reply::Live(reply)) => invoke.resolver.resolve(*reply),
                 Some(Reply::Home(reply)) => invoke.resolver.resolve(reply),
                 Some(Reply::Desktop(reply, history)) => {
-                    match reply {
-                        DesktopReply::State(label) => invoke.resolver.resolve((label, (), history)),
-                        DesktopReply::Failed(label, stage) => {
-                            invoke.resolver.resolve((label, stage, history))
-                        }
-                        DesktopReply::Encode(label, streaming, detail) => invoke
-                            .resolver
-                            .resolve((label, ("encode", streaming, detail), history)),
-                        DesktopReply::Listed(list) => invoke.resolver.resolve(("listed", list)),
-                        DesktopReply::Complete(counts) => {
-                            invoke.resolver.resolve(("complete", counts, history))
-                        }
-                    }
+                    resolve_desktop(invoke.resolver, reply, history);
                 }
                 None => invoke.resolver.reject("Setup action unavailable"),
             }
