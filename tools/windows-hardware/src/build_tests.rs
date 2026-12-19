@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 
-use windows_packages::{HOST, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP};
+use windows_packages::{HOST, LAPTOP, LEGACY_HOST, LEGACY_LAPTOP, TARGET};
 
 use super::*;
 
@@ -431,6 +431,7 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
             ("STREAM_IO_SYNTHETIC_KIT".into(), "1".into()),
             ("STREAM_IO_SHARE_SHA256".into(), "stale".into()),
             ("_CL_".into(), "unsafe".into()),
+            ("PACKAGING_TEST_INHERITED".into(), "preserved".into()),
         ]
         .into(),
         false,
@@ -439,6 +440,7 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
     let mut profile_flags = Vec::new();
     let mut decoders = Vec::new();
     let mut rust_bins = BTreeSet::new();
+    let mut cargo_calls = Vec::new();
     let mut window_built = false;
     let mut first_run_built = false;
     let mut run = |command: &mut Command, output: Output| {
@@ -461,6 +463,7 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
         assert!(!build_env.contains_key("STREAM_IO_SYNTHETIC_KIT"));
         assert!(!build_env.contains_key("_CL_"));
         assert_eq!(build_env["NPM_CONFIG_OFFLINE"], "true");
+        assert_eq!(build_env["PACKAGING_TEST_INHERITED"], "preserved");
         if program == "cl.exe" {
             profile_flags.extend(
                 args.iter()
@@ -475,6 +478,10 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
             assert!(args.contains(&"--offline".into()));
         }
         if program == "cargo" {
+            cargo_calls.push((
+                command.get_current_dir().unwrap().to_path_buf(),
+                args.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ));
             assert!(args.contains(&"--frozen".into()));
             assert!(args.contains(&"--no-default-features".into()));
             assert!(args.contains(&TARGET.into()));
@@ -511,6 +518,70 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
         Ok(captured)
     };
     build(root, &crates, &env, &mut run)?;
+    let common = [
+        "build",
+        "--frozen",
+        "--release",
+        "--target",
+        TARGET,
+        "--target-dir",
+    ];
+    let target = root.join("target").to_string_lossy().into_owned();
+    let expected = [
+        (
+            HOST,
+            vec!["--bin", "stream-io-pair", "--bin", "stream-io-host"],
+        ),
+        (
+            &crates.client,
+            vec![
+                "--features",
+                "native-session",
+                "--bin",
+                "stream-io-laptop-shell",
+            ],
+        ),
+        (
+            &crates.client,
+            vec![
+                "--features",
+                "setup-window",
+                "--bin",
+                "stream-io-setup-window",
+            ],
+        ),
+        (
+            HOST,
+            vec!["--features", "live-test", "--bin", "stream-io-first-run"],
+        ),
+        (
+            HOST,
+            vec![
+                "--features",
+                "live-test",
+                "--bin",
+                "stream-io-live-test",
+                "--bin",
+                "stream-io-share",
+            ],
+        ),
+        (
+            "prototypes/windows-audio/output",
+            vec!["--bin", "stream-io-audio-output"],
+        ),
+        (INPUT, vec!["--bin", "stream-io-input-fixture"]),
+    ];
+    assert_eq!(cargo_calls.len(), expected.len());
+    for ((cwd, args), (directory, suffix)) in cargo_calls.iter().zip(expected) {
+        assert_eq!(*cwd, root.join(directory));
+        let expected_args: Vec<&str> = common
+            .iter()
+            .copied()
+            .chain([target.as_str(), "--no-default-features"])
+            .chain(suffix)
+            .collect();
+        assert_eq!(*args, expected_args);
+    }
     let matrix: Vec<serde_json::Value> = serde_json::from_str(include_str!(
         "../../../tests/fixtures/desktop-profiles.json"
     ))?;

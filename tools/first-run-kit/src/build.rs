@@ -145,6 +145,33 @@ fn command(
     command
 }
 
+/// Construct the common offline Windows release build used by both packaging roles.
+pub fn cargo_release_build(
+    crate_path: &Path,
+    target_dir: &Path,
+    environment: &Environment,
+    args: &[&str],
+) -> Command {
+    let mut cargo = command(
+        crate_path,
+        environment,
+        "cargo",
+        &[
+            "build",
+            "--frozen",
+            "--release",
+            "--target",
+            TARGET,
+            "--target-dir",
+        ],
+    );
+    cargo
+        .arg(target_dir)
+        .arg("--no-default-features")
+        .args(args);
+    cargo
+}
+
 pub fn codec_path(name: &str) -> Option<&str> {
     match name {
         "video-encode.exe"
@@ -280,21 +307,7 @@ pub fn build_programs(
 
     let target = work.join("target");
     let cargo = |crate_path: &Path, args: &[&str], environment: &Environment| {
-        let mut common: Vec<&OsStr> = [
-            "build",
-            "--frozen",
-            "--release",
-            "--target",
-            TARGET,
-            "--target-dir",
-        ]
-        .into_iter()
-        .map(OsStr::new)
-        .collect();
-        common.push(target.as_os_str());
-        common.push(OsStr::new("--no-default-features"));
-        common.extend(args.iter().map(OsStr::new));
-        command(crate_path, environment, "cargo", &common)
+        cargo_release_build(crate_path, &target, environment, args)
     };
 
     let host = work.join(&crates.host);
