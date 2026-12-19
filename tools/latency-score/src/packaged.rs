@@ -4,7 +4,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::endurance::{self, Findings};
-use crate::input::{self, Result, fields};
+use crate::input::{self, Outcome, Result, fields};
 use crate::{delivery, delivery_1440, score, score_1440};
 
 // A full hour contains 432,000 captures and scheduled opportunities. These
@@ -140,11 +140,10 @@ fn decision(
     failed: &mut Findings,
     gaps: &mut Findings,
 ) {
-    if value == "fail" {
-        failed.insert(name.into());
-    }
-    if value != "pass" && value != "fail" || !qualified {
+    if !qualified || (value != "pass" && value != "fail") {
         gaps.insert(name.into());
+    } else if value == "fail" {
+        failed.insert(name.into());
     }
 }
 
@@ -169,7 +168,11 @@ fn qualifies(data: &Value, gaps: &Findings, coherent: bool) -> bool {
         && !data["conditions"]["manifest"].is_null()
         && !data["artifacts"]["calibration"].is_null()
         && !gaps.contains("clock_probes")
+        && !gaps.contains("observed_duration_mismatch")
         && !data["counts"]["timing_error_ns"].is_null()
+        && ["interruptions", "crashes"]
+            .iter()
+            .all(|key| data["counts"][key].as_u64() == Some(0))
         && [
             "manifest_approved",
             "conditions_as_declared",
@@ -178,6 +181,25 @@ fn qualifies(data: &Value, gaps: &Findings, coherent: bool) -> bool {
         ]
         .iter()
         .all(|key| data["attestations"][key] == true)
+}
+
+fn evidence_qualified(
+    window: Option<&delivery::Window<'_>>,
+    cohort: Option<&score::Cohort<'_>>,
+) -> bool {
+    let (Some(window), Some(cohort)) = (window, cohort) else {
+        return false;
+    };
+    delivery::evidence_status(window).1
+        && window.bounds.is_some()
+        && window
+            .rows
+            .iter()
+            .all(|row| row.outcome != Outcome::Censored)
+        && cohort.size.is_some_and(|size| size > 0)
+        && score::EVIDENCE
+            .iter()
+            .all(|key| cohort.evidence[key] == true)
 }
 
 fn assess(dir: &Path, rate: u16) -> Result<Assessment> {
@@ -202,11 +224,15 @@ fn assess(dir: &Path, rate: u16) -> Result<Assessment> {
     endurance::check_ledgers(&data, window.as_ref(), frames.as_ref(), &mut contradictions);
     let coherent = contradictions.is_empty();
     gaps.append(&mut contradictions);
-    let qualified = qualifies(&data, &gaps, coherent);
     let motion = delivery
         .as_ref()
         .map(|d| delivery_1440::report(d, rate))
         .transpose()?;
+    let qualified = qualifies(&data, &gaps, coherent)
+        && evidence_qualified(window.as_ref(), frames.as_ref())
+        && motion.as_ref().is_some_and(|report| {
+            report["profile_disposition"] == "pass" && report["motion_continuity"] == "pass"
+        });
     let latency = frames.as_ref().map(|c| score_1440::report(c, rate));
     check_decisions(&motion, &latency, qualified, &mut failed, &mut gaps);
     let fingerprints = [
@@ -236,6 +262,10 @@ fn check_decisions(
             ("profile", &report["profile_disposition"]),
             ("continuity", &report["continuity"]),
             ("motion_continuity", &report["motion_continuity"]),
+        ] {
+            decision(name, value, true, failed, gaps);
+        }
+        for (name, value) in [
             ("cadence", &report["timing"]["cadence"]),
             ("pacing", &report["timing"]["pacing"]),
             ("motion_gap", &report["timing"]["motion_gap"]),

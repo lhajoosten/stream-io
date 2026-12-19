@@ -273,3 +273,166 @@ fn every_command_rejects_excess_arguments_before_reading_input() {
         );
     }
 }
+
+fn save_ledger(dir: &Scratch, summary: &mut Value, name: &str, data: &Value) {
+    let raw = serde_json::to_vec(data).unwrap();
+    summary["artifacts"][name] = json!(digest(&raw));
+    fs::write(dir.join(&format!("{name}.json")), raw).unwrap();
+}
+
+fn slow_hour(dir: &Scratch) -> Value {
+    let mut summary = fixture(dir);
+    summary["counts"]["observed_ns"] = json!(3600 * SECOND);
+    let delivery = json!({
+        "profile": {"width":2560,"height":1440,"fps":120,"output_hz":120,"bitrate_mbps":60,"fallback":false},
+        "delivery": window(3600, [60_000_000]),
+        "schedule": {"qualified":false,"slots":null},
+        "motion":{"continuous":true,"unplanned_interruptions":0}
+    });
+    let cohort = json!({"cohort_size":1,"frames":[{"stream_epoch":0,"frame_id":0,"outcome":"matched","lower_ns":60_000_000,"upper_ns":60_000_000}],
+        "evidence":{"manifest_approved":true,"measurement_qualified":true,"completeness_limits_met":true}});
+    save_ledger(dir, &mut summary, "delivery", &delivery);
+    save_ledger(dir, &mut summary, "cohort", &cohort);
+    summary
+}
+
+fn assert_unverified_measurement(report: &Value, name: &str) {
+    assert!(
+        report["candidate"]["unverified"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(name))
+    );
+    assert!(
+        !report["candidate"]["failed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(name))
+    );
+}
+
+#[test]
+fn unqualified_clock_and_missing_calibration_keep_slow_results_diagnostic() {
+    for key in ["clock", "calibration"] {
+        let dir = Scratch::new();
+        let mut summary = slow_hour(&dir);
+        if key == "clock" {
+            summary["attestations"]["clock_qualified"] = json!(false);
+        } else {
+            summary["artifacts"]["calibration"] = Value::Null;
+        }
+        write(&dir, &summary);
+        let report = run(&dir);
+        assert_eq!(
+            report["candidate"]["latency"]["conditional_latency_disposition"],
+            "fail"
+        );
+        assert_eq!(report["candidate"]["delivery"]["timing"]["cadence"], "fail");
+        assert_unverified_measurement(&report, "latency");
+        assert_unverified_measurement(&report, "cadence");
+        assert_eq!(report["candidate"]["conditional_result"], "unverified");
+    }
+}
+
+#[test]
+fn conflicting_or_missing_ledgers_prevent_measurement_failures() {
+    for scenario in [
+        "contradiction",
+        "timing_mismatch",
+        "no_delivery",
+        "no_cohort",
+        "incomplete",
+    ] {
+        let dir = Scratch::new();
+        let mut summary = slow_hour(&dir);
+        if scenario == "contradiction" || scenario == "incomplete" {
+            let mut cohort: Value =
+                serde_json::from_slice(&fs::read(dir.join("cohort.json")).unwrap()).unwrap();
+            if scenario == "contradiction" {
+                cohort["frames"][0]["frame_id"] = json!(1);
+            } else {
+                cohort["evidence"]["completeness_limits_met"] = json!(false);
+            }
+            save_ledger(&dir, &mut summary, "cohort", &cohort);
+        } else if scenario == "timing_mismatch" {
+            let mut delivery: Value =
+                serde_json::from_slice(&fs::read(dir.join("delivery.json")).unwrap()).unwrap();
+            delivery["delivery"]["matched"][0][3] = json!(1);
+            save_ledger(&dir, &mut summary, "delivery", &delivery);
+        } else {
+            fs::remove_file(dir.join(if scenario == "no_delivery" {
+                "delivery.json"
+            } else {
+                "cohort.json"
+            }))
+            .unwrap();
+        }
+        write(&dir, &summary);
+        let report = run(&dir);
+        if scenario == "timing_mismatch" {
+            assert!(
+                report["candidate"]["unverified"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("timing_mismatch"))
+            );
+        }
+        if scenario != "no_cohort" {
+            assert_unverified_measurement(&report, "latency");
+        }
+        if scenario != "no_delivery" {
+            assert_unverified_measurement(&report, "cadence");
+        }
+        assert_eq!(report["candidate"]["conditional_result"], "unverified");
+    }
+}
+
+#[test]
+fn qualified_slow_measurement_and_direct_failure_are_retained() {
+    let dir = Scratch::new();
+    let mut summary = slow_hour(&dir);
+    write(&dir, &summary);
+    let report = run(&dir);
+    assert!(
+        report["candidate"]["failed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("latency"))
+    );
+    assert!(
+        !report["candidate"]["unverified"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("latency"))
+    );
+    let mut delivery: Value =
+        serde_json::from_slice(&fs::read(dir.join("delivery.json")).unwrap()).unwrap();
+    delivery["profile"]["fallback"] = json!(true);
+    save_ledger(&dir, &mut summary, "delivery", &delivery);
+    write(&dir, &summary);
+    let report = run(&dir);
+    assert_unverified_measurement(&report, "latency");
+    assert!(
+        report["candidate"]["failed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("profile"))
+    );
+    summary["attestations"]["clock_qualified"] = json!(false);
+    summary["counts"]["interruptions"] = json!(1);
+    write(&dir, &summary);
+    let report = run(&dir);
+    assert_unverified_measurement(&report, "latency");
+    assert!(
+        report["candidate"]["failed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("interruptions"))
+    );
+    assert!(
+        report["candidate"]["failed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("profile"))
+    );
+}
