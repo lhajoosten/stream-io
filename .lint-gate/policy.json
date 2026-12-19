@@ -5,7 +5,8 @@
     "crates/**",
     "prototypes/account-service/**",
     "tests/replay/**/*.rs",
-    "tools/first-run-kit/**/*.rs"
+    "tools/first-run-kit/**/*.rs",
+    "tools/latency-score/**/*.rs"
   ],
   "exclude": [
     "**/node_modules/**",
