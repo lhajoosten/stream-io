@@ -76,25 +76,70 @@ struct Clock {
     holdout_every: u64,
 }
 
+struct ClockPrimary {
+    host_hz: u64,
+    client_hz: u64,
+    host_origin: u64,
+    client_origin: u64,
+    start: u64,
+    end: u64,
+    cutoff: u64,
+    drain: u64,
+    gap: u64,
+}
+
+fn clock_primary(read: &impl Fn(&str) -> Result<u64>) -> Result<ClockPrimary> {
+    let host_hz = read("host_hz")?;
+    let client_hz = read("client_hz")?;
+    let host_origin = read("host_origin")?;
+    let client_origin = read("client_origin")?;
+    let start = read("start")?;
+    let end = read("end")?;
+    let cutoff = read("cutoff")?;
+    let drain = read("drain_ns")?;
+    let gap = read("max_gap_ns")?;
+    Ok(ClockPrimary {
+        host_hz,
+        client_hz,
+        host_origin,
+        client_origin,
+        start,
+        end,
+        cutoff,
+        drain,
+        gap,
+    })
+}
+
+fn clock_limits(
+    read: &impl Fn(&str) -> Result<u64>,
+    map: &serde_json::Map<String, Value>,
+) -> Result<(u64, u64, u64, u64, Option<u64>, u64)> {
+    let width = read("max_width_ns")?;
+    let b = read("b_ns")?;
+    let e = read("e_ns")?;
+    let cadence = read("cadence_ns")?;
+    let rho = optional_uint(&map["rho_ppb"], "rho_ppb")?;
+    let holdout_every = read("holdout_every")?;
+    Ok((width, b, e, cadence, rho, holdout_every))
+}
+
 impl Clock {
     fn new(manifest: &Value) -> Result<Self> {
         let map = fields(manifest, &MANIFEST, "manifest")?;
-        let read = |key| uint(&map[key], key);
-        let host_hz = read("host_hz")?;
-        let client_hz = read("client_hz")?;
-        let host_origin = read("host_origin")?;
-        let client_origin = read("client_origin")?;
-        let start = read("start")?;
-        let end = read("end")?;
-        let cutoff = read("cutoff")?;
-        let drain = read("drain_ns")?;
-        let gap = read("max_gap_ns")?;
-        let width = read("max_width_ns")?;
-        let b = read("b_ns")?;
-        let e = read("e_ns")?;
-        let cadence = read("cadence_ns")?;
-        let rho = optional_uint(&map["rho_ppb"], "rho_ppb")?;
-        let holdout_every = read("holdout_every")?;
+        let read = |key: &str| uint(&map[key], key);
+        let ClockPrimary {
+            host_hz,
+            client_hz,
+            host_origin,
+            client_origin,
+            start,
+            end,
+            cutoff,
+            drain,
+            gap,
+        } = clock_primary(&read)?;
+        let (width, b, e, cadence, rho, holdout_every) = clock_limits(&read, map)?;
         if [host_hz, client_hz, cadence, gap, drain].contains(&0)
             || start >= end
             || holdout_every < 2
@@ -164,18 +209,34 @@ struct Partition {
 
 type Faults = BTreeSet<&'static str>;
 
-fn partition(rows: &[Value], clock: &Clock, faults: &mut Faults) -> Result<Partition> {
-    let mut ids = HashMap::new();
-    for row in rows {
-        let [id, ..] = fixed::<6>(row)?;
-        *ids.entry(uint(id, "probe id")?).or_insert(0) += 1;
+struct PartitionState {
+    anchors: Vec<Probe>,
+    holdouts: Vec<Probe>,
+    statuses: Vec<&'static str>,
+    previous_id: Option<u64>,
+    previous_send: Option<BigInt>,
+}
+fn probe_ticks(values: [&Value; 4], status: &str) -> Result<[Option<u64>; 4]> {
+    let [h1, c2, c3, h4] = values;
+    let h1 = optional_uint(h1, "probe tick")?;
+    let c2 = optional_uint(c2, "probe tick")?;
+    let c3 = optional_uint(c3, "probe tick")?;
+    let h4 = optional_uint(h4, "probe tick")?;
+    if status == "ok" && [h1, c2, c3, h4].contains(&None) {
+        return Err("incomplete probe".into());
     }
-    let mut anchors = Vec::new();
-    let mut holdouts = Vec::new();
-    let mut statuses = Vec::new();
-    let mut previous_id = None;
-    let mut previous_send: Option<BigInt> = None;
-    for (row, value) in rows.iter().enumerate() {
+    Ok([h1, c2, c3, h4])
+}
+
+impl PartitionState {
+    fn add(
+        &mut self,
+        entry: (usize, &Value),
+        ids: &HashMap<u64, usize>,
+        clock: &Clock,
+        faults: &mut Faults,
+    ) -> Result<()> {
+        let (row, value) = entry;
         let [id, status, h1, c2, c3, h4] = fixed(value)?;
         let id = uint(id, "probe id")?;
         let status = match status.as_str() {
@@ -185,51 +246,81 @@ fn partition(rows: &[Value], clock: &Clock, faults: &mut Faults) -> Result<Parti
             Some("invalid") => "invalid",
             _ => return Err("unknown probe status".into()),
         };
-        let h1 = optional_uint(h1, "probe tick")?;
-        let c2 = optional_uint(c2, "probe tick")?;
-        let c3 = optional_uint(c3, "probe tick")?;
-        let h4 = optional_uint(h4, "probe tick")?;
-        if status == "ok" && [h1, c2, c3, h4].contains(&None) {
-            return Err("incomplete probe".into());
-        }
+        let ticks = probe_ticks([h1, c2, c3, h4], status)?;
         let status = if ids[&id] > 1 {
             "duplicate"
         } else if status == "ok" {
-            let probe = Probe {
-                row,
-                h1: clock.host(h1.expect("complete probe"))?,
-                c2: clock.client(c2.expect("complete probe"))?,
-                c3: clock.client(c3.expect("complete probe"))?,
-                h4: clock.host(h4.expect("complete probe"))?,
-            };
-            if probe.h1 > probe.h4 || probe.c2 > probe.c3 {
-                faults.insert("clock_order");
-                "reversed"
-            } else {
-                if previous_id.is_some_and(|previous| id <= previous) {
-                    return Err("out of order probe number".into());
-                }
-                previous_id = Some(id);
-                if previous_send
-                    .as_ref()
-                    .is_some_and(|previous| &probe.h1 < previous)
-                {
-                    faults.insert("clock_order");
-                }
-                previous_send = Some(probe.h1.clone());
-                if id.is_multiple_of(clock.holdout_every) {
-                    holdouts.push(probe);
-                    "holdout"
-                } else {
-                    anchors.push(probe);
-                    "anchor"
-                }
-            }
+            self.add_probe((row, id), ticks, clock, faults)?
         } else {
             status
         };
-        statuses.push(status);
+        self.statuses.push(status);
+        Ok(())
     }
+    fn add_probe(
+        &mut self,
+        identity: (usize, u64),
+        ticks: [Option<u64>; 4],
+        clock: &Clock,
+        faults: &mut Faults,
+    ) -> Result<&'static str> {
+        let (row, id) = identity;
+        let probe = Probe {
+            row,
+            h1: clock.host(ticks[0].expect("complete probe"))?,
+            c2: clock.client(ticks[1].expect("complete probe"))?,
+            c3: clock.client(ticks[2].expect("complete probe"))?,
+            h4: clock.host(ticks[3].expect("complete probe"))?,
+        };
+        Ok(if probe.h1 > probe.h4 || probe.c2 > probe.c3 {
+            faults.insert("clock_order");
+            "reversed"
+        } else {
+            if self.previous_id.is_some_and(|previous| id <= previous) {
+                return Err("out of order probe number".into());
+            }
+            self.previous_id = Some(id);
+            if self
+                .previous_send
+                .as_ref()
+                .is_some_and(|previous| &probe.h1 < previous)
+            {
+                faults.insert("clock_order");
+            }
+            self.previous_send = Some(probe.h1.clone());
+            if id.is_multiple_of(clock.holdout_every) {
+                self.holdouts.push(probe);
+                "holdout"
+            } else {
+                self.anchors.push(probe);
+                "anchor"
+            }
+        })
+    }
+}
+
+fn partition(rows: &[Value], clock: &Clock, faults: &mut Faults) -> Result<Partition> {
+    let mut ids = HashMap::new();
+    for row in rows {
+        let [id, ..] = fixed::<6>(row)?;
+        *ids.entry(uint(id, "probe id")?).or_insert(0) += 1;
+    }
+    let mut state = PartitionState {
+        anchors: Vec::new(),
+        holdouts: Vec::new(),
+        statuses: Vec::new(),
+        previous_id: None,
+        previous_send: None,
+    };
+    for (row, value) in rows.iter().enumerate() {
+        state.add((row, value), &ids, clock, faults)?;
+    }
+    let PartitionState {
+        mut anchors,
+        holdouts,
+        statuses,
+        ..
+    } = state;
     // Preserve input order for equal timestamps so bound provenance is stable.
     anchors.sort_by(|first, second| first.h1.cmp(&second.h1));
     Ok(Partition {
@@ -439,16 +530,7 @@ impl Mapping<'_> {
                     hi = Some((bound, p.row));
                 }
             }
-            if let Some(rho) = c.rho {
-                let lower = &p.c3 - &p.h4 - &c.b - ((h - &p.h4).abs() / SECOND) * rho;
-                let upper = &p.c2 - &p.h1 + &c.b + ((h - &p.h1).abs() / SECOND) * rho;
-                if lo.as_ref().is_none_or(|(previous, _)| &lower > previous) {
-                    lo = Some((lower, p.row));
-                }
-                if hi.as_ref().is_none_or(|(previous, _)| &upper < previous) {
-                    hi = Some((upper, p.row));
-                }
-            }
+            drift_bounds(c, p, h, &mut lo, &mut hi);
         }
 
         let (Some(before), Some(after)) = (before, after) else {
@@ -467,6 +549,25 @@ impl Mapping<'_> {
             excess_width: width > c.width,
             width,
         }))
+    }
+}
+
+fn drift_bounds(
+    c: &Clock,
+    p: &Probe,
+    h: &BigInt,
+    lo: &mut Option<(BigInt, usize)>,
+    hi: &mut Option<(BigInt, usize)>,
+) {
+    if let Some(rho) = c.rho {
+        let lower = &p.c3 - &p.h4 - &c.b - ((h - &p.h4).abs() / SECOND) * rho;
+        let upper = &p.c2 - &p.h1 + &c.b + ((h - &p.h1).abs() / SECOND) * rho;
+        if lo.as_ref().is_none_or(|(previous, _)| &lower > previous) {
+            *lo = Some((lower, p.row));
+        }
+        if hi.as_ref().is_none_or(|(previous, _)| &upper < previous) {
+            *hi = Some((upper, p.row));
+        }
     }
 }
 
@@ -525,6 +626,80 @@ fn calibration(mapping: &Mapping<'_>, holdouts: &[Probe], faults: &mut Faults) -
     }))
 }
 
+enum FrameTiming {
+    Fault(&'static str),
+    Bounds { lower: Value, upper: Option<Value> },
+    Untimed,
+}
+
+impl FrameTiming {
+    fn apply(self, frame: &mut Value, faults: &mut Faults) -> bool {
+        let negative_latency = matches!(self, FrameTiming::Fault("negative_latency"));
+        match self {
+            FrameTiming::Fault(fault) => {
+                faults.insert(fault);
+            }
+            FrameTiming::Bounds { lower, upper } => {
+                frame["lower_ns"] = lower;
+                if let Some(upper) = upper {
+                    frame["upper_ns"] = upper;
+                }
+            }
+            FrameTiming::Untimed => {}
+        }
+        negative_latency
+    }
+}
+
+fn frame_timing(lookup: &Lookup, outcome: Outcome, elapsed: BigInt, clock: &Clock) -> FrameTiming {
+    if let Some(fault) = lookup.fault() {
+        return FrameTiming::Fault(fault);
+    }
+    if let Some(interval) = lookup.interval()
+        && matches!(outcome, Outcome::Matched | Outcome::Censored)
+    {
+        let lo = &elapsed - &interval.hi - &clock.e;
+        let hi = elapsed - &interval.lo + &clock.e;
+        if hi.sign() == Sign::Minus {
+            return FrameTiming::Fault("negative_latency");
+        }
+        return FrameTiming::Bounds {
+            lower: number(lo.max(BigInt::ZERO).div_floor(&clock.unit)),
+            upper: (outcome == Outcome::Matched).then(|| number(hi.div_ceil(&clock.unit))),
+        };
+    }
+    FrameTiming::Untimed
+}
+
+fn display_stamp(
+    c: &Clock,
+    outcome: Outcome,
+    display: &Value,
+    displays: &mut HashSet<BigInt>,
+) -> Result<BigInt> {
+    Ok(if outcome == Outcome::Matched {
+        let stamp = c.client(uint(display, "client tick")?)?;
+        if stamp > c.cutoff || !displays.insert(stamp.clone()) {
+            return Err("invalid display".into());
+        }
+        stamp
+    } else {
+        if !display.is_null() {
+            return Err("unexpected display".into());
+        }
+        c.cutoff.clone()
+    })
+}
+
+fn parse_frame<'a>(row: &'a Value, c: &Clock) -> Result<(u64, u64, BigInt, Outcome, &'a Value)> {
+    let [epoch, id, tick, outcome, display] = fixed(row)?;
+    let epoch = uint(epoch, "epoch")?;
+    let id = uint(id, "frame id")?;
+    let host = c.host(uint(tick, "host tick")?)?;
+    let outcome = Outcome::from_value(outcome)?;
+    Ok((epoch, id, host, outcome, display))
+}
+
 fn frame_bounds(
     mapping: &Mapping<'_>,
     frames: &[Value],
@@ -537,48 +712,16 @@ fn frame_bounds(
     let mut previous = c.start.clone();
     let mut output = Vec::with_capacity(frames.len());
     for row in frames {
-        let [epoch, id, tick, outcome, display] = fixed(row)?;
-        let epoch = uint(epoch, "epoch")?;
-        let id = uint(id, "frame id")?;
-        let host = c.host(uint(tick, "host tick")?)?;
-        let outcome = Outcome::from_value(outcome)?;
+        let (epoch, id, host, outcome, display) = parse_frame(row, c)?;
         if last_id.get(&epoch).is_some_and(|&last| id <= last) || host < previous || host >= c.end {
             return Err("invalid capture ledger".into());
         }
         last_id.insert(epoch, id);
-        let d = if outcome == Outcome::Matched {
-            let stamp = c.client(uint(display, "client tick")?)?;
-            if stamp > c.cutoff || !displays.insert(stamp.clone()) {
-                return Err("invalid display".into());
-            }
-            stamp
-        } else {
-            if !display.is_null() {
-                return Err("unexpected display".into());
-            }
-            c.cutoff.clone()
-        };
+        let d = display_stamp(c, outcome, display, &mut displays)?;
         let mut frame = json!({"stream_epoch": epoch, "frame_id": id, "outcome": outcome.name()});
         let lookup = mapping.at(&host)?;
-        let mut negative_latency = false;
-        if let Some(fault) = lookup.fault() {
-            faults.insert(fault);
-        } else if let Some(interval) = lookup.interval()
-            && matches!(outcome, Outcome::Matched | Outcome::Censored)
-        {
-            let elapsed = d - &host;
-            let lo = &elapsed - &interval.hi - &c.e;
-            let hi = elapsed - &interval.lo + &c.e;
-            if hi.sign() == Sign::Minus {
-                negative_latency = true;
-                faults.insert("negative_latency");
-            } else {
-                frame["lower_ns"] = number(lo.max(BigInt::ZERO).div_floor(&c.unit));
-                if outcome == Outcome::Matched {
-                    frame["upper_ns"] = number(hi.div_ceil(&c.unit));
-                }
-            }
-        }
+        let timing = frame_timing(&lookup, outcome, d - &host, c);
+        let negative_latency = timing.apply(&mut frame, faults);
         if let Some(details) = &mut audit {
             let mut detail = lookup.detail(c);
             if negative_latency {
@@ -589,9 +732,14 @@ fn frame_bounds(
         previous = host;
         output.push(frame);
     }
+    invalidate_faulted_frames(&mut output, faults);
+    Ok(output)
+}
+
+fn invalidate_faulted_frames(output: &mut Vec<Value>, faults: &Faults) {
     if !faults.is_empty() {
         // Clock faults invalidate every timed bound while preserving the denominator.
-        for frame in &mut output {
+        for frame in output {
             if matches!(frame["outcome"].as_str(), Some("censored" | "matched")) {
                 frame["outcome"] = json!("unknown");
                 let map = frame.as_object_mut().expect("cohort frame object");
@@ -600,7 +748,6 @@ fn frame_bounds(
             }
         }
     }
-    Ok(output)
 }
 
 fn check_row_counts(frames: usize, probes: usize) -> Result<()> {
@@ -608,6 +755,76 @@ fn check_row_counts(frames: usize, probes: usize) -> Result<()> {
         return Err("invalid row count".into());
     }
     Ok(())
+}
+
+fn apply_evidence_faults(
+    evidence: &serde_json::Map<String, Value>,
+    clock: &mut Clock,
+    faults: &mut Faults,
+) {
+    if evidence["clocks_continuous"] == false {
+        faults.insert("clock_discontinuity");
+    }
+    if evidence["errors_justified"] == false {
+        faults.insert("unjustified_errors");
+    }
+    if clock.rho.is_some() && evidence["rate_justified"] == false {
+        faults.insert("unjustified_rate");
+        clock.rho = None;
+    }
+}
+
+fn add_probe_report(
+    report: &mut Value,
+    statuses: &[&str],
+    anchors: &[Probe],
+    holdouts: &[Probe],
+    clock: &Clock,
+) {
+    let mut counts = BTreeMap::new();
+    for &status in statuses {
+        *counts.entry(status).or_insert(0) += 1;
+    }
+    report["probe_counts"] = json!(counts);
+    report["probe_status"] = json!(statuses);
+    let mut rtts: Vec<_> = anchors
+        .iter()
+        .chain(holdouts)
+        .map(|p| (&p.h4 - &p.h1) - (&p.c3 - &p.c2))
+        .collect();
+    rtts.sort_unstable();
+    report["nominal_rtt_p95_ns"] = if rtts.is_empty() {
+        Value::Null
+    } else {
+        let p95 = &rtts[(95 * rtts.len() - 1) / 100];
+        json!(clock.ns(p95, p95))
+    };
+}
+
+fn finish_report(
+    data: &Value,
+    output: Vec<Value>,
+    faults: Faults,
+    mut report: Value,
+    mode: Mode,
+) -> Result<Value> {
+    let mut attestations: serde_json::Map<_, _> = score::EVIDENCE
+        .into_iter()
+        .map(|name| (name.into(), data["evidence"][name].clone()))
+        .collect();
+    if !faults.is_empty() {
+        report["client_start_ns"] = Value::Null;
+        attestations["measurement_qualified"] = json!(false);
+    }
+    let cohort =
+        json!({"cohort_size": data["cohort_size"], "evidence": attestations, "frames": output});
+    let validated = score::validate(&cohort)?;
+    if mode == Mode::Cohort {
+        Ok(cohort)
+    } else {
+        report["score"] = score::report(&validated);
+        Ok(report)
+    }
 }
 
 fn analyze(data: &Value, mode: Mode) -> Result<Value> {
@@ -631,39 +848,13 @@ fn analyze(data: &Value, mode: Mode) -> Result<Value> {
         holdouts,
         statuses,
     } = partition(probes, &clock, &mut faults)?;
-    if evidence["clocks_continuous"] == false {
-        faults.insert("clock_discontinuity");
-    }
-    if evidence["errors_justified"] == false {
-        faults.insert("unjustified_errors");
-    }
-    if clock.rho.is_some() && evidence["rate_justified"] == false {
-        faults.insert("unjustified_rate");
-        clock.rho = None;
-    }
+    apply_evidence_faults(evidence, &mut clock, &mut faults);
     let mapping = Mapping {
         clock: &clock,
         anchors: &anchors,
     };
     let mut report = calibration(&mapping, &holdouts, &mut faults)?;
-    let mut counts = BTreeMap::new();
-    for &status in &statuses {
-        *counts.entry(status).or_insert(0) += 1;
-    }
-    report["probe_counts"] = json!(counts);
-    report["probe_status"] = json!(statuses);
-    let mut rtts: Vec<_> = anchors
-        .iter()
-        .chain(&holdouts)
-        .map(|p| (&p.h4 - &p.h1) - (&p.c3 - &p.c2))
-        .collect();
-    rtts.sort_unstable();
-    report["nominal_rtt_p95_ns"] = if rtts.is_empty() {
-        Value::Null
-    } else {
-        let p95 = &rtts[(95 * rtts.len() - 1) / 100];
-        json!(clock.ns(p95, p95))
-    };
+    add_probe_report(&mut report, &statuses, &anchors, &holdouts, &clock);
 
     let mut details = (mode == Mode::Audit).then(Vec::new);
     let output = frame_bounds(&mapping, frames, &mut faults, details.as_mut())?;
@@ -671,23 +862,7 @@ fn analyze(data: &Value, mode: Mode) -> Result<Value> {
         report["frame_mapping"] = json!(details);
     }
     report["faults"] = json!(faults);
-    let mut attestations: serde_json::Map<_, _> = score::EVIDENCE
-        .into_iter()
-        .map(|name| (name.into(), evidence[name].clone()))
-        .collect();
-    if !faults.is_empty() {
-        report["client_start_ns"] = Value::Null;
-        attestations["measurement_qualified"] = json!(false);
-    }
-    let cohort =
-        json!({"cohort_size": data["cohort_size"], "evidence": attestations, "frames": output});
-    let validated = score::validate(&cohort)?;
-    if mode == Mode::Cohort {
-        Ok(cohort)
-    } else {
-        report["score"] = score::report(&validated);
-        Ok(report)
-    }
+    finish_report(data, output, faults, report, mode)
 }
 
 pub fn run(path: &Path, mode: Mode) -> Result<Value> {
