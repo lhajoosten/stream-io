@@ -4,6 +4,19 @@ Run `cargo +1.100.1 test --frozen --manifest-path tools/windows-hardware/Cargo.t
 for the installer policy, accessibility defaults and mocked lifecycle.
 The `lifecycle <source>` form retains the GitHub-hosted Windows job guard.
 
+## Hosted rehearsal
+
+The manual [Windows installer rehearsal](../../.github/workflows/windows-rehearsal.yml)
+runs on protected `main` in `lhajoosten/stream-io`. It checks out the dispatch
+revision and derives a `hardware-preview-<first 12 SHA characters>` tag. One
+disposable Windows runner builds the unsigned-preview unified installer, checks
+its inventory and hashes, then installs and removes each role without launching the apps.
+A separate clean runner executes `lifecycle <source>` with synthetic fixtures
+for cancellation, upgrades and removal. The workflow publishes and uploads
+nothing and does not access physical devices. Inspect the job logs for the
+revision and results; this rehearsal does not replace the interactive or
+hardware acceptance checks below.
+
 ## Run the automated lifecycle locally
 
 Use a fresh disposable x64 Windows VM with an unlocked interactive desktop
