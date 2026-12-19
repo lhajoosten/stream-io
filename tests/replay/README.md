@@ -38,6 +38,19 @@ The outcome distinguishes cancellation before video and the supported interrupte
 
 The stage breakdown uses the same outcome and history eligibility rules as import, with the additional 60 fps profiles above. Import and native replay remain 120 fps only. It supports complete pairs, the recorded mismatch/EOF combination and cancellations before video. A completed report with a withheld or otherwise unpainted picture is excluded. Reports must have matching run keys, roles, profile, intact retained history and consistent stage ticks. The stage breakdown also rejects unknown or wrong-role event codes. A rejected report means inspect the originals. Never fill gaps by matching wall times.
 
+For incomplete evidence, run the separate read-only diagnostic command.
+
+```sh
+cargo run --frozen --manifest-path tests/replay/Cargo.toml -- inspect /path/to/host.json /path/to/laptop.json
+cargo run --frozen --manifest-path tests/replay/Cargo.toml -- inspect /path/to/host.json -
+```
+
+Use `-` for exactly one missing peer. Supplied reports must have the correct roles, a supported paired profile and matching run keys. Inspection accepts other interruptions, unpainted pictures and truncated histories. It validates event values, ordered picture ticks, prerequisites and transport state. Missing transport prerequisites are allowed only before a declared evicted prefix. Native helper records can be omitted independently, so their absence is unknown. Inspection does not change `stages`, `import` or `pair` eligibility.
+
+Each side reports a bounded outcome, with unsupported interruptions grouped as `other_interruption`, along with the observed total, retained count, history completeness, per-stage retained counts and last observed stage in local receipt order. The laptop also counts retained receives without a retained paint. This does not establish a drop, particularly with truncated history. A missing side is null, truncated counts exclude evicted rows and a null last stage means no retained event was observed.
+
+The common tick is the latest scheduled tick explicitly present in both host sends and laptop receives. Null means none is known. These observations do not prove causes, elapsed time or physical presentation. Native helper records can be omitted before observation, including when a history is intact. Output excludes report strings, identifiers and connection details. Keep originals private and never compare device clocks.
+
 ## Reference pair and recorded evidence
 
 | Role | CPU and RAM | GPU and driver | Independent check |

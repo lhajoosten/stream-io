@@ -453,3 +453,165 @@ fn control_stages_reject_mismatched_profiles_out_of_range_ticks_and_window() {
     pair.laptop["mbps"] = json!(60);
     assert!(!pair.run("stages").status.success());
 }
+
+#[test]
+fn inspect_reports_interruptions_unpainted_and_truncated_histories() {
+    let mut pair = Pair::new(60);
+    pair.host["outcome"] = json!("timeout");
+    pair.host["incident"] = json!({"cause":"private-sentinel"});
+    pair.laptop["outcome"] = json!("failed");
+    let events = pair.laptop["events"].as_array_mut().unwrap();
+    events.retain(|e| !(e[0] == 7 && e[1] == 3));
+    events.push(json!([8, 3, 0, 2]));
+    pair.laptop["observed"] = json!(events.len());
+    let output = pair.run("inspect");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("private-sentinel"));
+    let result: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(result["last_common_sent_received_tick"], 3);
+    assert_eq!(result["laptop"]["history"], "complete");
+    assert_eq!(result["host"]["outcome"], "other_interruption");
+    assert_eq!(
+        result["laptop"]["retained_receives_without_retained_paint"],
+        1
+    );
+    assert_eq!(
+        result["laptop"]["last_observed_stage"],
+        json!({"name":"withheld_picture", "tick":3})
+    );
+    assert!(!pair.run("stages").status.success());
+    assert!(!pair.run("import").status.success());
+    let h = pair.dir.join("ineligible-host.json");
+    let l = pair.dir.join("ineligible-laptop.json");
+    fs::write(&h, pair.host.to_string()).unwrap();
+    fs::write(&l, pair.laptop.to_string()).unwrap();
+    let replay = Command::new(env!("CARGO_BIN_EXE_stream-replay"))
+        .args([
+            "pair",
+            h.to_str().unwrap(),
+            h.to_str().unwrap(),
+            l.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!replay.status.success());
+    assert!(replay.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&replay.stderr).contains("unsupported outcome pair"));
+
+    let events = pair.host["events"].as_array_mut().unwrap();
+    let original = std::mem::take(events);
+    // Fill an extended tail, then evict its oldest observed event.
+    events.extend((0..32758).map(|tick| json!([2, tick % 1800, 1, 0])));
+    events.extend(original);
+    pair.host["observed"] = json!(32769);
+    let output = pair.run("inspect");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["host"]["history"], "truncated");
+    assert_eq!(result["host"]["observed_events"], 32769);
+    assert_eq!(result["host"]["retained_events"], 32768);
+    assert!(!pair.run("stages").status.success());
+    assert!(!pair.run("import").status.success());
+    for event in pair.laptop["events"].as_array_mut().unwrap() {
+        if event[1] == 3 {
+            event[1] = json!(4);
+        }
+    }
+    assert!(!pair.run("inspect").status.success());
+    for event in pair.laptop["events"].as_array_mut().unwrap() {
+        if event[1] == 4 {
+            event[1] = json!(3);
+        }
+    }
+    pair.host["events"].as_array_mut().unwrap().remove(0);
+    assert!(!pair.run("inspect").status.success());
+}
+
+#[test]
+fn inspect_rejects_malformed_and_unbound_histories() {
+    for (host, row) in [
+        (true, json!([13, 0, 0, 0])),
+        (false, json!([11, 0, 0, 1])),
+        (true, json!([255, 0, 0, 0])),
+        (false, json!([7, 1800, 0, 0])),
+    ] {
+        let mut pair = Pair::new(60);
+        let report = if host {
+            &mut pair.host
+        } else {
+            &mut pair.laptop
+        };
+        let events = report["events"].as_array_mut().unwrap();
+        events.push(row);
+        report["observed"] = json!(events.len());
+        let output = pair.run("inspect");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    let mut pair = Pair::new(60);
+    pair.laptop["run"][0] = json!(43);
+    assert!(!pair.run("inspect").status.success());
+    pair.laptop["run"][0] = json!(42);
+    pair.laptop["events"][0][1] = json!(1);
+    assert!(!pair.run("inspect").status.success());
+    pair.laptop["events"][0][1] = json!(0);
+    pair.laptop["observed"] = json!(9);
+    assert!(!pair.run("inspect").status.success());
+}
+
+#[test]
+fn inspect_accepts_one_role_without_fabricating_peer_evidence() {
+    let pair = Pair::new(60);
+    let host = pair.dir.join("single-host.json");
+    fs::write(&host, pair.host.to_string()).unwrap();
+    let run = |h: &str, l: &str| {
+        Command::new(env!("CARGO_BIN_EXE_stream-replay"))
+            .args(["inspect", h, l])
+            .output()
+            .unwrap()
+    };
+    let output = run(host.to_str().unwrap(), "-");
+    assert!(output.status.success());
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(summary["laptop"].is_null());
+    assert!(summary["last_common_sent_received_tick"].is_null());
+    assert!(!run("-", "-").status.success());
+    assert!(!run("-", host.to_str().unwrap()).status.success());
+}
+
+#[test]
+fn inspect_treats_missing_helper_rows_as_unknown() {
+    let mut pair = Pair::new(60);
+    let events = pair.host["events"].as_array_mut().unwrap();
+    events.retain(|e| ![1, 20, 3].contains(&e[0].as_u64().unwrap()));
+    pair.host["observed"] = json!(events.len());
+    let output = pair.run("inspect");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["host"]["helper_observations"], "may_be_omitted");
+    assert_eq!(result["last_common_sent_received_tick"], 3);
+    assert!(!pair.run("stages").status.success());
+    assert!(!pair.run("import").status.success());
+}
+
+#[test]
+fn inspect_rejects_transport_orphans_in_an_intact_history() {
+    let mut pair = Pair::new(60);
+    let events = pair.laptop["events"].as_array_mut().unwrap();
+    events.push(json!([14, 4, 0, 0]));
+    pair.laptop["observed"] = json!(events.len());
+    assert!(!pair.run("inspect").status.success());
+}
