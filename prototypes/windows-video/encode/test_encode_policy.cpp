@@ -625,6 +625,46 @@ void check_share_policy() {
           ::parse({"exe", "--live-synthetic", "2", "--mbps", "120"}).mode == EncodeMode::invalid &&
           ::parse({"exe", "--sustained", "2", "--mbps", "240"}).mode == EncodeMode::invalid,
           "desktop bitrate exposed to unrelated commands");
+    struct DurationCase { const char* command; ShareDuration duration; unsigned seconds; const char* digits; };
+    for (const auto& test : {DurationCase{"--share-display-1m", ShareDuration::minutes_1, 60, "001"},
+                             DurationCase{"--share-display-5m", ShareDuration::minutes_5, 300, "005"},
+                             DurationCase{"--share-display-15m", ShareDuration::minutes_15, 900, "015"},
+                             DurationCase{"--share-display-60m", ShareDuration::minutes_60, 3600, "060"}}) {
+        const auto chosen = select({"exe", test.command, "2", "0", device, luid, output, "--mbps", "240"});
+        check(chosen && chosen->duration == test.duration && chosen->preset.bitrate_bps == 240'000'000,
+              "duration launch and bitrate");
+        const char profile = pattern_rate == 120 ? (pattern_height == 1440 ? 'C' : pattern_height == 1600 ? 'D' : 'E')
+                                                 : (pattern_height == 1440 ? 'B' : 'A');
+        const auto marker = std::string("M") + profile + test.digits + " ";
+        const auto peer = marker + "0123456789ABCDEF\n";
+        check(peer_hint(peer, test.duration) == "0123456789ABCDEF" &&
+              peer_hint(peer, ShareDuration::session).empty() && peer_hint(peer).empty(), "duration greeting");
+        for (char other : {'A', 'B', 'C', 'D', 'E'}) {
+            if (other != profile) check(peer_hint(std::string("M") + other + test.digits + " 0123456789ABCDEF\n", test.duration).empty(), "wrong profile greeting");
+        }
+        for (const auto* digits : {"001", "005", "015", "060", "000", "065"}) {
+            if (std::string_view(digits) != test.digits)
+                check(peer_hint(std::string("M") + profile + digits + " 0123456789ABCDEF\n", test.duration).empty(), "wrong duration greeting");
+        }
+        Consent consent(0, test.duration);
+        consent.approve(1);
+        check(consent.status(1 + 1000ULL * (test.seconds + 15) - 1) == State::sharing &&
+              consent.status(1 + 1000ULL * (test.seconds + 15)) == State::failed, "consent deadline");
+        Progress progress(frequency, test.duration);
+        check(progress.session() && progress.duration() == test.seconds * frequency &&
+              !progress.expired((test.seconds + 5) * frequency - 1) &&
+              progress.expired((test.seconds + 5) * frequency), "duration schedule");
+        const auto discard = [](std::string_view) {};
+        live::Stream wire(share_preset, test.duration);
+        wire.frame(0, 100, 101, "x", discard);
+        wire.frame(test.seconds * pattern_rate - 1, 100 + test.seconds * 1'000'000ULL, 100 + test.seconds * 1'000'000ULL, "x", discard);
+        rejects([&] { wire.frame(test.seconds * pattern_rate, 100 + test.seconds * 1'000'000ULL, 100 + test.seconds * 1'000'000ULL, "x", discard); });
+        live::Stream span(share_preset, test.duration);
+        span.frame(0, 100, 101, "x", discard);
+        rejects([&] { span.frame(1, 101 + test.seconds * 1'000'000ULL, 101 + test.seconds * 1'000'000ULL, "x", discard); });
+    }
+    check(!select({"exe", "--share-display-01m", "2", "0", device, luid, output}) &&
+          !select({"exe", "--share-display-65m", "2", "0", device, luid, output}), "invalid duration launch");
     constexpr std::string_view trials[] = {"VIEW1 ", "QHD15 ", "H1415 ", "H1615 ", "H1815 "};
     constexpr std::string_view sessions[] = {"PLAY1 ", "QHD65 ", "H1465 ", "H1665 ", "H1865 "};
     constexpr auto profile = pattern_rate == 120

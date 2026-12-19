@@ -914,7 +914,8 @@ int main(int argc, char** argv) {
                    stderr);
 #endif
 #ifndef STREAM_IO_SYNTHETIC_KIT
-        std::fputs("Display modes only: append --mbps 120 or --mbps 240 to override the default.\n", stderr);
+        std::fputs("Additional display modes: --live-display-1m|--live-display-5m|--live-display-15m|--live-display-60m <index>.\n"
+                   "Display modes only: append --mbps 120 or --mbps 240 to override the default.\n", stderr);
 #endif
         return static_cast<int>(Exit::usage);
     }

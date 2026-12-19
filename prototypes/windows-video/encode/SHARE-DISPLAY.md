@@ -293,3 +293,19 @@ independent display events and calibrated uncertainty required for the
 all-capture latency gate. A software paint is distinct from observed output.
 Keep hardware attribution, actual cadence, physical behavior and the
 50 ms p95 gate unverified until independently reproduced. Keep #146 gated.
+
+### Installed desktop duration modes
+
+The supervisor can select `--share-display-1m`, `--share-display-5m`,
+`--share-display-15m`, or `--share-display-60m` with the same display selection
+and optional bitrate arguments as the existing host commands. The viewer selects
+the matching `--live-display-1m`, `--live-display-5m`, `--live-display-15m`,
+or `--live-display-60m` command. The owner prompt and viewer title show the
+selected limit. The source tick count and acquisition span are bounded by that
+limit; the existing drain and transfer grace periods remain in effect.
+
+The local supervisor greeting uses `M` followed by the profile letter and a
+three-digit minute count, then a space and the existing peer hint. Profiles
+`A`, `B`, `C`, `D`, and `E` select 1080p60, 1440p60, 1440p120, 1600p120,
+and 1800p120 respectively. For example, `MC015` selects 1440p120 for 15
+minutes. A greeting for another duration or profile is rejected.

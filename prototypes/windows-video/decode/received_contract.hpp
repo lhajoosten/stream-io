@@ -79,7 +79,7 @@ public:
 
     explicit ReceivedDeadlines(Clock::time_point now, ShareDuration duration = ShareDuration::trial)
         : absolute_(now + std::chrono::seconds(60)), idle_(absolute_),
-          budget_(duration == ShareDuration::session ? session_budget_seconds : 30u) {}
+          budget_(extended(duration) ? duration_seconds(duration) + 15 : 30u) {}
 
     void progress(Clock::time_point now) {
         if (!started_) {

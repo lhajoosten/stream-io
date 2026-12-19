@@ -55,7 +55,7 @@ struct Frame {
 
     bool valid_after(const std::optional<Frame>& previous,
                      ShareDuration length = ShareDuration::trial) const {
-        const auto limit = length == ShareDuration::session ? session_ticks : tick_limit;
+        const auto limit = extended(length) ? duration_seconds(length) * pattern_rate : tick_limit;
         if (tick >= limit || encoded < source || !size || size > max_payload) return false;
         if (!previous) return tick == 0;
         return tick > previous->tick && source >= previous->source && encoded >= previous->encoded;
@@ -68,7 +68,7 @@ class Stream {
 public:
     explicit Stream(EncodePreset preset, ShareDuration length = ShareDuration::trial)
         : bitrate_(preset.bitrate_bps), length_(length) {
-        if ((length_ == ShareDuration::session || pattern_rate == 120) &&
+        if ((extended(length_) || pattern_rate == 120) &&
             !valid_display_bitrate(bitrate_)) {
             throw std::invalid_argument("display bitrate");
         }
@@ -79,8 +79,8 @@ public:
                std::string_view payload, Write write) {
         const Frame next{tick, source, encoded, payload.size()};
         if (!next.valid_after(previous_, length_) ||
-            (length_ == ShareDuration::session && previous_ &&
-             !within_session_span(first_source_, source))) {
+            (extended(length_) && previous_ &&
+             !within_session_span(first_source_, source, length_))) {
             throw std::invalid_argument("live frame");
         }
         char header[32] = {'S', 'I', 'O', '1'};
