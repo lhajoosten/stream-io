@@ -575,3 +575,327 @@ mod tests {
         assert!(join(&h, &l, false).is_err());
     }
 }
+
+#[derive(Serialize)]
+pub struct Inspection {
+    fps: u32,
+    mbps: u32,
+    host: Option<InspectionSide>,
+    laptop: Option<InspectionSide>,
+    // A shared scheduled source tick, not a comparison of device clocks.
+    last_common_sent_received_tick: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct InspectionSide {
+    outcome: &'static str,
+    history: &'static str,
+    observed_events: usize,
+    retained_events: usize,
+    retained_receives_without_retained_paint: Option<usize>,
+    last_observed_stage: Option<ObservedStage>,
+    stages: Vec<StageCount>,
+}
+
+#[derive(Serialize)]
+struct ObservedStage {
+    name: &'static str,
+    tick: usize,
+}
+
+#[derive(Serialize)]
+struct StageCount {
+    name: &'static str,
+    retained_count: usize,
+    last_observed_tick: Option<usize>,
+}
+
+const HOST_STAGES: &[(u8, &str)] = &[
+    (1, "capture_poll"),
+    (2, "conversion_submission"),
+    (20, "encoder_input"),
+    (3, "encoder_input_to_output"),
+    (4, "scheduled_tick_gap"),
+    (11, "send"),
+    (12, "send_to_acknowledgement"),
+    (16, "full_window_ack_wait"),
+    (17, "oldest_pending_at_send"),
+    (18, "rejected_desktop_updates"),
+];
+const LAPTOP_STAGES: &[(u8, &str)] = &[
+    (13, "receive"),
+    (14, "decoder_handoff"),
+    (15, "decoder_reply"),
+    (21, "decoder_input"),
+    (19, "decoder_input_to_output"),
+    (5, "texture_readback"),
+    (6, "bgra_conversion"),
+    (7, "software_paint"),
+    (8, "withheld_picture"),
+    (9, "waiting_screen_start"),
+    (10, "waiting_screen_end"),
+];
+
+fn inspection_report(path: &Path, host: bool) -> Result<Option<Report>> {
+    if path == Path::new("-") {
+        return Ok(None);
+    }
+    let r = read(path)?;
+    validate_inspection_header(&r, host)?;
+    validate_inspection_history(&r)?;
+    validate_inspection_events(&r)?;
+    Ok(Some(r))
+}
+
+fn validate_inspection_header(r: &Report, host: bool) -> Result<()> {
+    if r.version != 1
+        || r.host != host
+        || !r.paired
+        || r.height != 1440
+        || r.seconds != 15
+        || !r.profile_allowed(true)
+        || !matches!(
+            r.outcome.as_str(),
+            "complete" | "failed" | "cancelled" | "timeout" | "viewer" | "cleanup" | "unavailable"
+        )
+    {
+        return Err("unsupported paired 15-second 1440p profile or report role");
+    }
+    Ok(())
+}
+
+fn validate_inspection_history(r: &Report) -> Result<()> {
+    if r.events.len() > 32768
+        || r.observed < r.events.len()
+        || r.observed > u32::MAX as usize
+        || r.events.iter().any(|e| e.1 >= r.fps as usize * 15)
+    {
+        return Err("invalid history count or tick outside trial");
+    }
+    Ok(())
+}
+
+// A missing prerequisite can only be attributed to an evicted prefix of its
+// own report. Do not infer a missing row from a peer or from elapsed time.
+fn require_ticks(before: &Report, before_code: u8, after: &Report, after_code: u8) -> Result<()> {
+    let prior = before.ticks(before_code)?;
+    let later = after
+        .events
+        .iter()
+        .filter(|e| e.0 == after_code)
+        .map(|e| e.1);
+    if before.events.len() == before.observed
+        && later
+            .into_iter()
+            .any(|tick| prior.binary_search(&tick).is_err())
+    {
+        return Err("stage has no prerequisite tick");
+    }
+    Ok(())
+}
+
+fn validate_inspection_events(r: &Report) -> Result<()> {
+    for &event in &r.events {
+        if !(if r.host {
+            valid_host_native(event) || valid_host_transport(event)
+        } else {
+            valid_laptop(event)
+        }) {
+            return Err("invalid event for report role");
+        }
+    }
+    let codes: &[u8] = if r.host {
+        &[1, 20, 3, 11, 12]
+    } else {
+        &[13, 19, 5, 6, 7, 8]
+    };
+    for &code in codes {
+        r.ticks(code)?;
+    }
+    if r.host {
+        validate_inspection_host(r)?;
+    } else {
+        validate_inspection_laptop(r)?;
+    }
+
+    Ok(())
+}
+
+fn validate_inspection_host(r: &Report) -> Result<()> {
+    for code in [2, 4, 18, 20] {
+        require_ticks(r, 1, r, code)?;
+    }
+    require_ticks(r, 20, r, 3)?;
+    require_ticks(r, 3, r, 11)?;
+    require_ticks(r, 11, r, 12)?;
+    validate_inspection_window(r)
+}
+
+fn validate_inspection_laptop(r: &Report) -> Result<()> {
+    for code in [5, 6, 7, 8, 14, 15, 19, 21] {
+        require_ticks(r, 13, r, code)?;
+    }
+    let paints = r.ticks(7)?;
+    if r.ticks(8)?
+        .iter()
+        .any(|tick| paints.binary_search(tick).is_ok())
+    {
+        return Err("picture is both painted and withheld");
+    }
+    Ok(())
+}
+
+// At an evicted boundary the transport window can contain unknown pictures.
+// Once observed, their identities and all subsequent transitions remain strict.
+fn validate_inspection_window(r: &Report) -> Result<()> {
+    let limit = if r.fps == 60 { 1 } else { 2 };
+    let mut window: VecDeque<Option<usize>> = VecDeque::new();
+    let mut initialized = r.events.len() == r.observed;
+    for &(code, tick, _, depth) in &r.events {
+        if !matches!(code, 11 | 12 | 16 | 17) {
+            continue;
+        }
+        if !initialized {
+            let initial = match code {
+                11 => depth as usize - 1,
+                12 => depth as usize + 1,
+                _ => depth as usize,
+            };
+            if initial > limit {
+                return Err("inconsistent send window");
+            }
+            window.extend(std::iter::repeat_n(None, initial));
+            initialized = true;
+        }
+        observe_inspection_window(&mut window, code, tick, depth, limit)?;
+    }
+    Ok(())
+}
+
+fn observe_inspection_window(
+    window: &mut VecDeque<Option<usize>>,
+    code: u8,
+    tick: usize,
+    depth: u32,
+    limit: usize,
+) -> Result<()> {
+    match code {
+        11 => {
+            if window.len() >= limit || window.len() + 1 != depth as usize {
+                return Err("inconsistent send window");
+            }
+            window.push_back(Some(tick));
+        }
+        12 => {
+            let front = window
+                .pop_front()
+                .ok_or("inconsistent acknowledgement window")?;
+            if front.is_some_and(|old| old != tick) || window.len() != depth as usize {
+                return Err("inconsistent acknowledgement window");
+            }
+        }
+        16 | 17 => inspect_oldest(window, tick, depth)?,
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn inspect_oldest(window: &mut VecDeque<Option<usize>>, tick: usize, depth: u32) -> Result<()> {
+    let front = window
+        .front_mut()
+        .ok_or("inconsistent oldest pending picture")?;
+    if front.is_some_and(|old| old != tick) {
+        return Err("inconsistent oldest pending picture");
+    }
+    *front = Some(tick);
+    if window.len() != depth as usize {
+        return Err("inconsistent oldest pending picture");
+    }
+    Ok(())
+}
+
+fn inspection_side(r: &Report) -> InspectionSide {
+    let definitions = if r.host { HOST_STAGES } else { LAPTOP_STAGES };
+    let stages = definitions
+        .iter()
+        .map(|&(code, name)| {
+            let mut rows = r.events.iter().filter(|e| e.0 == code);
+            let mut count = 0;
+            let mut last = None;
+            for row in rows.by_ref() {
+                count += 1;
+                last = Some(row.1);
+            }
+            StageCount {
+                name,
+                retained_count: count,
+                last_observed_tick: last,
+            }
+        })
+        .collect();
+    let last_observed_stage = r.events.last().and_then(|row| {
+        definitions
+            .iter()
+            .find(|&&(code, _)| code == row.0)
+            .map(|&(_, name)| ObservedStage { name, tick: row.1 })
+    });
+    let received_without_paint = if r.host {
+        None
+    } else {
+        let paints: Vec<_> = r.events.iter().filter(|e| e.0 == 7).map(|e| e.1).collect();
+        Some(
+            r.events
+                .iter()
+                .filter(|e| e.0 == 13 && paints.binary_search(&e.1).is_err())
+                .count(),
+        )
+    };
+    InspectionSide {
+        outcome: match r.outcome.as_str() {
+            "complete" => "complete",
+            "failed" => "failed",
+            "cancelled" => "cancelled",
+            "timeout" | "viewer" | "cleanup" | "unavailable" => "other_interruption",
+            _ => unreachable!(),
+        },
+        retained_receives_without_retained_paint: received_without_paint,
+        history: if r.events.len() == r.observed {
+            "complete"
+        } else {
+            "truncated"
+        },
+        observed_events: r.observed,
+        retained_events: r.events.len(),
+        last_observed_stage,
+        stages,
+    }
+}
+
+pub fn inspect(host: &Path, laptop: &Path) -> Result<Inspection> {
+    let h = inspection_report(host, true)?;
+    let l = inspection_report(laptop, false)?;
+    let profile = h
+        .as_ref()
+        .or(l.as_ref())
+        .ok_or("at least one report is required")?;
+    let mut common = None;
+    if let (Some(h), Some(l)) = (&h, &l) {
+        if !h.matches_pair(l) {
+            return Err("different runs, frame rates or bitrate targets");
+        }
+        require_ticks(h, 11, l, 13)?;
+        require_ticks(l, 13, h, 12)?;
+        let sent = h.ticks(11)?;
+        common = l
+            .ticks(13)?
+            .into_iter()
+            .rfind(|tick| sent.binary_search(tick).is_ok());
+    }
+    Ok(Inspection {
+        fps: profile.fps,
+        mbps: profile.mbps,
+        host: h.as_ref().map(inspection_side),
+        laptop: l.as_ref().map(inspection_side),
+        last_common_sent_received_tick: common,
+    })
+}

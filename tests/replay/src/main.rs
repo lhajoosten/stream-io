@@ -63,6 +63,22 @@ fn verify(native: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn summary(
+    command: &str,
+    host: &Path,
+    laptop: &Path,
+) -> Result<String, Box<dyn std::error::Error>> {
+    if command == "inspect" {
+        Ok(serde_json::to_string_pretty(&report::inspect(
+            host, laptop,
+        )?)?)
+    } else {
+        Ok(serde_json::to_string_pretty(&report::stages(
+            host, laptop,
+        )?)?)
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     match (args.first().and_then(|arg| arg.to_str()), args.as_slice()) {
@@ -70,9 +86,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let t = report::import(host.as_ref(), laptop.as_ref())?;
             println!("{}", serde_json::to_string_pretty(&t)?);
         }
-        (Some("stages"), [_, host, laptop]) => {
-            let summary = report::stages(host.as_ref(), laptop.as_ref())?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
+        (Some(command @ ("inspect" | "stages")), [_, host, laptop]) => {
+            let json = summary(command, host.as_ref(), laptop.as_ref())?;
+            println!("{json}");
         }
         (Some("verify"), [_, exe]) => {
             verify(exe.as_ref())?;
@@ -84,7 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {
             return Err(
-                "usage: stream-replay import HOST LAPTOP | stages HOST LAPTOP | verify NATIVE | pair NATIVE HOST LAPTOP"
+                "usage: stream-replay import HOST LAPTOP | stages HOST LAPTOP | inspect HOST|- LAPTOP|- | verify NATIVE | pair NATIVE HOST LAPTOP"
                     .into(),
             );
         }
