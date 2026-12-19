@@ -162,27 +162,6 @@ fn check_counts(data: &Value, failed: &mut Findings, gaps: &mut Findings) {
     }
 }
 
-fn qualifies(data: &Value, gaps: &Findings, coherent: bool) -> bool {
-    coherent
-        && data["limits"] == expected_limits()
-        && !data["conditions"]["manifest"].is_null()
-        && !data["artifacts"]["calibration"].is_null()
-        && !gaps.contains("clock_probes")
-        && !gaps.contains("observed_duration_mismatch")
-        && !data["counts"]["timing_error_ns"].is_null()
-        && ["interruptions", "crashes"]
-            .iter()
-            .all(|key| data["counts"][key].as_u64() == Some(0))
-        && [
-            "manifest_approved",
-            "conditions_as_declared",
-            "markers_qualified",
-            "clock_qualified",
-        ]
-        .iter()
-        .all(|key| data["attestations"][key] == true)
-}
-
 fn evidence_qualified(
     window: Option<&delivery::Window<'_>>,
     cohort: Option<&score::Cohort<'_>>,
@@ -200,6 +179,10 @@ fn evidence_qualified(
         && score::EVIDENCE
             .iter()
             .all(|key| cohort.evidence[key] == true)
+}
+
+fn summary_qualified(failed: &Findings, gaps: &Findings) -> bool {
+    failed.is_empty() && gaps.is_empty()
 }
 
 fn assess(dir: &Path, rate: u16) -> Result<Assessment> {
@@ -220,15 +203,15 @@ fn assess(dir: &Path, rate: u16) -> Result<Assessment> {
         .map(|d| delivery::validate(&d["delivery"]))
         .transpose()?;
     let frames = cohort.as_ref().map(score::validate).transpose()?;
-    let mut contradictions = Findings::new();
-    endurance::check_ledgers(&data, window.as_ref(), frames.as_ref(), &mut contradictions);
-    let coherent = contradictions.is_empty();
-    gaps.append(&mut contradictions);
+    endurance::check_ledgers(&data, window.as_ref(), frames.as_ref(), &mut gaps);
     let motion = delivery
         .as_ref()
         .map(|d| delivery_1440::report(d, rate))
         .transpose()?;
-    let qualified = qualifies(&data, &gaps, coherent)
+    // Findings already include missing attribution and evidence, conflicting
+    // metadata and direct run failures. Keep scorer results diagnostic until
+    // all of those prerequisites are established.
+    let qualified = summary_qualified(&failed, &gaps)
         && evidence_qualified(window.as_ref(), frames.as_ref())
         && motion.as_ref().is_some_and(|report| {
             report["profile_disposition"] == "pass" && report["motion_continuity"] == "pass"

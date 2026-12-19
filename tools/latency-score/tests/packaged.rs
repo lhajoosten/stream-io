@@ -436,3 +436,95 @@ fn qualified_slow_measurement_and_direct_failure_are_retained() {
             .contains(&json!("profile"))
     );
 }
+
+#[test]
+fn missing_raw_archive_keeps_fast_and_slow_results_unverified() {
+    for delay in [10_000_000, 60_000_000] {
+        let dir = Scratch::new();
+        let mut summary = slow_hour(&dir);
+        let mut delivery: Value =
+            serde_json::from_slice(&fs::read(dir.join("delivery.json")).unwrap()).unwrap();
+        delivery["delivery"]["matched"][0][3] = json!(delay);
+        save_ledger(&dir, &mut summary, "delivery", &delivery);
+        let mut cohort: Value =
+            serde_json::from_slice(&fs::read(dir.join("cohort.json")).unwrap()).unwrap();
+        cohort["frames"][0]["lower_ns"] = json!(delay);
+        cohort["frames"][0]["upper_ns"] = json!(delay);
+        save_ledger(&dir, &mut summary, "cohort", &cohort);
+        summary["artifacts"]["raw"] = Value::Null;
+        write(&dir, &summary);
+        let report = run(&dir);
+        assert_eq!(
+            report["candidate"]["latency"]["conditional_latency_disposition"],
+            if delay == 10_000_000 { "pass" } else { "fail" }
+        );
+        assert_eq!(report["candidate"]["delivery"]["timing"]["cadence"], "fail");
+        assert_unverified_measurement(&report, "latency");
+        assert_unverified_measurement(&report, "cadence");
+        assert!(
+            report["candidate"]["unverified"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("artifacts.raw"))
+        );
+        assert_eq!(report["candidate"]["conditional_result"], "unverified");
+    }
+}
+
+#[test]
+fn attribution_gaps_and_conflicts_do_not_promote_measurement_results() {
+    for scenario in [
+        "attempt",
+        "operator",
+        "revision",
+        "condition",
+        "package_missing",
+        "package_mismatch",
+        "mode",
+        "observation",
+    ] {
+        let dir = Scratch::new();
+        let mut summary = slow_hour(&dir);
+        match scenario {
+            "attempt" | "operator" | "revision" => summary[scenario] = Value::Null,
+            "condition" => summary["conditions"]["machines"] = Value::Null,
+            "package_missing" => summary["package"]["host_installer"] = Value::Null,
+            "package_mismatch" => summary["package"]["laptop_installer"] = json!("c".repeat(64)),
+            "mode" => summary["mode"]["fps"] = json!(60),
+            "observation" => summary["observations"]["audio_audible"] = json!(false),
+            _ => unreachable!(),
+        }
+        write(&dir, &summary);
+        let report = run(&dir);
+        assert_eq!(
+            report["candidate"]["latency"]["conditional_latency_disposition"],
+            "fail"
+        );
+        assert_unverified_measurement(&report, "latency");
+        assert_unverified_measurement(&report, "cadence");
+        if scenario == "package_mismatch" {
+            assert!(
+                report["candidate"]["failed"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("package.installer_mismatch"))
+            );
+        }
+        if scenario == "mode" {
+            assert!(
+                report["candidate"]["failed"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("mode.fps"))
+            );
+        }
+        if scenario == "observation" {
+            assert!(
+                report["candidate"]["failed"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("audio_audible"))
+            );
+        }
+    }
+}
