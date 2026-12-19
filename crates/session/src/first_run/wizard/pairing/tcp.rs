@@ -13,7 +13,7 @@ use windows_sys::Win32::Networking::WinSock::*;
 
 const STARTUP: &str = "Could not start Windows networking. Restart Stream I/O and check that the network is available.";
 const REFUSED: &str = "Found the gaming PC, but TCP 49018 was refused. Check that the PC still shows Ready with the same address. Cancel on both and show a fresh code. A test connection can use up the invitation.";
-const DENIED: &str = "Windows denied the laptop’s connection on TCP 49018. Check the laptop’s network policy on your private network for stream-io-setup-window.exe (installed) or stream-io-first-run.exe (standalone). Keep the firewall on.";
+const DENIED: &str = "Windows denied the laptop’s connection on TCP 49018. Check the laptop’s network policy on your private network for stream-io-setup-window.exe (installed or private kit) or stream-io-first-run.exe (standalone). Keep the firewall on.";
 pub(super) const ROUTE: &str = "Found a PC invitation, but there is no usable route on the selected network. Choose addresses on the same private subnet on both devices. Avoid guest Wi-Fi and check VPN routing.";
 const FAILED: &str = "Found the gaming PC, but could not connect on TCP 49018. Check that the PC still shows Ready and both addresses are on the same private network. Keep the firewall on.";
 
@@ -172,11 +172,11 @@ mod tests {
     fn connection_failure_advice_identifies_the_applicable_program() {
         assert_eq!(
             explain(io::Error::from_raw_os_error(WSAETIMEDOUT)),
-            "Found the gaming PC, but TCP 49018 timed out. If the code is still open, check the PC’s Private inbound rule on TCP 49018 for stream-io-setup-window.exe (installed) or stream-io-first-run.exe (standalone), and check for guest Wi-Fi or client isolation. Keep the firewall on."
+            "Found the gaming PC, but TCP 49018 timed out. If the code is still open, check the PC’s Private inbound rule on TCP 49018 for stream-io-setup-window.exe (installed or private kit) or stream-io-first-run.exe (standalone), and check for guest Wi-Fi or client isolation. Keep the firewall on."
         );
         assert_eq!(
             explain(io::Error::from_raw_os_error(WSAEACCES)),
-            "Windows denied the laptop’s connection on TCP 49018. Check the laptop’s network policy on your private network for stream-io-setup-window.exe (installed) or stream-io-first-run.exe (standalone). Keep the firewall on."
+            "Windows denied the laptop’s connection on TCP 49018. Check the laptop’s network policy on your private network for stream-io-setup-window.exe (installed or private kit) or stream-io-first-run.exe (standalone). Keep the firewall on."
         );
         assert_eq!(
             explain(io::Error::from_raw_os_error(WSAECONNREFUSED)),
