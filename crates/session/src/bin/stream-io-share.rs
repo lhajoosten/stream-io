@@ -103,7 +103,11 @@ fn main() -> ExitCode {
             let mut out = io::stdout().lock();
             let written = match length {
                 ShareLength::Trial => diagnostics::write_report(&mut out, role, &report),
-                ShareLength::UpTo65Minutes => {
+                ShareLength::UpTo65Minutes
+                | ShareLength::OneMinute
+                | ShareLength::FiveMinutes
+                | ShareLength::FifteenMinutes
+                | ShareLength::SixtyMinutes => {
                     diagnostics::write_for(&mut out, role, &report, length)
                 }
             };

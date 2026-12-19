@@ -64,7 +64,7 @@ impl Stream {
             } else {
                 length.ticks()
             },
-            source_span_us: (high_rate || length == ShareLength::UpTo65Minutes)
+            source_span_us: (high_rate || length != ShareLength::Trial)
                 .then_some(u64::from(length.seconds()) * 1_000_000),
         }
     }
@@ -243,6 +243,34 @@ mod tests {
         late[20..28].copy_from_slice(&3_900_000_003u64.to_be_bytes());
         let error = stream.next(&mut late.as_slice()).unwrap_err();
         assert_eq!(classify(error.as_ref()), (Cause::SourceOverrun, None));
+    }
+
+    #[test]
+    fn minute_choices_enforce_tick_and_source_span_bounds() {
+        for length in [
+            ShareLength::OneMinute,
+            ShareLength::FiveMinutes,
+            ShareLength::FifteenMinutes,
+            ShareLength::SixtyMinutes,
+        ] {
+            for fast in [false, true] {
+                let rate = if fast { 60_000_000u32 } else { 8_000_000 };
+                let mut stream = Stream::new(rate, length, fast);
+                assert_eq!(stream.ticks, length.seconds() * if fast { 120 } else { 60 });
+                let mut first = packet(0);
+                first[8..12].copy_from_slice(&rate.to_be_bytes());
+                assert!(!stream.next(&mut first.as_slice()).unwrap());
+                let mut late = first.clone();
+                late[4..8].copy_from_slice(&1u32.to_be_bytes());
+                let timestamp = u64::from(length.seconds()) * 1_000_000 + 2;
+                late[12..20].copy_from_slice(&timestamp.to_be_bytes());
+                late[20..28].copy_from_slice(&timestamp.to_be_bytes());
+                assert!(stream.next(&mut late.as_slice()).is_err());
+                let mut over = first;
+                over[4..8].copy_from_slice(&stream.ticks.to_be_bytes());
+                assert!(stream.next(&mut over.as_slice()).is_err());
+            }
+        }
     }
 
     #[test]

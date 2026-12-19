@@ -25,6 +25,10 @@ use std::{
 pub enum ShareLength {
     Trial,
     UpTo65Minutes,
+    OneMinute,
+    FiveMinutes,
+    FifteenMinutes,
+    SixtyMinutes,
 }
 
 impl ShareLength {
@@ -32,6 +36,10 @@ impl ShareLength {
         match self {
             Self::Trial => 15,
             Self::UpTo65Minutes => 65 * 60,
+            Self::OneMinute => 60,
+            Self::FiveMinutes => 5 * 60,
+            Self::FifteenMinutes => 15 * 60,
+            Self::SixtyMinutes => 60 * 60,
         }
     }
 
@@ -49,10 +57,51 @@ impl ShareLength {
         Duration::from_secs(self.seconds() as u64 + 15)
     }
 
+    const fn tag_index(self) -> (u8, usize) {
+        match self {
+            Self::Trial => (b'1', 0),
+            Self::UpTo65Minutes => (b'2', 1),
+            Self::OneMinute => (b'3', 2),
+            Self::FiveMinutes => (b'4', 3),
+            Self::FifteenMinutes => (b'5', 4),
+            Self::SixtyMinutes => (b'6', 5),
+        }
+    }
+
+    const fn codec_args(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Trial => ("--share-display-once", "--live-display"),
+            Self::UpTo65Minutes => ("--share-display-session", "--live-display-session"),
+            Self::OneMinute => ("--share-display-1m", "--live-display-1m"),
+            Self::FiveMinutes => ("--share-display-5m", "--live-display-5m"),
+            Self::FifteenMinutes => ("--share-display-15m", "--live-display-15m"),
+            Self::SixtyMinutes => ("--share-display-60m", "--live-display-60m"),
+        }
+    }
+
+    #[cfg(any(test, all(windows, not(feature = "loopback-fixture"))))]
+    fn review_duration(self, surface: &Surface) -> &'static str {
+        match self {
+            Self::Trial if matches!(surface, Surface::Window(panel, _) if panel.fast_height().is_some()) => {
+                "up to 1800 ticks (15 seconds)"
+            }
+            Self::Trial => "up to 900 ticks (15 seconds)",
+            Self::UpTo65Minutes => "up to 65 minutes. Stay present throughout",
+            Self::OneMinute => "up to 1 minute. Stay present throughout",
+            Self::FiveMinutes => "up to 5 minutes. Stay present throughout",
+            Self::FifteenMinutes => "up to 15 minutes. Stay present throughout",
+            Self::SixtyMinutes => "up to 60 minutes. Stay present throughout",
+        }
+    }
+
     pub(super) const fn greeting(self) -> &'static str {
         match self {
             Self::Trial => "VIEW1",
             Self::UpTo65Minutes => "PLAY1",
+            Self::OneMinute => "MA001",
+            Self::FiveMinutes => "MA005",
+            Self::FifteenMinutes => "MA015",
+            Self::SixtyMinutes => "MA060",
         }
     }
 }
@@ -182,17 +231,35 @@ impl Panel {
     }
 
     pub(super) fn tags(self, length: ShareLength, rate: Bitrate) -> ([u8; 4], &'static str) {
-        let (prefix, code, short, long) = match self {
-            Self::P1080 => (b"DSP", b'A', "VIEW1", "PLAY1"),
-            Self::P1440 => (b"DQP", b'B', "QHD15", "QHD65"),
-            Self::H1440 => (b"H14", b'C', "H1415", "H1465"),
-            Self::H1600 => (b"H16", b'D', "H1615", "H1665"),
-            Self::H1800 => (b"H18", b'E', "H1815", "H1865"),
+        let (prefix, code, greetings) = match self {
+            Self::P1080 => (
+                b"DSP",
+                b'A',
+                ["VIEW1", "PLAY1", "MA001", "MA005", "MA015", "MA060"],
+            ),
+            Self::P1440 => (
+                b"DQP",
+                b'B',
+                ["QHD15", "QHD65", "MB001", "MB005", "MB015", "MB060"],
+            ),
+            Self::H1440 => (
+                b"H14",
+                b'C',
+                ["H1415", "H1465", "MC001", "MC005", "MC015", "MC060"],
+            ),
+            Self::H1600 => (
+                b"H16",
+                b'D',
+                ["H1615", "H1665", "MD001", "MD005", "MD015", "MD060"],
+            ),
+            Self::H1800 => (
+                b"H18",
+                b'E',
+                ["H1815", "H1865", "ME001", "ME005", "ME015", "ME060"],
+            ),
         };
-        let (duration, greeting) = match length {
-            ShareLength::Trial => (b'1', short),
-            ShareLength::UpTo65Minutes => (b'2', long),
-        };
+        let (duration, index) = length.tag_index();
+        let greeting = greetings[index];
         let opening = match rate {
             Bitrate::Default => [prefix[0], prefix[1], prefix[2], duration],
             Bitrate::Mbps120 => [b'B', b'1', code, duration],
@@ -354,10 +421,7 @@ impl Endpoint {
         match self {
             Self::Host(display) => {
                 command
-                    .arg(match length {
-                        ShareLength::Trial => "--share-display-once",
-                        ShareLength::UpTo65Minutes => "--share-display-session",
-                    })
+                    .arg(length.codec_args().0)
                     .arg(display.adapter.to_string())
                     .arg(display.output.to_string())
                     .arg(&display.device)
@@ -365,12 +429,7 @@ impl Endpoint {
                     .arg(&display.label);
             }
             Self::Laptop(adapter) => {
-                command
-                    .arg(match length {
-                        ShareLength::Trial => "--live-display",
-                        ShareLength::UpTo65Minutes => "--live-display-session",
-                    })
-                    .arg(adapter.to_string());
+                command.arg(length.codec_args().1).arg(adapter.to_string());
             }
         }
     }
@@ -383,13 +442,7 @@ impl Endpoint {
         length: ShareLength,
         surface: &Surface,
     ) -> String {
-        let duration = match length {
-            ShareLength::Trial if matches!(surface, Surface::Window(panel, _) if panel.fast_height().is_some()) => {
-                "up to 1800 ticks (15 seconds)"
-            }
-            ShareLength::Trial => "up to 900 ticks (15 seconds)",
-            ShareLength::UpTo65Minutes => "up to 65 minutes. Stay present throughout",
-        };
+        let duration = length.review_duration(surface);
         let action = match self {
             Self::Host(d) => format!(
                 "Listen for up to 60 seconds for the paired laptop at {}?\n\nAfter authentication, review sharing the entire contents of {} (adapter {}, output {}, PCI {}, LUID {}) in a separate prompt. Keep sensitive windows and notifications off this display.",
@@ -737,6 +790,93 @@ mod tests {
         assert_eq!(long.ticks(), 234_000);
         assert_eq!(long.transfer(), Duration::from_secs(3915));
         assert_ne!(short.greeting(), long.greeting());
+    }
+
+    #[test]
+    fn minute_choices_bind_profiles_rates_arguments_and_budgets() {
+        let profiles = [
+            (Panel::P1080, b'A', *b"DSP"),
+            (Panel::P1440, b'B', *b"DQP"),
+            (Panel::H1440, b'C', *b"H14"),
+            (Panel::H1600, b'D', *b"H16"),
+            (Panel::H1800, b'E', *b"H18"),
+        ];
+        let lengths = [
+            (ShareLength::OneMinute, 60, b'3', "001", "1m"),
+            (ShareLength::FiveMinutes, 300, b'4', "005", "5m"),
+            (ShareLength::FifteenMinutes, 900, b'5', "015", "15m"),
+            (ShareLength::SixtyMinutes, 3600, b'6', "060", "60m"),
+        ];
+        let mut tags = std::collections::HashSet::new();
+        for (panel, _, _) in profiles {
+            for length in [ShareLength::Trial, ShareLength::UpTo65Minutes] {
+                for rate in [Bitrate::Default, Bitrate::Mbps120, Bitrate::Mbps240] {
+                    assert!(tags.insert(panel.tags(length, rate).0));
+                }
+            }
+        }
+        for tag in [*b"PLY1", *b"PLY2", *b"S060", *b"S120"] {
+            assert!(tags.insert(tag));
+        }
+        let host = Endpoint::Host(
+            Display::parse("0", "1", "0x2704", "00000000:0000ABCD", "DISPLAY3").unwrap(),
+        );
+        let laptop = Endpoint::Laptop(7);
+        let profile = Profile {
+            dir: PathBuf::new(),
+            role: Role::Host,
+            root: vec![].into(),
+            identity: vec![].into(),
+            key: vec![],
+            peer: b"abc".to_vec().into(),
+            host: "127.0.0.1:8000".parse().unwrap(),
+            client_ip: "127.0.0.2".parse().unwrap(),
+        };
+        for (length, seconds, suffix, minutes, arg) in lengths {
+            assert_eq!(length.seconds(), seconds);
+            assert_eq!(length.ticks(), seconds * 60);
+            assert_eq!(length.ticks_120(), seconds * 120);
+            assert_eq!(
+                length.transfer(),
+                Duration::from_secs(u64::from(seconds) + 15)
+            );
+            for (endpoint, prefix) in [(&host, "--share-display-"), (&laptop, "--live-display-")] {
+                let mut command = Command::new("codec");
+                endpoint.configure(&mut command, length);
+                assert_eq!(
+                    command.get_args().next().unwrap(),
+                    std::ffi::OsString::from(format!("{prefix}{arg}"))
+                );
+                let text = endpoint.review_text(
+                    &profile,
+                    &[0; 32],
+                    length,
+                    &Surface::Window(Panel::P1080, Bitrate::Default),
+                );
+                assert!(text.contains(&format!("up to {} minute", seconds / 60)));
+                assert!(text.contains("Select Stop in the app"));
+            }
+            for (panel, code, prefix) in profiles {
+                for (rate, expected_prefix) in [
+                    (Bitrate::Default, prefix),
+                    (Bitrate::Mbps120, [b'B', b'1', code]),
+                    (Bitrate::Mbps240, [b'B', b'2', code]),
+                ] {
+                    let (tag, greeting) = panel.tags(length, rate);
+                    assert_eq!(
+                        tag,
+                        [
+                            expected_prefix[0],
+                            expected_prefix[1],
+                            expected_prefix[2],
+                            suffix
+                        ]
+                    );
+                    assert_eq!(greeting, format!("M{}{minutes}", char::from(code)));
+                    assert!(tags.insert(tag));
+                }
+            }
+        }
     }
 
     #[test]
