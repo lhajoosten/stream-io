@@ -7,7 +7,112 @@ use super::{
 use crate::{receive, record};
 use std::io::{ErrorKind, IoSlice, Read, Write};
 
+#[derive(Debug, Clone, Copy)]
+pub(super) enum TimingError {
+    Clock(ClockError),
+    Protocol(ProtocolError),
+    Order(OrderError),
+}
+
+impl std::fmt::Display for TimingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Clock(error) => error.message(),
+            Self::Protocol(error) => error.message(),
+            Self::Order(error) => error.message(),
+        })
+    }
+}
+impl std::error::Error for TimingError {}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ClockError {
+    #[cfg(windows)]
+    ClockUnavailable,
+    ClockDiscontinuity,
+    ReversedHostClock,
+}
+
+impl ClockError {
+    fn message(self) -> &'static str {
+        match self {
+            #[cfg(windows)]
+            Self::ClockUnavailable => "clock unavailable",
+            Self::ClockDiscontinuity => "clock discontinuity",
+            Self::ReversedHostClock => "reversed host clock",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ProtocolError {
+    Ack,
+    Record,
+    Probe,
+}
+
+impl ProtocolError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Ack => "unexpected acknowledgment",
+            Self::Record => "unexpected session record",
+            Self::Probe => "unexpected probe",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum OrderError {
+    UnorderedSend,
+    UnexpectedFirstStamp,
+    InvalidClosingStamp,
+    UnexpectedPriorStamp,
+    OverlappingProbe,
+    UnorderedProbe,
+    CodecOutsideProbes,
+    ProbeCount,
+    InvalidPipelineTiming,
+}
+
+impl OrderError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::UnorderedSend => "unordered send",
+            Self::UnexpectedFirstStamp => "unexpected first stamp",
+            Self::InvalidClosingStamp => "invalid closing stamp",
+            Self::UnexpectedPriorStamp => "unexpected prior stamp",
+            Self::OverlappingProbe => "overlapping probe",
+            Self::UnorderedProbe => "unordered probe",
+            Self::CodecOutsideProbes => "codec outside clock probes",
+            Self::ProbeCount => "probe count",
+            Self::InvalidPipelineTiming => "invalid pipeline timing",
+        }
+    }
+}
+
 pub(super) const MESSAGE_LEN: usize = 52;
+
+pub(super) struct Exchange<'a> {
+    pub tag: &'a [u8; 4],
+    pub packet: &'a [u8],
+    pub channels: Option<(&'a Session, Frame)>,
+    pub trace: Option<(&'a super::trace::Recorder, u32)>,
+}
+
+pub(super) struct PipelinedMessage<'a> {
+    pub packet: &'a [u8],
+    pub end: bool,
+}
+
+pub(super) struct AckReply<'a> {
+    pub id: &'a SessionId,
+    pub channels: Option<(&'a Session, Packet)>,
+}
+
+pub(super) struct ReceivedProbe {
+    pub h1: u64,
+    pub c2: u64,
+}
 
 #[derive(Debug)]
 pub struct Probe {
@@ -37,7 +142,7 @@ fn counter() -> Result<(u64, u64)> {
     } || value < 0
         || hz <= 0
     {
-        return Err("clock unavailable".into());
+        return Err(TimingError::Clock(ClockError::ClockUnavailable).into());
     }
     Ok((value as u64, hz as u64))
 }
@@ -64,7 +169,7 @@ fn stamp(hz: &mut u64) -> Result<u64> {
 }
 fn verify_rate(hz: &mut u64, rate: u64) -> Result<()> {
     if rate == 0 || (*hz != 0 && *hz != rate) {
-        return Err("clock discontinuity".into());
+        return Err(TimingError::Clock(ClockError::ClockDiscontinuity).into());
     }
     *hz = rate;
     Ok(())
@@ -85,6 +190,40 @@ fn message(tag: &[u8; 4], id: &SessionId, fields: [u64; 4]) -> [u8; MESSAGE_LEN]
     bytes
 }
 
+fn receive_opening(
+    tls: &mut impl Read,
+    id: &SessionId,
+    tag: &[u8; 4],
+    channels: Option<&Session>,
+) -> Result<()> {
+    let mut start = [0; 20];
+    tls.read_exact(&mut start)?;
+    if let Some(session) = channels
+        && tag == b"FRM1"
+        && start == record(b"STOP", id)
+    {
+        session.note_host_stop();
+        return Err(Box::new(crate::HostStopped));
+    }
+    if start != record(tag, id) {
+        return Err(TimingError::Protocol(ProtocolError::Record).into());
+    }
+    Ok(())
+}
+
+fn write_packet(tls: &mut impl Write, header: &[u8], packet: &[u8]) -> Result<()> {
+    let mut parts = &mut [IoSlice::new(header), IoSlice::new(packet)][..];
+    while !parts.is_empty() {
+        match tls.write_vectored(parts) {
+            Ok(0) => return Err(std::io::Error::from(ErrorKind::WriteZero).into()),
+            Ok(n) => IoSlice::advance_slices(&mut parts, n),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 impl Timing {
     fn roundtrip_us(&self) -> Option<u64> {
         // PRE1 is startup. Only report completed video exchanges.
@@ -100,11 +239,14 @@ impl Timing {
         profile: &Profile,
         tls: &mut (impl Read + Write),
         id: &SessionId,
-        message_data: (&[u8; 4], &[u8]),
-        channels: Option<(&Session, Frame)>,
-        trace: Option<(&super::trace::Recorder, u32)>,
+        exchange: Exchange<'_>,
     ) -> Result<()> {
-        let (tag, packet) = message_data;
+        let Exchange {
+            tag,
+            packet,
+            channels,
+            trace,
+        } = exchange;
         let n = self.probes.len() as u64;
         let previous = self.probes.last().map_or(0, |p| p.h4);
         if let Some((recorder, _)) = trace {
@@ -138,7 +280,7 @@ impl Timing {
         let h4 = stamp(&mut self.host_hz)?;
         self.push(Probe { h1, c2, c3, h4 })?;
         if h4 < h1 {
-            return Err("reversed host clock".into());
+            return Err(TimingError::Clock(ClockError::ReversedHostClock).into());
         }
         if let Some((recorder, _)) = trace {
             recorder.acked(std::time::Instant::now(), None);
@@ -153,7 +295,7 @@ impl Timing {
         let n = self.probes.len() as u64;
         receive(tls, b"RCV1", id)?;
         if word(tls)? != n {
-            return Err("unexpected acknowledgment".into());
+            return Err(TimingError::Protocol(ProtocolError::Ack).into());
         }
         verify_rate(&mut self.laptop_hz, word(tls)?)?;
         let (c2, c3) = (word(tls)?, word(tls)?);
@@ -167,10 +309,10 @@ impl Timing {
         &mut self,
         tls: &mut impl Write,
         id: &SessionId,
-        packet: &[u8],
+        message_data: PipelinedMessage<'_>,
         pending: &mut Option<u64>,
-        end: bool,
     ) -> Result<Option<u64>> {
+        let PipelinedMessage { packet, end } = message_data;
         let n = self.probes.len() + usize::from(pending.is_some());
         // The first picture has no two-back stamp. END also carries
         // the final picture stamp, after the eight-byte END1 payload.
@@ -179,15 +321,7 @@ impl Timing {
         let header = message(b"FRM2", id, [n as u64, self.host_hz, h1, lagged]);
         // Submit the small probe and the access unit together so rustls
         // can fill the first TLS record without a separate header write.
-        let mut parts = &mut [IoSlice::new(&header), IoSlice::new(packet)][..];
-        while !parts.is_empty() {
-            match tls.write_vectored(parts) {
-                Ok(0) => return Err(std::io::Error::from(ErrorKind::WriteZero).into()),
-                Ok(n) => IoSlice::advance_slices(&mut parts, n),
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        write_packet(tls, &header, packet)?;
         if end {
             let last = self.probes.last().ok_or("missing final picture")?;
             tls.write_all(&last.h4.to_be_bytes())?;
@@ -205,7 +339,7 @@ impl Timing {
         let (c2, c3) = self.read_ack(tls, id)?;
         let h4 = stamp(&mut self.host_hz)?;
         if h4 < h1 || self.probes.last().is_some_and(|p| p.h4 > h4) {
-            return Err("reversed host clock".into());
+            return Err(TimingError::Clock(ClockError::ReversedHostClock).into());
         }
         self.push_ordered(Probe { h1, c2, c3, h4 })
     }
@@ -217,50 +351,44 @@ impl Timing {
         tag: &[u8; 4],
         channels: Option<&Session>,
     ) -> Result<u64> {
-        let mut start = [0; 20];
-        tls.read_exact(&mut start)?;
-        if let Some(session) = channels
-            && tag == b"FRM1"
-            && start == record(b"STOP", id)
-        {
-            session.note_host_stop();
-            return Err(Box::new(crate::HostStopped));
-        }
-        if start != record(tag, id) {
-            return Err("unexpected session record".into());
-        }
+        receive_opening(tls, id, tag, channels)?;
         if word(tls)? != self.probes.len() as u64 {
-            return Err("unexpected probe".into());
+            return Err(TimingError::Protocol(ProtocolError::Probe).into());
         }
         verify_rate(&mut self.host_hz, word(tls)?)?;
         let h1 = word(tls)?;
         if tag == b"FRM2" {
-            let lagged = word(tls)?;
-            let n = self.probes.len();
-            let prior = self.probes.last().ok_or("missing initial probe")?;
-            if h1 < prior.h1 {
-                return Err("unordered send".into());
-            }
-            if n == 1 {
-                if lagged != 0 {
-                    return Err("unexpected first stamp".into());
-                }
-            } else {
-                // PRE must finish before the first picture. Other
-                // replies must precede the send two pictures ahead.
-                let until = if n == 2 { prior.h1 } else { h1 };
-                self.close_stamp(n - 2, lagged, until)?;
-            }
+            self.begin_pipelined(tls, h1)?;
         } else {
             self.previous(tls, h1)?;
         }
         Ok(h1)
     }
 
+    fn begin_pipelined(&mut self, tls: &mut impl Read, h1: u64) -> Result<()> {
+        let lagged = word(tls)?;
+        let n = self.probes.len();
+        let prior = self.probes.last().ok_or("missing initial probe")?;
+        if h1 < prior.h1 {
+            return Err(TimingError::Order(OrderError::UnorderedSend).into());
+        }
+        if n == 1 {
+            if lagged != 0 {
+                return Err(TimingError::Order(OrderError::UnexpectedFirstStamp).into());
+            }
+        } else {
+            // PRE must finish before the first picture. Other
+            // replies must precede the send two pictures ahead.
+            let until = if n == 2 { prior.h1 } else { h1 };
+            self.close_stamp(n - 2, lagged, until)?;
+        }
+        Ok(())
+    }
+
     fn close_stamp(&mut self, index: usize, h4: u64, until: u64) -> Result<()> {
         if h4 < self.probes[index].h1 || h4 > until || (index > 0 && h4 < self.probes[index - 1].h4)
         {
-            return Err("invalid closing stamp".into());
+            return Err(TimingError::Order(OrderError::InvalidClosingStamp).into());
         }
         self.probes[index].h4 = h4;
         Ok(())
@@ -270,7 +398,7 @@ impl Timing {
         let h4 = word(tls)?;
         match self.probes.len() {
             0 if h4 == 0 => Ok(()),
-            0 => Err("unexpected prior stamp".into()),
+            0 => Err(TimingError::Order(OrderError::UnexpectedPriorStamp).into()),
             n => self.close_stamp(n - 1, h4, until),
         }
     }
@@ -283,11 +411,11 @@ impl Timing {
         &mut self,
         profile: &Profile,
         tls: &mut impl Write,
-        id: &SessionId,
-        h1: u64,
-        c2: u64,
-        channels: Option<(&Session, Packet)>,
+        reply: AckReply<'_>,
+        received: ReceivedProbe,
     ) -> Result<()> {
+        let AckReply { id, channels } = reply;
+        let ReceivedProbe { h1, c2 } = received;
         let n = self.probes.len() as u64;
         let roundtrip = self.roundtrip_us();
         profile.try_authorized(|| {
@@ -307,21 +435,32 @@ impl Timing {
         // Each earlier packet probe surrounds delivery to its decoder pipe.
         let first = self.probes.first().ok_or("missing initial probe")?;
         if self.probes.len() != frames.len() + 1 {
-            return Err("probe count".into());
+            return Err(TimingError::Order(OrderError::ProbeCount).into());
         }
         let start = us(first.h4, self.host_hz).ok_or("invalid host stamp")?;
         let finish = us(drained, self.laptop_hz).ok_or("invalid drain stamp")?;
         for (frame, probe) in frames.iter().zip(&self.probes[1..]) {
-            let sent = us(probe.h1, self.host_hz).ok_or("invalid send stamp")?;
-            let received = us(probe.c2, self.laptop_hz).ok_or("invalid receive stamp")?;
-            let decoded = frame.decoded_us.ok_or("no decode stamp")?;
-            if frame.source_us.saturating_add(2) < start
-                || frame.encoded_us > sent.saturating_add(2)
-                || decoded.saturating_add(2) < received
-                || frame.paint_us.unwrap_or(decoded) > finish.saturating_add(2)
-            {
-                return Err("codec outside clock probes".into());
-            }
+            self.check_frame_markers(frame, probe, start, finish)?;
+        }
+        Ok(())
+    }
+
+    fn check_frame_markers(
+        &self,
+        frame: &Frame,
+        probe: &Probe,
+        start: u64,
+        finish: u64,
+    ) -> Result<()> {
+        let sent = us(probe.h1, self.host_hz).ok_or("invalid send stamp")?;
+        let received = us(probe.c2, self.laptop_hz).ok_or("invalid receive stamp")?;
+        let decoded = frame.decoded_us.ok_or("no decode stamp")?;
+        if frame.source_us.saturating_add(2) < start
+            || frame.encoded_us > sent.saturating_add(2)
+            || decoded.saturating_add(2) < received
+            || frame.paint_us.unwrap_or(decoded) > finish.saturating_add(2)
+        {
+            return Err(TimingError::Order(OrderError::CodecOutsideProbes).into());
         }
         Ok(())
     }
@@ -342,7 +481,7 @@ impl Timing {
 
     fn push(&mut self, next: Probe) -> Result<()> {
         if self.probes.last().is_some_and(|p| next.h1 < p.h4) {
-            return Err("overlapping probe".into());
+            return Err(TimingError::Order(OrderError::OverlappingProbe).into());
         }
         self.push_ordered(next)
     }
@@ -354,7 +493,7 @@ impl Timing {
                 .last()
                 .is_some_and(|p| next.c2 < p.c3 || next.h1 < p.h1)
         {
-            return Err("unordered probe".into());
+            return Err(TimingError::Order(OrderError::UnorderedProbe).into());
         }
         self.probes.push(next);
         Ok(())
@@ -395,23 +534,7 @@ impl Report {
         // the tightest two anchors in logarithmic time even for a request
         // near the end of a 234,000-tick session. Keep the two-us margin
         // strict on each side, including clocks with different QPC rates.
-        let lower = frame.source_us.checked_sub(2)?;
-        let upper = frame.source_us.checked_add(2)?;
-        let before = t
-            .probes
-            .partition_point(|p| us(p.h4, t.host_hz).is_some_and(|h4| h4 < lower));
-        let after = t
-            .probes
-            .partition_point(|p| us(p.h1, t.host_hz).is_some_and(|h1| h1 <= upper));
-        let left = t.probes.get(before.checked_sub(1)?)?;
-        let right = t.probes.get(after)?;
-        // An unrepresentable stamp can also stop the second search.
-        // Validate the trailing probe, including its rounding margin.
-        let end = us(right.h4, t.host_hz)?.checked_add(2)?;
-        let start = us(right.h1, t.host_hz)?;
-        if start <= upper || end < start {
-            return None;
-        }
+        let (left, right) = t.paint_anchors(frame.source_us)?;
         let lo = paint
             .saturating_sub(us(right.c2, t.laptop_hz)?)
             .saturating_sub(2);
@@ -422,10 +545,43 @@ impl Report {
     }
 }
 
+impl Timing {
+    fn paint_anchors(&self, source_us: u64) -> Option<(&Probe, &Probe)> {
+        let lower = source_us.checked_sub(2)?;
+        let upper = source_us.checked_add(2)?;
+        let before = self
+            .probes
+            .partition_point(|p| us(p.h4, self.host_hz).is_some_and(|h4| h4 < lower));
+        let after = self
+            .probes
+            .partition_point(|p| us(p.h1, self.host_hz).is_some_and(|h1| h1 <= upper));
+        let left = self.probes.get(before.checked_sub(1)?)?;
+        let right = self.probes.get(after)?;
+        // An unrepresentable stamp can also stop the second search.
+        // Validate the trailing probe, including its rounding margin.
+        let end = us(right.h4, self.host_hz)?.checked_add(2)?;
+        let start = us(right.h1, self.host_hz)?;
+        if start <= upper || end < start {
+            return None;
+        }
+        Some((left, right))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     const ID: SessionId = [0x33; 16];
+
+    #[test]
+    fn clock_rate_failure_preserves_typed_diagnostic() {
+        let error = verify_rate(&mut 1000, 900).unwrap_err();
+        assert_eq!(error.to_string(), "clock discontinuity");
+        assert_eq!(
+            super::super::evidence::classify(error.as_ref()),
+            (super::super::evidence::Cause::Clock, None)
+        );
+    }
 
     #[test]
     fn synthetic_header_and_packet_survive_short_vectored_writes() {
@@ -461,7 +617,15 @@ mod tests {
             };
             let mut t = Timing::default();
             let mut pending = None;
-            let result = t.send_pipelined(&mut out, &ID, b"picture", &mut pending, false);
+            let result = t.send_pipelined(
+                &mut out,
+                &ID,
+                PipelinedMessage {
+                    packet: b"picture",
+                    end: false,
+                },
+                &mut pending,
+            );
             if limit == 0 {
                 assert!(result.is_err());
                 assert_eq!(pending, None);
@@ -492,7 +656,15 @@ mod tests {
         for n in 1..=900 {
             let mut wire = Vec::new();
             let wait = host
-                .send_pipelined(&mut wire, &ID, b"picture", &mut pending, false)
+                .send_pipelined(
+                    &mut wire,
+                    &ID,
+                    PipelinedMessage {
+                        packet: b"picture",
+                        end: false,
+                    },
+                    &mut pending,
+                )
                 .unwrap();
             assert_eq!(word(&mut &wire[20..]).unwrap(), n);
             queue.push_back((now_ms + 40, n));
@@ -531,8 +703,16 @@ mod tests {
             host.confirm_pipelined(&mut pre.as_slice(), &ID, 0).unwrap();
             let mut pending = None;
             let mut send = || {
-                host.send_pipelined(&mut io::sink(), &ID, b"picture", &mut pending, false)
-                    .unwrap()
+                host.send_pipelined(
+                    &mut io::sink(),
+                    &ID,
+                    PipelinedMessage {
+                        packet: b"picture",
+                        end: false,
+                    },
+                    &mut pending,
+                )
+                .unwrap()
             };
             assert!(send().is_none());
             let first = send().unwrap();

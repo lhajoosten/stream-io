@@ -170,6 +170,12 @@ fn io_cause(e: &IoError) -> Cause {
         ErrorKind::ConnectionRefused => Cause::ConnectionRefused,
         ErrorKind::BrokenPipe => Cause::BrokenPipe,
         ErrorKind::UnexpectedEof => Cause::UnexpectedEof,
+        kind => local_io_cause(kind),
+    }
+}
+
+fn local_io_cause(kind: ErrorKind) -> Cause {
+    match kind {
         ErrorKind::WriteZero => Cause::WriteZero,
         ErrorKind::NotConnected => Cause::NotConnected,
         ErrorKind::PermissionDenied => Cause::PermissionDenied,
@@ -183,17 +189,16 @@ fn io_cause(e: &IoError) -> Cause {
 
 pub(super) fn classify(error: &(dyn Error + 'static)) -> (Cause, Option<i32>) {
     if let Some(frame) = error.downcast_ref::<super::wire::FrameError>() {
-        use super::wire::FrameError;
-        let cause = match frame {
-            FrameError::InvalidTick => Cause::InvalidTick,
-            FrameError::InvalidTotal => Cause::InvalidTotal,
-            FrameError::WrongBitrate => Cause::WrongBitrate,
-            FrameError::InvalidTimestamp => Cause::InvalidTimestamp,
-            FrameError::InvalidSize => Cause::InvalidSize,
-            FrameError::InvalidPicture => Cause::InvalidPicture,
-            FrameError::SourceOverrun => Cause::SourceOverrun,
-        };
-        return (cause, None);
+        return (frame_cause(frame), None);
+    }
+    if error.is::<super::decoder::ReceiptError>() {
+        return (Cause::InvalidReceipt, None);
+    }
+    if let Some(timing) = error.downcast_ref::<super::timing::TimingError>() {
+        return (timing_cause(timing), None);
+    }
+    if let Some(transfer) = error.downcast_ref::<super::transfer::TransferError>() {
+        return (transfer_cause(transfer), None);
     }
     if let Some(io) = error.downcast_ref::<IoError>() {
         return (io_cause(io), io.raw_os_error());
@@ -204,38 +209,120 @@ pub(super) fn classify(error: &(dyn Error + 'static)) -> (Cause, Option<i32>) {
     if error.is::<crate::ListenerExpired>() {
         return (Cause::DiscoveryExpired, None);
     }
-    let cause = match error.to_string().as_str() {
-        "peer closed before acknowledgment" => Cause::PeerClosedBeforeAck,
-        "unexpected acknowledgment" => Cause::InvalidAck,
+    (legacy_message_cause(&error.to_string()), None)
+}
+
+fn legacy_message_cause(message: &str) -> Cause {
+    match message {
+        // Shared session framing still emits this diagnostic outside live.
         "unexpected session record" => Cause::InvalidRecord,
-        "unexpected probe" => Cause::InvalidProbe,
-        "clock discontinuity" | "clock unavailable" | "reversed host clock" => Cause::Clock,
-        "unordered send"
-        | "unexpected first stamp"
-        | "invalid closing stamp"
-        | "unexpected prior stamp"
-        | "overlapping probe"
-        | "unordered probe"
-        | "invalid pipeline timing"
-        | "codec outside clock probes"
-        | "probe count" => Cause::TimingOrder,
-        "unexpected decoder tick"
-        | "invalid frame receipt"
-        | "unexpected decoder receipt"
-        | "frame mismatch"
-        | "receipt count mismatch" => Cause::InvalidReceipt,
         "authorization withdrawn" | "approval changed" => Cause::ApprovalChanged,
-        "display wait expired" => Cause::DisplayWait,
-        "encoder trailing data" => Cause::EncoderTrailingData,
-        "display source ended" | "encoder reader stopped" => Cause::EncoderStopped,
         _ => Cause::Unknown,
-    };
-    (cause, None)
+    }
+}
+
+fn transfer_cause(transfer: &super::transfer::TransferError) -> Cause {
+    use super::transfer::TransferError;
+    match transfer {
+        TransferError::ApprovalChanged => Cause::ApprovalChanged,
+        TransferError::PeerClosedBeforeAck => Cause::PeerClosedBeforeAck,
+        TransferError::EncoderReaderStopped | TransferError::DisplaySourceEnded => {
+            Cause::EncoderStopped
+        }
+        TransferError::EncoderTrailingData => Cause::EncoderTrailingData,
+        TransferError::DisplayWaitExpired => Cause::DisplayWait,
+    }
+}
+
+fn frame_cause(frame: &super::wire::FrameError) -> Cause {
+    use super::wire::FrameError;
+    match frame {
+        FrameError::InvalidTick => Cause::InvalidTick,
+        FrameError::InvalidTotal => Cause::InvalidTotal,
+        FrameError::WrongBitrate => Cause::WrongBitrate,
+        FrameError::InvalidTimestamp => Cause::InvalidTimestamp,
+        FrameError::InvalidSize => Cause::InvalidSize,
+        FrameError::InvalidPicture => Cause::InvalidPicture,
+        FrameError::SourceOverrun => Cause::SourceOverrun,
+    }
+}
+
+fn timing_cause(timing: &super::timing::TimingError) -> Cause {
+    use super::timing::{ProtocolError, TimingError};
+    match timing {
+        TimingError::Clock(_) => Cause::Clock,
+        TimingError::Protocol(ProtocolError::Ack) => Cause::InvalidAck,
+        TimingError::Protocol(ProtocolError::Record) => Cause::InvalidRecord,
+        TimingError::Protocol(ProtocolError::Probe) => Cause::InvalidProbe,
+        TimingError::Order(_) => Cause::TimingOrder,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transfer_failure_types_preserve_reported_causes() {
+        use super::super::transfer::TransferError;
+        for (error, cause) in [
+            (
+                TransferError::PeerClosedBeforeAck,
+                Cause::PeerClosedBeforeAck,
+            ),
+            (TransferError::EncoderReaderStopped, Cause::EncoderStopped),
+            (TransferError::DisplaySourceEnded, Cause::EncoderStopped),
+            (
+                TransferError::EncoderTrailingData,
+                Cause::EncoderTrailingData,
+            ),
+            (TransferError::DisplayWaitExpired, Cause::DisplayWait),
+        ] {
+            assert_eq!(classify(&error), (cause, None));
+        }
+    }
+
+    #[test]
+    fn timing_failure_types_preserve_reported_causes() {
+        use super::super::timing::{ClockError, OrderError, ProtocolError, TimingError};
+        for (error, cause) in [
+            (
+                TimingError::Clock(ClockError::ClockDiscontinuity),
+                Cause::Clock,
+            ),
+            (TimingError::Protocol(ProtocolError::Ack), Cause::InvalidAck),
+            (
+                TimingError::Protocol(ProtocolError::Record),
+                Cause::InvalidRecord,
+            ),
+            (
+                TimingError::Protocol(ProtocolError::Probe),
+                Cause::InvalidProbe,
+            ),
+            (
+                TimingError::Order(OrderError::InvalidPipelineTiming),
+                Cause::TimingOrder,
+            ),
+        ] {
+            assert_eq!(classify(&error), (cause, None));
+        }
+    }
+
+    #[test]
+    fn decoder_failures_are_classified_by_type() {
+        use super::super::decoder::ReceiptError;
+        for error in [
+            ReceiptError::UnexpectedTick,
+            ReceiptError::InvalidFrame,
+            ReceiptError::UnexpectedReceipt,
+            ReceiptError::FrameMismatch,
+            ReceiptError::CountMismatch,
+        ] {
+            assert_eq!(classify(&error), (Cause::InvalidReceipt, None));
+            let unrelated: Box<dyn Error> = error.to_string().into();
+            assert_eq!(classify(unrelated.as_ref()), (Cause::Unknown, None));
+        }
+    }
+
     #[test]
     fn distinguishes_transport_protocol_and_local_errors_without_raw_text() {
         let reset = IoError::from(ErrorKind::ConnectionReset);
@@ -249,7 +336,8 @@ mod tests {
         assert_eq!(classify(&raw).1, Some(10054));
         for (msg, reason) in [
             ("invalid tick", Cause::Unknown),
-            ("unexpected acknowledgment", Cause::InvalidAck),
+            ("unexpected acknowledgment", Cause::Unknown),
+            ("unexpected session record", Cause::InvalidRecord),
             ("private path", Cause::Unknown),
         ] {
             let error: Box<dyn Error> = msg.into();
