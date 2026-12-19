@@ -241,8 +241,8 @@ with the following changes:
 The command requires a full 3,600-second continuous-motion delivery window.
 The observed scored duration must equal 3,600 seconds. A positive audio dropout
 count fails the conditional assessment.
-Representative gameplay with separate motion segments cannot satisfy this
-particular automated assessment and needs separate evidence. It checks matching
+Representative gameplay with separate motion segments uses the separate
+`segmented-1440p120` assessment described below. It checks matching
 frame identities and outcomes, timing consistency, profile and continuity, and
 retains diagnostic scorer results even when evidence conflicts. Missing files,
 clocks, identities, or inconsistent ledgers leave gates unverified. Known
@@ -260,6 +260,45 @@ This is an offline conditional assessment. Digests and
 attestations cannot prove provenance, completeness, actual installation or
 clock quality. Preserve approved procedures, original evidence and failed
 attempts. Hardware acceptance and independent reproduction remain unverified.
+
+### Mixed-motion packaged assessment
+
+`segmented-1440p120 <candidate-directory> <60|120> [baseline-directory]`
+assesses a complete packaged hour with predeclared motion and static periods.
+Run it independently for each bitrate. The existing packaged inputs and
+whole-run checks still apply; set `motion.continuous` to false for a mixed
+workload and provide the whole-hour schedule. Add `segments` to the
+`delivery.json` object with this value:
+
+```json
+{"approved":true,"windows":[
+  {"kind":"motion","start_s":30,"end_s":150},
+  {"kind":"static","start_s":150,"end_s":180},
+  {"kind":"motion","start_s":180,"end_s":300}
+]}
+```
+
+The manifest must declare and approve these ranges before the run. The existing
+`artifacts.delivery` digest binds the declaration to the delivery evidence;
+retain the independent manifest, approval and evidence. `conditions.manifest`
+continues to identify the manifest as in the packaged assessment.
+The declaration contains at least one motion range; ranges are ordered,
+non-overlapping, non-empty, half-open whole-second offsets from the host start,
+within the 3,600-second window. Unspecified intervals are reported as static.
+Static ranges have no motion performance requirement. All scheduled credits,
+including those in static periods, must join a host-cohort capture in the same
+range and may be used only once. A display crossing a range boundary receives
+no credit in the other range. The declaration shares the delivery ledger's existing input limits.
+
+Each motion range must independently pass capture latency p95 and p99,
+cadence, pacing, missed opportunities and edge-inclusive 50 ms gap limits.
+A failing range cannot be offset by another range. Missing clocks, possible
+changes in display membership, incomplete reconciliation, unapproved or
+mismatched declarations prevent a conditional pass. Whole-run interruptions,
+reconnects, restarts and audio dropouts remain separate failures. The output
+retains each range and the full-run findings. A missing baseline remains
+unverified; comparison requires the same declaration and independent evidence.
+This assessment does not establish hardware acceptance or provenance.
 
 ## Offline saved-pair startup scoring
 

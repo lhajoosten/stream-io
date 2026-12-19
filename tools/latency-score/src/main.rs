@@ -7,6 +7,7 @@ mod input;
 mod packaged;
 mod score;
 mod score_1440;
+mod segmented;
 mod simulate;
 mod startup;
 
