@@ -1,5 +1,78 @@
 # Changelog
 
+## v0.5.0
+
+### ✨ Features
+
+- report desktop payload bytes and source tick gaps ([#352](https://github.com/lhajoosten/stream-io/pull/352)) by [@lhajoosten](https://github.com/lhajoosten)
+- trace desktop frame gaps and stage latency ([#355](https://github.com/lhajoosten/stream-io/pull/355)) by [@lhajoosten](https://github.com/lhajoosten)
+- retain desktop frame history across interruptions ([#356](https://github.com/lhajoosten/stream-io/pull/356)) by [@lhajoosten](https://github.com/lhajoosten)
+- collect paired reports in a laptop ZIP ([#357](https://github.com/lhajoosten/stream-io/pull/357)) by [@lhajoosten](https://github.com/lhajoosten)
+- unify Windows setup and run tests from the laptop ([#363](https://github.com/lhajoosten/stream-io/pull/363)) by [@lhajoosten](https://github.com/lhajoosten)
+- compare verified Windows role inventories ([#408](https://github.com/lhajoosten/stream-io/pull/408)) by [@lhajoosten](https://github.com/lhajoosten)
+- score both 1440p120 latency percentiles ([#410](https://github.com/lhajoosten/stream-io/pull/410)) by [@lhajoosten](https://github.com/lhajoosten)
+- report observed stages from paired desktop trials ([#411](https://github.com/lhajoosten/stream-io/pull/411)) by [@lhajoosten](https://github.com/lhajoosten)
+- score 1440p120 motion and delivery evidence ([#417](https://github.com/lhajoosten/stream-io/pull/417)) by [@lhajoosten](https://github.com/lhajoosten)
+- report 1440p60 controls alongside 120 fps trials ([#422](https://github.com/lhajoosten/stream-io/pull/422)) by [@lhajoosten](https://github.com/lhajoosten)
+- calibrate a full hour at 120 fps ([#425](https://github.com/lhajoosten/stream-io/pull/425)) by [@lhajoosten](https://github.com/lhajoosten)
+- compare packaged 1440p120 endurance runs ([#427](https://github.com/lhajoosten/stream-io/pull/427)) by [@lhajoosten](https://github.com/lhajoosten)
+- score saved-pair startup attempts ([#428](https://github.com/lhajoosten/stream-io/pull/428)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- capture transfer failures and recover saved reports ([#358](https://github.com/lhajoosten/stream-io/pull/358)) by [@lhajoosten](https://github.com/lhajoosten)
+- drain late shares and report native failures ([#359](https://github.com/lhajoosten/stream-io/pull/359)) by [@lhajoosten](https://github.com/lhajoosten)
+- embed the Windows role picker manifest ([#365](https://github.com/lhajoosten/stream-io/pull/365)) by [@lhajoosten](https://github.com/lhajoosten)
+- declare the laptop React update group ([#366](https://github.com/lhajoosten/stream-io/pull/366)) by [@lhajoosten](https://github.com/lhajoosten)
+- end test permission after a failed host run ([#368](https://github.com/lhajoosten/stream-io/pull/368)) by [@lhajoosten](https://github.com/lhajoosten)
+- correct pairing firewall guidance ([#397](https://github.com/lhajoosten/stream-io/pull/397)) by [@lhajoosten](https://github.com/lhajoosten)
+- reject out-of-range report ticks ([#398](https://github.com/lhajoosten/stream-io/pull/398)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 📚 Documentation
+
+- set dual-bitrate 1440p120 LAN acceptance gates ([#351](https://github.com/lhajoosten/stream-io/pull/351)) by [@lhajoosten](https://github.com/lhajoosten)
+- map installed apps and test permissions ([#369](https://github.com/lhajoosten/stream-io/pull/369)) by [@lhajoosten](https://github.com/lhajoosten)
+- complete ownership evidence ([#394](https://github.com/lhajoosten/stream-io/pull/394)) by [@lhajoosten](https://github.com/lhajoosten)
+- inventory historical Windows playback packages ([#415](https://github.com/lhajoosten/stream-io/pull/415)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- pin Rolling Release workflows to v1.1.0 ([#345](https://github.com/lhajoosten/stream-io/pull/345)) by [@lhajoosten](https://github.com/lhajoosten)
+- pin Lint Gate v0.8.0 and report nesting and parameter counts ([#346](https://github.com/lhajoosten/stream-io/pull/346)) by [@lhajoosten](https://github.com/lhajoosten)
+- replay paired diagnostics and isolate GPU stalls ([#360](https://github.com/lhajoosten/stream-io/pull/360)) by [@lhajoosten](https://github.com/lhajoosten)
+- Update socket2 from 0.6.5 to 0.6.6 ([#361](https://github.com/lhajoosten/stream-io/pull/361)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+- share embedded asset loading across Windows apps ([#362](https://github.com/lhajoosten/stream-io/pull/362)) by [@lhajoosten](https://github.com/lhajoosten)
+- Update 2 packages in react ([#367](https://github.com/lhajoosten/stream-io/pull/367)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+- separate test continuation from desktop replies ([#370](https://github.com/lhajoosten/stream-io/pull/370)) by [@lhajoosten](https://github.com/lhajoosten)
+- run session and setup window tests on Linux ([#371](https://github.com/lhajoosten/stream-io/pull/371)) by [@lhajoosten](https://github.com/lhajoosten)
+- Update @playwright/test from 1.56.1 to 1.66.0 ([#372](https://github.com/lhajoosten/stream-io/pull/372)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+- run routing, presentation and shell checks in CTest ([#373](https://github.com/lhajoosten/stream-io/pull/373)) by [@lhajoosten](https://github.com/lhajoosten)
+- lock down v1 report and paired ZIP compatibility ([#375](https://github.com/lhajoosten/stream-io/pull/375)) by [@lhajoosten](https://github.com/lhajoosten)
+- name desktop measurements and history fields ([#376](https://github.com/lhajoosten/stream-io/pull/376)) by [@lhajoosten](https://github.com/lhajoosten)
+- classify frame failures by type ([#377](https://github.com/lhajoosten/stream-io/pull/377)) by [@lhajoosten](https://github.com/lhajoosten)
+- check profile choices against packaged helpers ([#378](https://github.com/lhajoosten/stream-io/pull/378)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate terminal failure precedence ([#379](https://github.com/lhajoosten/stream-io/pull/379)) by [@lhajoosten](https://github.com/lhajoosten)
+- share desktop settings with the setup window ([#380](https://github.com/lhajoosten/stream-io/pull/380)) by [@lhajoosten](https://github.com/lhajoosten)
+- pin upkeep v0.11.0 ([#387](https://github.com/lhajoosten/stream-io/pull/387)) by [@lhajoosten](https://github.com/lhajoosten)
+- Update @types/react from 19.2.2 to 19.3.3 ([#390](https://github.com/lhajoosten/stream-io/pull/390)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+- isolate desktop session commands ([#392](https://github.com/lhajoosten/stream-io/pull/392)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate live transfer roles ([#393](https://github.com/lhajoosten/stream-io/pull/393)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate fixture locks from child processes ([#395](https://github.com/lhajoosten/stream-io/pull/395)) by [@lhajoosten](https://github.com/lhajoosten)
+- share frozen Windows release build ([#399](https://github.com/lhajoosten/stream-io/pull/399)) by [@lhajoosten](https://github.com/lhajoosten)
+- enforce lint and configure dependency maintenance ([#400](https://github.com/lhajoosten/stream-io/pull/400)) by [@lhajoosten](https://github.com/lhajoosten)
+- **Breaking:** clear all strict Lint Gate findings ([#401](https://github.com/lhajoosten/stream-io/pull/401)) by [@lhajoosten](https://github.com/lhajoosten)
+- test Windows packaging tools in Quality ([#404](https://github.com/lhajoosten/stream-io/pull/404)) by [@lhajoosten](https://github.com/lhajoosten)
+- share command and reply cases with the shell ([#406](https://github.com/lhajoosten/stream-io/pull/406)) by [@lhajoosten](https://github.com/lhajoosten)
+- cover cancellation and supervisor cleanup races ([#412](https://github.com/lhajoosten/stream-io/pull/412)) by [@lhajoosten](https://github.com/lhajoosten)
+- wait for receiver readiness before early decoder exit ([#416](https://github.com/lhajoosten/stream-io/pull/416)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate staging and role installer verification ([#418](https://github.com/lhajoosten/stream-io/pull/418)) by [@lhajoosten](https://github.com/lhajoosten)
+- cover stale displays and cleanup across both roles ([#420](https://github.com/lhajoosten/stream-io/pull/420)) by [@lhajoosten](https://github.com/lhajoosten)
+- Update @types/react-dom from 19.2.2 to 19.3.0 ([#421](https://github.com/lhajoosten/stream-io/pull/421)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+- separate first-run kit build and staging steps ([#423](https://github.com/lhajoosten/stream-io/pull/423)) by [@lhajoosten](https://github.com/lhajoosten)
+- enforce Rust limits for replay and first-run kit ([#426](https://github.com/lhajoosten/stream-io/pull/426)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.4.3...v0.5.0](https://github.com/lhajoosten/stream-io/compare/v0.4.3...v0.5.0)
+
 ## v0.4.3
 
 ### 🐛 Fixes
