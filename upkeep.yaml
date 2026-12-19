@@ -1,10 +1,18 @@
 version: 1
+managers: [npm]
 updates:
+  defaults:
+    major: report
+    minor: propose
+    patch: propose
+    other: report
+    prereleases: false
   groups:
     react:
       ecosystem: npm
-      packages:
-        - react
-        - react-dom
-      manifests:
-        - apps/laptop/package.json
+      packages: [react, react-dom]
+      manifests: [apps/laptop/package.json]
+    tailwind:
+      ecosystem: npm
+      packages: ["@tailwindcss/vite", tailwindcss]
+      manifests: [apps/laptop/package.json]
