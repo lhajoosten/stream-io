@@ -337,3 +337,18 @@ within the limit. Otherwise missing markers, unknown counts, incomplete attempts
 too few attempts or a missing group leave the result unverified.
 The scorer does not establish hardware acceptance or production provenance.
 Retain failed attempts and independently verify the procedure and evidence.
+
+For an opt-in portable loopback check of the actual saved-pair test-request
+opening and scorer CLI, run:
+
+```sh
+cargo test --manifest-path tools/latency-score/Cargo.toml --frozen --test startup_loopback -- --ignored
+```
+
+This creates and removes a disposable fixture and needs permission to bind
+loopback sockets. The laptop's monotonic clock records completion of discovery,
+TCP validation and peer authentication during the `TS01` test request. The
+attempt is incomplete: approval, helper, decode, qualified display, retries and
+timeouts are unknown. It neither measures hardware nor establishes a startup
+acceptance result. The host clock, endpoints, credentials and protocol data are
+not exported.

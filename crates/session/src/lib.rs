@@ -414,6 +414,8 @@ fn open_client_while(
     if cancelled() {
         return Err("cancelled".into());
     }
+    #[cfg(all(test, feature = "loopback-fixture", feature = "live-test"))]
+    crate::phase::opening(opening);
     evidence_phase!(Selection);
     let (endpoint, connect_timeout) =
         client_endpoint(&profile, opening, route, &cancelled, &authorize)?;
@@ -443,6 +445,7 @@ fn client_handshake(
     evidence_phase!(Tcp);
     let tcp = TcpStream::connect_timeout(&endpoint, connect_timeout)?;
     validate_client_socket(&tcp, profile, endpoint)?;
+    evidence_phase!(TcpComplete);
     let mut socket = DeadlineSocket::new(tcp);
     if let Some(control) = control {
         control.prepare_io(&mut socket)?;
@@ -463,6 +466,7 @@ fn client_handshake(
         &profile.peer,
         profile.host.ip(),
     )?;
+    evidence_phase!(AuthenticationComplete);
     if cancelled() {
         return Err("cancelled".into());
     }
@@ -501,6 +505,7 @@ fn client_endpoint(
             if endpoint.ip() != profile.host.ip() || endpoint.port() == 0 {
                 return Err("discovered socket address does not match enrolled host".into());
             }
+            evidence_phase!(DiscoveryComplete);
             // Finish a single private LAN dial within the Stop cleanup budget.
             (endpoint, Duration::from_secs(1))
         }
