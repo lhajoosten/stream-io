@@ -20,6 +20,7 @@ Commands:
   delivery <delivery.json>
   endurance <original-directory> [repeat-directory]
   packaged-1440p120 <candidate-directory> <60|120> [baseline-directory]
+  segmented-1440p120 <candidate-directory> <60|120> [baseline-directory]
   startup-1440p120 <input.json> <60|120>
   simulate-endurance
 ";
@@ -33,6 +34,7 @@ enum Command {
     Endurance(PathBuf, Option<PathBuf>),
     Packaged(PathBuf, u16, Option<PathBuf>),
     Startup(PathBuf, u16),
+    Segmented(PathBuf, u16, Option<PathBuf>),
     Simulate,
 }
 
@@ -58,6 +60,9 @@ fn help(command: &str) -> Option<&'static str> {
         ),
         "packaged-1440p120" => Some(
             "Usage: latency-score packaged-1440p120 <candidate-directory> <60|120> [baseline-directory]\n\nAssess a packaged candidate and optional qualified baseline.\n",
+        ),
+        "segmented-1440p120" => Some(
+            "Usage: latency-score segmented-1440p120 <candidate-directory> <60|120> [baseline-directory]\n\nAssess declared mixed-motion windows in a packaged attempt.\n",
         ),
         "startup-1440p120" => Some(
             "Usage: latency-score startup-1440p120 <input.json> <60|120>\n\nScore offline saved-pair startup attempts for one bitrate.\n",
@@ -124,13 +129,13 @@ fn parse_1440(name: &str, path: OsString, rate: &OsStr) -> Option<Command> {
 
 fn parse(name: &str, args: Vec<OsString>) -> Option<Command> {
     let (positional, mode) = scan_options(name, args)?;
-    if name == "packaged-1440p120" {
-        return parse_packaged(positional);
+    if name == "packaged-1440p120" || name == "segmented-1440p120" {
+        return parse_packaged(name, positional);
     }
     parse_existing(name, positional, mode)
 }
 
-fn parse_packaged(positional: Vec<OsString>) -> Option<Command> {
+fn parse_packaged(name: &str, positional: Vec<OsString>) -> Option<Command> {
     let mut positional = positional.into_iter();
     let first = positional.next()?;
     let second = positional.next()?;
@@ -138,11 +143,12 @@ fn parse_packaged(positional: Vec<OsString>) -> Option<Command> {
     if positional.next().is_some() {
         return None;
     }
-    Some(Command::Packaged(
-        first.into(),
-        bitrate(&second)?,
-        baseline.map(PathBuf::from),
-    ))
+    let args = (first.into(), bitrate(&second)?, baseline.map(PathBuf::from));
+    Some(if name == "segmented-1440p120" {
+        Command::Segmented(args.0, args.1, args.2)
+    } else {
+        Command::Packaged(args.0, args.1, args.2)
+    })
 }
 
 fn parse_existing(name: &str, positional: Vec<OsString>, mode: calibrate::Mode) -> Option<Command> {
@@ -250,6 +256,13 @@ fn run(command: Command) -> Result<(Value, Format), String> {
                 .map(|report| (report, Format::Pretty))
                 .map_err(|_| {
                     "Invalid packaged bundle. Check run.json and the scorer inputs.".into()
+                })
+        }
+        Command::Segmented(candidate, rate, baseline) => {
+            packaged::run_segmented(&candidate, rate, baseline.as_deref())
+                .map(|report| (report, Format::Pretty))
+                .map_err(|_| {
+                    "Invalid segmented bundle. Check the declaration and scorer inputs.".into()
                 })
         }
         Command::Startup(path, rate) => startup::run(&path, rate)

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::endurance::{self, Findings};
 use crate::input::{self, Outcome, Result, fields};
-use crate::{delivery, delivery_1440, score, score_1440};
+use crate::{delivery, delivery_1440, score, score_1440, segmented};
 
 // A full hour contains 432,000 captures and scheduled opportunities. These
 // limits apply only to this command, leaving legacy parser limits unchanged.
@@ -18,6 +18,7 @@ struct Assessment {
     summary: Value,
     report: Value,
     fingerprints: [Option<String>; 2],
+    declaration: Option<Value>,
 }
 
 fn parse(raw: &[u8], limit: usize) -> Result<Value> {
@@ -185,7 +186,7 @@ fn summary_qualified(failed: &Findings, gaps: &Findings) -> bool {
     failed.is_empty() && gaps.is_empty()
 }
 
-fn assess(dir: &Path, rate: u16) -> Result<Assessment> {
+fn assess(dir: &Path, rate: u16, segmented_mode: bool) -> Result<Assessment> {
     let raw = input::read_bounded(&dir.join("run.json"), SUMMARY_BYTES, true)
         .map_err(|e| e.to_string())?;
     let data = parse(&raw, SUMMARY_BYTES)?;
@@ -204,20 +205,55 @@ fn assess(dir: &Path, rate: u16) -> Result<Assessment> {
         .transpose()?;
     let frames = cohort.as_ref().map(score::validate).transpose()?;
     endurance::check_ledgers(&data, window.as_ref(), frames.as_ref(), &mut gaps);
-    let motion = delivery
+    let declaration = load_declaration(&delivery, segmented_mode, &mut gaps)?;
+    let continuous = delivery
         .as_ref()
-        .map(|d| delivery_1440::report(d, rate))
+        .map(|d| {
+            if segmented_mode {
+                delivery_1440::report_segmented(d, rate)
+            } else {
+                delivery_1440::report(d, rate)
+            }
+        })
         .transpose()?;
+    let motion = select_motion(
+        segmented_mode,
+        &continuous,
+        MotionInputs {
+            declaration: &declaration,
+            delivery: &delivery,
+            window: &window,
+            frames: &frames,
+        },
+        rate,
+    )?;
     // Findings already include missing attribution and evidence, conflicting
     // metadata and direct run failures. Keep scorer results diagnostic until
     // all of those prerequisites are established.
-    let qualified = summary_qualified(&failed, &gaps)
-        && evidence_qualified(window.as_ref(), frames.as_ref())
-        && motion.as_ref().is_some_and(|report| {
-            report["profile_disposition"] == "pass" && report["motion_continuity"] == "pass"
-        });
+    let qualified = promote_measurements(
+        motion.as_ref(),
+        scoring_qualified(
+            segmented_mode,
+            &failed,
+            &gaps,
+            window.as_ref(),
+            frames.as_ref(),
+        ),
+    );
     let latency = frames.as_ref().map(|c| score_1440::report(c, rate));
-    check_decisions(&motion, &latency, qualified, &mut failed, &mut gaps);
+    check_scores(
+        segmented_mode,
+        ScoreReports {
+            motion: &motion,
+            continuous: &continuous,
+            latency: &latency,
+        },
+        qualified,
+        FindingSets {
+            failed: &mut failed,
+            gaps: &mut gaps,
+        },
+    );
     let fingerprints = [
         window.as_ref().map(endurance::delivery_fingerprint),
         frames.as_ref().map(endurance::cohort_fingerprint),
@@ -230,7 +266,128 @@ fn assess(dir: &Path, rate: u16) -> Result<Assessment> {
         summary: data,
         report,
         fingerprints,
+        declaration,
     })
+}
+
+fn load_declaration(
+    delivery: &Option<Value>,
+    enabled: bool,
+    gaps: &mut Findings,
+) -> Result<Option<Value>> {
+    if !enabled {
+        return Ok(None);
+    }
+    let Some(delivery) = delivery else {
+        return Ok(None);
+    };
+    let value = &delivery["segments"];
+    segmented::validate(value)?;
+    if value["approved"] != true {
+        gaps.insert("segment_declaration_unapproved".into());
+    }
+    Ok(Some(value.clone()))
+}
+
+fn segmented_motion(
+    declaration: &Option<Value>,
+    delivery: &Option<Value>,
+    window: &Option<delivery::Window<'_>>,
+    frames: &Option<score::Cohort<'_>>,
+    rate: u16,
+) -> Result<Option<Value>> {
+    let (Some(declaration), Some(delivery), Some(window), Some(frames)) =
+        (declaration, delivery, window, frames)
+    else {
+        return Ok(None);
+    };
+    segmented::report(delivery, declaration, window, frames, rate).map(Some)
+}
+
+struct MotionInputs<'a, 'b> {
+    declaration: &'a Option<Value>,
+    delivery: &'a Option<Value>,
+    window: &'a Option<delivery::Window<'b>>,
+    frames: &'a Option<score::Cohort<'b>>,
+}
+
+fn select_motion(
+    enabled: bool,
+    continuous: &Option<Value>,
+    inputs: MotionInputs<'_, '_>,
+    rate: u16,
+) -> Result<Option<Value>> {
+    if enabled {
+        segmented_motion(
+            inputs.declaration,
+            inputs.delivery,
+            inputs.window,
+            inputs.frames,
+            rate,
+        )
+    } else {
+        Ok(continuous.clone())
+    }
+}
+
+struct ScoreReports<'a> {
+    motion: &'a Option<Value>,
+    continuous: &'a Option<Value>,
+    latency: &'a Option<Value>,
+}
+
+struct FindingSets<'a> {
+    failed: &'a mut Findings,
+    gaps: &'a mut Findings,
+}
+
+fn check_scores(
+    enabled: bool,
+    reports: ScoreReports<'_>,
+    qualified: bool,
+    findings: FindingSets<'_>,
+) {
+    if enabled {
+        check_segmented(
+            reports.motion,
+            reports.continuous,
+            qualified,
+            findings.failed,
+            findings.gaps,
+        );
+    } else {
+        check_decisions(
+            reports.motion,
+            reports.latency,
+            qualified,
+            findings.failed,
+            findings.gaps,
+        );
+    }
+}
+
+fn promote_measurements(motion: Option<&Value>, qualified: bool) -> bool {
+    qualified
+        && motion.is_some_and(|report| {
+            report["profile_disposition"] == "pass" && report["motion_continuity"] == "pass"
+        })
+}
+
+fn scoring_qualified(
+    segmented: bool,
+    failed: &Findings,
+    gaps: &Findings,
+    window: Option<&delivery::Window<'_>>,
+    frames: Option<&score::Cohort<'_>>,
+) -> bool {
+    let run_failures_only = failed.iter().all(|name| {
+        matches!(
+            name.as_str(),
+            "audio_dropouts" | "interruptions" | "crashes"
+        )
+    });
+    (summary_qualified(failed, gaps) || (segmented && gaps.is_empty() && run_failures_only))
+        && evidence_qualified(window, frames)
 }
 
 fn check_decisions(
@@ -293,6 +450,9 @@ fn compare_inputs(candidate: &Assessment, baseline: &Assessment, gaps: &mut Find
             gaps.insert(format!("{key}_changed"));
         }
     }
+    if candidate.declaration != baseline.declaration {
+        gaps.insert("segment_declaration_changed".into());
+    }
     if b["qualification_record"].is_null() {
         gaps.insert("baseline_qualification_record_missing".into());
     }
@@ -327,8 +487,8 @@ fn compare_artifacts(candidate: &Assessment, baseline: &Assessment, gaps: &mut F
 }
 
 pub fn run(candidate: &Path, rate: u16, baseline: Option<&Path>) -> Result<Value> {
-    let candidate = assess(candidate, rate)?;
-    let baseline = baseline.map(|dir| assess(dir, rate)).transpose()?;
+    let candidate = assess(candidate, rate, false)?;
+    let baseline = baseline.map(|dir| assess(dir, rate, false)).transpose()?;
     let comparison = baseline
         .as_ref()
         .map(|b| compare(&candidate, b))
@@ -337,6 +497,83 @@ pub fn run(candidate: &Path, rate: u16, baseline: Option<&Path>) -> Result<Value
         json!({"selected_bitrate_mbps": rate, "candidate": candidate.report,
         "baseline": baseline.map(|b| b.report), "comparison": comparison, "hardware_acceptance": "unverified",
         "unverified_gates": ["connect", "motion", "pacing", "latency", "gameplay", "session_safety", "endurance", "reproduction"]}),
+    )
+}
+
+fn check_segmented(
+    motion: &Option<Value>,
+    continuous: &Option<Value>,
+    qualified: bool,
+    failed: &mut Findings,
+    gaps: &mut Findings,
+) {
+    if let Some(report) = continuous {
+        for (name, value) in [
+            ("profile", &report["profile_disposition"]),
+            ("continuity", &report["continuity"]),
+        ] {
+            decision(name, value, true, failed, gaps);
+        }
+        if report["motion_continuity"] == "fail" {
+            failed.insert("motion_continuity".into());
+        }
+    }
+    let Some(report) = motion else {
+        gaps.insert("segments_unavailable".into());
+        return;
+    };
+    decision(
+        "motion_continuity",
+        &report["motion_continuity"],
+        true,
+        failed,
+        gaps,
+    );
+    if let Some(windows) = report["windows"].as_array() {
+        for (index, window) in windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w["kind"] == "motion")
+        {
+            for (name, value) in [
+                ("cadence", &window["timing"]["cadence"]),
+                ("pacing", &window["timing"]["pacing"]),
+                ("motion_gap", &window["timing"]["motion_gap"]),
+                (
+                    "opportunities",
+                    &window["scheduled_opportunities"]["disposition"],
+                ),
+                (
+                    "latency",
+                    &window["latency"]["conditional_latency_disposition"],
+                ),
+            ] {
+                decision(
+                    &format!("window_{index}.{name}"),
+                    value,
+                    qualified,
+                    failed,
+                    gaps,
+                );
+            }
+        }
+    }
+}
+
+pub fn run_segmented(candidate: &Path, rate: u16, baseline: Option<&Path>) -> Result<Value> {
+    let candidate = assess(candidate, rate, true)?;
+    let baseline = baseline.map(|dir| assess(dir, rate, true)).transpose()?;
+    let comparison = baseline
+        .as_ref()
+        .map(|b| {
+            let mut result = compare(&candidate, b);
+            result["candidate_windows"] = candidate.report["delivery"]["windows"].clone();
+            result["baseline_windows"] = b.report["delivery"]["windows"].clone();
+            result
+        })
+        .unwrap_or_else(|| json!({"status":"unverified", "gaps":["baseline_absent"]}));
+    Ok(
+        json!({"selected_bitrate_mbps":rate, "candidate":candidate.report, "baseline":baseline.map(|b| b.report), "comparison":comparison, "hardware_acceptance":"unverified", "unverified_gates":["connect", "motion", "pacing", "latency", "gameplay", "session_safety", "endurance", "reproduction"]}),
     )
 }
 
@@ -353,6 +590,7 @@ mod tests {
             summary,
             report,
             fingerprints: [Some(label.into()), Some(label.into())],
+            declaration: None,
         }
     }
 

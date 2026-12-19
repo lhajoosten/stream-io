@@ -28,7 +28,7 @@ fn profile_fields(data: &Value, bitrate: u16) -> Result<(bool, bool)> {
     Ok((mismatch, values.iter().any(Option::is_none)))
 }
 
-fn profile(data: &Value, bitrate: u16) -> Result<&'static str> {
+pub(crate) fn profile(data: &Value, bitrate: u16) -> Result<&'static str> {
     fields(
         data,
         &[
@@ -54,7 +54,7 @@ fn profile(data: &Value, bitrate: u16) -> Result<&'static str> {
     })
 }
 
-fn motion(data: &Value) -> Result<&'static str> {
+pub(crate) fn motion(data: &Value) -> Result<&'static str> {
     fields(data, &["continuous", "unplanned_interruptions"], "motion")?;
     let continuous = data["continuous"]
         .as_bool()
@@ -133,7 +133,7 @@ fn count_slots(slots: &[Value], window: &Window<'_>) -> Result<usize> {
     Ok(missed)
 }
 
-fn slot_counts(data: &Value, window: &Window<'_>) -> Result<Option<(usize, usize)>> {
+pub(crate) fn slot_counts(data: &Value, window: &Window<'_>) -> Result<Option<(usize, usize)>> {
     fields(data, &["qualified", "slots"], "schedule")?;
     let qualified = data["qualified"]
         .as_bool()
@@ -185,7 +185,11 @@ fn longest(times: &[u64], start: u64, duration: u64) -> u64 {
         .unwrap_or(duration)
 }
 
-fn gap_disposition(times: &[u64], [lo, hi]: [u64; 2], duration: u64) -> (&'static str, u64, u64) {
+pub(crate) fn gap_disposition(
+    times: &[u64],
+    [lo, hi]: [u64; 2],
+    duration: u64,
+) -> (&'static str, u64, u64) {
     let worst = longest(times, lo, duration).max(longest(times, hi, duration));
     let best = if let (Some(first), Some(last)) = (times.first(), times.last()) {
         // Equalize the two edge gaps; evaluate both integers around the midpoint.
@@ -211,6 +215,10 @@ fn gap_disposition(times: &[u64], [lo, hi]: [u64; 2], duration: u64) -> (&'stati
 
 fn timing(window: &Window<'_>, bounds: [u64; 2]) -> Option<Value> {
     let times = stable_times(window, bounds)?;
+    Some(timing_times(&times, bounds, window.seconds))
+}
+
+pub(crate) fn timing_times(times: &[u64], bounds: [u64; 2], seconds: u64) -> Value {
     let mut deviations: Vec<u128> = times
         .windows(2)
         .map(|pair| (u128::from(pair[1] - pair[0]) * u128::from(FPS)).abs_diff(u128::from(SECOND)))
@@ -218,14 +226,14 @@ fn timing(window: &Window<'_>, bounds: [u64; 2]) -> Option<Value> {
     deviations.sort_unstable();
     let p99 =
         (!deviations.is_empty()).then(|| deviations[(99 * deviations.len()).div_ceil(100) - 1]);
-    let (gap, best, worst) = gap_disposition(&times, bounds, window.seconds * SECOND);
-    Some(json!({
+    let (gap, best, worst) = gap_disposition(times, bounds, seconds * SECOND);
+    json!({
         "unique": times.len(), "longest_gap_min_ns": best, "longest_gap_max_ns": worst,
         "p99_deviation_ns_times_120": p99,
-        "cadence": disposition(times.len() as u128 * 10 >= u128::from(window.seconds) * 1195),
+        "cadence": disposition(times.len() as u128 * 10 >= u128::from(seconds) * 1195),
         "pacing": p99.map(|value| disposition(value <= MAX_DEVIATION_SCALED)).unwrap_or("unverified"),
         "motion_gap": gap,
-    }))
+    })
 }
 
 pub(crate) fn report(data: &Value, bitrate: u16) -> Result<Value> {
@@ -234,6 +242,19 @@ pub(crate) fn report(data: &Value, bitrate: u16) -> Result<Value> {
         &["profile", "delivery", "schedule", "motion"],
         "1440p120 delivery",
     )?;
+    report_validated(data, bitrate)
+}
+
+pub(crate) fn report_segmented(data: &Value, bitrate: u16) -> Result<Value> {
+    fields(
+        data,
+        &["profile", "delivery", "schedule", "motion", "segments"],
+        "segmented delivery",
+    )?;
+    report_validated(data, bitrate)
+}
+
+fn report_validated(data: &Value, bitrate: u16) -> Result<Value> {
     let profile = profile(&data["profile"], bitrate)?;
     let motion = motion(&data["motion"])?;
     let window = delivery::validate(&data["delivery"])?;
