@@ -417,6 +417,52 @@ fn loopback_entry_points_use_the_saved_port_for_udp_only() {
 }
 
 #[test]
+fn signed_duration_mismatch_is_rejected_before_a_matching_offer() {
+    let (host, laptop, _) = profiles(&PKCS_ECDSA_P256_SHA256);
+    let mut discovery = HostDiscovery::bind_ports(&host, b"H143", TCP_PORT, &[0]).unwrap();
+    let udp = discovery.socket.local_addr().unwrap();
+    let client = socket();
+    let sender = signer(&laptop).unwrap();
+    let pair = pair_identity(&laptop);
+    let scope = Scope {
+        pair: &pair,
+        laptop_port: client.local_addr().unwrap().port(),
+        rendezvous_port: udp.port(),
+    };
+    let query = |opening| {
+        seal(
+            sender.as_ref(),
+            PacketSpec {
+                role: Role::Laptop,
+                opening,
+                nonce: &NONCE,
+                tcp_port: 0,
+            },
+            scope,
+        )
+        .unwrap()
+    };
+    let deadline = Instant::now() + TEST_WINDOW;
+    client.send_to(&query(b"H144"), udp).unwrap();
+    assert!(!poll_ready(&mut discovery, &host, deadline));
+    assert!(
+        receive(&client, &mut [0; MAX_DATAGRAM + 1])
+            .unwrap()
+            .is_none()
+    );
+
+    client.send_to(&query(b"H143"), udp).unwrap();
+    assert!(poll_ready(&mut discovery, &host, deadline));
+    let mut buffer = [0; MAX_DATAGRAM + 1];
+    let (offer, from) = checked_packet(&client, &mut buffer, deadline);
+    let offer = Packet::parse(offer, Role::Host, b"H143").unwrap();
+    assert_eq!(from, udp);
+    assert_eq!(offer.tcp_port, TCP_PORT);
+    assert_eq!(offer.nonce, NONCE);
+    assert!(offer.verify(&laptop, scope));
+}
+
+#[test]
 fn host_ignores_invalid_sources_duplicate_requests_and_expired_windows() {
     let (host, laptop, _) = profiles(&PKCS_ECDSA_P256_SHA256);
     let mut discovery = HostDiscovery::bind_ports(&host, OPENING, TCP_PORT, &[0]).unwrap();

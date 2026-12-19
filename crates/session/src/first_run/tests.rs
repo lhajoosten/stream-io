@@ -294,6 +294,32 @@ fn installed_window_share_authenticates_with_the_enrolled_tcp_port_occupied() {
     assert_eq!(blocker.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     drop(rendezvous);
 
+    // A one-minute selection uses its own authenticated opening and can be
+    // stopped after the opening succeeds, before either codec is started.
+    let stopped = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let host = scope.spawn(|| {
+            share().run_window_120(ShareLength::OneMinute, 1440, || {
+                stopped.load(Ordering::Acquire)
+            })
+        });
+        let profile = Profile::load(&laptop.dir, Role::Laptop).unwrap();
+        let connected = crate::open_client_while(
+            profile,
+            || false,
+            b"H143",
+            crate::ClientOptions {
+                fail_on_contention: true,
+                route: crate::Route::Discovery,
+                control: None,
+            },
+        );
+        assert!(connected.is_ok());
+        stopped.store(true, Ordering::Release);
+        assert_eq!(host.join().unwrap().unwrap_err(), Failure::Cancelled);
+    });
+    assert!(!host.dir.join("share.active").exists());
+
     // Use the real Laptop transport to verify the exact connected socket and
     // the authenticated opening, then stop before acknowledging PRE1.
     let stopped = AtomicBool::new(false);
