@@ -3,7 +3,9 @@
   "include": [
     "apps/**",
     "crates/**",
-    "prototypes/account-service/**"
+    "prototypes/account-service/**",
+    "tests/replay/**/*.rs",
+    "tools/first-run-kit/**/*.rs"
   ],
   "exclude": [
     "**/node_modules/**",
