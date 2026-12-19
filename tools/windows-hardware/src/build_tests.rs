@@ -495,6 +495,22 @@ fn unexpected_compiler_output_is_rejected() -> Result<()> {
 }
 
 #[test]
+fn setup_feature_graph_rejects_drift() -> Result<()> {
+    let valid = b"stream-io-native-session feature \"setup-test\"\nstream-io-native-session feature \"live-test\"\n";
+    verify_setup_features(valid)?;
+    assert!(verify_setup_features(b"stream-io-native-session feature \"setup-test\"\n").is_err());
+    let mut drift = valid.to_vec();
+    drift.extend_from_slice(b"stream-io-native-session feature \"loopback-fixture\"\n");
+    assert!(
+        verify_setup_features(&drift)
+            .unwrap_err()
+            .to_string()
+            .contains("loopback-fixture")
+    );
+    Ok(())
+}
+
+#[test]
 fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> {
     let work = tempfile::tempdir()?;
     let root = work.path();
@@ -535,6 +551,7 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
             .collect();
         let program = command.get_program().to_string_lossy();
         let captured = match (program.as_ref(), output) {
+            ("cargo", Output::Capture) => b"stream-io-native-session feature \"setup-test\"\nstream-io-native-session feature \"live-test\"\n".to_vec(),
             ("rustc", Output::Capture) => b"rustc 1.100.1 fixture\n".to_vec(),
             ("node.exe", Output::Capture) => b"v24.22.3\n".to_vec(),
             ("cmd.exe", Output::Capture) => b"11.19.1\n".to_vec(),
@@ -562,7 +579,27 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
         if program == "cmd.exe" && args.get(3).is_some_and(|arg| arg == "ci") {
             assert!(args.contains(&"--offline".into()));
         }
-        if program == "cargo" {
+        if program == "cargo" && args.first().is_some_and(|arg| arg == "tree") {
+            assert_eq!(
+                args.iter().map(|arg| arg.as_ref()).collect::<Vec<&str>>(),
+                [
+                    "tree",
+                    "--frozen",
+                    "--manifest-path",
+                    "apps/laptop/src-tauri/Cargo.toml",
+                    "--target",
+                    TARGET,
+                    "--no-default-features",
+                    "--features",
+                    "setup-window",
+                    "-e",
+                    "features",
+                    "-i",
+                    "stream-io-native-session",
+                ]
+            );
+            assert_eq!(command.get_current_dir(), Some(root));
+        } else if program == "cargo" {
             cargo_calls.push((
                 command.get_current_dir().unwrap().to_path_buf(),
                 args.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -703,6 +740,7 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
                 .any(|arg| arg == "stream-io-setup-window")
         );
         Ok(match (command.get_program().to_str().unwrap(), output) {
+            ("cargo", Output::Capture) => b"stream-io-native-session feature \"setup-test\"\nstream-io-native-session feature \"live-test\"\n".to_vec(),
             ("rustc", Output::Capture) => b"rustc 1.100.1 fixture\n".to_vec(),
             ("node.exe", Output::Capture) => b"v24.22.3\n".to_vec(),
             ("cmd.exe", Output::Capture) => b"11.19.1\n".to_vec(),
