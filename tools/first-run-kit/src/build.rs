@@ -233,10 +233,20 @@ pub fn build_programs(
     desktop: bool,
     run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
 ) -> Result<()> {
+    build_frontend(work, crates, &environment, run)?;
+    build_native_programs(work, crates, &environment, desktop, run)
+}
+
+fn build_frontend(
+    work: &Path,
+    crates: &SourceCrates,
+    environment: &Environment,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<()> {
     let mut version = |directory: &Path, program: &str, prefix: &[&str]| -> Result<String> {
         let args: Vec<_> = prefix.iter().copied().chain(["--version"]).collect();
         let data = run(
-            &mut command(directory, &environment, program, &args),
+            &mut command(directory, environment, program, &args),
             Output::Capture,
         )?;
         Ok(String::from_utf8(data)?.trim().to_owned())
@@ -300,11 +310,22 @@ pub fn build_programs(
     for args in [install, &["run", "build:native"], &["run", "build:setup"]] {
         let args: Vec<_> = prefix.iter().chain(args).copied().collect();
         run(
-            &mut command(ui, &environment, "cmd.exe", &args),
+            &mut command(ui, environment, "cmd.exe", &args),
             Output::Inherit,
         )?;
     }
 
+    Ok(())
+}
+
+fn build_native_programs(
+    work: &Path,
+    crates: &SourceCrates,
+    environment: &Environment,
+    desktop: bool,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let client = work.join(&crates.client);
     let target = work.join("target");
     let cargo = |crate_path: &Path, args: &[&str], environment: &Environment| {
         cargo_release_build(crate_path, &target, environment, args)
@@ -315,7 +336,7 @@ pub fn build_programs(
         &mut cargo(
             &host,
             &["--bin", "stream-io-pair", "--bin", "stream-io-host"],
-            &environment,
+            environment,
         ),
         Output::Inherit,
     )?;
@@ -328,12 +349,21 @@ pub fn build_programs(
                 "--bin",
                 "stream-io-laptop-shell",
             ],
-            &environment,
+            environment,
         ),
         Output::Inherit,
     )?;
 
-    build_decoder(work, &environment, None, run)?;
+    build_decoder(work, environment, None, run)?;
+    build_encoder(work, environment, run)?;
+    build_pinned_programs(work, crates, environment, desktop, run)
+}
+
+fn build_encoder(
+    work: &Path,
+    environment: &Environment,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<()> {
     let sources = work.join(VIDEO);
     let inputs = [
         sources.join("encode/main.cpp"),
@@ -374,10 +404,26 @@ pub fn build_programs(
     )
     .collect();
     run(
-        &mut command(work, &environment, "cl.exe", &flags),
+        &mut command(work, environment, "cl.exe", &flags),
         Output::Inherit,
     )?;
 
+    Ok(())
+}
+
+fn build_pinned_programs(
+    work: &Path,
+    crates: &SourceCrates,
+    environment: &Environment,
+    desktop: bool,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let target = work.join("target");
+    let cargo = |crate_path: &Path, args: &[&str], environment: &Environment| {
+        cargo_release_build(crate_path, &target, environment, args)
+    };
+    let host = work.join(&crates.host);
+    let client = work.join(&crates.client);
     let mut window_env = environment.clone();
     if desktop {
         ensure!(
@@ -410,7 +456,7 @@ pub fn build_programs(
         Output::Inherit,
     )?;
 
-    let mut environment = environment;
+    let mut environment = environment.clone();
     environment.extend(program_pins(work, MOTION_PINS, |hash| hash)?);
     run(
         &mut cargo(
