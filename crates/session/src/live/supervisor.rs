@@ -670,6 +670,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finish_channels_stops_on_cancellation_and_finishes_other_outcomes() {
+        use super::super::gameplay::{Phase, Session};
+
+        for (status, cancelled, expected, requested) in [
+            (Ok(()), true, Err(Failure::Cancelled), true),
+            (
+                Err(Failure::Cancelled),
+                false,
+                Err(Failure::Cancelled),
+                true,
+            ),
+            (Ok(()), false, Ok(()), false),
+            (
+                Err(Failure::At(Stage::Encode)),
+                false,
+                Err(Failure::At(Stage::Encode)),
+                false,
+            ),
+        ] {
+            let (_session, handle) = Session::new(Role::Host);
+            let observer = handle.clone();
+            assert_eq!(
+                finish_channels(Some(&handle), status, &|| cancelled),
+                expected
+            );
+            assert_eq!(observer.status().phase, Phase::Ended);
+            assert_eq!(observer.requested(), requested);
+        }
+        assert_eq!(finish_channels(None, Ok(()), &|| true), Ok(()));
+    }
+
+    #[test]
+    fn cleanup_requires_both_threads_to_finish_even_when_budget_is_exhausted() {
+        fn held_thread() -> (mpsc::Sender<()>, thread::JoinHandle<()>) {
+            let (release, wait) = mpsc::channel();
+            (
+                release,
+                thread::spawn(move || {
+                    let _ = wait.recv();
+                }),
+            )
+        }
+        fn wait_finished(thread: &thread::JoinHandle<()>) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !thread.is_finished() {
+                assert!(Instant::now() < deadline, "released thread did not finish");
+                thread::yield_now();
+            }
+        }
+
+        let (release_worker, worker) = held_thread();
+        let (release_diagnostics, diagnostics) = held_thread();
+        let mut child = None;
+        let expired = Instant::now() - CLEANUP;
+        assert_eq!(
+            wait_cleanup(&mut child, &worker, None, expired),
+            Err(Failure::Cleanup)
+        );
+        release_worker.send(()).unwrap();
+        wait_finished(&worker);
+        assert_eq!(
+            wait_cleanup(&mut child, &worker, Some(&diagnostics), expired),
+            Err(Failure::Cleanup)
+        );
+        release_diagnostics.send(()).unwrap();
+        wait_finished(&diagnostics);
+        assert_eq!(
+            wait_cleanup(&mut child, &worker, Some(&diagnostics), expired),
+            Ok(())
+        );
+        assert_eq!(wait_cleanup(&mut child, &worker, None, expired), Ok(()));
+        worker.join().unwrap();
+        diagnostics.join().unwrap();
+    }
+
+    #[test]
     fn terminal_failure_precedence_for_observed_races() {
         let now = Instant::now();
         let mut progress = Progress::new(now + Duration::from_secs(10));
