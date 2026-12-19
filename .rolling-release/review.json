@@ -1,37 +1,223 @@
 {
   "schema": 1,
-  "producer": "c596f6b0964957b0d01a9fd62cf9c3d1f802fba2",
+  "producer": "98d74f7baf4977d3275f63a4dea05804e6fe2d80",
   "publishImage": false,
   "repository": "lhajoosten/stream-io",
   "branch": "main",
-  "baseline": "97fd55e48de03080c907f8d6545e4c427a5494cf",
-  "source": "0744cad4f7c808cc838871bc3e3921fd6a6fce04",
-  "previousVersion": "0.4.2",
+  "baseline": "4bd4f51e814cd70b628d11a790abe1fa5482d2b3",
+  "source": "dc8922be85fdac7d8759d49306dc98d4390eb2ca",
+  "previousVersion": "0.4.3",
   "changes": [
     {
-      "number": 341,
-      "title": "refactor(platform): consolidate Stream I/O source languages",
+      "number": 345,
+      "title": "chore(ci): pin Rolling Release workflows to v1.1.0",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 342,
-      "title": "fix(ci): migrate bot secrets and publish lint checks",
+      "number": 346,
+      "title": "chore(ci): pin Lint Gate v0.8.0 and report nesting and parameter counts",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 343,
-      "title": "ci(release): pin Rolling Release workflows to v0.12.1",
+      "number": 351,
+      "title": "docs(streaming): set dual-bitrate 1440p120 LAN acceptance gates",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 352,
+      "title": "feat(diagnostics): report desktop payload bytes and source tick gaps",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 355,
+      "title": "feat(diagnostics): trace desktop frame gaps and stage latency",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 356,
+      "title": "feat(diagnostics): retain desktop frame history across interruptions",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 357,
+      "title": "feat(diagnostics): collect paired reports in a laptop ZIP",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 358,
+      "title": "fix(diagnostics): capture transfer failures and recover saved reports",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 359,
+      "title": "fix(encoder): drain late shares and report native failures",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 360,
+      "title": "test(streaming): replay paired diagnostics and isolate GPU stalls",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 361,
+      "title": "chore(deps): Update socket2 from 0.6.5 to 0.6.6",
+      "author": "up-keep-bot[bot]",
+      "requiredAction": null
+    },
+    {
+      "number": 362,
+      "title": "refactor(shell): share embedded asset loading across Windows apps",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 363,
+      "title": "feat(streaming): unify Windows setup and run tests from the laptop",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 365,
+      "title": "fix(installer): embed the Windows role picker manifest",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 366,
+      "title": "fix(deps): declare the laptop React update group",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 367,
+      "title": "chore(deps): Update 2 packages in react",
+      "author": "up-keep-bot[bot]",
+      "requiredAction": null
+    },
+    {
+      "number": 368,
+      "title": "fix(session): end test permission after a failed host run",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 369,
+      "title": "docs(architecture): map installed apps and test permissions",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 370,
+      "title": "refactor(session): separate test continuation from desktop replies",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 371,
+      "title": "ci(quality): run session and setup window tests on Linux",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 372,
+      "title": "chore(deps): Update @playwright/test from 1.56.1 to 1.66.0",
+      "author": "up-keep-bot[bot]",
+      "requiredAction": null
+    },
+    {
+      "number": 373,
+      "title": "test(native): run routing, presentation and shell checks in CTest",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 375,
+      "title": "test(diagnostics): lock down v1 report and paired ZIP compatibility",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 376,
+      "title": "refactor(diagnostics): name desktop measurements and history fields",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 377,
+      "title": "refactor(session): classify frame failures by type",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 378,
+      "title": "test(desktop): check profile choices against packaged helpers",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 379,
+      "title": "refactor(session): isolate terminal failure precedence",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 380,
+      "title": "refactor(session): share desktop settings with the setup window",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 387,
+      "title": "chore(ci): pin upkeep v0.11.0",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 390,
+      "title": "chore(deps): Update @types/react from 19.2.2 to 19.3.3",
+      "author": "up-keep-bot[bot]",
+      "requiredAction": null
+    },
+    {
+      "number": 392,
+      "title": "refactor(laptop): isolate desktop session commands",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 393,
+      "title": "refactor(session): separate live transfer roles",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 394,
+      "title": "docs(architecture): complete ownership evidence",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 395,
+      "title": "test(session): isolate fixture locks from child processes",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.4.3",
+  "version": "0.5.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "d6a34e869978cc4eff8d7865c1e3a357d427d16c4998d79fe10346dfa970fe75"
+      "sha256": "2a6495abba45a2fe283265ab89006cc729f9ebee1d24082d7a40af500334c808"
     }
   ]
 }
