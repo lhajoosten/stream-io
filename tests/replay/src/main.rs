@@ -43,39 +43,48 @@ fn replay(t: &Trial, native: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify(native: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    for (name, data) in CASES {
+        let t: Trial = serde_json::from_str(data)?;
+        println!(
+            "recorded {name} {:?} target_mbps={} inputs={} encoded={} sent={} received={} painted={} ack_wait_us={}",
+            t.outcome,
+            t.mbps,
+            t.inputs,
+            t.encoded,
+            t.sent,
+            t.received,
+            t.painted,
+            t.full_window_wait_us
+        );
+        replay(&t, native)?;
+        model::compare(&t);
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    match args.as_slice() {
-        [cmd, host, laptop] if cmd == "import" => {
+    match (args.first().and_then(|arg| arg.to_str()), args.as_slice()) {
+        (Some("import"), [_, host, laptop]) => {
             let t = report::import(host.as_ref(), laptop.as_ref())?;
             println!("{}", serde_json::to_string_pretty(&t)?);
         }
-        [cmd, exe] if cmd == "verify" => {
-            for (name, data) in CASES {
-                let t: Trial = serde_json::from_str(data)?;
-                println!(
-                    "recorded {name} {:?} target_mbps={} inputs={} encoded={} sent={} received={} painted={} ack_wait_us={}",
-                    t.outcome,
-                    t.mbps,
-                    t.inputs,
-                    t.encoded,
-                    t.sent,
-                    t.received,
-                    t.painted,
-                    t.full_window_wait_us
-                );
-                replay(&t, exe.as_ref())?;
-                model::compare(&t);
-            }
+        (Some("stages"), [_, host, laptop]) => {
+            let summary = report::stages(host.as_ref(), laptop.as_ref())?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
         }
-        [cmd, exe, host, laptop] if cmd == "pair" => {
+        (Some("verify"), [_, exe]) => {
+            verify(exe.as_ref())?;
+        }
+        (Some("pair"), [_, exe, host, laptop]) => {
             let t = report::import(host.as_ref(), laptop.as_ref())?;
             replay(&t, exe.as_ref())?;
             model::compare(&t);
         }
         _ => {
             return Err(
-                "usage: stream-replay import HOST LAPTOP | verify NATIVE | pair NATIVE HOST LAPTOP"
+                "usage: stream-replay import HOST LAPTOP | stages HOST LAPTOP | verify NATIVE | pair NATIVE HOST LAPTOP"
                     .into(),
             );
         }

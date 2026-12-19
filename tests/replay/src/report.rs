@@ -1,6 +1,7 @@
 //! Import the numeric subset of a paired installed trial. No timestamps, IDs,
 //! connection details, arbitrary strings or video leave this module.
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -160,6 +161,234 @@ fn viewer_work(l: &Report, paints: &[usize]) -> Result<Vec<u32>> {
         }
     }
     Ok(total)
+}
+
+#[derive(Serialize)]
+pub struct Stages {
+    mbps: u32,
+    outcome: Outcome,
+    unacknowledged_sends: usize,
+    received_without_paint: usize,
+    new_captures: usize,
+    refresh_captures: usize,
+    peak_outstanding_after_send: Option<Peak>,
+    host: Vec<Stage>,
+    laptop: Vec<Stage>,
+}
+
+#[derive(Serialize)]
+struct Stage {
+    name: &'static str,
+    count: usize,
+    last_observed_tick: Option<usize>,
+    max_duration: Option<Duration>,
+}
+
+#[derive(Serialize)]
+struct Peak {
+    pictures: u32,
+    tick: usize,
+}
+
+#[derive(Serialize)]
+struct Duration {
+    us: u32,
+    tick: usize,
+}
+
+// The names and timing eligibility are fixed locally; report strings never enter output.
+fn stage(report: &Report, code: u8, name: &'static str, timed: bool) -> Stage {
+    let mut result = Stage {
+        name,
+        count: 0,
+        last_observed_tick: None,
+        max_duration: None,
+    };
+    for &(_, tick, us, _) in report.events.iter().filter(|e| e.0 == code) {
+        result.count += 1;
+        result.last_observed_tick = Some(tick);
+        if timed
+            && result
+                .max_duration
+                .as_ref()
+                .is_none_or(|max| us > max.us || (us == max.us && tick < max.tick))
+        {
+            result.max_duration = Some(Duration { us, tick });
+        }
+    }
+    result
+}
+
+fn stage_list(report: &Report, definitions: &[(u8, &'static str, bool)]) -> Vec<Stage> {
+    definitions
+        .iter()
+        .map(|&(code, name, timed)| stage(report, code, name, timed))
+        .collect()
+}
+
+// These constraints mirror the helper parser and the two-picture transport recorder.
+fn valid_host_native((code, tick, us, value): Event) -> bool {
+    match code {
+        1 => value <= 1,
+        2 => value == 0,
+        3 => value <= 16,
+        4 => us == 0 && value > 0 && value as usize <= tick,
+        18 => us == 0 && value > 0,
+        20 => us == 0 && (1..=4).contains(&value),
+        _ => false,
+    }
+}
+
+fn valid_host_transport((code, _, _, value): Event) -> bool {
+    match code {
+        11 | 17 => (1..=2).contains(&value),
+        12 => value <= 1,
+        16 => value == 2,
+        _ => false,
+    }
+}
+
+fn valid_laptop((code, _, us, value): Event) -> bool {
+    match code {
+        5 => value <= 15,
+        6 | 7 | 10 | 13..=15 | 19 => value == 0,
+        8 => us == 0 && (1..=3).contains(&value),
+        9 => us == 0 && value == 0,
+        21 => us == 0 && (1..=16).contains(&value),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct SendWindow(VecDeque<usize>);
+
+impl SendWindow {
+    fn send(&mut self, tick: usize, depth: u32) -> Result<()> {
+        if self.0.len() >= 2 || self.0.len() + 1 != depth as usize {
+            return Err("inconsistent send window");
+        }
+        self.0.push_back(tick);
+        Ok(())
+    }
+
+    fn ack(&mut self, tick: usize, depth: u32) -> Result<()> {
+        if self.0.pop_front() != Some(tick) || self.0.len() != depth as usize {
+            return Err("inconsistent acknowledgement window");
+        }
+        Ok(())
+    }
+
+    fn oldest(&self, tick: usize, depth: u32) -> Result<()> {
+        if self.0.front() != Some(&tick) || self.0.len() != depth as usize {
+            return Err("inconsistent oldest pending picture");
+        }
+        Ok(())
+    }
+
+    fn observe(&mut self, (code, tick, _, depth): Event) -> Result<()> {
+        match code {
+            11 => self.send(tick, depth),
+            12 => self.ack(tick, depth),
+            16 | 17 => self.oldest(tick, depth),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn validate_host_events(report: &Report) -> Result<()> {
+    let captures = report.ticks(1)?;
+    let mut window = SendWindow::default();
+    for &event in &report.events {
+        if !valid_host_native(event) && !valid_host_transport(event) {
+            return Err("invalid event for report role");
+        }
+        window.observe(event)?;
+        if matches!(event.0, 2 | 4 | 18) && captures.binary_search(&event.1).is_err() {
+            return Err("host stage has no captured tick");
+        }
+    }
+    Ok(())
+}
+
+fn validate_laptop_events(report: &Report) -> Result<()> {
+    let received = report.ticks(13)?;
+    let paints = report.ticks(7)?;
+    for &event in &report.events {
+        if !valid_laptop(event) {
+            return Err("invalid event for report role");
+        }
+        if event.0 == 8 && paints.binary_search(&event.1).is_ok() {
+            return Err("picture is both painted and withheld");
+        }
+        // Waiting screens can precede pictures. Other laptop picture stages
+        // must identify a received tick, regardless of receipt order.
+        if matches!(event.0, 5..=8 | 14 | 15 | 19 | 21) && received.binary_search(&event.1).is_err()
+        {
+            return Err("laptop picture stage has no received tick");
+        }
+    }
+    Ok(())
+}
+
+fn peak_outstanding(report: &Report) -> Option<Peak> {
+    let mut peak: Option<Peak> = None;
+    for &(_, tick, _, pictures) in report.events.iter().filter(|e| e.0 == 11) {
+        if peak
+            .as_ref()
+            .is_none_or(|p| pictures > p.pictures || (pictures == p.pictures && tick < p.tick))
+        {
+            peak = Some(Peak { pictures, tick });
+        }
+    }
+    peak
+}
+
+pub fn stages(host: &Path, laptop: &Path) -> Result<Stages> {
+    let h = read(host)?;
+    let l = read(laptop)?;
+    let trial = join(&h, &l)?;
+    validate_host_events(&h)?;
+    validate_laptop_events(&l)?;
+    Ok(Stages {
+        mbps: trial.mbps,
+        outcome: trial.outcome,
+        unacknowledged_sends: trial.sent - h.ticks(12)?.len(),
+        received_without_paint: trial.received - trial.painted,
+        new_captures: h.events.iter().filter(|e| e.0 == 1 && e.3 == 0).count(),
+        refresh_captures: h.events.iter().filter(|e| e.0 == 1 && e.3 == 1).count(),
+        peak_outstanding_after_send: peak_outstanding(&h),
+        host: stage_list(
+            &h,
+            &[
+                (1, "capture_poll", true),
+                (2, "conversion_submission", true),
+                (20, "encoder_input", false),
+                (3, "encoder_input_to_output", true),
+                (4, "scheduled_tick_gap", false),
+                (11, "send", true),
+                (12, "send_to_acknowledgement", true),
+                (16, "full_window_ack_wait", true),
+                (17, "oldest_pending_at_send", true),
+                (18, "rejected_desktop_updates", false),
+            ],
+        ),
+        laptop: stage_list(
+            &l,
+            &[
+                (13, "receive", true),
+                (14, "decoder_handoff", true),
+                (15, "decoder_reply", true),
+                (21, "decoder_input", false),
+                (19, "decoder_input_to_output", true),
+                (5, "texture_readback", true),
+                (6, "bgra_conversion", true),
+                (7, "software_paint", true),
+                (8, "withheld_picture", false),
+                (9, "waiting_screen_start", false),
+                (10, "waiting_screen_end", true),
+            ],
+        ),
+    })
 }
 
 pub fn import(host: &Path, laptop: &Path) -> Result<Trial> {
