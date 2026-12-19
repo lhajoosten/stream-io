@@ -187,12 +187,23 @@ pub fn offline_hashes(profile: Profile, bytes: &[u8]) -> io::Result<Vec<String>>
     Ok(reference)
 }
 
-pub fn verify_prefix(
-    profile: Profile,
-    prefix: &[u8],
-    reference: &[String],
-    finish: impl FnOnce() -> io::Result<Vec<u8>>,
-) -> io::Result<usize> {
+fn matching_prefix_count(receipt: &[u8], reference: &[String]) -> io::Result<Option<usize>> {
+    let Some(end) = receipt.iter().rposition(|&byte| byte == b'\n') else {
+        return Ok(None);
+    };
+    let observed = hashes(&receipt[..end])?;
+    if observed.is_empty() {
+        return Ok(None);
+    }
+    if !reference.starts_with(&observed) {
+        return Err(reject(
+            "pre-EOF decoded hashes differ from offline reference",
+        ));
+    }
+    Ok(Some(observed.len()))
+}
+
+fn validate_prefix_inputs(profile: Profile, prefix: &[u8], reference: &[String]) -> io::Result<()> {
     if prefix.len() != profile.prefix_len() {
         return Err(reject("unexpected synthetic prefix size"));
     }
@@ -200,7 +211,14 @@ pub fn verify_prefix(
         return Err(reject("expected 60 reference hashes"));
     }
 
-    let deadline = Instant::now() + DECODE_TIMEOUT;
+    Ok(())
+}
+
+fn decode_prefix<'a>(
+    prefix: &'a [u8],
+    reference: &[String],
+    deadline: Instant,
+) -> io::Result<(Decoder, &'a [u8], usize)> {
     let mut decoder = Decoder::start(hash_command())?;
     let mut pending = prefix;
     let early = loop {
@@ -213,18 +231,23 @@ pub fn verify_prefix(
         if decoder.output_closed {
             return Err(reject("decoder exited before the first matching frame"));
         }
-        if let Some(end) = decoder.receipt.iter().rposition(|&byte| byte == b'\n') {
-            let observed = hashes(&decoder.receipt[..end])?;
-            if !observed.is_empty() {
-                if !reference.starts_with(&observed) {
-                    return Err(reject(
-                        "pre-EOF decoded hashes differ from offline reference",
-                    ));
-                }
-                break observed.len();
-            }
+        if let Some(count) = matching_prefix_count(&decoder.receipt, reference)? {
+            break count;
         }
     };
+    Ok((decoder, pending, early))
+}
+
+pub fn verify_prefix(
+    profile: Profile,
+    prefix: &[u8],
+    reference: &[String],
+    finish: impl FnOnce() -> io::Result<Vec<u8>>,
+) -> io::Result<usize> {
+    validate_prefix_inputs(profile, prefix, reference)?;
+
+    let deadline = Instant::now() + DECODE_TIMEOUT;
+    let (mut decoder, pending, early) = decode_prefix(prefix, reference, deadline)?;
 
     let tail = finish()?;
     media::verify_joined(profile, prefix, &tail)?;

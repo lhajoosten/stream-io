@@ -120,13 +120,17 @@ fn read_identity(input: &mut impl Read) -> io::Result<(CertificateDer<'static>, 
     Ok((root, Identity { cert, key }, pin))
 }
 
+struct WorkerCredentials<'a> {
+    root: &'a CertificateDer<'a>,
+    own: &'a Identity,
+    peer: &'a Identity,
+}
+
 fn spawn_worker(
     role: &str,
     folder: &Path,
     port: u16,
-    root: &CertificateDer<'_>,
-    own: &Identity,
-    peer: &Identity,
+    credentials: WorkerCredentials<'_>,
 ) -> io::Result<OwnedChild> {
     let mut command = Command::new(env::current_exe()?);
     command
@@ -139,7 +143,12 @@ fn spawn_worker(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     let mut worker = OwnedChild::spawn(&mut command, true)?;
-    send_identity(worker.child.stdin.as_mut().unwrap(), root, own, peer.pin())?;
+    send_identity(
+        worker.child.stdin.as_mut().unwrap(),
+        credentials.root,
+        credentials.own,
+        credentials.peer.pin(),
+    )?;
     Ok(worker)
 }
 
@@ -152,13 +161,8 @@ fn run(folder: &Path) -> io::Result<Value> {
     after_fixture_pin(folder, || supervise(folder))
 }
 
-fn supervise(folder: &Path) -> io::Result<Value> {
-    let ids = Identities::generate()?;
-    let deadline = Instant::now() + WORKER_TIME;
-    let mut sender = spawn_worker("sender", folder, 0, &ids.root, &ids.host, &ids.laptop)?;
-    let sender_pid = sender.child.id();
-    let mut sent = Events::new(&mut sender);
-    let ready = sent.read(deadline)?;
+fn sender_port(events: &mut Events, sender_pid: u32, deadline: Instant) -> io::Result<u16> {
+    let ready = events.read(deadline)?;
     let port = ready["port"]
         .as_u64()
         .and_then(|value| u16::try_from(value).ok())
@@ -168,11 +172,11 @@ fn supervise(folder: &Path) -> io::Result<Value> {
         return Err(reject("unexpected sender readiness receipt"));
     }
 
-    let mut receiver = spawn_worker("receiver", folder, port, &ids.root, &ids.laptop, &ids.host)?;
-    receiver.child.stdin.take();
-    let receiver_pid = receiver.child.id();
-    let mut received = Events::new(&mut receiver);
-    let first = received.read(deadline)?;
+    Ok(port)
+}
+
+fn first_frame(events: &mut Events, receiver_pid: u32, deadline: Instant) -> io::Result<String> {
+    let first = events.read(deadline)?;
     let digest = first["sha256"]
         .as_str()
         .filter(|hash| is_hash(hash.as_bytes()))
@@ -180,9 +184,11 @@ fn supervise(folder: &Path) -> io::Result<Value> {
     if first != json!({"event": "first_frame", "pid": receiver_pid, "sha256": digest}) {
         return Err(reject("unexpected first frame receipt"));
     }
-    sender.child.stdin.take().unwrap().write_all(GATE)?;
+    Ok(digest.to_owned())
+}
 
-    let finished = received.read(deadline)?;
+fn verified_frames(events: &mut Events, receiver_pid: u32, deadline: Instant) -> io::Result<u64> {
+    let finished = events.read(deadline)?;
     let early = finished["early_frames"]
         .as_u64()
         .filter(|count| (1..=FRAME_COUNT as u64).contains(count))
@@ -192,10 +198,21 @@ fn supervise(folder: &Path) -> io::Result<Value> {
     {
         return Err(reject("unexpected frame verification receipt"));
     }
+    Ok(early)
+}
+
+fn finish_workers(
+    sent: &mut Events,
+    sender: &mut OwnedChild,
+    receiver: &mut OwnedChild,
+    deadline: Instant,
+) -> io::Result<()> {
+    let sender_pid = sender.child.id();
+    let receiver_pid = receiver.child.id();
     if sent.read(deadline)? != json!({"event": "sent", "pid": sender_pid, "tls": "1.3"}) {
         return Err(reject("unexpected sender completion receipt"));
     }
-    for worker in [&mut sender, &mut receiver] {
+    for worker in [sender, receiver] {
         if !worker.wait(deadline, "worker deadline expired")?.success() {
             return Err(reject("worker failed"));
         }
@@ -205,6 +222,45 @@ fn supervise(folder: &Path) -> io::Result<Value> {
     {
         return Err(reject("worker roles did not have distinct processes"));
     }
+
+    Ok(())
+}
+
+fn supervise(folder: &Path) -> io::Result<Value> {
+    let ids = Identities::generate()?;
+    let deadline = Instant::now() + WORKER_TIME;
+    let mut sender = spawn_worker(
+        "sender",
+        folder,
+        0,
+        WorkerCredentials {
+            root: &ids.root,
+            own: &ids.host,
+            peer: &ids.laptop,
+        },
+    )?;
+    let sender_pid = sender.child.id();
+    let mut sent = Events::new(&mut sender);
+    let port = sender_port(&mut sent, sender_pid, deadline)?;
+
+    let mut receiver = spawn_worker(
+        "receiver",
+        folder,
+        port,
+        WorkerCredentials {
+            root: &ids.root,
+            own: &ids.laptop,
+            peer: &ids.host,
+        },
+    )?;
+    receiver.child.stdin.take();
+    let receiver_pid = receiver.child.id();
+    let mut received = Events::new(&mut receiver);
+    let digest = first_frame(&mut received, receiver_pid, deadline)?;
+    sender.child.stdin.take().unwrap().write_all(GATE)?;
+
+    let early = verified_frames(&mut received, receiver_pid, deadline)?;
+    finish_workers(&mut sent, &mut sender, &mut receiver, deadline)?;
 
     Ok(json!({
         "scenario": "synthetic-1080p60-staged-loopback",
@@ -221,10 +277,7 @@ fn emit(fields: Value) -> io::Result<()> {
     output.flush()
 }
 
-fn run_worker(role: &str, folder: &Path, port: u16) -> io::Result<()> {
-    // Hidden worker mode accepts only the parent supervisor's private IPC.
-    // Identity files, identity environment variables and address arguments
-    // are absent from this entry point.
+fn verify_supervisor() -> io::Result<()> {
     let parent = getppid().ok_or_else(|| reject("missing worker supervisor"))?;
     let command = fs::metadata(env::current_exe()?)?;
     let supervisor = fs::metadata(format!("/proc/{}/exe", parent.as_raw_pid()))?;
@@ -233,6 +286,15 @@ fn run_worker(role: &str, folder: &Path, port: u16) -> io::Result<()> {
             "expected the replay supervisor to launch this worker",
         ));
     }
+
+    Ok(())
+}
+
+fn run_worker(role: &str, folder: &Path, port: u16) -> io::Result<()> {
+    // Hidden worker mode accepts only the parent supervisor's private IPC.
+    // Identity files, identity environment variables and address arguments
+    // are absent from this entry point.
+    verify_supervisor()?;
 
     let sending = match (role, port) {
         ("sender", 0) => true,
@@ -244,41 +306,78 @@ fn run_worker(role: &str, folder: &Path, port: u16) -> io::Result<()> {
     let (root, own, peer_pin) = read_identity(&mut input)?;
     let pid = std::process::id();
 
+    let context = WorkerContext {
+        root,
+        own,
+        peer_pin,
+        fixture,
+        pid,
+    };
     if sending {
-        let config = transport::server_config(root, &own)?;
-        let listener = transport::listen()?;
-        emit(json!({"event": "ready", "pid": pid, "port": transport::port(&listener)?}))?;
-        let mut tls = transport::accept(&listener, config, &peer_pin)?;
-        media::send_staged(&mut tls, HD, &fixture, || {
-            poll_until(
-                &mut [PollFd::new(&input, PollFlags::IN)],
-                Instant::now() + TIMEOUT + DECODE_TIMEOUT,
-                "sender never received the local test gate",
-            )?;
-            let mut bytes = [0; GATE.len() + 1];
-            let count = input.read(&mut bytes)?;
-            if &bytes[..count] != GATE {
-                return Err(reject("invalid local test gate"));
-            }
-            Ok(())
-        })?;
-        emit(json!({"event": "sent", "pid": pid, "tls": "1.3"}))
+        run_sender(input, context)
     } else {
-        let config = transport::client_config(root, Some(&own))?;
-        let reference = offline_hashes(HD, &fixture)?;
-        let prefix_pin = HD.prefix_digest(&fixture)?;
-        let mut tls = transport::connect(port, config, &peer_pin)?;
-        let early = media::receive_staged(
-            &mut tls,
-            HD,
-            prefix_pin,
-            |prefix, finish| verify_prefix(HD, prefix, &reference, finish),
-            || emit(json!({"event": "first_frame", "pid": pid, "sha256": reference[0]})),
-        )?;
-        emit(
-            json!({"event": "verified", "pid": pid, "frames": FRAME_COUNT, "early_frames": early, "tls": "1.3"}),
-        )
+        run_receiver(port, context)
     }
+}
+
+struct WorkerContext {
+    root: CertificateDer<'static>,
+    own: Identity,
+    peer_pin: Pin,
+    fixture: Vec<u8>,
+    pid: u32,
+}
+
+fn run_sender(mut input: fs::File, context: WorkerContext) -> io::Result<()> {
+    let WorkerContext {
+        root,
+        own,
+        peer_pin,
+        fixture,
+        pid,
+    } = context;
+    let config = transport::server_config(root, &own)?;
+    let listener = transport::listen()?;
+    emit(json!({"event": "ready", "pid": pid, "port": transport::port(&listener)?}))?;
+    let mut tls = transport::accept(&listener, config, &peer_pin)?;
+    media::send_staged(&mut tls, HD, &fixture, || {
+        poll_until(
+            &mut [PollFd::new(&input, PollFlags::IN)],
+            Instant::now() + TIMEOUT + DECODE_TIMEOUT,
+            "sender never received the local test gate",
+        )?;
+        let mut bytes = [0; GATE.len() + 1];
+        let count = input.read(&mut bytes)?;
+        if &bytes[..count] != GATE {
+            return Err(reject("invalid local test gate"));
+        }
+        Ok(())
+    })?;
+    emit(json!({"event": "sent", "pid": pid, "tls": "1.3"}))
+}
+
+fn run_receiver(port: u16, context: WorkerContext) -> io::Result<()> {
+    let WorkerContext {
+        root,
+        own,
+        peer_pin,
+        fixture,
+        pid,
+    } = context;
+    let config = transport::client_config(root, Some(&own))?;
+    let reference = offline_hashes(HD, &fixture)?;
+    let prefix_pin = HD.prefix_digest(&fixture)?;
+    let mut tls = transport::connect(port, config, &peer_pin)?;
+    let early = media::receive_staged(
+        &mut tls,
+        HD,
+        prefix_pin,
+        |prefix, finish| verify_prefix(HD, prefix, &reference, finish),
+        || emit(json!({"event": "first_frame", "pid": pid, "sha256": reference[0]})),
+    )?;
+    emit(
+        json!({"event": "verified", "pid": pid, "frames": FRAME_COUNT, "early_frames": early, "tls": "1.3"}),
+    )
 }
 
 fn worker_from_args(role: &OsStr, folder: &Path, port: &OsStr) -> io::Result<()> {
@@ -312,6 +411,15 @@ fn usage_error(message: &str) -> ExitCode {
 pub fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [option, role, folder, port] if option == "--_worker" => {
+            report(worker_from_args(role, Path::new(folder), port))
+        }
+        args => public_cli(args),
+    }
+}
+
+fn public_cli(args: &[OsString]) -> ExitCode {
+    match args {
         [help] if help == "-h" || help == "--help" => {
             println!(
                 "{USAGE}\n\nRun one pinned 1080p60 staged software replay across two Linux processes.\n\noptions:\n  -h, --help            show this help message and exit\n  --fixture-dir FIXTURE_DIR"
@@ -324,9 +432,6 @@ pub fn main() -> ExitCode {
         [option] if option.as_bytes().starts_with(b"--fixture-dir=") => {
             let folder = OsString::from_vec(option.as_bytes()[b"--fixture-dir=".len()..].to_vec());
             report_fixture(Path::new(&folder))
-        }
-        [option, role, folder, port] if option == "--_worker" => {
-            report(worker_from_args(role, Path::new(folder), port))
         }
         [option, ..] if option == "--fixture-dir" => {
             usage_error("argument --fixture-dir: expected one argument")

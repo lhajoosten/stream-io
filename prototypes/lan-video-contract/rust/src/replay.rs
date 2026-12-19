@@ -127,6 +127,24 @@ pub mod stub {
         send_frame(tls, END, &[])
     }
 
+    fn validate_unit(body: &[u8], count: usize) -> io::Result<Unit<'_>> {
+        let expected = STUB
+            .get(count)
+            .ok_or_else(|| reject("too many access unit markers"))?;
+        let frame = Unit(
+            u16::from_be_bytes(body[..2].try_into().unwrap()),
+            u64::from_be_bytes(body[2..10].try_into().unwrap()),
+            &body[10..],
+        );
+        if frame.0 != expected.0
+            || frame.1 != expected.1
+            || !bool::from(digest(frame.2).ct_eq(&digest(expected.2)))
+        {
+            return Err(reject("access unit marker identity or digest mismatch"));
+        }
+        Ok(frame)
+    }
+
     pub fn receive_stub(
         tls: &mut Tls,
         timeout: Duration,
@@ -146,20 +164,7 @@ pub mod stub {
             if kind != AU || body.len() <= 10 {
                 return Err(reject("unexpected replay message"));
             }
-            let expected = STUB
-                .get(count)
-                .ok_or_else(|| reject("too many access unit markers"))?;
-            let frame = Unit(
-                u16::from_be_bytes(body[..2].try_into().unwrap()),
-                u64::from_be_bytes(body[2..10].try_into().unwrap()),
-                &body[10..],
-            );
-            if frame.0 != expected.0
-                || frame.1 != expected.1
-                || !bool::from(digest(frame.2).ct_eq(&digest(expected.2)))
-            {
-                return Err(reject("access unit marker identity or digest mismatch"));
-            }
+            let frame = validate_unit(&body, count)?;
             verified(frame);
             count += 1;
         }
