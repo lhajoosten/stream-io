@@ -4,6 +4,7 @@ mod delivery;
 mod delivery_1440;
 mod endurance;
 mod input;
+mod packaged;
 mod score;
 mod score_1440;
 mod simulate;

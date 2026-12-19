@@ -32,7 +32,7 @@ fn target(
     }
 }
 
-fn report(cohort: &Cohort<'_>, bitrate: u16) -> Value {
+pub(crate) fn report(cohort: &Cohort<'_>, bitrate: u16) -> Value {
     let all: Vec<_> = cohort.frames.iter().collect();
     let matched: Vec<_> = all
         .iter()

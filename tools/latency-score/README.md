@@ -193,3 +193,56 @@ The command returns `profile_disposition`, `continuity` and `motion_continuity` 
 For eligible evidence, `timing.unique` counts qualified first displays in the half-open client window, including outside-cohort displays. Cadence passes at 119.5 unique images per second over the whole window. `motion_gap` includes both window edges and passes at 50 ms or less for every possible start. `longest_gap_min_ns` and `longest_gap_max_ns` are its best and worst possible values.
 
 `pacing` is the nearest-rank p99 of absolute deviations of consecutive in-window unique-display intervals from exactly 1/120 s. Fewer than two displays leaves it unverified. `p99_deviation_ns_times_120` is the exact integer numerator in nanoseconds multiplied by 120. Divide by 120 to obtain nanoseconds. The inclusive limit is 2 ms. `scheduled_opportunities` passes at no more than one miss per thousand opportunities. These independent component results do not replace latency, gameplay, session-safety, endurance or reproduction gates.
+
+## Packaged 1440p120 endurance assessment
+
+`packaged-1440p120 <candidate-directory> <60|120> [baseline-directory]` assesses
+one target at a time. It compares with the last qualified build only when a
+baseline directory is supplied. Its absence is recorded explicitly. Both
+attempts must have passing conditional results, matching scope, mode, limits
+and condition digests, distinct revisions, installer hashes and evidence, and a
+baseline qualification record. The report presents their latency bounds and
+delivery metrics side by side. Independent review determines whether a change is
+an improvement and whether a baseline was qualified.
+
+Each directory contains `run.json`, `delivery.json` and `cohort.json`. The
+summary uses the fields and null conventions in the
+[legacy endurance procedure](../../docs/measurement/002-endurance.md#summary-fields),
+with the following changes:
+
+- `mode` is `{ "width": 2560, "height": 1440, "fps": 120 }`.
+- `limits` has exactly `min_fps_tenths: 1195`, `max_gap_ns: 50000000`,
+  `max_missed_per_thousand: 1`, `p99_deviation_ns: 2000000`,
+  `p95_latency_ns: 30000000`, and `p99_latency_ns: 50000000`.
+- `package` has `host_revision`, `laptop_revision`, `host_installer`, and
+  `laptop_installer`: full lowercase 40-character revision IDs and lowercase
+  64-character SHA-256 installer hashes respectively, or null if unavailable.
+  Both revisions must match `revision`, and the two installer hashes must
+  match the same unified installer. Record installed package evidence separately.
+- `qualification_record` is a lowercase SHA-256 digest of the baseline's
+  external qualification record, or null when unavailable. Its presence is an
+  operator declaration requiring independent review.
+- `delivery.json` is the complete 1440p120 delivery input described above,
+  including its profile and scheduled-opportunity ledger. `cohort.json` is the
+  existing cohort input. Their summary digests bind the exact file bytes.
+
+The command requires a full 3,600-second continuous-motion delivery window.
+The observed scored duration must equal 3,600 seconds. A positive audio dropout
+count fails the conditional assessment.
+Representative gameplay with separate motion segments cannot satisfy this
+particular automated assessment and needs separate evidence. It checks matching
+frame identities and outcomes, timing consistency, profile and continuity, and
+retains diagnostic scorer results even when evidence conflicts. Missing files,
+clocks, identities, or inconsistent ledgers leave gates unverified. Known
+failures are retained. The input limits for this command are 64 KiB for the
+summary and 96 MiB, 1.5 million opening containers, and 5 million commas per
+ledger. Full-hour inputs can require substantial memory.
+
+Check the [calibration input limits](#offline-clock-calibration) when preparing clock evidence.
+This command checks the supplied calibration record digest, attestations and
+timing consistency. Independently validate the calibration evidence.
+
+This is an offline conditional assessment. Digests and
+attestations cannot prove provenance, completeness, actual installation or
+clock quality. Preserve approved procedures, original evidence and failed
+attempts. Hardware acceptance and independent reproduction remain unverified.

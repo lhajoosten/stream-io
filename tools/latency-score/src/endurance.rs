@@ -76,7 +76,7 @@ fn read_json(raw: &[u8], limit: usize) -> Result<Value> {
     input::parse(raw)
 }
 
-fn hex(value: &Value, length: usize) -> bool {
+pub(crate) fn hex(value: &Value, length: usize) -> bool {
     value.is_null()
         || value.as_str().is_some_and(|text| {
             text.len() == length
@@ -87,23 +87,59 @@ fn hex(value: &Value, length: usize) -> bool {
 }
 
 fn validate_summary(data: &Value) -> Result<()> {
-    fields(
+    validate_summary_fields(
         data,
+        &[],
+        &["width", "height", "fps"],
         &[
-            "attempt",
-            "operator",
-            "scope",
-            "revision",
-            "conditions",
-            "artifacts",
-            "observations",
-            "attestations",
-            "counts",
-            "mode",
-            "limits",
+            "min_fps_tenths",
+            "max_gap_ns",
+            "max_drop_percent",
+            "target_ns",
         ],
-        "run",
-    )?;
+    )
+}
+
+pub(crate) fn validate_summary_fields(
+    data: &Value,
+    extra: &[&str],
+    mode: &[&str],
+    limits: &[&str],
+) -> Result<()> {
+    let mut keys = vec![
+        "attempt",
+        "operator",
+        "scope",
+        "revision",
+        "conditions",
+        "artifacts",
+        "observations",
+        "attestations",
+        "counts",
+        "mode",
+        "limits",
+    ];
+    keys.extend_from_slice(extra);
+    fields(data, &keys, "run")?;
+    validate_common_values(data)?;
+    let count_fields: Vec<_> = CONTINUITY
+        .into_iter()
+        .chain(EVENTS)
+        .chain(["audio_dropouts", "valid_probes", "timing_error_ns"])
+        .collect();
+    for (section, keys) in [
+        ("counts", count_fields.as_slice()),
+        ("mode", mode),
+        ("limits", limits),
+    ] {
+        for (key, value) in fields(&data[section], keys, section)? {
+            optional_uint(value, key)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_common_values(data: &Value) -> Result<()> {
     if !matches!(data["scope"].as_str(), Some("simulated" | "windows_lan")) {
         return Err("invalid scope".into());
     }
@@ -135,38 +171,49 @@ fn validate_summary(data: &Value) -> Result<()> {
     for name in IDENTITY {
         optional_uint(&data[name], name)?;
     }
-    let count_fields: Vec<_> = CONTINUITY
-        .into_iter()
-        .chain(EVENTS)
-        .chain(["audio_dropouts", "valid_probes", "timing_error_ns"])
-        .collect();
-    for (section, keys) in [
-        ("counts", count_fields.as_slice()),
-        ("mode", &["width", "height", "fps"]),
-        (
-            "limits",
-            &[
-                "min_fps_tenths",
-                "max_gap_ns",
-                "max_drop_percent",
-                "target_ns",
-            ],
-        ),
-    ] {
-        for (key, value) in fields(&data[section], keys, section)? {
-            optional_uint(value, key)?;
-        }
-    }
     Ok(())
 }
 
-type Findings = BTreeSet<String>;
+pub(crate) type Findings = BTreeSet<String>;
 
 fn checked_object(value: &Value) -> &serde_json::Map<String, Value> {
     value.as_object().expect("validated object")
 }
 
 fn check_summary(data: &Value, failed: &mut Findings, gaps: &mut Findings) {
+    check_common_summary(data, failed, gaps);
+    for (name, expected) in checked_object(&mode()) {
+        if data["mode"][name].is_null() {
+            gaps.insert(name.clone());
+        } else if &data["mode"][name] != expected {
+            failed.insert(name.clone());
+        }
+    }
+    if data["limits"] != limits() {
+        gaps.insert("unsupported_or_missing_limits".into());
+    }
+}
+
+pub(crate) fn check_common_summary(data: &Value, failed: &mut Findings, gaps: &mut Findings) {
+    check_missing_and_attestations(data, failed, gaps);
+    let counts = &data["counts"];
+    if counts["valid_probes"].as_u64().unwrap_or(0) < 3 {
+        gaps.insert("clock_probes".into());
+    }
+    for name in EVENTS.into_iter().chain(["reconnects", "process_restarts"]) {
+        if counts[name].as_u64().unwrap_or(0) != 0 {
+            failed.insert(name.into());
+        }
+    }
+    if counts["observed_ns"]
+        .as_u64()
+        .is_some_and(|elapsed| elapsed < SECONDS * SECOND)
+    {
+        failed.insert("short_run".into());
+    }
+}
+
+fn check_missing_and_attestations(data: &Value, failed: &mut Findings, gaps: &mut Findings) {
     for name in IDENTITY.into_iter().chain(["revision"]) {
         if data[name].is_null() {
             gaps.insert(name.into());
@@ -190,31 +237,6 @@ fn check_summary(data: &Value, failed: &mut Findings, gaps: &mut Findings) {
         if value != true {
             gaps.insert(name.clone());
         }
-    }
-    for (name, expected) in checked_object(&mode()) {
-        if data["mode"][name].is_null() {
-            gaps.insert(name.clone());
-        } else if &data["mode"][name] != expected {
-            failed.insert(name.clone());
-        }
-    }
-    if data["limits"] != limits() {
-        gaps.insert("unsupported_or_missing_limits".into());
-    }
-    let counts = &data["counts"];
-    if counts["valid_probes"].as_u64().unwrap_or(0) < 3 {
-        gaps.insert("clock_probes".into());
-    }
-    for name in EVENTS.into_iter().chain(["reconnects", "process_restarts"]) {
-        if counts[name].as_u64().unwrap_or(0) != 0 {
-            failed.insert(name.into());
-        }
-    }
-    if counts["observed_ns"]
-        .as_u64()
-        .is_some_and(|elapsed| elapsed < SECONDS * SECOND)
-    {
-        failed.insert("short_run".into());
     }
 }
 
@@ -288,7 +310,7 @@ fn timing_possible(window: &Window<'_>, frames: &HashMap<(u64, u64), &Frame>, er
     lo <= hi
 }
 
-fn check_ledgers(
+pub(crate) fn check_ledgers(
     data: &Value,
     window: Option<&Window<'_>>,
     cohort: Option<&Cohort<'_>>,
@@ -342,7 +364,7 @@ fn check_ledgers(
     }
 }
 
-fn delivery_fingerprint(window: &Window<'_>) -> String {
+pub(crate) fn delivery_fingerprint(window: &Window<'_>) -> String {
     let mut rows: Vec<_> = window.rows.iter().collect();
     rows.sort_unstable_by_key(|row| (row.outcome.name(), row.identity));
     let mut digest = Sha256::new();
@@ -360,7 +382,7 @@ fn delivery_fingerprint(window: &Window<'_>) -> String {
     format!("{:x}", digest.finalize())
 }
 
-fn cohort_fingerprint(cohort: &Cohort<'_>) -> String {
+pub(crate) fn cohort_fingerprint(cohort: &Cohort<'_>) -> String {
     let mut rows: Vec<_> = cohort.frames.iter().collect();
     rows.sort_unstable_by_key(|row| row.identity);
     let mut digest = Sha256::new();
@@ -387,7 +409,7 @@ fn compact(mut report: Value) -> Value {
     report
 }
 
-fn result(failed: bool, gaps: bool) -> &'static str {
+pub(crate) fn result(failed: bool, gaps: bool) -> &'static str {
     if failed {
         "fail"
     } else if gaps {
