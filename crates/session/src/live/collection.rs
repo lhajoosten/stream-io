@@ -177,6 +177,7 @@ impl Pair {
             },
             current,
         )?;
+        evidence_phase!(Exchange);
         stream.sock.phase(budget, IO_TIMEOUT);
         stream.sock.tcp.set_nodelay(true)?;
         let send = |stream: &mut crate::HostStream, bytes: &[u8]| {
@@ -197,6 +198,7 @@ impl Pair {
             None
         };
         respond(&mut stream, reports, offer.as_deref(), send)?;
+        evidence_phase!(Close);
         receive(&mut stream, b"CLOS", &id)?;
         close_host_inner(&profile, stream, id, control)
     }
@@ -229,6 +231,7 @@ impl Pair {
                 control: Some(control),
             },
         )?;
+        evidence_phase!(Exchange);
         stream.sock.phase(budget, IO_TIMEOUT);
         stream.sock.tcp.set_nodelay(true)?;
         let request = report_request(&mut stream, reports, recovery)?;
@@ -250,6 +253,7 @@ impl Pair {
                 recovery,
             },
         )?;
+        evidence_phase!(Close);
         close_client_inner(&profile, stream, id, control)
     }
 }

@@ -451,40 +451,146 @@ fn busy_policy_rejects_pairing_without_waiting_or_changing_revocation() {
 // Always collect both outcomes. If the laptop fails before connecting, stop
 // the host listener so diagnosis does not wait for its production budget.
 #[cfg(feature = "loopback-fixture")]
-fn paired_outcomes<T: Send, U>(
-    phase: &str,
+fn paired_capture<T: Send, U>(
     host: impl FnOnce(&std::sync::atomic::AtomicBool) -> crate::Result<T> + Send,
     laptop: impl FnOnce() -> crate::Result<U>,
-) -> (T, U) {
+) -> (EndpointOutcome<T>, EndpointOutcome<U>, bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let worker = scope.spawn(|| host(&stop));
-        let client = std::panic::catch_unwind(std::panic::AssertUnwindSafe(laptop));
-        let host_stop_requested = !matches!(client, Ok(Ok(_)));
+        let worker = scope.spawn(|| capture(|| host(&stop)));
+        let client = capture(laptop);
+        let host_stop_requested = !matches!(client.result, Ok(Ok(_)));
         if host_stop_requested {
             stop.store(true, Ordering::Release);
         }
-        let server = worker.join();
-        match (server, client) {
-            (Ok(Ok(host)), Ok(Ok(laptop))) => (host, laptop),
-            (host, laptop) => {
-                let host = match host {
-                    Ok(Ok(_)) => "ok".to_owned(),
-                    Ok(Err(error)) => format!("error: {error}"),
-                    Err(_) => "panicked".to_owned(),
-                };
-                let laptop = match laptop {
-                    Ok(Ok(_)) => "ok".to_owned(),
-                    Ok(Err(error)) => format!("error: {error}"),
-                    Err(_) => "panicked".to_owned(),
-                };
-                panic!(
-                    "{phase}: host {host}; laptop {laptop}; host stop requested: {host_stop_requested}"
-                );
-            }
-        }
+        let server = worker.join().expect("capture must catch endpoint panics");
+        (server, client, host_stop_requested)
     })
+}
+
+#[cfg(feature = "loopback-fixture")]
+struct EndpointOutcome<T> {
+    result: std::thread::Result<crate::Result<T>>,
+    phase: crate::phase::Phase,
+}
+
+#[cfg(feature = "loopback-fixture")]
+impl<T> EndpointOutcome<T> {
+    fn status(&self) -> &'static str {
+        match &self.result {
+            Ok(Ok(_)) => "ok",
+            Ok(Err(_)) => "error",
+            Err(_) => "panicked",
+        }
+    }
+}
+
+#[cfg(feature = "loopback-fixture")]
+fn capture<T>(run: impl FnOnce() -> crate::Result<T>) -> EndpointOutcome<T> {
+    crate::phase::set(crate::phase::Phase::Start);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    let phase = crate::phase::current();
+    crate::phase::clear_observer();
+    EndpointOutcome { result, phase }
+}
+
+#[cfg(feature = "loopback-fixture")]
+fn paired_outcomes<T: Send, U>(
+    request: &str,
+    host: impl FnOnce(&std::sync::atomic::AtomicBool) -> crate::Result<T> + Send,
+    laptop: impl FnOnce() -> crate::Result<U>,
+) -> (T, U) {
+    let (host, laptop, host_stop_requested) = paired_capture(host, laptop);
+    // Never render endpoint errors: they can contain identifiers or payloads.
+    let host_status = host.status();
+    let laptop_status = laptop.status();
+    match (host.result, laptop.result) {
+        (Ok(Ok(host)), Ok(Ok(laptop))) => (host, laptop),
+        _ => panic!(
+            "{request}: host {host_status} at {:?}; laptop {laptop_status} at {:?}; host stop requested: {host_stop_requested}",
+            host.phase, laptop.phase
+        ),
+    }
+}
+
+// Stop the laptop only after the real host is waiting for its opening record.
+// The timeout is a deadlock guard; phase assertions, not elapsed time, decide
+// whether the coordinated failure occurred at the intended boundaries.
+#[cfg(feature = "loopback-fixture")]
+fn assert_paired_opening_stop<T: Send, U>(
+    host: impl FnOnce(&std::sync::atomic::AtomicBool) -> crate::Result<T> + Send,
+    laptop: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> crate::Result<U>,
+) {
+    use std::{sync::Mutex, time::Duration};
+    let (ready, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(wait);
+    let (server, client, stop_requested) = paired_capture(
+        |stop| {
+            crate::phase::observe(move |phase| {
+                if phase == crate::phase::Phase::Opening {
+                    let _ = ready.send(());
+                }
+            });
+            host(stop)
+        },
+        || {
+            laptop(&|| {
+                crate::phase::current() == crate::phase::Phase::Opening
+                    && wait
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .is_ok()
+            })
+        },
+    );
+    assert!(matches!(client.result, Ok(Err(_))));
+    assert!(matches!(server.result, Ok(Err(_))));
+    assert!(stop_requested);
+    assert_eq!(client.phase, crate::phase::Phase::Opening);
+    assert_eq!(server.phase, crate::phase::Phase::Opening);
+}
+
+#[cfg(feature = "loopback-fixture")]
+#[test]
+fn paired_rate_and_recovery_report_opening_stop_phases() {
+    use crate::live::{
+        TestRate,
+        collection::{Id, Pair, Reports},
+    };
+    struct Empty;
+    impl Reports for Empty {
+        fn missing(&self) -> crate::Result<Vec<Id>> {
+            Ok(Vec::new())
+        }
+        fn host_report(&self, _: Id) -> crate::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn accept(&mut self, _: Id, _: &[u8]) -> crate::Result<()> {
+            Ok(())
+        }
+    }
+    let lab = Lab::new();
+    let host = lab.begin(Role::Host);
+    let laptop = lab.begin(Role::Laptop);
+    let (server, client) = candidates(&host, &laptop);
+    identity::install(&host, &server).unwrap();
+    identity::install(&laptop, &client).unwrap();
+    let host = Pair::load(host.dir.clone(), Role::Host).unwrap();
+    let laptop = Pair::load(laptop.dir.clone(), Role::Laptop).unwrap();
+    assert_paired_opening_stop(
+        |stop| host.test_request(None, || stop.load(std::sync::atomic::Ordering::Acquire)),
+        |stop| laptop.test_request(Some(TestRate::High), stop),
+    );
+    assert_paired_opening_stop(
+        |stop| {
+            host.recover(&mut Empty, || {
+                stop.load(std::sync::atomic::Ordering::Acquire)
+            })
+        },
+        |stop| laptop.recover(&mut Empty, stop),
+    );
 }
 
 #[cfg(feature = "loopback-fixture")]
@@ -553,6 +659,60 @@ fn paired_reports_retry_only_requested_attempts_after_reopening() {
         || laptop.recover(&mut received, || false),
     );
     assert_eq!(received.0, vec![[1; 16], [3; 16], [4; 16], [2; 16]]);
+    // Fail before the automatic request is sent, after a real opening.
+    struct FailingMissing;
+    impl Reports for FailingMissing {
+        fn missing(&self) -> crate::Result<Vec<Id>> {
+            Err("private fixture error".into())
+        }
+        fn host_report(&self, _: Id) -> crate::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn accept(&mut self, _: Id, _: &[u8]) -> crate::Result<()> {
+            Ok(())
+        }
+    }
+    let (server, client, _) = paired_capture(
+        |stop| {
+            host.sync(&mut stored, || {
+                stop.load(std::sync::atomic::Ordering::Acquire)
+            })
+        },
+        || laptop.sync(&mut FailingMissing, || false),
+    );
+    assert!(matches!(server.result, Ok(Err(_))));
+    assert_eq!(server.phase, crate::phase::Phase::Exchange);
+    assert!(matches!(client.result, Ok(Err(_))));
+    assert_eq!(client.phase, crate::phase::Phase::Exchange);
+    // A real recovery opening followed by a controlled report-store failure
+    // must attribute the failure to the exchange, without exposing its error.
+    struct FailingOffer;
+    impl Reports for FailingOffer {
+        fn offered(&self) -> crate::Result<Vec<Id>> {
+            Err("private fixture error".into())
+        }
+        fn missing(&self) -> crate::Result<Vec<Id>> {
+            Ok(Vec::new())
+        }
+        fn host_report(&self, _: Id) -> crate::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn accept(&mut self, _: Id, _: &[u8]) -> crate::Result<()> {
+            Ok(())
+        }
+    }
+    let (server, client, _) = paired_capture(
+        |stop| {
+            host.recover(&mut FailingOffer, || {
+                stop.load(std::sync::atomic::Ordering::Acquire)
+            })
+        },
+        || laptop.recover(&mut received, || false),
+    );
+    assert!(matches!(server.result, Ok(Err(_))));
+    assert_eq!(server.phase, crate::phase::Phase::Exchange);
+    assert!(matches!(client.result, Ok(Err(_))));
+    assert_eq!(client.phase, crate::phase::Phase::Exchange);
 }
 
 #[cfg(feature = "loopback-fixture")]
