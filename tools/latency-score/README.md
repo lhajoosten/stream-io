@@ -175,6 +175,17 @@ cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- simulate-en
 
 Even a conditional pass leaves hardware acceptance unverified.
 
+The opt-in full-hour regression simulation generates distinct baseline and
+candidate runs at both 60 and 120 Mbps, with 432,000 captures and 10 Hz clock
+probes per run. It exercises calibration, latency, delivery and packaged
+comparison through the CLI. This synthetic evidence does not verify hardware.
+It is excluded from routine tests because full-size inputs require substantial
+time and memory. Run it explicitly from the repository root:
+
+```sh
+cargo test --frozen --manifest-path tools/latency-score/Cargo.toml --test simulated_hours -- --ignored
+```
+
 ## Conditional 1440p120 delivery and cadence
 
 Run `delivery-1440p120 <input.json> <60|120>` separately for each bitrate and continuous-motion window. This command evaluates only the supplied evidence. It does not establish hardware qualification, validate the full manifest or packaged candidate, or decide overall acceptance. The bitrate argument identifies the selected profile. Record actual throughput and retain the evidence independently. The input is limited to 32 MiB and uses the same strict JSON rules as `delivery`.
