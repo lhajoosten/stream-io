@@ -224,7 +224,8 @@ with the following changes:
   operator declaration requiring independent review.
 - `delivery.json` is the complete 1440p120 delivery input described above,
   including its profile and scheduled-opportunity ledger. `cohort.json` is the
-  existing cohort input. Their summary digests bind the exact file bytes.
+  existing cohort input. The command hashes their exact file bytes and compares
+  them with the summary digests.
 
 The command requires a full 3,600-second continuous-motion delivery window.
 The observed scored duration must equal 3,600 seconds. A positive audio dropout
@@ -239,8 +240,10 @@ summary and 96 MiB, 1.5 million opening containers, and 5 million commas per
 ledger. Full-hour inputs can require substantial memory.
 
 Check the [calibration input limits](#offline-clock-calibration) when preparing clock evidence.
-This command checks the supplied calibration record digest, attestations and
-timing consistency. Independently validate the calibration evidence.
+The raw archive and calibration record digests are operator declarations. The
+command checks their presence and syntax only. Independently compare those
+digests with the actual retained files and validate the calibration evidence.
+The command also checks attestations and timing consistency.
 
 This is an offline conditional assessment. Digests and
 attestations cannot prove provenance, completeness, actual installation or
