@@ -88,7 +88,27 @@ impl Panel {
 fn describe(role: Role, status: Option<Status>) -> String {
     use Phase::*;
     let phase = status.map(|s| s.phase);
-    let note = match (role, phase) {
+    let note = phase_note(role, status);
+    let flag = if phase == Some(On) { "ON" } else { "OFF" };
+    let mut text = format!("Control {flag}\r\n{note}");
+    if let (Role::Host, Some(status)) = (role, status) {
+        let held = match (status.a, status.b) {
+            (true, true) => "A and B",
+            (true, false) => "A",
+            (false, true) => "B",
+            _ => "none",
+        };
+        text.push_str(&format!(
+            "\r\nPosition {}    Event {}    Held buttons: {held}",
+            status.position, status.events
+        ));
+    }
+    text
+}
+
+fn phase_note(role: Role, status: Option<Status>) -> &'static str {
+    use Phase::*;
+    match (role, status.map(|s| s.phase)) {
         (Role::Host, None) => "Choose Listen for one paired laptop (30 seconds).",
         (Role::Laptop, None) => "Choose Connect after the host starts listening.",
         (_, Some(Preparing)) => "Preparing a paired connection...",
@@ -105,22 +125,7 @@ fn describe(role: Role, status: Option<Status>) -> String {
             "Approved. Tab to or click the test pad to begin.\r\nThe first click only focuses the pad."
         }
         (_, Some(Ended)) => "Trial ended. Reopen to try a new connection.",
-    };
-    let flag = if phase == Some(On) { "ON" } else { "OFF" };
-    let mut text = format!("Control {flag}\r\n{note}");
-    if let (Role::Host, Some(status)) = (role, status) {
-        let held = match (status.a, status.b) {
-            (true, true) => "A and B",
-            (true, false) => "A",
-            (false, true) => "B",
-            _ => "none",
-        };
-        text.push_str(&format!(
-            "\r\nPosition {}    Event {}    Held buttons: {held}",
-            status.position, status.events
-        ));
     }
-    text
 }
 
 #[test]

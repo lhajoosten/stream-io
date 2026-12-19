@@ -167,23 +167,20 @@ fn active(dialog: HWND) -> bool {
 }
 
 fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Result<isize> {
+    if let Some(result) = handle_initial(dialog, message, w)? {
+        return Ok(result);
+    }
+    if let Some(result) = handle_focus(dialog, message, w)? {
+        return Ok(result);
+    }
+    Ok(handle_other(dialog, message, w, l)?.unwrap_or(0))
+}
+
+fn handle_initial(dialog: HWND, message: u32, w: WPARAM) -> windows::core::Result<Option<isize>> {
     match message {
         WM_INITDIALOG => {
-            if PANEL
-                .with_borrow(|p| p.as_ref().and_then(trial::Panel::pad_enabled))
-                .is_some()
-            {
-                pad::install(dialog)?;
-            }
-            if PANEL.with_borrow(Option::is_some) {
-                // SAFETY: Use a window-owned timer on this thread, without
-                // a callback. Destruction also releases it on error.
-                if unsafe { SetTimer(Some(dialog), REFRESH, 50, None) } == 0 {
-                    return Err(windows::core::Error::from_thread());
-                }
-            }
-            update(dialog, None)?;
-            return Ok(1);
+            initialize(dialog)?;
+            return Ok(Some(1));
         }
         WM_TIMER if w.0 == REFRESH && PANEL.with_borrow(Option::is_some) => {
             let foreground = active(dialog);
@@ -191,43 +188,64 @@ fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Re
                 pad::check_focus(dialog)?;
             }
             update(dialog, Some(Focus(foreground)))?;
-            return Ok(1);
+            return Ok(Some(1));
         }
-        WM_ACTIVATE => {
-            let focused = w.0 as u16 != WA_INACTIVE as u16 && w.0 >> 16 == 0;
-            update(dialog, Some(Focus(focused)))?;
+        _ => {}
+    }
+    Ok(None)
+}
+
+fn initialize(dialog: HWND) -> windows::core::Result<()> {
+    if PANEL
+        .with_borrow(|p| p.as_ref().and_then(trial::Panel::pad_enabled))
+        .is_some()
+    {
+        pad::install(dialog)?;
+    }
+    if PANEL.with_borrow(Option::is_some) {
+        // SAFETY: Use a window-owned timer on this thread, without
+        // a callback. Destruction also releases it on error.
+        if unsafe { SetTimer(Some(dialog), REFRESH, 50, None) } == 0 {
+            return Err(windows::core::Error::from_thread());
         }
-        WM_CANCELMODE | WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => update(dialog, Some(Stop))?,
-        WM_SHOWWINDOW | WM_ACTIVATEAPP if w.0 == 0 => update(dialog, Some(Focus(false)))?,
-        WM_SIZE if w.0 == SIZE_MINIMIZED as usize => update(dialog, Some(Focus(false)))?,
+    }
+    update(dialog, None)?;
+    Ok(())
+}
+
+fn handle_focus(dialog: HWND, message: u32, w: WPARAM) -> windows::core::Result<Option<isize>> {
+    let Some(command) = focus_command(message, w) else {
+        return Ok(None);
+    };
+    update(dialog, Some(command))?;
+    Ok(Some(0))
+}
+
+fn focus_command(message: u32, w: WPARAM) -> Option<Command> {
+    match message {
+        WM_ACTIVATE => Some(Focus(w.0 as u16 != WA_INACTIVE as u16 && w.0 >> 16 == 0)),
+        WM_CANCELMODE | WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => Some(Stop),
+        WM_SHOWWINDOW | WM_ACTIVATEAPP if w.0 == 0 => Some(Focus(false)),
+        WM_SIZE if w.0 == SIZE_MINIMIZED as usize => Some(Focus(false)),
+        _ => None,
+    }
+}
+
+fn handle_other(
+    dialog: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> windows::core::Result<Option<isize>> {
+    match message {
         WM_COMMAND if w.0 >> 16 == BN_CLICKED as usize => {
-            let id = w.0 as u16;
-            if i32::from(id) == IDCANCEL.0 {
-                update(dialog, Some(Stop))?;
-                return Ok(1);
-            }
-            let buttons =
-                PANEL.with_borrow(|panel| panel.as_ref().map_or(BUTTONS, trial::Panel::buttons));
-            if let Some(&(_, _, command)) = buttons.iter().find(|b| b.0 == id) {
-                // SAFETY: Inspect only our live dialog. Compare the sender
-                // as an opaque value, never dereference message parameters.
-                let button = unsafe { GetDlgItem(Some(dialog), i32::from(id))? };
-                if button.0 as isize != l.0 {
-                    return Ok(0);
-                }
-                if !active(dialog) {
-                    update(dialog, Some(Focus(false)))?;
-                } else {
-                    update(dialog, Some(command))?;
-                }
-                return Ok(1);
-            }
+            return handle_command(dialog, w, l).map(Some);
         }
         WM_CLOSE => {
             update(dialog, Some(Stop))?;
             // SAFETY: End only the modal dialog currently invoking us.
             unsafe { EndDialog(dialog, 1)? };
-            return Ok(1);
+            return Ok(Some(1));
         }
         WM_DESTROY => {
             MODEL.with_borrow_mut(|model| model.apply(Stop));
@@ -240,6 +258,30 @@ fn handle(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> windows::core::Re
             }
         }
         _ => {}
+    }
+    Ok(None)
+}
+
+fn handle_command(dialog: HWND, w: WPARAM, l: LPARAM) -> windows::core::Result<isize> {
+    let id = w.0 as u16;
+    if i32::from(id) == IDCANCEL.0 {
+        update(dialog, Some(Stop))?;
+        return Ok(1);
+    }
+    let buttons = PANEL.with_borrow(|panel| panel.as_ref().map_or(BUTTONS, trial::Panel::buttons));
+    if let Some(&(_, _, command)) = buttons.iter().find(|b| b.0 == id) {
+        // SAFETY: Inspect only our live dialog. Compare the sender
+        // as an opaque value, never dereference message parameters.
+        let button = unsafe { GetDlgItem(Some(dialog), i32::from(id))? };
+        if button.0 as isize != l.0 {
+            return Ok(0);
+        }
+        if !active(dialog) {
+            update(dialog, Some(Focus(false)))?;
+        } else {
+            update(dialog, Some(command))?;
+        }
+        return Ok(1);
     }
     Ok(0)
 }

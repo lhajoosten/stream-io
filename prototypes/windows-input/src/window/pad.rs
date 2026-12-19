@@ -90,34 +90,28 @@ fn deliver(dialog: HWND, event: PadEvent) -> windows::core::Result<()> {
 // Return true to suppress the button's normal activation and mouse capture.
 // Tab, Esc and other local navigation remain with the dialog manager.
 fn handle(dialog: HWND, pad: HWND, msg: u32, w: WPARAM, l: LPARAM) -> windows::core::Result<bool> {
-    use PadEvent::*;
-    match msg {
-        WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED | WM_SYSKEYDOWN => {
-            deliver(dialog, Blur)?;
-            return Ok(false);
-        }
-        WM_MOUSELEAVE => {
-            deliver(dialog, PointerLeft)?;
-            return Ok(false);
-        }
-        // A release outside the pad can also be apparent on re-entry,
-        // before a queued leave notification reaches this child.
-        WM_MOUSEMOVE if w.0 & MK_LBUTTON.0 as usize == 0 => {
-            dispatch(PointerLeft);
-            return Ok(false);
-        }
-        WM_CHAR if w.0 == usize::from(VK_SPACE.0) => return Ok(true),
-        WM_SETFOCUS | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => {}
-        WM_KEYDOWN | WM_KEYUP
-            if [VK_LEFT, VK_RIGHT, VK_SPACE]
-                .iter()
-                .any(|k| w.0 == usize::from(k.0)) => {}
-        _ => return Ok(false),
+    if handle_release(dialog, msg, w)? {
+        return Ok(false);
     }
+    if let Some(handled) = select_input_message(msg, w) {
+        return Ok(handled);
+    }
+    if !ready_for_input(dialog, pad, msg)? {
+        return Ok(true);
+    }
+    let Some(event) = input_event(pad, msg, w, l)? else {
+        return Ok(true);
+    };
+    deliver(dialog, event)?;
+    Ok(msg != WM_SETFOCUS)
+}
+
+fn ready_for_input(dialog: HWND, pad: HWND, msg: u32) -> windows::core::Result<bool> {
+    use PadEvent::Blur;
     // SAFETY: Only inspect the live child in its owning thread's callback.
     if !active(dialog) || !unsafe { IsWindowEnabled(pad) }.as_bool() {
         deliver(dialog, Blur)?;
-        return Ok(true);
+        return Ok(false);
     }
     // SAFETY: GetFocus is local to this thread's message queue. Focus on the
     // first click runs WM_SETFOCUS synchronously. Do not send that click.
@@ -127,13 +121,53 @@ fn handle(dialog: HWND, pad: HWND, msg: u32, w: WPARAM, l: LPARAM) -> windows::c
         } else {
             deliver(dialog, Blur)?;
         }
-        return Ok(true);
+        return Ok(false);
     }
+    Ok(true)
+}
+
+fn is_pad_key(w: WPARAM) -> bool {
+    [VK_LEFT, VK_RIGHT, VK_SPACE]
+        .iter()
+        .any(|k| w.0 == usize::from(k.0))
+}
+
+fn handle_release(dialog: HWND, msg: u32, w: WPARAM) -> windows::core::Result<bool> {
+    use PadEvent::*;
+    match msg {
+        WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED | WM_SYSKEYDOWN => {
+            deliver(dialog, Blur)?;
+        }
+        WM_MOUSELEAVE => deliver(dialog, PointerLeft)?,
+        // A release outside the pad can also be apparent on re-entry,
+        // before a queued leave notification reaches this child.
+        WM_MOUSEMOVE if w.0 & MK_LBUTTON.0 as usize == 0 => dispatch(PointerLeft),
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn select_input_message(msg: u32, w: WPARAM) -> Option<bool> {
+    match msg {
+        WM_CHAR if w.0 == usize::from(VK_SPACE.0) => Some(true),
+        WM_SETFOCUS | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => None,
+        WM_KEYDOWN | WM_KEYUP if is_pad_key(w) => None,
+        _ => Some(false),
+    }
+}
+
+fn input_event(
+    pad: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> windows::core::Result<Option<PadEvent>> {
+    use PadEvent::*;
     let event = match msg {
         WM_SETFOCUS => Focus,
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             if modified() {
-                return Ok(true);
+                return Ok(None);
             }
             let mut leave = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -151,13 +185,12 @@ fn handle(dialog: HWND, pad: HWND, msg: u32, w: WPARAM, l: LPARAM) -> windows::c
             let down = msg == WM_KEYDOWN;
             let repeat = l.0 & (1 << 30) != 0;
             let Some(action) = key_action(w, down, repeat, down && modified()) else {
-                return Ok(true);
+                return Ok(None);
             };
             Input(action)
         }
     };
-    deliver(dialog, event)?;
-    Ok(msg != WM_SETFOCUS)
+    Ok(Some(event))
 }
 
 // SAFETY: Installed by install() on our own child only. Comctl32 calls this

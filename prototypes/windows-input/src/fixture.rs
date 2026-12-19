@@ -182,16 +182,19 @@ impl Fixture {
             Some(_) => text.push_str("\r\nSession untrusted"),
             None => text.push_str("\r\nNo session"),
         }
-        let held = match &self.active {
-            Some(active) if active.a && active.b => "A and B",
-            Some(active) if active.a => "A",
-            Some(active) if active.b => "B",
-            _ => "none",
-        };
+        let held = self.held_buttons();
         format!(
             "{text}\r\nPosition {} (range -4 to 4)    Held buttons: {held}\r\n\r\n{}",
             self.position, self.notice
         )
+    }
+    fn held_buttons(&self) -> &'static str {
+        match &self.active {
+            Some(active) if active.a && active.b => "A and B",
+            Some(active) if active.a => "A",
+            Some(active) if active.b => "B",
+            _ => "none",
+        }
     }
 }
 
