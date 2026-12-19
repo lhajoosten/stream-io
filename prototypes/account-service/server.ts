@@ -99,6 +99,23 @@ function limit(max: number) {
   }
 }
 
+function requestError(req: IncomingMessage, origin: string, session: boolean): AccountResponse | undefined {
+  const { headers, method } = req
+  if (method !== (session ? 'GET' : 'POST')) return failure(405, 'METHOD_NOT_ALLOWED')
+  if ((headers['sec-fetch-site'] && headers['sec-fetch-site'] !== 'same-origin') ||
+      (!session && (headers.origin !== origin || headers['content-type']?.split(';')[0] !== 'application/json'))) {
+    return failure(403, 'FORBIDDEN')
+  }
+}
+
+function allowedOrigin(headers: IncomingMessage['headers'], origin: string) {
+  return headers.host === new URL(origin).host && (!headers.origin || headers.origin === origin)
+}
+
+function withinLimits(path: string, allow: () => boolean, allowMail: () => boolean, allowLogin: () => boolean) {
+  return allow() && (!mailActions.has(path) || allowMail()) && (path !== '/sign-in/email' || allowLogin())
+}
+
 export async function startService({ origin, databasePath, secret, port, smtp, from, assets = ui }: ServiceOptions) {
   await readFile(join(assets, 'index.html'))
   const database = new DatabaseSync(databasePath)
@@ -115,17 +132,13 @@ export async function startService({ origin, databasePath, secret, port, smtp, f
     const mailDelivery = delivery
     const { headers, url, method } = req
     if (!accountRequest || !mailDelivery || !origin || !url) return send(res, failure(503, 'SERVICE_UNAVAILABLE'))
-    if (headers.host !== new URL(origin).host ||
-        (headers.origin && headers.origin !== origin)) return send(res, failure(403, 'FORBIDDEN'))
+    if (!allowedOrigin(headers, origin)) return send(res, failure(403, 'FORBIDDEN'))
     if (!url.startsWith('/api/auth/')) return serveUI(method, url, res, assets)
     const path = url.slice('/api/auth'.length)
     const session = path === '/get-session'
-    if (method !== (session ? 'GET' : 'POST')) return send(res, failure(405, 'METHOD_NOT_ALLOWED'))
-    if ((headers['sec-fetch-site'] && headers['sec-fetch-site'] !== 'same-origin') ||
-        (!session && (headers.origin !== origin || headers['content-type']?.split(';')[0] !== 'application/json'))) {
-      return send(res, failure(403, 'FORBIDDEN'))
-    }
-    if (!allow() || (mailActions.has(path) && !allowMail()) || (path === '/sign-in/email' && !allowLogin())) {
+    const invalidRequest = requestError(req, origin, session)
+    if (invalidRequest) return send(res, invalidRequest)
+    if (!withinLimits(path, allow, allowMail, allowLogin)) {
       return send(res, failure(429, 'TOO_MANY_REQUESTS'))
     }
     const input = session ? {} : await readBody(req)

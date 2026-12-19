@@ -106,6 +106,38 @@ function revealRetry(field: HTMLDivElement | null) {
   field?.scrollIntoView({ block: "nearest" });
 }
 
+function retryDescription(hint: string | undefined, id: string, described: boolean, retryId?: string) {
+  if (hint) return id + "-hint";
+  return described ? retryId : undefined;
+}
+
+function PasswordToggle({
+  shown,
+  show,
+  label,
+}: {
+  shown: boolean;
+  show: (value: boolean) => void;
+  label: string;
+}) {
+  return (
+    <Button
+      variant="quiet"
+      className="grid size-11 place-items-center rounded-lg"
+      onClick={() => show(!shown)}
+      aria-label={(shown ? "Hide " : "Show ") + label.toLowerCase()}
+    >
+      <SymbolIcon name={shown ? "hide" : "eye"} />
+    </Button>
+  );
+}
+
+function fieldHint(field: FieldName) {
+  return inputs[field].autoComplete === "new-password" && field !== "confirm"
+    ? "Use 12 to 128 characters."
+    : undefined;
+}
+
 export function AccountField({
   field,
   initial,
@@ -121,8 +153,7 @@ export function AccountField({
   const [shown, show] = useState(false);
   const [describeRetry, setDescribeRetry] = useState(false);
   const { label, type, icon, autoComplete, maxLength } = inputs[field];
-  const hint =
-    autoComplete === "new-password" && field !== "confirm" ? "Use 12 to 128 characters." : undefined;
+  const hint = fieldHint(field);
   return (
     <Field
       headerClassName="min-h-7"
@@ -151,22 +182,13 @@ export function AccountField({
           autoFocus={!!retry}
           aria-invalid={retry ? true : undefined}
           aria-details={describeRetry ? undefined : retry?.id}
-          aria-describedby={hint ? id + "-hint" : describeRetry ? retry?.id : undefined}
+          aria-describedby={retryDescription(hint, id, describeRetry, retry?.id)}
           // The live region announces the rejection. Read it on focus only when returning.
           onBlur={retry ? () => setDescribeRetry(true) : undefined}
           onChange={retry?.clear}
           inputMode={field === "otp" ? "numeric" : undefined}
         />
-        {type === "password" && (
-          <Button
-            variant="quiet"
-            className="grid size-11 place-items-center rounded-lg"
-            onClick={() => show(!shown)}
-            aria-label={(shown ? "Hide " : "Show ") + label.toLowerCase()}
-          >
-            <SymbolIcon name={shown ? "hide" : "eye"} />
-          </Button>
-        )}
+        {type === "password" && <PasswordToggle shown={shown} show={show} label={label} />}
       </div>
     </Field>
   );
@@ -175,22 +197,29 @@ export function AccountField({
 export type Read = (field: FieldName) => string;
 export const FormProgress = createContext<((busy: boolean) => void) | null>(null);
 
+function validateCode(value: string): string {
+  const code = value.replace(/\s/g, "");
+  if (!/^\d{6}$/.test(code)) throw new AccountError("CODE_LENGTH");
+  return code;
+}
+
+function validateValue(field: FieldName, value: string): string {
+  if (field === "name" && !value.trim()) throw new AccountError("INVALID_NAME");
+  if (field === "otp") {
+    return validateCode(value);
+  }
+  if (field === "backup" && !value.trim()) throw new AccountError("MISSING_BACKUP_CODE");
+  if (field === "create" || field === "next") {
+    if (value.length < 12) throw new AccountError("SHORT_PASSWORD");
+  }
+  return field === "name" || field === "email" || field === "backup" ? value.trim() : value;
+}
+
 function read(form: HTMLFormElement): Read {
   return (field) => {
     const input = form.elements.namedItem(field);
     if (!(input instanceof HTMLInputElement)) throw new AccountError("SERVICE_UNAVAILABLE");
-    const value = input.value;
-    if (field === "name" && !value.trim()) throw new AccountError("INVALID_NAME");
-    if (field === "otp") {
-      const code = value.replace(/\s/g, "");
-      if (!/^\d{6}$/.test(code)) throw new AccountError("CODE_LENGTH");
-      return code;
-    }
-    if (field === "backup" && !value.trim()) throw new AccountError("MISSING_BACKUP_CODE");
-    if (field === "create" || field === "next") {
-      if (value.length < 12) throw new AccountError("SHORT_PASSWORD");
-    }
-    return field === "name" || field === "email" || field === "backup" ? value.trim() : value;
+    return validateValue(field, input.value);
   };
 }
 

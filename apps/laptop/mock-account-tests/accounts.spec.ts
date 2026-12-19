@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { expect, test as base, type Locator, type Page, type Route, type Request } from "@playwright/test";
 
 const email = "sample@example.test";
 const name = "Sample Player";
@@ -18,36 +18,7 @@ const test = base.extend<{ mock: (call: Call) => void }>({
     async ({ page, baseURL }, provide) => {
       const queue: Call[] = [];
       const errors: string[] = [];
-      await page.route("**/*", async (route) => {
-        const request = route.request();
-        const url = new URL(request.url());
-        if (url.origin !== baseURL) {
-          errors.push("unexpected external request");
-          return route.abort();
-        }
-        if (!url.pathname.startsWith("/api/")) return route.continue();
-        const next = queue.shift();
-        if (!next || url.pathname !== "/api/auth/" + next.path || url.search) {
-          errors.push("unexpected account request");
-          return route.abort();
-        }
-        const fields = next.fields;
-        const body = request.postData() && request.postDataJSON();
-        if (
-          fields
-            ? request.method() !== "POST" ||
-              !body ||
-              Object.keys(body).length !== Object.keys(fields).length ||
-              !Object.entries(fields).every(([key, value]) => body[key] === value)
-            : request.method() !== "GET"
-        )
-          errors.push("incorrect request for " + next.path);
-        if (next.code === "OFFLINE") return route.abort();
-        return route.fulfill({
-          status: next.code ? 400 : 200,
-          json: next.code ? { code: next.code } : (next.response ?? { status: true }),
-        });
-      });
+      await page.route("**/*", (route) => handleRequest(route, baseURL, queue, errors));
       await provide((call) => queue.push(call));
       expect(errors).toEqual([]);
       expect(queue.length).toBe(0);
@@ -57,6 +28,37 @@ const test = base.extend<{ mock: (call: Call) => void }>({
     { auto: true },
   ],
 });
+
+function matchesRequest(request: Request, fields: object | undefined) {
+  const body = request.postData() && request.postDataJSON();
+  return fields
+    ? request.method() === "POST" &&
+        !!body &&
+        Object.keys(body).length === Object.keys(fields).length &&
+        Object.entries(fields).every(([key, value]) => body[key] === value)
+    : request.method() === "GET";
+}
+
+async function handleRequest(route: Route, baseURL: string | undefined, queue: Call[], errors: string[]) {
+  const request = route.request();
+  const url = new URL(request.url());
+  if (url.origin !== baseURL) {
+    errors.push("unexpected external request");
+    return route.abort();
+  }
+  if (!url.pathname.startsWith("/api/")) return route.continue();
+  const next = queue.shift();
+  if (!next || url.pathname !== "/api/auth/" + next.path || url.search) {
+    errors.push("unexpected account request");
+    return route.abort();
+  }
+  if (!matchesRequest(request, next.fields)) errors.push("incorrect request for " + next.path);
+  if (next.code === "OFFLINE") return route.abort();
+  return route.fulfill({
+    status: next.code ? 400 : 200,
+    json: next.code ? { code: next.code } : (next.response ?? { status: true }),
+  });
+}
 
 function button(page: Page, name: string) {
   return page.getByRole("button", { name, exact: true });

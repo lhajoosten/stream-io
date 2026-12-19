@@ -118,7 +118,6 @@ export function Settings({
   }
   const user = session?.user;
   const account = tab === "Account";
-  const enabled = user?.twoFactorEnabled;
   return (
     <Screen className="max-w-[900px] text-sm leading-normal">
       <header className="flex min-h-17.75 flex-wrap items-center justify-between gap-2 border-b border-line">
@@ -151,174 +150,201 @@ export function Settings({
             </p>
           )}
           {!user ? (
-            <>
-              <div className={group}>
-                <SettingRow
-                  leading={<SymbolIcon className={rowIcon} name="person" />}
-                  label="Signed out"
-                  action={
-                    <Button size="compact" variant="secondary" onClick={() => open("signin")}>
-                      Sign in
-                    </Button>
-                  }
-                >
-                  Sign in to manage your profile and security settings.
-                </SettingRow>
-              </div>
-              <p className="text-muted">
-                Already signed in on this browser?{" "}
-                <AccountLink onClick={() => open("restore")}>Resume a session</AccountLink>
-              </p>
-            </>
+            <SignedOutSettings open={open} />
           ) : account ? (
-            <>
-              <div
-                className={`${panel} relative isolate flex min-h-29.5 items-center gap-4 overflow-hidden bg-surface p-6 @max-[471px]:p-4`}
-              >
-                <Landscape className="absolute inset-y-0 right-0 -z-1 w-[55%] mask-[linear-gradient(90deg,transparent,#0002_56%,#000_88%)]" />
-                <span
-                  aria-hidden="true"
-                  className="grid size-13.5 flex-none @max-[471px]:size-11 place-items-center rounded-full bg-accent text-[22px] font-[680] text-on-accent"
-                >
-                  {Array.from(user.name)[0]?.toUpperCase()}
-                </span>
-                <div className="max-w-[calc(76%-70px)]">
-                  <strong className="text-[22px] font-[630] tracking-tight @max-[471px]:text-lg/normal">
-                    <bdi>{user.name}</bdi>
-                  </strong>
-                  <p className="text-muted">
-                    <bdi>{user.email}</bdi>
-                  </p>
-                </div>
-              </div>
-              <div className={group}>
-                <SettingRow
-                  leading={<SymbolIcon className={rowIcon} name="person" />}
-                  label="Display name"
-                  action={
-                    <Button size="compact" variant="secondary" onClick={() => open("name")}>
-                      Edit name
-                    </Button>
-                  }
-                >
-                  <bdi>{user.name}</bdi>
-                </SettingRow>
-                <SettingRow
-                  leading={<SymbolIcon className={rowIcon} name="mail" />}
-                  label="Email address"
-                  action={
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
-                      {user.emailVerified ? (
-                        <>
-                          <Icon name="check" /> Verified
-                        </>
-                      ) : (
-                        "Unverified"
-                      )}
-                    </span>
-                  }
-                >
-                  <bdi>{user.email}</bdi>
-                </SettingRow>
-                <SettingRow
-                  leading={<SymbolIcon className={rowIcon} name="shield" />}
-                  label="Sign-in security"
-                  action={
-                    <AccountLink
-                      onClick={() => {
-                        onTab("Security");
-                        const tabButton = document.getElementById("settings-Security");
-                        if (tabButton?.getClientRects().length) tabButton.focus();
-                        else
-                          document
-                            .querySelector<HTMLSelectElement>('[aria-label="Account settings section"]')
-                            ?.focus();
-                      }}
-                    >
-                      Manage
-                    </AccountLink>
-                  }
-                >
-                  {enabled ? "Two-factor authentication is on." : "Two-factor authentication is off."}
-                </SettingRow>
-              </div>
-              <div className={group}>
-                <SettingRow
-                  leading={<SymbolIcon className={rowIcon} name="exit" />}
-                  label="Sign out"
-                  action={
-                    <Button size="compact" variant="secondary" onClick={() => open("signout")}>
-                      Sign out
-                    </Button>
-                  }
-                >
-                  End this browser session.
-                </SettingRow>
-              </div>
-            </>
+            <ProfileSettings user={user} open={open} onTab={onTab} />
           ) : (
-            <>
-              <div className={group}>
-                <SettingRow
-                  leading={<SymbolIcon className={rowIcon} name="lock" />}
-                  label="Password"
-                  action={
-                    <Button size="compact" variant="secondary" onClick={() => open("forgot")}>
-                      Reset password
-                    </Button>
-                  }
-                >
-                  Reset your password by email.
-                </SettingRow>
-              </div>
-              <h3 className="-mb-1.75 text-base/normal font-bold">Two-factor authentication</h3>
-              <div className={group}>
-                <SettingRow
-                  leading={<SymbolIcon className={rowIcon} name="phone" />}
-                  label="Authenticator app"
-                  action={
-                    enabled ? (
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
-                        <Icon name="check" /> Enabled
-                      </span>
-                    ) : (
-                      <Button size="compact" variant="secondary" onClick={() => open("enable")}>
-                        Set up 2FA
-                      </Button>
-                    )
-                  }
-                >
-                  {enabled
-                    ? "A code is required when you sign in."
-                    : "Require a code in addition to your password."}
-                </SettingRow>
-                {enabled && (
-                  <>
-                    <SettingRow
-                      leading={<SymbolIcon className={rowIcon} name="key" />}
-                      label="Recovery codes"
-                      action={
-                        <Button size="compact" variant="secondary" onClick={() => open("replace")}>
-                          Replace codes
-                        </Button>
-                      }
-                    >
-                      Generate a fresh set if you’ve used or misplaced a code.
-                    </SettingRow>
-                    <SettingRow
-                      leading={<SymbolIcon className={rowIcon} name="shield" />}
-                      label="Turn off two-factor authentication"
-                      action={<AccountLink onClick={() => open("disable")}>Turn off</AccountLink>}
-                    >
-                      Remove the extra sign-in step.
-                    </SettingRow>
-                  </>
-                )}
-              </div>
-            </>
+            <SecuritySettings enabled={user.twoFactorEnabled} open={open} />
           )}
         </Panel>
       </div>
     </Screen>
+  );
+}
+
+type OpenSettings = (kind: Entry["kind"]) => void;
+
+function SignedOutSettings({ open }: { open: OpenSettings }) {
+  return (
+    <>
+      <div className={group}>
+        <SettingRow
+          leading={<SymbolIcon className={rowIcon} name="person" />}
+          label="Signed out"
+          action={
+            <Button size="compact" variant="secondary" onClick={() => open("signin")}>
+              Sign in
+            </Button>
+          }
+        >
+          Sign in to manage your profile and security settings.
+        </SettingRow>
+      </div>
+      <p className="text-muted">
+        Already signed in on this browser?{" "}
+        <AccountLink onClick={() => open("restore")}>Resume a session</AccountLink>
+      </p>
+    </>
+  );
+}
+
+function ProfileSettings({
+  user,
+  open,
+  onTab,
+}: {
+  user: Session["user"];
+  open: OpenSettings;
+  onTab: (tab: AccountTab) => void;
+}) {
+  const enabled = user.twoFactorEnabled;
+  return (
+    <>
+      <div
+        className={`${panel} relative isolate flex min-h-29.5 items-center gap-4 overflow-hidden bg-surface p-6 @max-[471px]:p-4`}
+      >
+        <Landscape className="absolute inset-y-0 right-0 -z-1 w-[55%] mask-[linear-gradient(90deg,transparent,#0002_56%,#000_88%)]" />
+        <span
+          aria-hidden="true"
+          className="grid size-13.5 flex-none @max-[471px]:size-11 place-items-center rounded-full bg-accent text-[22px] font-[680] text-on-accent"
+        >
+          {Array.from(user.name)[0]?.toUpperCase()}
+        </span>
+        <div className="max-w-[calc(76%-70px)]">
+          <strong className="text-[22px] font-[630] tracking-tight @max-[471px]:text-lg/normal">
+            <bdi>{user.name}</bdi>
+          </strong>
+          <p className="text-muted">
+            <bdi>{user.email}</bdi>
+          </p>
+        </div>
+      </div>
+      <div className={group}>
+        <SettingRow
+          leading={<SymbolIcon className={rowIcon} name="person" />}
+          label="Display name"
+          action={
+            <Button size="compact" variant="secondary" onClick={() => open("name")}>
+              Edit name
+            </Button>
+          }
+        >
+          <bdi>{user.name}</bdi>
+        </SettingRow>
+        <SettingRow
+          leading={<SymbolIcon className={rowIcon} name="mail" />}
+          label="Email address"
+          action={
+            <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
+              {user.emailVerified ? (
+                <>
+                  <Icon name="check" /> Verified
+                </>
+              ) : (
+                "Unverified"
+              )}
+            </span>
+          }
+        >
+          <bdi>{user.email}</bdi>
+        </SettingRow>
+        <SettingRow
+          leading={<SymbolIcon className={rowIcon} name="shield" />}
+          label="Sign-in security"
+          action={
+            <AccountLink
+              onClick={() => {
+                onTab("Security");
+                const tabButton = document.getElementById("settings-Security");
+                if (tabButton?.getClientRects().length) tabButton.focus();
+                else
+                  document
+                    .querySelector<HTMLSelectElement>('[aria-label="Account settings section"]')
+                    ?.focus();
+              }}
+            >
+              Manage
+            </AccountLink>
+          }
+        >
+          {enabled ? "Two-factor authentication is on." : "Two-factor authentication is off."}
+        </SettingRow>
+      </div>
+      <div className={group}>
+        <SettingRow
+          leading={<SymbolIcon className={rowIcon} name="exit" />}
+          label="Sign out"
+          action={
+            <Button size="compact" variant="secondary" onClick={() => open("signout")}>
+              Sign out
+            </Button>
+          }
+        >
+          End this browser session.
+        </SettingRow>
+      </div>
+    </>
+  );
+}
+
+function SecuritySettings({ enabled, open }: { enabled: boolean; open: OpenSettings }) {
+  return (
+    <>
+      <div className={group}>
+        <SettingRow
+          leading={<SymbolIcon className={rowIcon} name="lock" />}
+          label="Password"
+          action={
+            <Button size="compact" variant="secondary" onClick={() => open("forgot")}>
+              Reset password
+            </Button>
+          }
+        >
+          Reset your password by email.
+        </SettingRow>
+      </div>
+      <h3 className="-mb-1.75 text-base/normal font-bold">Two-factor authentication</h3>
+      <div className={group}>
+        <SettingRow
+          leading={<SymbolIcon className={rowIcon} name="phone" />}
+          label="Authenticator app"
+          action={
+            enabled ? (
+              <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
+                <Icon name="check" /> Enabled
+              </span>
+            ) : (
+              <Button size="compact" variant="secondary" onClick={() => open("enable")}>
+                Set up 2FA
+              </Button>
+            )
+          }
+        >
+          {enabled ? "A code is required when you sign in." : "Require a code in addition to your password."}
+        </SettingRow>
+        {enabled && (
+          <>
+            <SettingRow
+              leading={<SymbolIcon className={rowIcon} name="key" />}
+              label="Recovery codes"
+              action={
+                <Button size="compact" variant="secondary" onClick={() => open("replace")}>
+                  Replace codes
+                </Button>
+              }
+            >
+              Generate a fresh set if you’ve used or misplaced a code.
+            </SettingRow>
+            <SettingRow
+              leading={<SymbolIcon className={rowIcon} name="shield" />}
+              label="Turn off two-factor authentication"
+              action={<AccountLink onClick={() => open("disable")}>Turn off</AccountLink>}
+            >
+              Remove the extra sign-in step.
+            </SettingRow>
+          </>
+        )}
+      </div>
+    </>
   );
 }
