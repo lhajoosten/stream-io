@@ -163,8 +163,19 @@ owned-pair revocation checks exercise loopback boundaries.
 
 ### Windows kits, shells and probes
 
-- Run `cargo +1.100.1 test --frozen --manifest-path tools/first-run-kit/Cargo.toml`
-  and `cargo +1.100.1 test --frozen --manifest-path tools/windows-hardware/Cargo.toml`.
+- The Linux Quality workflow runs the portable packaging tests below with Rust
+  1.100.1. Fetch each manifest's locked dependencies before running its tests.
+  These tests do not replace the Windows checks that follow.
+
+  ```bash
+  cargo +1.100.1 fetch --locked --manifest-path tools/first-run-kit/Cargo.toml
+  cargo +1.100.1 fetch --locked --manifest-path tools/windows-hardware/Cargo.toml
+  cargo +1.100.1 fetch --locked --manifest-path tools/windows-packages/Cargo.toml
+  cargo +1.100.1 test --frozen --manifest-path tools/first-run-kit/Cargo.toml
+  cargo +1.100.1 test --frozen --manifest-path tools/windows-hardware/Cargo.toml
+  cargo +1.100.1 test --frozen --manifest-path tools/windows-packages/Cargo.toml
+  ```
+
   The [first-run kit procedure](docs/release/first-run-kit.md) stages both kit
   roles at the exact revision and verifies their nine executable hashes.
   [Role package and ingest procedures](docs/release/windows-packaging.md)
