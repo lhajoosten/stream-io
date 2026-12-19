@@ -75,3 +75,14 @@ add_portable_test(gpu-pacing-test decode/test_gpu_pacing.cpp)
 add_portable_test(gpu-statistics-test decode/test_gpu_statistics.cpp)
 add_portable_test(nv12-reference-test present/test_nv12_reference.cpp)
 add_portable_test(presentation-bridge-test decode/test_presentation_bridge.cpp)
+
+# Both tests consume the same fixed byte examples as the Rust stream reader.
+foreach(rate IN ITEMS 60 120)
+    set(target live-framing-${rate}-test)
+    add_portable_test(${target} encode/test_live_framing.cpp)
+    target_compile_definitions(${target} PRIVATE
+        LIVE_FRAMING_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/live-framing.hex")
+    if(rate EQUAL 120)
+        target_compile_definitions(${target} PRIVATE STREAM_IO_DESKTOP_120=1440)
+    endif()
+endforeach()
