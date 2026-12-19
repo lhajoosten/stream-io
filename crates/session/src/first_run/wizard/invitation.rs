@@ -24,6 +24,11 @@ pub(super) struct Lan {
     broadcast: Ipv4Addr,
 }
 
+pub(super) struct InvitationWindow<'a> {
+    pub end: Instant,
+    pub cancel: &'a AtomicBool,
+}
+
 #[derive(Default)]
 struct Candidates(Option<(Ipv4Addr, Instant)>);
 
@@ -83,6 +88,15 @@ impl Lan {
         }
         let socket = UdpSocket::bind((self.ip, UDP)).ok()?;
         socket.set_read_timeout(Some(TICK)).ok()?;
+        self.collect_invitations(&socket, end, cancel)
+    }
+
+    fn collect_invitations(
+        self,
+        socket: &UdpSocket,
+        end: Instant,
+        cancel: &AtomicBool,
+    ) -> Option<Ipv4Addr> {
         let mut candidates = Candidates::default();
         let mut bytes = [0; INVITE.len() + 1];
         for _ in 0..256 {
@@ -118,11 +132,11 @@ impl Lan {
     pub fn broadcast(
         self,
         listener: TcpListener,
-        end: Instant,
-        cancel: &AtomicBool,
+        window: InvitationWindow<'_>,
         direct: impl Fn(Ipv4Addr) -> bool,
         ready: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<TcpStream, &'static str> {
+        let InvitationWindow { end, cancel } = window;
         const FAILED: &str = "Could not send an invitation on this network. Check the private network or choose Bluetooth on both devices.";
         let sender = UdpSocket::bind((self.ip, UDP)).map_err(|_| FAILED)?;
         sender.set_broadcast(true).map_err(|_| FAILED)?;
@@ -408,8 +422,10 @@ mod tests {
         lan.ip = Ipv4Addr::LOCALHOST;
         let result = lan.broadcast(
             socket,
-            Instant::now() + Duration::from_secs(1),
-            &AtomicBool::new(false),
+            InvitationWindow {
+                end: Instant::now() + Duration::from_secs(1),
+                cancel: &AtomicBool::new(false),
+            },
             |_| false,
             || panic!("invitation failed"),
         );

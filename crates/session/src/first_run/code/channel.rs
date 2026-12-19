@@ -73,6 +73,37 @@ pub(super) struct Channel<'a> {
     pub(super) comparison: hmac::Key,
 }
 
+fn confirm_keys(
+    wire: &Wire<'_>,
+    prk: &hkdf::Prk,
+    transcript: &[u8],
+    role: Role,
+) -> Outcome<(aead::UnboundKey, aead::UnboundKey)> {
+    let host_confirmation = mac_key(prk, b"host confirmation")?;
+    let laptop_confirmation = mac_key(prk, b"laptop confirmation")?;
+    let prove = |key| wire.send(hmac::sign(key, transcript).as_ref());
+    let verify = |key| {
+        let mut proof = [0; 32];
+        wire.receive(&mut proof)?;
+        hmac::verify(key, transcript, &proof).map_err(|_| AUTH)
+    };
+    let host_key = traffic_key(prk, b"host traffic")?;
+    let laptop_key = traffic_key(prk, b"laptop traffic")?;
+    let (send, receive) = match role {
+        Role::Host => {
+            verify(&laptop_confirmation)?;
+            prove(&host_confirmation)?;
+            (host_key, laptop_key)
+        }
+        Role::Laptop => {
+            prove(&laptop_confirmation)?;
+            verify(&host_confirmation)?;
+            (laptop_key, host_key)
+        }
+    };
+    Ok((send, receive))
+}
+
 impl<'a> Channel<'a> {
     pub(super) fn open(
         wire: Wire<'a>,
@@ -110,28 +141,7 @@ impl<'a> Channel<'a> {
         ]
         .concat();
         let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &transcript).extract(&shared);
-        let host_confirmation = mac_key(&prk, b"host confirmation")?;
-        let laptop_confirmation = mac_key(&prk, b"laptop confirmation")?;
-        let prove = |key| wire.send(hmac::sign(key, &transcript).as_ref());
-        let verify = |key| {
-            let mut proof = [0; 32];
-            wire.receive(&mut proof)?;
-            hmac::verify(key, &transcript, &proof).map_err(|_| AUTH)
-        };
-        let host_key = traffic_key(&prk, b"host traffic")?;
-        let laptop_key = traffic_key(&prk, b"laptop traffic")?;
-        let (send, receive) = match role {
-            Role::Host => {
-                verify(&laptop_confirmation)?;
-                prove(&host_confirmation)?;
-                (host_key, laptop_key)
-            }
-            Role::Laptop => {
-                prove(&laptop_confirmation)?;
-                verify(&host_confirmation)?;
-                (laptop_key, host_key)
-            }
-        };
+        let (send, receive) = confirm_keys(&wire, &prk, &transcript, role)?;
         Ok(Self {
             wire,
             send_key: aead::SealingKey::new(send, Counter(0)),

@@ -80,48 +80,109 @@ mod probe {
         let mut previous = None;
         let mut choices = Vec::<DisplayChoice>::new();
         for line in std::str::from_utf8(&bytes).ok()?.split_inclusive('\n') {
-            if line.len() > MAX_LINE {
-                return None;
-            }
-            let line = line.strip_suffix('\n')?;
-            let mut fields = line.strip_suffix('\r').unwrap_or(line).split(' ');
-            let (label, output, device, luid) = (
-                fields.next()?,
-                fields.next()?,
-                fields.next()?,
-                fields.next()?,
-            );
-            let (width, height) = match (fields.next()?, fields.next()?) {
-                ("1920", "1080") => (1920, 1080),
-                ("2560", "1440") => (2560, 1440),
-                _ => return None,
-            };
-            let endpoint = Display::parse(&adapter, output, device, luid, label)?;
-            let index: u32 = output.parse().ok()?;
-            let number: u32 = label.strip_prefix("DISPLAY")?.parse().ok()?;
-            // One adapter, strictly increasing DXGI outputs, unique Windows labels.
-            if fields.next().is_some()
-                || index > 15
-                || device
-                    .strip_prefix("0x")?
-                    .bytes()
-                    .chain(luid.bytes())
-                    .any(|b| b.is_ascii_lowercase())
-                || previous
-                    .is_some_and(|(last, pci, id)| index <= last || device != pci || luid != id)
-                || choices.iter().any(|d| d.number == number)
-            {
-                return None;
-            }
-            previous = Some((index, device, luid));
-            choices.push(DisplayChoice {
-                endpoint,
-                number,
-                width,
-                height,
-            });
+            parse_line(line, &adapter, &mut previous, &mut choices)?;
         }
         Some(choices)
+    }
+
+    fn parse_line<'a>(
+        line: &'a str,
+        adapter: &str,
+        previous: &mut Option<(u32, &'a str, &'a str)>,
+        choices: &mut Vec<DisplayChoice>,
+    ) -> Option<()> {
+        let row = parse_fields(line, adapter)?;
+        let ParsedRow {
+            endpoint,
+            index,
+            number,
+            width,
+            height,
+            device,
+            luid,
+            extra,
+        } = row;
+        // One adapter, strictly increasing DXGI outputs, unique Windows labels.
+        if extra
+            || index > 15
+            || !valid_identity(index, device, luid, *previous)?
+            || choices.iter().any(|d| d.number == number)
+        {
+            return None;
+        }
+        *previous = Some((index, device, luid));
+        choices.push(DisplayChoice {
+            endpoint,
+            number,
+            width,
+            height,
+        });
+        Some(())
+    }
+
+    struct ParsedRow<'a> {
+        endpoint: Display,
+        index: u32,
+        number: u32,
+        width: u32,
+        height: u32,
+        device: &'a str,
+        luid: &'a str,
+        extra: bool,
+    }
+
+    fn parse_fields<'a>(line: &'a str, adapter: &str) -> Option<ParsedRow<'a>> {
+        if line.len() > MAX_LINE {
+            return None;
+        }
+        let line = line.strip_suffix('\n')?;
+        let mut fields = line.strip_suffix('\r').unwrap_or(line).split(' ');
+        let (label, output, device, luid) = (
+            fields.next()?,
+            fields.next()?,
+            fields.next()?,
+            fields.next()?,
+        );
+        let (width, height) = dimensions(&mut fields)?;
+        let endpoint = Display::parse(adapter, output, device, luid, label)?;
+        let index: u32 = output.parse().ok()?;
+        let number: u32 = label.strip_prefix("DISPLAY")?.parse().ok()?;
+        Some(ParsedRow {
+            endpoint,
+            index,
+            number,
+            width,
+            height,
+            device,
+            luid,
+            extra: fields.next().is_some(),
+        })
+    }
+
+    fn dimensions(fields: &mut std::str::Split<'_, char>) -> Option<(u32, u32)> {
+        match (fields.next()?, fields.next()?) {
+            ("1920", "1080") => Some((1920, 1080)),
+            ("2560", "1440") => Some((2560, 1440)),
+            _ => None,
+        }
+    }
+
+    fn valid_identity(
+        index: u32,
+        device: &str,
+        luid: &str,
+        previous: Option<(u32, &str, &str)>,
+    ) -> Option<bool> {
+        let lowercase = device
+            .strip_prefix("0x")?
+            .bytes()
+            .chain(luid.bytes())
+            .any(|b| b.is_ascii_lowercase());
+        Some(
+            !lowercase
+                && !previous
+                    .is_some_and(|(last, pci, id)| index <= last || device != pci || luid != id),
+        )
     }
 
     pub(super) fn collect(
@@ -134,21 +195,31 @@ mod probe {
         drop(command);
         // This reviewed codec is a leaf. Drain while it runs, but require
         // both valid EOF and a successful exit before returning any choice.
-        let mut reader = child.stdout.take().and_then(|pipe| {
-            thread::Builder::new()
-                .spawn(move || read(pipe, adapter))
-                .ok()
-        });
+        let mut reader = start_reader(&mut child, adapter);
+        let failure = match wait_for_inventory(&mut child, &mut reader, started, timeout) {
+            Ok(choices) => return Ok(choices),
+            Err(failure) => failure,
+        };
+        cleanup(child, reader)?;
+        Err(failure)
+    }
+
+    fn wait_for_inventory(
+        child: &mut std::process::Child,
+        reader: &mut Option<std::thread::JoinHandle<Option<Vec<DisplayChoice>>>>,
+        started: Instant,
+        timeout: Duration,
+    ) -> Result<Vec<DisplayChoice>, Failure> {
         let mut choices = None;
-        let failure = loop {
+        loop {
             if started.elapsed() >= timeout {
-                break Failure::Timeout(Stage::Setup);
+                return Err(Failure::Timeout(Stage::Setup));
             }
             if reader.as_ref().is_some_and(|r| r.is_finished()) {
                 choices = reader.take().and_then(|r| r.join().ok().flatten());
             }
             if reader.is_none() && choices.is_none() {
-                break INVALID;
+                return Err(INVALID);
             }
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => {
@@ -157,10 +228,27 @@ mod probe {
                     }
                 }
                 Ok(None) => (),
-                _ => break INVALID,
+                _ => return Err(INVALID),
             }
             thread::sleep(POLL);
-        };
+        }
+    }
+
+    fn start_reader(
+        child: &mut std::process::Child,
+        adapter: u32,
+    ) -> Option<std::thread::JoinHandle<Option<Vec<DisplayChoice>>>> {
+        child.stdout.take().and_then(|pipe| {
+            thread::Builder::new()
+                .spawn(move || read(pipe, adapter))
+                .ok()
+        })
+    }
+
+    fn cleanup(
+        mut child: std::process::Child,
+        reader: Option<std::thread::JoinHandle<Option<Vec<DisplayChoice>>>>,
+    ) -> Result<(), Failure> {
         // Terminate on every failure, including failure to start the reader.
         // A racing exit can make kill fail. Only a confirmed wait counts.
         let _ = child.kill();
@@ -176,9 +264,8 @@ mod probe {
         if let Some(reader) = reader {
             let _ = reader.join();
         }
-        Err(failure)
+        Ok(())
     }
-
     #[cfg(test)]
     mod tests {
         use super::*;

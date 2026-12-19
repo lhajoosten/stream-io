@@ -199,22 +199,26 @@ impl Window {
                 self.set(form::STATUS, "Approved here. Waiting for the other device.\n\nCheck the result on both devices before starting a test.")?;
                 controls.approved.store(true, Ordering::Release);
             }
-            match updates.try_recv() {
-                Ok(Update::Status(text, shown)) => {
-                    self.set(form::STATUS, &text)?;
-                    shown.try_send(()).map_err(|_| FAILED)?;
-                }
-                Ok(Update::Review(text)) => {
-                    self.set(form::STATUS, &text)?;
-                    reviewing = true;
-                    self.review(true);
-                }
-                Err(_) => (),
-            }
+            self.apply_update(&updates, &mut reviewing)?;
             if !self.pump() {
                 return Ok(false);
             }
         }
+    }
+    fn apply_update(&self, updates: &Receiver<Update>, reviewing: &mut bool) -> Step<()> {
+        match updates.try_recv() {
+            Ok(Update::Status(text, shown)) => {
+                self.set(form::STATUS, &text)?;
+                shown.try_send(()).map_err(|_| FAILED)?;
+            }
+            Ok(Update::Review(text)) => {
+                self.set(form::STATUS, &text)?;
+                *reviewing = true;
+                self.review(true);
+            }
+            Err(_) => (),
+        }
+        Ok(())
     }
 }
 

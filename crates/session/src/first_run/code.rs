@@ -162,15 +162,19 @@ fn save(
     identity::install(draft, profile).map_err(|_| INTERRUPTED)?;
     profile.try_authorized(|| Ok(())).map_err(|_| INTERRUPTED)?;
     channel.send(Message::Saved, binding)?;
-    match draft.role {
-        Role::Laptop => {
-            channel.expect(Message::Saved, binding)?;
-            channel.send(Message::Receipt, binding)?;
-            // Keep TIME_WAIT off the future stream listener's port.
-            channel.wire.finish_writing()?;
-            channel.expect(Message::Receipt, binding)?;
-            channel.wire.expect_eof()?;
-        }
+    exchange_receipts(draft.role, profile, channel, binding)?;
+    channel.wire.check()?;
+    profile.try_authorized(|| Ok(())).map_err(|_| INTERRUPTED)
+}
+
+fn exchange_receipts(
+    role: Role,
+    profile: &Profile,
+    channel: &mut Channel<'_>,
+    binding: &[u8],
+) -> Outcome<()> {
+    match role {
+        Role::Laptop => laptop_receipts(channel, binding)?,
         Role::Host => {
             channel.expect(Message::Receipt, binding)?;
             channel.wire.expect_eof()?;
@@ -179,44 +183,71 @@ fn save(
             channel.wire.finish_writing()?;
         }
     }
-    channel.wire.check()?;
-    profile.try_authorized(|| Ok(())).map_err(|_| INTERRUPTED)
+    Ok(())
+}
+
+fn laptop_receipts(channel: &mut Channel<'_>, binding: &[u8]) -> Outcome<()> {
+    channel.expect(Message::Saved, binding)?;
+    channel.send(Message::Receipt, binding)?;
+    // Keep TIME_WAIT off the future stream listener's port.
+    channel.wire.finish_writing()?;
+    channel.expect(Message::Receipt, binding)?;
+    channel.wire.expect_eof()
+}
+
+pub(super) struct PairWindow<'a> {
+    pub deadline: Instant,
+    pub cancel: &'a AtomicBool,
 }
 
 pub(super) fn pair(
     draft: &Preparation,
     stream: TcpStream,
     pin: &str,
-    deadline: Instant,
-    cancel: &AtomicBool,
+    window: PairWindow<'_>,
     approve: impl FnOnce(&str) -> bool,
 ) -> Outcome<()> {
     if pin.len() != 6 || !pin.bytes().all(|b| b.is_ascii_digit()) {
         return Err(AUTH);
     }
     let endpoints = addresses(&stream, draft.role)?;
-    let wire = Wire::new(stream, deadline, cancel)?;
+    let wire = Wire::new(stream, window.deadline, window.cancel)?;
     let mut channel = Channel::open(wire, endpoints, draft.role, pin)?;
     let profile = credentials(draft, endpoints, &mut channel)?;
     let binding = comparison(&mut channel, &profile)?;
+    approve_candidate(&mut channel, &profile, &binding, approve)?;
+    identity::check_draft(draft).map_err(|_| CHANGED)?;
+    exchange_approval(draft.role, &mut channel, binding.as_ref())?;
+    save(draft, &profile, &mut channel, binding.as_ref()).map_err(|_| INTERRUPTED)
+}
+
+fn approve_candidate(
+    channel: &mut Channel<'_>,
+    profile: &Profile,
+    binding: &hmac::Tag,
+    approve: impl FnOnce(&str) -> bool,
+) -> Outcome<()> {
     channel.wire.check()?;
-    let approved = approve(&prompt(&profile, &binding));
+    let approved = approve(&prompt(profile, binding));
     channel.wire.check()?;
     if !approved {
         return Err(CANCELLED);
     }
-    identity::check_draft(draft).map_err(|_| CHANGED)?;
+    Ok(())
+}
+
+fn exchange_approval(role: Role, channel: &mut Channel<'_>, binding: &[u8]) -> Outcome<()> {
     // The host releases its approval only after receiving the laptop's.
     // Once that reply is sent, the laptop can start its local commit.
-    match draft.role {
+    match role {
         Role::Host => {
-            channel.expect(Message::Approval, binding.as_ref())?;
-            channel.send(Message::Approval, binding.as_ref())?;
+            channel.expect(Message::Approval, binding)?;
+            channel.send(Message::Approval, binding)?;
         }
         Role::Laptop => {
-            channel.send(Message::Approval, binding.as_ref())?;
-            channel.expect(Message::Approval, binding.as_ref())?;
+            channel.send(Message::Approval, binding)?;
+            channel.expect(Message::Approval, binding)?;
         }
     }
-    save(draft, &profile, &mut channel, binding.as_ref()).map_err(|_| INTERRUPTED)
+    Ok(())
 }

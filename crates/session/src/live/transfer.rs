@@ -13,7 +13,6 @@ use std::{
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TransferError {
-    ApprovalChanged,
     PeerClosedBeforeAck,
     EncoderReaderStopped,
     EncoderTrailingData,
@@ -24,7 +23,6 @@ pub(super) enum TransferError {
 impl std::fmt::Display for TransferError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::ApprovalChanged => "approval changed",
             Self::PeerClosedBeforeAck => "peer closed before acknowledgment",
             Self::EncoderReaderStopped => "encoder reader stopped",
             Self::EncoderTrailingData => "encoder trailing data",
@@ -119,7 +117,7 @@ impl Settings {
 
 fn check(trial: &Approved, watch: &Watch, profile: &Profile) -> Result<()> {
     if watch.control.io_phase().is_err() || profile.binding() != trial.binding {
-        return Err(TransferError::ApprovalChanged.into());
+        return Err(crate::SessionFailure::ApprovalChanged.into());
     }
     profile.try_authorized(|| Ok(()))
 }
@@ -581,9 +579,11 @@ fn connect_laptop(
         profile,
         cancelled,
         &settings.opening,
-        true,
-        settings.route,
-        Some(control),
+        crate::ClientOptions {
+            fail_on_contention: true,
+            route: settings.route,
+            control: Some(control),
+        },
     )?;
     check(&profile)?;
     watch.trace.identify(&id, profile.binding());
@@ -634,9 +634,11 @@ fn connect_host(
         &trial.dir,
         LISTEN,
         &settings.opening,
-        settings.route,
-        control,
-        Some(&mut io::stderr()),
+        crate::HostOptions {
+            route: settings.route,
+            status: control,
+            log: Some(&mut io::stderr()),
+        },
         active,
     )?;
     check(&profile)?;

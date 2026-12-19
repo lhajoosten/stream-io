@@ -141,89 +141,170 @@ impl Pair {
         } else {
             IO_TIMEOUT
         };
-        let current = |p: &Profile| !stopped() && p.binding() == self.binding;
+        let settings = ExchangeSettings {
+            opening,
+            budget,
+            recovery,
+        };
         match self.role {
-            Role::Host => {
-                let (profile, mut stream, id) = open_host_while(
-                    &self.dir,
-                    budget,
-                    opening,
-                    Route::Discovery,
-                    &mut control,
-                    None,
-                    current,
-                )?;
-                stream.sock.phase(budget, IO_TIMEOUT);
-                stream.sock.tcp.set_nodelay(true)?;
-                let send = |stream: &mut crate::HostStream, bytes: &[u8]| {
-                    profile.try_authorized(|| {
-                        if !current(&profile) {
-                            return Err("diagnostic transfer stopped".into());
-                        }
-                        stream.write_all(bytes)?;
-                        stream.flush()?;
-                        Ok(())
-                    })
-                };
-                let offer = if recovery {
-                    let ids = reports.offered()?;
-                    send(&mut stream, &request(ids.clone())?)?;
-                    Some(ids)
-                } else {
-                    None
-                };
-                respond(&mut stream, reports, offer.as_deref(), send)?;
-                receive(&mut stream, b"CLOS", &id)?;
-                close_host_inner(&profile, stream, id, &control)
-            }
-            Role::Laptop => {
-                let profile = Profile::load(&self.dir, Role::Laptop)?;
+            Role::Host => self.exchange_host(reports, &stopped, &mut control, settings),
+            Role::Laptop => self.exchange_laptop(reports, &stopped, &control, settings),
+        }
+    }
+
+    fn exchange_host(
+        &self,
+        reports: &mut impl Reports,
+        stopped: &impl Fn() -> bool,
+        control: &mut Events<'_>,
+        settings: ExchangeSettings,
+    ) -> Result<()> {
+        let ExchangeSettings {
+            opening,
+            budget,
+            recovery,
+        } = settings;
+        let current = |p: &Profile| !stopped() && p.binding() == self.binding;
+
+        let (profile, mut stream, id) = open_host_while(
+            &self.dir,
+            budget,
+            opening,
+            crate::HostOptions {
+                route: Route::Discovery,
+                status: control,
+                log: None,
+            },
+            current,
+        )?;
+        stream.sock.phase(budget, IO_TIMEOUT);
+        stream.sock.tcp.set_nodelay(true)?;
+        let send = |stream: &mut crate::HostStream, bytes: &[u8]| {
+            profile.try_authorized(|| {
                 if !current(&profile) {
                     return Err("diagnostic transfer stopped".into());
                 }
-                let (profile, mut stream, id) = open_client_while(
-                    profile,
-                    &stopped,
-                    opening,
-                    true,
-                    Route::Discovery,
-                    Some(&control),
-                )?;
-                stream.sock.phase(budget, IO_TIMEOUT);
-                stream.sock.tcp.set_nodelay(true)?;
-                let request = if recovery {
-                    let offered = read_ids(&mut stream)?;
-                    request(reports.wanted(&offered)?)?
-                } else {
-                    request(reports.missing()?)?
-                };
-                profile.try_authorized(|| {
-                    if stopped() {
-                        return Err("diagnostic transfer stopped".into());
-                    }
-                    stream.write_all(&request)?;
-                    stream.flush()?;
-                    Ok(())
-                })?;
-                for raw in request[1..].as_chunks::<16>().0 {
-                    let bytes = read_report(&mut stream)?;
-                    if !bytes.is_empty() {
-                        profile.try_authorized(|| {
-                            if stopped() {
-                                return Err("diagnostic transfer stopped".into());
-                            }
-                            if recovery {
-                                reports.recovered(*raw, &bytes)
-                            } else {
-                                reports.accept(*raw, &bytes)
-                            }
-                        })?;
-                    }
-                }
-                close_client_inner(&profile, stream, id, &control)
+                stream.write_all(bytes)?;
+                stream.flush()?;
+                Ok(())
+            })
+        };
+        let offer = if recovery {
+            let ids = reports.offered()?;
+            send(&mut stream, &request(ids.clone())?)?;
+            Some(ids)
+        } else {
+            None
+        };
+        respond(&mut stream, reports, offer.as_deref(), send)?;
+        receive(&mut stream, b"CLOS", &id)?;
+        close_host_inner(&profile, stream, id, control)
+    }
+
+    fn exchange_laptop(
+        &self,
+        reports: &mut impl Reports,
+        stopped: &impl Fn() -> bool,
+        control: &Events<'_>,
+        settings: ExchangeSettings,
+    ) -> Result<()> {
+        let ExchangeSettings {
+            opening,
+            budget,
+            recovery,
+        } = settings;
+        let current = |p: &Profile| !stopped() && p.binding() == self.binding;
+
+        let profile = Profile::load(&self.dir, Role::Laptop)?;
+        if !current(&profile) {
+            return Err("diagnostic transfer stopped".into());
+        }
+        let (profile, mut stream, id) = open_client_while(
+            profile,
+            stopped,
+            opening,
+            crate::ClientOptions {
+                fail_on_contention: true,
+                route: Route::Discovery,
+                control: Some(control),
+            },
+        )?;
+        stream.sock.phase(budget, IO_TIMEOUT);
+        stream.sock.tcp.set_nodelay(true)?;
+        let request = report_request(&mut stream, reports, recovery)?;
+        profile.try_authorized(|| {
+            if stopped() {
+                return Err("diagnostic transfer stopped".into());
             }
+            stream.write_all(&request)?;
+            stream.flush()?;
+            Ok(())
+        })?;
+        receive_reports(
+            &mut stream,
+            reports,
+            &profile,
+            stopped,
+            ReportRequest {
+                bytes: &request,
+                recovery,
+            },
+        )?;
+        close_client_inner(&profile, stream, id, control)
+    }
+}
+
+fn report_request(
+    stream: &mut impl Read,
+    reports: &impl Reports,
+    recovery: bool,
+) -> Result<Vec<u8>> {
+    if recovery {
+        let offered = read_ids(stream)?;
+        request(reports.wanted(&offered)?)
+    } else {
+        request(reports.missing()?)
+    }
+}
+
+struct ReportRequest<'a> {
+    bytes: &'a [u8],
+    recovery: bool,
+}
+
+fn receive_reports(
+    stream: &mut crate::ClientStream,
+    reports: &mut impl Reports,
+    profile: &Profile,
+    stopped: &impl Fn() -> bool,
+    request: ReportRequest<'_>,
+) -> Result<()> {
+    let ReportRequest {
+        bytes: request,
+        recovery,
+    } = request;
+    for raw in request[1..].as_chunks::<16>().0 {
+        let bytes = read_report(stream)?;
+        if !bytes.is_empty() {
+            profile.try_authorized(|| {
+                if stopped() {
+                    return Err("diagnostic transfer stopped".into());
+                }
+                if recovery {
+                    reports.recovered(*raw, &bytes)
+                } else {
+                    reports.accept(*raw, &bytes)
+                }
+            })?;
         }
     }
+    Ok(())
+}
+
+struct ExchangeSettings {
+    opening: &'static [u8; 4],
+    budget: std::time::Duration,
+    recovery: bool,
 }
 
 fn subdirectory(root: &Path, name: &str) -> Result<PathBuf> {
@@ -300,20 +381,25 @@ fn respond<S: Read>(
     mut send: impl FnMut(&mut S, &[u8]) -> Result<()>,
 ) -> Result<()> {
     for id in read_ids(stream)? {
-        let data = match offered {
-            Some(ids) if ids.contains(&id) => reports.retained(id)?,
-            Some(_) => return Err("diagnostic report not offered".into()),
-            None => reports.host_report(id)?.unwrap_or_default(),
-        };
-        if data.len() > MAX_BYTES {
-            return Err("oversized diagnostic report".into());
-        }
+        let data = report_data(reports, offered, id)?;
         send(stream, &(data.len() as u32).to_be_bytes())?;
         for chunk in data.chunks(65536) {
             send(stream, chunk)?;
         }
     }
     Ok(())
+}
+
+fn report_data(reports: &impl Reports, offered: Option<&[Id]>, id: Id) -> Result<Vec<u8>> {
+    let data = match offered {
+        Some(ids) if ids.contains(&id) => reports.retained(id)?,
+        Some(_) => return Err("diagnostic report not offered".into()),
+        None => reports.host_report(id)?.unwrap_or_default(),
+    };
+    if data.len() > MAX_BYTES {
+        return Err("oversized diagnostic report".into());
+    }
+    Ok(data)
 }
 
 fn read_report(stream: &mut impl Read) -> Result<Vec<u8>> {

@@ -62,6 +62,16 @@ fn select(role: Role, revoked: bool) -> Step<Option<(Lan, Discovery)>> {
         Some(false) => Discovery::Bluetooth,
         None => return Ok(None),
     };
+    select_network(role, mode, action, notice, &networks)
+}
+
+fn select_network(
+    role: Role,
+    mode: Discovery,
+    action: &str,
+    notice: &str,
+    networks: &[(Lan, &str)],
+) -> Step<Option<(Lan, Discovery)>> {
     // Bluetooth always gets a separate consent step, even with one adapter.
     // No advertisement, watcher or socket exists until the owner opts in.
     let instructions = match (mode, role) {
@@ -126,8 +136,10 @@ fn connect(
         lan.ip
     ))?;
     winsock.dial(
-        lan.ip,
-        lan.index,
+        tcp::DialSource {
+            ip: lan.ip,
+            index: lan.index,
+        },
         SocketAddrV4::new(pc, TCP),
         deadline,
         cancel,
@@ -157,8 +169,10 @@ fn wait(
     match mode {
         Discovery::Lan => lan.broadcast(
             listener,
-            deadline,
-            cancel,
+            invitation::InvitationWindow {
+                end: deadline,
+                cancel,
+            },
             |ip| network::direct(lan, ip),
             show_code,
         ),
@@ -188,6 +202,27 @@ pub(super) fn enroll(dir: &Path, role: Role, revoked: bool) -> Step<Option<Saved
     }
     let draft = Preparation::begin(dir, role).map_err(|_| STORAGE)?;
     identity::check_draft(&draft).map_err(|_| CHANGED)?;
+    let Some((pin, prompt)) = pairing_prompt(role, mode, lan)? else {
+        return Ok(None);
+    };
+    let deadline = Instant::now() + LIFETIME;
+    let pairing = Pairing {
+        lan,
+        mode,
+        role,
+        draft: &draft,
+        pin: &pin,
+        deadline,
+    };
+    let paired = progress::run(&prompt, deadline, |ui| pairing.run(ui))?;
+    Ok(paired.map(|()| SavedPc::for_role(dir, role)))
+}
+
+fn pairing_prompt(
+    role: Role,
+    mode: Discovery,
+    lan: Lan,
+) -> Step<Option<(Zeroizing<String>, String)>> {
     let method = match mode {
         Discovery::Lan => "the private network",
         Discovery::Bluetooth => "Bluetooth",
@@ -213,8 +248,28 @@ pub(super) fn enroll(dir: &Path, role: Role, revoked: bool) -> Step<Option<Saved
             (pin, prompt)
         }
     };
-    let deadline = Instant::now() + LIFETIME;
-    let paired = progress::run(&prompt, deadline, |ui| {
+    Ok(Some((pin, prompt)))
+}
+
+struct Pairing<'a> {
+    lan: Lan,
+    mode: Discovery,
+    role: Role,
+    draft: &'a Preparation,
+    pin: &'a str,
+    deadline: Instant,
+}
+
+impl Pairing<'_> {
+    fn run(&self, ui: &progress::Controls) -> Step<()> {
+        let Self {
+            lan,
+            mode,
+            role,
+            draft,
+            pin,
+            deadline,
+        } = *self;
         if ui.cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
             return Err(EXPIRED);
         }
@@ -228,27 +283,38 @@ pub(super) fn enroll(dir: &Path, role: Role, revoked: bool) -> Step<Option<Saved
         let winsock = tcp::Winsock::start()?;
         let stream = match role {
             Role::Laptop => connect(lan, mode, deadline, ui, &winsock)?,
-            Role::Host => wait(lan, mode, deadline, ui, &pin)?,
+            Role::Host => wait(lan, mode, deadline, ui, pin)?,
         };
-        let SocketAddr::V4(peer) = stream.peer_addr().map_err(|_| NETWORK)? else {
-            return Err(NETWORK);
-        };
-        if stream.local_addr().map_err(|_| NETWORK)?.ip() != lan.ip
-            || !lan.peer(*peer.ip())
-            || !network::direct(lan, *peer.ip())
-        {
-            return Err(NETWORK);
-        }
-        let (host, laptop) = match role {
-            Role::Host => (lan.ip, *peer.ip()),
-            Role::Laptop => (*peer.ip(), lan.ip),
-        };
+        let (host, laptop) = peer_addresses(lan, role, &stream)?;
         ui.status(format!(
             "Gaming PC   {host}\nLaptop   {laptop}\n\nConnected. Checking the code and device credentials…\nKeep both windows open. Compare the next number before approving."
         ))?;
-        code::pair(&draft, stream, &pin, deadline, &ui.cancel, |s| {
-            ui.approve(s)
-        })
-    })?;
-    Ok(paired.map(|()| SavedPc::for_role(dir, role)))
+        code::pair(
+            draft,
+            stream,
+            pin,
+            code::PairWindow {
+                deadline,
+                cancel: &ui.cancel,
+            },
+            |s| ui.approve(s),
+        )
+    }
+}
+
+fn peer_addresses(lan: Lan, role: Role, stream: &TcpStream) -> Step<(Ipv4Addr, Ipv4Addr)> {
+    let SocketAddr::V4(peer) = stream.peer_addr().map_err(|_| NETWORK)? else {
+        return Err(NETWORK);
+    };
+    if stream.local_addr().map_err(|_| NETWORK)?.ip() != lan.ip
+        || !lan.peer(*peer.ip())
+        || !network::direct(lan, *peer.ip())
+    {
+        return Err(NETWORK);
+    }
+    let (host, laptop) = match role {
+        Role::Host => (lan.ip, *peer.ip()),
+        Role::Laptop => (*peer.ip(), lan.ip),
+    };
+    Ok((host, laptop))
 }

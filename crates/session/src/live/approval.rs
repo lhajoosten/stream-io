@@ -185,17 +185,7 @@ impl Request {
     }
 
     pub(super) fn approve_mode(self, mode: Mode, _stopped: &dyn Fn() -> bool) -> Result<Approved> {
-        if matches!(mode, Mode::Synthetic(MotionReview::Home)) && !self.home_motion_allowed() {
-            return Err("unavailable home motion review".into());
-        }
-        if self.presenter == Presenter::D3d11
-            && (self.role != Role::Laptop || !matches!(mode, Mode::Synthetic(_)))
-        {
-            return Err("D3D11 presentation requires a synthetic laptop test".into());
-        }
-        if self.role == Role::Host && (self.preset.is_none() || self.save_working) {
-            return Err("only a laptop can save or restore a preset".into());
-        }
+        self.validate_mode(&mode)?;
         let dir = directory(&self)?;
         let profile = Profile::load(&dir, self.role)?;
         let preset = profile.try_authorized(|| match self.preset {
@@ -212,20 +202,43 @@ impl Request {
         }
         let preset = preset?;
         let binding = profile.binding();
-        if let Mode::Display(endpoint, length, Surface::Test(ticket)) = &mode
+        self.validate_ticket(&mode, &binding)?;
+        #[cfg(all(windows, not(feature = "loopback-fixture")))]
+        self.confirm_mode(&mode, &profile, preset, _stopped)?;
+        Ok(Approved {
+            mode,
+            request: self,
+            preset,
+            dir,
+            binding,
+        })
+    }
+    fn validate_ticket(&self, mode: &Mode, binding: &[u8; 32]) -> Result<()> {
+        if let Mode::Display(endpoint, length, Surface::Test(ticket)) = mode
             && (ticket.role != self.role
                 || endpoint.role() != self.role
-                || ticket.binding != binding
+                || &ticket.binding != binding
                 || *length != ShareLength::Trial
                 || !self.series_allowed())
         {
             return Err("invalid test ticket".into());
         }
+        Ok(())
+    }
+
+    #[cfg(all(windows, not(feature = "loopback-fixture")))]
+    fn confirm_mode(
+        &self,
+        mode: &Mode,
+        profile: &Profile,
+        preset: Preset,
+        _stopped: &dyn Fn() -> bool,
+    ) -> Result<()> {
         #[cfg(all(windows, not(feature = "loopback-fixture")))]
-        if let Mode::Display(endpoint, length, surface) = &mode {
+        if let Mode::Display(endpoint, length, surface) = mode {
             if !matches!(surface, Surface::Test(_)) {
                 endpoint.confirm(
-                    &profile,
+                    profile,
                     &self.expected_sha256,
                     super::share::DisplayReview {
                         length: *length,
@@ -240,13 +253,22 @@ impl Request {
                 return Err("declined".into());
             }
         }
-        Ok(Approved {
-            mode,
-            request: self,
-            preset,
-            dir,
-            binding,
-        })
+        Ok(())
+    }
+
+    fn validate_mode(&self, mode: &Mode) -> Result<()> {
+        if matches!(mode, Mode::Synthetic(MotionReview::Home)) && !self.home_motion_allowed() {
+            return Err("unavailable home motion review".into());
+        }
+        if self.presenter == Presenter::D3d11
+            && (self.role != Role::Laptop || !matches!(mode, Mode::Synthetic(_)))
+        {
+            return Err("D3D11 presentation requires a synthetic laptop test".into());
+        }
+        if self.role == Role::Host && (self.preset.is_none() || self.save_working) {
+            return Err("only a laptop can save or restore a preset".into());
+        }
+        Ok(())
     }
 }
 
@@ -283,11 +305,7 @@ impl Approved {
     pub fn opening(&self) -> [u8; 4] {
         match self.mode {
             // Fail closed against a stop-and-wait peer before either codec starts.
-            Mode::Synthetic(_) => match self.preset {
-                Preset::LowLatency => *b"L205",
-                Preset::Balanced => *b"L208",
-                Preset::HighQuality => *b"L212",
-            },
+            Mode::Synthetic(_) => synthetic_opening(self.preset),
             Mode::Display(_, ShareLength::Trial, Surface::Console) => *b"DSP1",
             Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Console) => *b"DSP2",
             Mode::Display(_, length, Surface::Window(panel, rate)) => panel.tags(length, rate).0,
@@ -312,16 +330,7 @@ impl Approved {
     /// CreateProcess. The operator must also control the parent directories.
     pub fn command(&self) -> Result<(Command, File)> {
         let host = self.request.role == Role::Host;
-        let codec = if host { "share" } else { "decode" };
-        let name = if let Some(height) = self.window().and_then(|(panel, _)| panel.fast_height()) {
-            format!("video-{codec}-{height}-120.exe")
-        } else if matches!(self.window(), Some((Panel::P1440, _))) {
-            format!("video-{codec}-1440.exe")
-        } else if host && !self.display() {
-            "video-encode.exe".to_owned()
-        } else {
-            format!("video-{codec}.exe")
-        };
+        let name = self.codec_name(host);
         let (mut command, file) = pinned_command(
             self.request.executable.clone(),
             &name,
@@ -358,6 +367,26 @@ impl Approved {
         #[cfg(windows)]
         stream_io_windows::codec::set_process_group(&mut command, self.display());
         Ok((command, file))
+    }
+    fn codec_name(&self, host: bool) -> String {
+        let codec = if host { "share" } else { "decode" };
+        if let Some(height) = self.window().and_then(|(panel, _)| panel.fast_height()) {
+            format!("video-{codec}-{height}-120.exe")
+        } else if matches!(self.window(), Some((Panel::P1440, _))) {
+            format!("video-{codec}-1440.exe")
+        } else if host && !self.display() {
+            "video-encode.exe".to_owned()
+        } else {
+            format!("video-{codec}.exe")
+        }
+    }
+}
+
+fn synthetic_opening(preset: Preset) -> [u8; 4] {
+    match preset {
+        Preset::LowLatency => *b"L205",
+        Preset::Balanced => *b"L208",
+        Preset::HighQuality => *b"L212",
     }
 }
 

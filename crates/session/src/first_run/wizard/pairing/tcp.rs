@@ -38,6 +38,11 @@ fn last_error() -> i32 {
 // our own Winsock reference until after the worker has dropped its stream.
 pub(super) struct Winsock(());
 
+pub(super) struct DialSource {
+    pub ip: Ipv4Addr,
+    pub index: u32,
+}
+
 impl Winsock {
     pub(super) fn start() -> Step<Self> {
         let mut data = std::mem::MaybeUninit::<WSADATA>::uninit();
@@ -55,8 +60,7 @@ impl Winsock {
 
     pub(super) fn dial(
         &self,
-        ip: Ipv4Addr,
-        index: u32,
+        source: DialSource,
         destination: SocketAddrV4,
         deadline: Instant,
         cancel: &AtomicBool,
@@ -80,8 +84,8 @@ impl Winsock {
         // All early returns drop it, including an in-flight connection.
         let stream = unsafe { TcpStream::from_raw_socket(raw as _) };
         stream.set_nonblocking(true).map_err(explain)?;
-        let local = address(ip, 0);
-        let interface = index.to_be_bytes();
+        let local = address(source.ip, 0);
+        let interface = source.index.to_be_bytes();
         // SAFETY: stream owns raw. Synchronous calls borrow correctly sized
         // live inputs. IP_UNICAST_IF uses a network-order IPv4 interface index.
         if unsafe {
@@ -215,7 +219,14 @@ mod tests {
             panic!()
         };
         let end = Instant::now() + Duration::from_secs(5);
-        let dial = |cancelled| winsock.dial(ip, index, address, end, &AtomicBool::new(cancelled));
+        let dial = |cancelled| {
+            winsock.dial(
+                DialSource { ip, index },
+                address,
+                end,
+                &AtomicBool::new(cancelled),
+            )
+        };
         assert_eq!(dial(true).unwrap_err(), super::super::EXPIRED);
         assert_eq!(
             listener.accept().unwrap_err().kind(),

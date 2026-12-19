@@ -66,7 +66,7 @@ fn review(dir: &Path, role: Role, peer: &SavedPc, profile: Option<&Profile>) -> 
         "{details}\n\nRevoke pairing on this device and end active access? The other device keeps its approval."
     ).replace('\n', "\r\n")) {
         check_storage(dir).map_err(|_| STORAGE)?;
-        policy::commit_with(dir, role, Some(before), None, policy::LockMode::Try, || Ok(()))
+        policy::commit_with(dir, policy::CommitContext { role, mode: policy::LockMode::Try }, Some(before), None, || Ok(()))
             .map_err(|_| "Could not revoke the same pairing. Close any sessions, keep both devices offline and check local approval again.")?;
         dialog(
             "Revoked here. Revoke on the other device too. Pair again with a fresh code on both devices.",
@@ -127,26 +127,20 @@ fn choose_role() -> Option<Role> {
 }
 
 fn run() -> Step<()> {
-    const KIT: &str = "Could not verify Stream I/O. Check the installed role, setup window and codec against the same reviewed build.";
     let pins = (
         option_env!("STREAM_IO_WINDOW_SHA256"),
         option_env!("STREAM_IO_ENCODE_SHA256"),
         option_env!("STREAM_IO_DECODE_SHA256"),
     );
     if pins == (None, None, None) {
-        // Standalone developer build, pairing only.
-        if let Some(role) = choose_role() {
-            manage(role)?;
-            if home_status(role) == "paired" {
-                dialog(
-                    "Paired here. Check approval on the other device before testing.",
-                    MB_ICONINFORMATION | MB_OK,
-                );
-            }
-        }
-        return Ok(());
+        return run_standalone();
     }
 
+    run_installed(pins)
+}
+
+fn run_installed(pins: (Option<&str>, Option<&str>, Option<&str>)) -> Step<()> {
+    const KIT: &str = "Could not verify Stream I/O. Check the installed role, setup window and codec against the same reviewed build.";
     let current = std::env::current_exe().map_err(|_| KIT)?;
     let folder = current.parent().filter(|path| local(path)).ok_or(KIT)?;
     let Some(role) = installed_role(folder)
@@ -167,6 +161,20 @@ fn run() -> Step<()> {
         return Err(
             "Stream I/O closed unexpectedly. Check both devices and confirm cleanup before testing again.",
         );
+    }
+    Ok(())
+}
+
+fn run_standalone() -> Step<()> {
+    // Standalone developer build, pairing only.
+    if let Some(role) = choose_role() {
+        manage(role)?;
+        if home_status(role) == "paired" {
+            dialog(
+                "Paired here. Check approval on the other device before testing.",
+                MB_ICONINFORMATION | MB_OK,
+            );
+        }
     }
     Ok(())
 }

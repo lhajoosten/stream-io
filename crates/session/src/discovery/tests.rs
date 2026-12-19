@@ -125,10 +125,12 @@ fn exact_leaf_keys_and_scopes_authenticate_both_roles() {
         };
         let query = seal(
             signer(&laptop).unwrap().as_ref(),
-            Role::Laptop,
-            OPENING,
-            &NONCE,
-            0,
+            PacketSpec {
+                role: Role::Laptop,
+                opening: OPENING,
+                nonce: &NONCE,
+                tcp_port: 0,
+            },
             scope,
         )
         .unwrap();
@@ -150,10 +152,12 @@ fn exact_leaf_keys_and_scopes_authenticate_both_roles() {
         ));
         let offer = seal(
             signer(&host).unwrap().as_ref(),
-            Role::Host,
-            OPENING,
-            &NONCE,
-            TCP_PORT,
+            PacketSpec {
+                role: Role::Host,
+                opening: OPENING,
+                nonce: &NONCE,
+                tcp_port: TCP_PORT,
+            },
             scope,
         )
         .unwrap();
@@ -189,10 +193,12 @@ fn malformed_and_tampered_packets_fail_closed() {
     let host_signer = signer(&host).unwrap();
     let offer = seal(
         host_signer.as_ref(),
-        Role::Host,
-        OPENING,
-        &NONCE,
-        TCP_PORT,
+        PacketSpec {
+            role: Role::Host,
+            opening: OPENING,
+            nonce: &NONCE,
+            tcp_port: TCP_PORT,
+        },
         scope,
     )
     .unwrap();
@@ -217,16 +223,28 @@ fn malformed_and_tampered_packets_fail_closed() {
     trailing.resize(MAX_DATAGRAM + 1, 0);
     assert!(!accept(&trailing));
     assert!(!accept(
-        &seal(host_signer.as_ref(), Role::Host, OPENING, &NONCE, 0, scope).unwrap()
+        &seal(
+            host_signer.as_ref(),
+            PacketSpec {
+                role: Role::Host,
+                opening: OPENING,
+                nonce: &NONCE,
+                tcp_port: 0
+            },
+            scope
+        )
+        .unwrap()
     ));
     let foreign_host = profiles(&PKCS_ECDSA_P256_SHA256).0;
     assert!(!accept(
         &seal(
             signer(&foreign_host).unwrap().as_ref(),
-            Role::Host,
-            OPENING,
-            &NONCE,
-            TCP_PORT,
+            PacketSpec {
+                role: Role::Host,
+                opening: OPENING,
+                nonce: &NONCE,
+                tcp_port: TCP_PORT
+            },
             scope
         )
         .unwrap()
@@ -255,7 +273,17 @@ fn occupied_first_udp_port_falls_back_and_discovers_the_dynamic_tcp_port() {
             }
         });
         assert_eq!(
-            discover_ports(&laptop, OPENING, deadline, || Ok(()), &ports, send).unwrap(),
+            discover_ports(
+                &laptop,
+                OPENING,
+                deadline,
+                || Ok(()),
+                ProbePorts {
+                    ports: &ports,
+                    send,
+                }
+            )
+            .unwrap(),
             tcp
         );
         task.join().unwrap();
@@ -306,14 +334,16 @@ fn send_permission_error_only_fails_when_all_candidates_are_denied() {
             OPENING,
             deadline,
             || Ok(()),
-            &ports,
-            |sock, bytes, target| {
-                attempted.push(target.port());
-                if target.port() == ports[1] {
-                    Err(denied())
-                } else {
-                    send(sock, bytes, target)
-                }
+            ProbePorts {
+                ports: &ports,
+                send: |sock: &UdpSocket, bytes: &[u8], target: SocketAddr| {
+                    attempted.push(target.port());
+                    if target.port() == ports[1] {
+                        Err(denied())
+                    } else {
+                        send(sock, bytes, target)
+                    }
+                },
             },
         )
         .unwrap();
@@ -326,8 +356,10 @@ fn send_permission_error_only_fails_when_all_candidates_are_denied() {
         OPENING,
         Instant::now() + TEST_WINDOW,
         || Ok(()),
-        &ports,
-        |_, _, _| Err(denied()),
+        ProbePorts {
+            ports: &ports,
+            send: |_: &UdpSocket, _: &[u8], _: SocketAddr| Err(denied()),
+        },
     )
     .unwrap_err();
     assert_eq!(
@@ -373,7 +405,17 @@ fn host_ignores_invalid_sources_duplicate_requests_and_expired_windows() {
         rendezvous_port: udp.port(),
     };
     let query = |sender: &dyn Signer, opening, port, nonce| {
-        seal(sender, Role::Laptop, opening, nonce, port, scope).unwrap()
+        seal(
+            sender,
+            PacketSpec {
+                role: Role::Laptop,
+                opening,
+                nonce,
+                tcp_port: port,
+            },
+            scope,
+        )
+        .unwrap()
     };
     let valid = query(sender.as_ref(), OPENING, 0, &NONCE);
     let foreign = profiles(&PKCS_ECDSA_P256_SHA256).1;
@@ -401,10 +443,12 @@ fn host_ignores_invalid_sources_duplicate_requests_and_expired_windows() {
         };
         let request = seal(
             sender.as_ref(),
-            Role::Laptop,
-            OPENING,
-            &NONCE,
-            0,
+            PacketSpec {
+                role: Role::Laptop,
+                opening: OPENING,
+                nonce: &NONCE,
+                tcp_port: 0,
+            },
             foreign_scope,
         )
         .unwrap();
@@ -489,8 +533,17 @@ fn retry_ignores_stale_and_wrong_endpoint_offers() {
                 assert!(!query.verify(&host, scope));
             }
             let respond = |from: &UdpSocket, nonce, port, scope| {
-                let packet =
-                    seal(signer.as_ref(), Role::Host, OPENING, nonce, port, scope).unwrap();
+                let packet = seal(
+                    signer.as_ref(),
+                    PacketSpec {
+                        role: Role::Host,
+                        opening: OPENING,
+                        nonce,
+                        tcp_port: port,
+                    },
+                    scope,
+                )
+                .unwrap();
                 from.send_to(&packet, source).unwrap();
             };
             respond(&server, &first_nonce, TCP_PORT + 1, scope);
@@ -509,7 +562,17 @@ fn retry_ignores_stale_and_wrong_endpoint_offers() {
             respond(&alternate, &fresh_nonce, TCP_PORT, alternate_scope);
         });
         assert_eq!(
-            discover_ports(&laptop, OPENING, deadline, || Ok(()), &ports, send).unwrap(),
+            discover_ports(
+                &laptop,
+                OPENING,
+                deadline,
+                || Ok(()),
+                ProbePorts {
+                    ports: &ports,
+                    send,
+                }
+            )
+            .unwrap(),
             SocketAddr::new(laptop.host.ip(), TCP_PORT)
         );
         peer.join().unwrap();
@@ -527,8 +590,10 @@ fn discovery_honors_cancel_and_deadline() {
         OPENING,
         deadline,
         || Err("stopped".into()),
-        &ports,
-        send,
+        ProbePorts {
+            ports: &ports,
+            send,
+        },
     )
     .unwrap_err();
     assert_eq!(error.to_string(), "stopped");
@@ -542,8 +607,10 @@ fn discovery_honors_cancel_and_deadline() {
         OPENING,
         Instant::now() + Duration::from_millis(40),
         || Ok(()),
-        &ports,
-        send,
+        ProbePorts {
+            ports: &ports,
+            send,
+        },
     )
     .unwrap_err();
     assert_eq!(

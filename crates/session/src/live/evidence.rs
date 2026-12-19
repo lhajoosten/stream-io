@@ -209,22 +209,22 @@ pub(super) fn classify(error: &(dyn Error + 'static)) -> (Cause, Option<i32>) {
     if error.is::<crate::ListenerExpired>() {
         return (Cause::DiscoveryExpired, None);
     }
-    (legacy_message_cause(&error.to_string()), None)
-}
-
-fn legacy_message_cause(message: &str) -> Cause {
-    match message {
-        // Shared session framing still emits this diagnostic outside live.
-        "unexpected session record" => Cause::InvalidRecord,
-        "authorization withdrawn" | "approval changed" => Cause::ApprovalChanged,
-        _ => Cause::Unknown,
+    if let Some(failure) = error.downcast_ref::<crate::SessionFailure>() {
+        return (
+            match failure {
+                crate::SessionFailure::UnexpectedRecord => Cause::InvalidRecord,
+                crate::SessionFailure::AuthorizationWithdrawn
+                | crate::SessionFailure::ApprovalChanged => Cause::ApprovalChanged,
+            },
+            None,
+        );
     }
+    (Cause::Unknown, None)
 }
 
 fn transfer_cause(transfer: &super::transfer::TransferError) -> Cause {
     use super::transfer::TransferError;
     match transfer {
-        TransferError::ApprovalChanged => Cause::ApprovalChanged,
         TransferError::PeerClosedBeforeAck => Cause::PeerClosedBeforeAck,
         TransferError::EncoderReaderStopped | TransferError::DisplaySourceEnded => {
             Cause::EncoderStopped
@@ -334,10 +334,26 @@ mod tests {
         assert_eq!(classify(&tls), (Cause::Tls, None));
         let raw = IoError::from_raw_os_error(10054);
         assert_eq!(classify(&raw).1, Some(10054));
+        for (failure, reason) in [
+            (
+                crate::SessionFailure::UnexpectedRecord,
+                Cause::InvalidRecord,
+            ),
+            (
+                crate::SessionFailure::AuthorizationWithdrawn,
+                Cause::ApprovalChanged,
+            ),
+            (
+                crate::SessionFailure::ApprovalChanged,
+                Cause::ApprovalChanged,
+            ),
+        ] {
+            assert_eq!(classify(&failure), (reason, None));
+        }
         for (msg, reason) in [
             ("invalid tick", Cause::Unknown),
             ("unexpected acknowledgment", Cause::Unknown),
-            ("unexpected session record", Cause::InvalidRecord),
+            ("unexpected session record", Cause::Unknown),
             ("private path", Cause::Unknown),
         ] {
             let error: Box<dyn Error> = msg.into();

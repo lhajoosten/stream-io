@@ -138,20 +138,34 @@ pub(super) fn commit(
     before: Option<Policy>,
     proposed: Option<&Profile>,
 ) -> Result<()> {
-    commit_with(dir, role, before, proposed, LockMode::Wait, || Ok(()))
+    commit_with(
+        dir,
+        CommitContext {
+            role,
+            mode: LockMode::Wait,
+        },
+        before,
+        proposed,
+        || Ok(()),
+    )
 }
 
 // A newly prepared credential set may be installed only under the policy
 // lock, after checking the exact prior state and key history. No prompts,
 // processes or network operations inside the installer.
+pub(super) struct CommitContext {
+    pub role: Role,
+    pub mode: LockMode,
+}
+
 pub(super) fn commit_with(
     dir: &Path,
-    role: Role,
+    context: CommitContext,
     before: Option<Policy>,
     proposed: Option<&Profile>,
-    mode: LockMode,
     install: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    let CommitContext { role, mode } = context;
     // Re-read under lock after the modal prompt. Never let a delayed approval
     // replace a newer record, or a stale revocation target a new pairing.
     // A native laptop worker reserves the approved PC before spawning.
@@ -170,30 +184,59 @@ pub(super) fn commit_with(
         return Err("unexpected enrollment".into());
     }
     if let Some(profile) = proposed {
-        let mut next = before.unwrap_or(Policy {
-            active: false,
-            role,
-            binding: profile.binding(),
-            keys: vec![],
-        });
-        let key = profile.peer_key()?;
-        if next.active || next.keys.contains(&key) || next.keys.len() >= MAX_KEYS {
-            return Err("replacement requires a new key".into());
-        }
-        install()?;
-        next.active = true;
-        next.binding = profile.binding();
-        next.keys.push(key);
-        next.save(dir)?;
-        // An interrupted approval remains disabled unless BOTH records match.
-        guard.set_len(0)?;
-        guard.write_all(&next.binding)?;
-        guard.sync_all()?;
-        Ok(())
+        approve(
+            dir,
+            before,
+            profile,
+            ApprovalInstall {
+                role,
+                guard: &mut guard,
+                install,
+            },
+        )
     } else {
         let current = before.filter(|p| p.active).ok_or("no current approval")?;
         revoke(dir, &guard, current)
     }
+}
+
+struct ApprovalInstall<'a, F> {
+    role: Role,
+    guard: &'a mut File,
+    install: F,
+}
+
+fn approve(
+    dir: &Path,
+    before: Option<Policy>,
+    profile: &Profile,
+    approval: ApprovalInstall<impl FnOnce() -> Result<()>>,
+) -> Result<()> {
+    let ApprovalInstall {
+        role,
+        guard,
+        install,
+    } = approval;
+    let mut next = before.unwrap_or(Policy {
+        active: false,
+        role,
+        binding: profile.binding(),
+        keys: vec![],
+    });
+    let key = profile.peer_key()?;
+    if next.active || next.keys.contains(&key) || next.keys.len() >= MAX_KEYS {
+        return Err("replacement requires a new key".into());
+    }
+    install()?;
+    next.active = true;
+    next.binding = profile.binding();
+    next.keys.push(key);
+    next.save(dir)?;
+    // An interrupted approval remains disabled unless BOTH records match.
+    guard.set_len(0)?;
+    guard.write_all(&next.binding)?;
+    guard.sync_all()?;
+    Ok(())
 }
 
 fn revoke(dir: &Path, guard: &File, mut current: Policy) -> Result<()> {
@@ -226,7 +269,7 @@ impl Profile {
             || permit != policy.binding
             || policy.keys.last() != Some(&self.peer_key()?)
         {
-            return Err("authorization withdrawn".into());
+            return Err(Box::new(crate::SessionFailure::AuthorizationWithdrawn));
         }
         action()
     }

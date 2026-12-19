@@ -44,6 +44,17 @@ impl Profile {
 
     pub(super) fn validate(&self) -> Result<()> {
         let provider = rustls::crypto::ring::default_provider();
+        self.validate_leaves(&provider)?;
+        let local = EndEntityCert::try_from(&self.identity)?;
+        if sha256(local.subject_public_key_info().as_ref()) == self.peer_key()? {
+            return Err("devices must have separate keys".into());
+        }
+        rustls::sign::CertifiedKey::from_der(vec![self.identity.clone()], self.key()?, &provider)?
+            .keys_match()?;
+        Ok(())
+    }
+
+    fn validate_leaves(&self, provider: &rustls::crypto::CryptoProvider) -> Result<()> {
         let roots = self.roots()?;
         let (host, laptop) = self.ordered();
         for (leaf, role, ip) in [
@@ -66,12 +77,6 @@ impl Profile {
             )?;
             cert.verify_is_valid_for_subject_name(&ServerName::IpAddress(ip.into()))?;
         }
-        let local = EndEntityCert::try_from(&self.identity)?;
-        if sha256(local.subject_public_key_info().as_ref()) == self.peer_key()? {
-            return Err("devices must have separate keys".into());
-        }
-        rustls::sign::CertifiedKey::from_der(vec![self.identity.clone()], self.key()?, &provider)?
-            .keys_match()?;
         Ok(())
     }
 

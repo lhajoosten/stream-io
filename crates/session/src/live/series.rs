@@ -88,45 +88,9 @@ impl Pair {
     ) -> Result<TestRun> {
         let current = |p: &Profile| !stopped() && p.binding() == self.binding;
         let rate = match (self.role, requested) {
-            (Role::Host, None) => {
-                let (profile, mut stream, id) = open_host_while(
-                    &self.dir,
-                    Duration::from_secs(300),
-                    OPEN,
-                    Route::Discovery,
-                    &mut control,
-                    None,
-                    current,
-                )?;
-                stream.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
-                let mut tag = [0; 4];
-                stream.read_exact(&mut tag)?;
-                let rate = TestRate::parse(&tag)?;
-                let mut session = [0; 16];
-                stream.read_exact(&mut session)?;
-                if session != id || !current(&profile) {
-                    return Err("stale test request".into());
-                }
-                receive(&mut stream, b"CLOS", &id)?;
-                close_host_inner(&profile, stream, id, &control)?;
-                rate
-            }
+            (Role::Host, None) => self.negotiate_host(&mut control, &current)?,
             (Role::Laptop, Some(rate)) => {
-                let profile = Profile::load(&self.dir, Role::Laptop)?;
-                if !current(&profile) {
-                    return Err("pair changed".into());
-                }
-                let (profile, mut stream, id) = open_client_while(
-                    profile,
-                    stopped,
-                    OPEN,
-                    true,
-                    Route::Discovery,
-                    Some(&control),
-                )?;
-                profile.try_authorized(|| write_record(&mut stream, rate.request(), &id))?;
-                close_client_inner(&profile, stream, id, &control)?;
-                rate
+                self.negotiate_laptop(rate, stopped, &control, &current)?
             }
             _ => return Err("invalid test role".into()),
         };
@@ -135,6 +99,61 @@ impl Pair {
             role: self.role,
             rate,
         })
+    }
+    fn negotiate_host(
+        &self,
+        control: &mut Events<'_>,
+        current: &impl Fn(&Profile) -> bool,
+    ) -> Result<TestRate> {
+        let (profile, mut stream, id) = open_host_while(
+            &self.dir,
+            Duration::from_secs(300),
+            OPEN,
+            crate::HostOptions {
+                route: Route::Discovery,
+                status: control,
+                log: None,
+            },
+            current,
+        )?;
+        stream.sock.phase(IO_TIMEOUT, IO_TIMEOUT);
+        let mut tag = [0; 4];
+        stream.read_exact(&mut tag)?;
+        let rate = TestRate::parse(&tag)?;
+        let mut session = [0; 16];
+        stream.read_exact(&mut session)?;
+        if session != id || !current(&profile) {
+            return Err("stale test request".into());
+        }
+        receive(&mut stream, b"CLOS", &id)?;
+        close_host_inner(&profile, stream, id, control)?;
+        Ok(rate)
+    }
+
+    fn negotiate_laptop(
+        &self,
+        rate: TestRate,
+        stopped: &dyn Fn() -> bool,
+        control: &Events<'_>,
+        current: &impl Fn(&Profile) -> bool,
+    ) -> Result<TestRate> {
+        let profile = Profile::load(&self.dir, Role::Laptop)?;
+        if !current(&profile) {
+            return Err("pair changed".into());
+        }
+        let (profile, mut stream, id) = open_client_while(
+            profile,
+            stopped,
+            OPEN,
+            crate::ClientOptions {
+                fail_on_contention: true,
+                route: Route::Discovery,
+                control: Some(control),
+            },
+        )?;
+        profile.try_authorized(|| write_record(&mut stream, rate.request(), &id))?;
+        close_client_inner(&profile, stream, id, control)?;
+        Ok(rate)
     }
 }
 

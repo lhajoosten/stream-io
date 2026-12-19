@@ -281,9 +281,11 @@ fn installed_window_share_authenticates_with_the_enrolled_tcp_port_occupied() {
             client,
             || false,
             b"H142",
-            true,
-            crate::Route::Discovery,
-            None,
+            crate::ClientOptions {
+                fail_on_contention: true,
+                route: crate::Route::Discovery,
+                control: None,
+            },
         );
         stopped.store(true, Ordering::Release);
         assert_eq!(host.join().unwrap().unwrap_err(), Failure::Cancelled);
@@ -325,8 +327,29 @@ fn guided_live_fixture() {
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
     std::thread::scope(|scope| {
-        let pc = scope.spawn(|| code::pair(&host, server, &pin, end, &cancel, |_| true));
-        code::pair(&laptop, client, &pin, end, &cancel, |_| true).unwrap();
+        let pc = scope.spawn(|| {
+            code::pair(
+                &host,
+                server,
+                &pin,
+                code::PairWindow {
+                    deadline: end,
+                    cancel: &cancel,
+                },
+                |_| true,
+            )
+        });
+        code::pair(
+            &laptop,
+            client,
+            &pin,
+            code::PairWindow {
+                deadline: end,
+                cancel: &cancel,
+            },
+            |_| true,
+        )
+        .unwrap();
         pc.join().unwrap().unwrap();
     });
 }
@@ -380,10 +403,12 @@ fn busy_policy_rejects_pairing_without_waiting_or_changing_revocation() {
             assert!(
                 policy::commit_with(
                     &fresh.dir,
-                    Role::Host,
+                    policy::CommitContext {
+                        role: Role::Host,
+                        mode: policy::LockMode::Try
+                    },
                     fresh.before.clone(),
                     Some(&replacement),
-                    policy::LockMode::Try,
                     || panic!("busy policy entered installer"),
                 )
                 .is_err()
