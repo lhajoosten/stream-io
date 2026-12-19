@@ -124,6 +124,10 @@ pub fn run(
     let mut decoder = Job::default();
     let mut receiver = Job::default();
     let windowed = trial.windowed;
+    #[cfg(all(test, unix))]
+    let fork_guard = crate::TEST_FORK_ISOLATION
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let start = Instant::now();
     let mut check = || {
         if cancelled() {
@@ -135,6 +139,8 @@ pub fn run(
         }
     };
     let attempt = (|| {
+        #[cfg(all(test, unix))]
+        let fork_guard = fork_guard;
         check()?;
         let (source, sink) = io::pipe().map_err(|_| Reason::Launch)?;
         trial
@@ -160,6 +166,8 @@ pub fn run(
             Receiver::default(),
             observe,
         )?;
+        #[cfg(all(test, unix))]
+        drop(fork_guard);
         loop {
             check()?;
             let played = decoder.poll(Reason::Decoder)?;

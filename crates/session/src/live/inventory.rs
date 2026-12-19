@@ -301,6 +301,9 @@ mod probe {
         #[test]
         fn requires_valid_eof_and_successful_exit_and_reaps_stalled_children() {
             let run = |script: &str, limit| {
+                let _fork_guard = crate::TEST_FORK_ISOLATION
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut cmd = Command::new("/bin/sh");
                 cmd.args(["-c", script])
                     .stdin(Stdio::null())

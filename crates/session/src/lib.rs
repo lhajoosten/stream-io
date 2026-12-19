@@ -5,6 +5,11 @@ pub mod audio_trial;
 pub mod desktop;
 #[cfg(feature = "live-test")]
 mod discovery;
+// Forked test children can temporarily retain another fixture's policy lock
+// until exec. Readers fence process creation; lock-sensitive labs hold a writer.
+#[cfg(all(test, unix, any(feature = "live-test", feature = "setup-test")))]
+static TEST_FORK_ISOLATION: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 mod enrollment;
 #[cfg(all(
     feature = "live-test",
