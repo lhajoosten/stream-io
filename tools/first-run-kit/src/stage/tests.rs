@@ -869,3 +869,41 @@ fn current_decoder_uses_archived_sources_and_trusted_rust_build() {
     assert_eq!(phases, ["compile", "inspect"]);
     assert_eq!(fs::read(work.join("decode/headers.txt")).unwrap(), HEADERS);
 }
+
+#[test]
+fn pnpm_rejects_missing_lock_and_manager_pin_drift_before_frontend_commands() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let root = work.path();
+    let ui = root.join(LAPTOP);
+    fs::create_dir_all(&ui)?;
+    fs::write(ui.join(".nvmrc"), "26.15.0\n")?;
+    fs::write(
+        ui.join("package.json"),
+        r#"{"packageManager":"pnpm@12.14.0","engines":{"node":"26.15.0","pnpm":"12.13.0"}}"#,
+    )?;
+    let crates = SourceCrates {
+        host: HOST.to_owned(),
+        client: format!("{LAPTOP}/src-tauri"),
+    };
+    let env = build::build_environment(Default::default(), false);
+    for (with_lock, expected) in [
+        (false, "Missing pnpm lockfile"),
+        (
+            true,
+            "Different package manager pins in packageManager and engines",
+        ),
+    ] {
+        if with_lock {
+            fs::write(ui.join("pnpm-lock.yaml"), "locked fixture")?;
+        }
+        let mut calls = Vec::new();
+        let error = build::build_programs(root, &crates, env.clone(), false, &mut |command, _| {
+            calls.push(command.get_program().to_owned());
+            Ok(b"rustc 1.100.1 fixture".to_vec())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(calls, [std::ffi::OsString::from("rustc")]);
+    }
+    Ok(())
+}

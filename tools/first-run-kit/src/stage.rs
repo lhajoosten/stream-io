@@ -5,7 +5,9 @@ use std::path::{Component, Path};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
-use windows_packages::{TARGET, check_executable, digest, git, source_archive, source_crates};
+use windows_packages::{
+    SourceCrates, TARGET, check_executable, digest, git, source_archive, source_crates,
+};
 use zip::ZipArchive;
 
 use crate::build::{self, MOTION_PINS, Output, VIDEO, codec_path, program_path, read_program};
@@ -41,13 +43,8 @@ pub fn stage(
     log: &mut impl Write,
 ) -> Result<()> {
     require_new_destination(destination)?;
-    ensure!(
-        git(root, &["status", "--porcelain"])?.is_empty(),
-        "Use a clean checkout"
-    );
-    let revision = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?;
+    let (revision, crates) = checkout_sources(root)?;
     let revision = revision.trim();
-    let crates = source_crates(root, revision)?;
     let ui = Path::new(&crates.client)
         .parent()
         .and_then(Path::to_str)
@@ -68,12 +65,31 @@ pub fn stage(
     build::build(work, &crates, run)?;
     let inventory = assemble(work, revision, run)?;
 
+    publish_inventory(work, destination, &inventory, log)
+}
+
+fn publish_inventory(
+    work: &Path,
+    destination: &Path,
+    inventory: &str,
+    log: &mut impl Write,
+) -> Result<()> {
     // The destination may have appeared since the initial checkout check.
     require_new_destination(destination)?;
     publish(&work.join("kits"), destination)?;
     log.write_all(inventory.as_bytes())?;
     writeln!(log, "{}  INVENTORY.txt", digest(inventory.as_bytes()))?;
     Ok(())
+}
+
+fn checkout_sources(root: &Path) -> Result<(String, SourceCrates)> {
+    ensure!(
+        git(root, &["status", "--porcelain"])?.is_empty(),
+        "Use a clean checkout"
+    );
+    let revision = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?;
+    let crates = source_crates(root, revision.trim())?;
+    Ok((revision, crates))
 }
 
 pub fn require_new_destination(destination: &Path) -> Result<()> {
@@ -114,50 +130,70 @@ fn assemble(
     revision: &str,
     run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
 ) -> Result<String> {
-    use std::fmt::Write as _;
-
     let output = work.join("kits");
     fs::create_dir(&output)?;
     let mut inventory = format!("Source {revision}\nTarget {TARGET}\nSHA-256\n");
     for (role, names) in KITS {
-        let folder = output.join(role);
-        fs::create_dir(&folder)?;
-        let mut hashes = BTreeMap::new();
-        for &name in names {
-            let path = program_path(work, name);
-            let data = read_program(&path)?;
-            if name == "video-decode.exe" {
-                ensure!(
-                    contains(&data, b"--live-synthetic ")
-                        && !contains(&data, b"--live-display ")
-                        && !contains(&data, b"--live-display-session "),
-                    "Expected synthetic-only decoder"
-                );
-            }
-            if codec_path(name).is_some() {
-                let headers = run(
-                    Command::new("dumpbin.exe").arg("/headers").arg(&path),
-                    Output::Capture,
-                )?;
-                ensure!(
-                    header_line(&headers, b"8664 machine (x64)")
-                        && header_line(&headers, b"3 subsystem (Windows CUI)"),
-                    "Expected an x64 console codec for {name}"
-                );
-            } else {
-                check_executable(name, &data, false)?;
-            }
-            let copy = folder.join(name);
-            fs::write(&copy, &data)?;
-            ensure!(fs::read(copy)? == data, "Copy failed for {name}");
-            let hash = digest(&data);
-            writeln!(inventory, "{hash}  {role}/{name}")?;
-            hashes.insert(name.to_owned(), hash);
-        }
-        verify_motion_pins(&folder, &hashes)?;
+        assemble_role(work, &output, (role, names), &mut inventory, run)?;
     }
     fs::write(output.join("INVENTORY.txt"), inventory.as_bytes())?;
     Ok(inventory)
+}
+
+fn assemble_role(
+    work: &Path,
+    output: &Path,
+    (role, names): (&str, &[&str]),
+    inventory: &mut String,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<()> {
+    use std::fmt::Write as _;
+    let folder = output.join(role);
+    fs::create_dir(&folder)?;
+    let mut hashes = BTreeMap::new();
+    for &name in names {
+        let path = program_path(work, name);
+        let data = read_program(&path)?;
+        validate_program(name, &path, &data, run)?;
+        let copy = folder.join(name);
+        fs::write(&copy, &data)?;
+        ensure!(fs::read(copy)? == data, "Copy failed for {name}");
+        let hash = digest(&data);
+        writeln!(inventory, "{hash}  {role}/{name}")?;
+        hashes.insert(name.to_owned(), hash);
+    }
+    verify_motion_pins(&folder, &hashes)?;
+    Ok(())
+}
+
+fn validate_program(
+    name: &str,
+    path: &Path,
+    data: &[u8],
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<()> {
+    if name == "video-decode.exe" {
+        ensure!(
+            contains(data, b"--live-synthetic ")
+                && !contains(data, b"--live-display ")
+                && !contains(data, b"--live-display-session "),
+            "Expected synthetic-only decoder"
+        );
+    }
+    if codec_path(name).is_some() {
+        let headers = run(
+            Command::new("dumpbin.exe").arg("/headers").arg(path),
+            Output::Capture,
+        )?;
+        ensure!(
+            header_line(&headers, b"8664 machine (x64)")
+                && header_line(&headers, b"3 subsystem (Windows CUI)"),
+            "Expected an x64 console codec for {name}"
+        );
+    } else {
+        check_executable(name, data, false)?;
+    }
+    Ok(())
 }
 
 pub fn verify_motion_pins(folder: &Path, hashes: &BTreeMap<String, String>) -> Result<()> {
