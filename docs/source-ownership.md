@@ -1,13 +1,13 @@
 # Source ownership and migration boundaries
 
-This inventory describes commit `4801c69125996c9eb6074d420c68cddca369b80d` and is a guide to consumers, not a proposal to move files. Production means an input to an installed role or a separately operated product. Shared means an input used by more than one such path or by production and verification. Experimental means a bounded probe or fixture. Historical means compatibility with earlier source revisions or recorded methods. A directory can contain more than one category. A staged source file is not necessarily compiled, and a compiled program is not necessarily shipped.
+This inventory describes commit `4801c69125996c9eb6074d420c68cddca369b80d` and guides consumers of the current source layout. Production means an input to an installed role or a separately operated product. Shared means an input used by more than one such path or by production and verification. Experimental means a bounded probe or fixture. Historical means compatibility with earlier source revisions or recorded methods. A directory can contain more than one category. A staged source file is not necessarily compiled, and a compiled program is not necessarily shipped.
 
 ## Prototype inventory
 
 | Tree | Ownership and evidence |
 | --- | --- |
 | [account-service](../prototypes/account-service/README.md) | Production for the optional separately operated account service. Its HTTP and browser tests are in the [account guide](../apps/laptop/account-tests/README.md). It is not required for device pairing or installed LAN playback. |
-| [lan-video-contract](../prototypes/lan-video-contract/README.md) | Experimental loopback contract and replay fixture. Its Cargo tests exercise stub access units, not the installed codec. |
+| [lan-video-contract](../prototypes/lan-video-contract/README.md) | Experimental loopback contract and replay fixture. Its Cargo tests exercise stub access units. The [setup-test guide](../prototypes/lan-video-contract/setup-test/README.md) builds the session crate’s `setup-test` Windows binaries for a separate synthetic setup trial. |
 | [windows-api-probe](../prototypes/windows-api-probe/README.md) | Shared diagnostic. Hardware packaging compiles and includes the preflight program. Its API checks do not prove capture. |
 | [windows-dxgi-capture](../prototypes/windows-dxgi-capture/README.md) | Shared diagnostic and production dependency. Hardware packaging compiles the routing-only probe, while `encode/display_policy.hpp` includes `host_routing.hpp`. The portable suite also tests routing. |
 | [windows-audio](../prototypes/windows-audio) and [windows-input](../prototypes/windows-input) | Production for separate attended audio and input checks, not the default view-only video path. Hardware packaging builds their output and input binaries. Their standalone Cargo tests and session gameplay tests cover different boundaries. |
@@ -29,6 +29,32 @@ The kit [archives](../tools/first-run-kit/src/stage.rs) the host, laptop UI and 
 
 At this revision Git tracks 21 Cargo manifests and 17 Cargo locks. The [test workspace](../tests/Cargo.toml) has one root and three members that share its lock. `crates/windows` is resolved through consumers and has no separate tracked lock. Other standalone manifests retain their own locks. The [production workspace template](../tools/production-workspace/workspace.toml) generates another workspace containing session, Windows and Tauri packages from committed sources. Its staging tool copies the laptop lock to the generated root. Release archives still use role-specific standalone manifests and locks. This generated Rust workspace is not an inventory of native C++ build inputs.
 
+### Tracked Cargo lock owners
+
+Each row names the directory containing `Cargo.lock` and the manifest or workspace that uses it when invoked as the root. A path dependency resolves under the invoking root’s lock, so the same package can appear in several locks.
+
+| Lock root | Root consumer |
+| --- | --- |
+| `apps/laptop/src-tauri` | Laptop Tauri package and generated production workspace lock copy. |
+| `crates/session` | Session library and its host, pairing and feature-gated binaries. |
+| `crates/session/tests/runner` | Standalone session fixture runner. |
+| `prototypes/lan-video-contract/rust` | Loopback replay contract and staged-process runner. |
+| `prototypes/windows-audio` | Audio fixture package. |
+| `prototypes/windows-audio/output` | Audio output binary. |
+| `prototypes/windows-input` | Input fixture binary. |
+| `prototypes/windows-video/decode` | Decoder build and check tools. |
+| `prototypes/windows-video/fixture-gen` | Video fixture generator. |
+| `prototypes/windows-video/present` | Presenter fixture tooling. |
+| `tests` | Browser, preview-policy and replay workspace members. |
+| `tools/commit-title-check` | Commit and PR title checker. |
+| `tools/first-run-kit` | First-run kit, including its decoder-tools and windows-packages path dependencies. |
+| `tools/latency-score` | Latency scoring tool. |
+| `tools/production-workspace` | Production workspace staging tool. |
+| `tools/windows-hardware` | Hardware packaging, including first-run-kit and windows-packages path dependencies. |
+| `tools/windows-packages` | Windows archive and package tooling. |
+
+The [source selector](../tools/windows-packages/src/lib.rs) inspects tracked manifests at the requested revision. It requires exactly one host path from `crates/session` and the historical `prototypes/lan-video-contract/native-session`, and exactly one laptop path from `apps/laptop` and the historical `prototypes/laptop-client-ui`. It also detects the selected laptop's native Vite configuration. The [package tests](../tools/windows-packages/tests/preview.rs) exercise historical and current combinations. These historical names identify archived inputs and need not exist in the current tree.
+
 ## Gate a future video move
 
 1. Record the exact source revision and enumerate compiled translation units, transitive includes, profile defines, Cargo path dependencies, staged archives and role inventories. Preserve the shared routing, fixture, presentation, tracing and codec dependencies. Update every consumer together only after agreeing on the destination and ownership.
@@ -41,4 +67,17 @@ At this revision Git tracks 21 Cargo manifests and 17 Cargo locks. The [test wor
 
 From the repository root, `git rev-parse HEAD`, `git ls-files | wc -l`, `git ls-files '*Cargo.toml' | wc -l` and `git ls-files '*Cargo.lock' | wc -l` describe tracked inventory at a revision. At the base above they return 600 tracked files, 21 manifests and 17 locks. These counts do not measure complexity or executable dependencies. For each manifest, `cargo +1.100.1 metadata --format-version 1 --no-deps --frozen --manifest-path <path>` reports its declared targets, features and direct dependencies. Inspect resolved graphs and feature combinations separately. CMake target definitions, compiler command construction, source archives and includes are needed for native and cross-process edges. A symbol index can help find callers, but misses generated artifacts, command strings, driver behavior and package membership. Counts are descriptive baselines, not quality thresholds.
 
-The coordinator's Linux x86_64 baseline used Rust 1.100.1 at the stated commit. Frozen metadata was collected for all tracked manifests. The generated workspace was staged, fetched and used to build the release host package on Linux. Kit, hardware, packages and title-check tool tests passed with 14, 34, 11 and 6 tests respectively. Those tests include command-plan fixtures and do not establish Windows build or package parity. Windows targets, installers and hardware were not verified by that baseline.
+The Linux x86_64 baseline used Rust 1.100.1 at the stated commit. Frozen metadata was collected for all tracked manifests. The generated workspace was staged, fetched and used to build the release host package on Linux. Kit, hardware, packages and title-check tool tests passed with 14, 34, 11 and 6 tests respectively. Those tests include command-plan fixtures and do not establish Windows build or package parity. Windows targets, installers and hardware were not verified by that baseline.
+
+### Source complexity comparison
+
+The [Source complexity workflow](../.github/workflows/source-complexity.yml) pins Lint Gate to `9d31705b5de3a2829b42fd2be9bda4894845a9e3` and publishes an advisory report. The checked-in [policy](../.lint-gate/policy.json) selects `apps/**`, `crates/**` and `prototypes/account-service/**`, excluding dependency, target and distribution directories. It is report-only. It enables nesting and parameter warnings for Rust, TypeScript and TSX alongside the scanner's default complexity rules. C++, the remaining prototype trees and `tools/**` are outside this policy's scope. The workflow does not enable the optional architecture engine. Findings describe selected source constructs, not process boundaries, package membership, runtime cost or overall maintainability.
+
+For a repeatable comparison, build the scanner from the pinned Lint Gate commit with its locked dependencies. Materialize clean detached Stream I/O trees at the exact base and candidate commits, including the actual merge candidate used by CI when reproducing a PR run. Then run the built scanner with those paths and full SHAs:
+
+```sh
+lint-gate compare --base-root /path/to/base --root /path/to/candidate \
+  --base-revision "$BASE_SHA" --candidate-revision "$CANDIDATE_SHA"
+```
+
+Record the scanner SHA, both source SHAs, policy and output, including diagnostics and comparison coverage. The comparison uses the base tree's policy for both scans. `lint-gate scan --root /path/to/candidate --format text` gives a standalone snapshot using that tree's policy. Compare only complete scans with matching scope and scanner version, and investigate excluded or unparsed files. The workflow's PR scan uses the trusted base policy and its checked-out candidate. A dispatch scans the selected revision. No Lint Gate measurement was run for this documentation change.
