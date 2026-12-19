@@ -42,59 +42,75 @@ pub fn validate(data: &Value) -> Result<Cohort<'_>> {
     let mut frames = Vec::with_capacity(rows.len());
     let mut seen = HashSet::with_capacity(rows.len());
     for (index, frame) in rows.iter().enumerate() {
-        let label = format!("frames[{index}]");
-        if !frame.is_object() {
-            return Err(format!("{label} must be an object"));
-        }
-        let outcome =
-            Outcome::from_value(&frame["outcome"]).map_err(|error| format!("{label}.{error}"))?;
-        let expected: &[_] = match outcome {
-            Outcome::Matched => &[
-                "stream_epoch",
-                "frame_id",
-                "outcome",
-                "lower_ns",
-                "upper_ns",
-            ],
-            Outcome::Censored => &["stream_epoch", "frame_id", "outcome", "lower_ns"],
-            Outcome::Dropped | Outcome::Unknown => &["stream_epoch", "frame_id", "outcome"],
-        };
-        let row = fields(frame, expected, &label)?;
-        let identity = (
-            uint(&row["stream_epoch"], &format!("{label}.stream_epoch"))?,
-            uint(&row["frame_id"], &format!("{label}.frame_id"))?,
-        );
-        if !seen.insert(identity) {
-            return Err(format!(
-                "{label} duplicates stream_epoch/frame_id {identity:?}"
-            ));
-        }
-        let lower = match outcome {
-            Outcome::Matched | Outcome::Censored => {
-                Some(uint(&row["lower_ns"], &format!("{label}.lower_ns"))?)
-            }
-            Outcome::Dropped | Outcome::Unknown => None,
-        };
-        let upper = if outcome == Outcome::Matched {
-            let upper = uint(&row["upper_ns"], &format!("{label}.upper_ns"))?;
-            if lower > Some(upper) {
-                return Err(format!("{label}.lower_ns must not exceed upper_ns"));
-            }
-            Some(upper)
-        } else {
-            None
-        };
-        frames.push(Frame {
-            identity,
-            outcome,
-            lower,
-            upper,
-        });
+        frames.push(validate_frame(frame, index, &mut seen)?);
     }
     Ok(Cohort {
         size,
         evidence,
         frames,
+    })
+}
+
+fn frame_fields(outcome: Outcome) -> &'static [&'static str] {
+    match outcome {
+        Outcome::Matched => &[
+            "stream_epoch",
+            "frame_id",
+            "outcome",
+            "lower_ns",
+            "upper_ns",
+        ],
+        Outcome::Censored => &["stream_epoch", "frame_id", "outcome", "lower_ns"],
+        Outcome::Dropped | Outcome::Unknown => &["stream_epoch", "frame_id", "outcome"],
+    }
+}
+
+fn frame_bounds(
+    row: &serde_json::Map<String, Value>,
+    outcome: Outcome,
+    label: &str,
+) -> Result<(Option<u64>, Option<u64>)> {
+    let lower = match outcome {
+        Outcome::Matched | Outcome::Censored => {
+            Some(uint(&row["lower_ns"], &format!("{label}.lower_ns"))?)
+        }
+        Outcome::Dropped | Outcome::Unknown => None,
+    };
+    let upper = if outcome == Outcome::Matched {
+        let upper = uint(&row["upper_ns"], &format!("{label}.upper_ns"))?;
+        if lower > Some(upper) {
+            return Err(format!("{label}.lower_ns must not exceed upper_ns"));
+        }
+        Some(upper)
+    } else {
+        None
+    };
+    Ok((lower, upper))
+}
+
+fn validate_frame(frame: &Value, index: usize, seen: &mut HashSet<(u64, u64)>) -> Result<Frame> {
+    let label = format!("frames[{index}]");
+    if !frame.is_object() {
+        return Err(format!("{label} must be an object"));
+    }
+    let outcome =
+        Outcome::from_value(&frame["outcome"]).map_err(|error| format!("{label}.{error}"))?;
+    let row = fields(frame, frame_fields(outcome), &label)?;
+    let identity = (
+        uint(&row["stream_epoch"], &format!("{label}.stream_epoch"))?,
+        uint(&row["frame_id"], &format!("{label}.frame_id"))?,
+    );
+    if !seen.insert(identity) {
+        return Err(format!(
+            "{label} duplicates stream_epoch/frame_id {identity:?}"
+        ));
+    }
+    let (lower, upper) = frame_bounds(row, outcome, &label)?;
+    Ok(Frame {
+        identity,
+        outcome,
+        lower,
+        upper,
     })
 }
 
@@ -292,4 +308,33 @@ pub fn run(path: &Path) -> Result<Value> {
     let raw = fs::read(path).map_err(|error| error.to_string())?;
     let data = input::parse(&raw)?;
     Ok(report(&validate(&data)?))
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::validate;
+    use serde_json::json;
+
+    #[test]
+    fn duplicate_identity_precedes_invalid_bounds() {
+        let mut data = json!({
+            "cohort_size": 2,
+            "evidence": {"manifest_approved": true, "measurement_qualified": true, "completeness_limits_met": true},
+            "frames": [
+                {"stream_epoch": 0, "frame_id": 0, "outcome": "matched", "lower_ns": 0, "upper_ns": 0},
+                {"stream_epoch": 0, "frame_id": 0, "outcome": "matched", "lower_ns": 2, "upper_ns": 1}
+            ]
+        });
+        assert!(
+            validate(&data)
+                .err()
+                .unwrap()
+                .contains("frames[1] duplicates stream_epoch/frame_id")
+        );
+        data["cohort_size"] = json!(1);
+        assert_eq!(
+            validate(&data).err().unwrap(),
+            "cohort_size must equal the number of frame rows"
+        );
+    }
 }

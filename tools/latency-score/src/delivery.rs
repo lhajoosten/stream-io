@@ -130,36 +130,7 @@ fn check_stages(bins: &Bins, seconds: usize) -> Result<()> {
     Ok(())
 }
 
-pub fn validate(data: &Value) -> Result<Window<'_>> {
-    fields(
-        data,
-        &[
-            "duration_s",
-            "client_start_ns",
-            "evidence",
-            "stage_bins",
-            "other_first_displays",
-            "matched",
-            "dropped",
-            "censored",
-            "unknown",
-        ],
-        "delivery",
-    )?;
-    let seconds = uint(&data["duration_s"], "duration_s")?;
-    if !matches!(seconds, 120 | 3600) {
-        return Err("unsupported duration".into());
-    }
-    let mut bounds = None;
-    if !data["client_start_ns"].is_null() {
-        let [lo, hi] = uint_row(&data["client_start_ns"])?;
-        if lo > hi || hi.checked_add(seconds * SECOND).is_none() {
-            return Err("invalid window bounds".into());
-        }
-        bounds = Some([lo, hi]);
-    }
-
-    let evidence = &data["evidence"];
+fn validate_evidence(evidence: &Value) -> Result<&Value> {
     let evidence_fields: Vec<_> = ATTESTATIONS.into_iter().chain(COUNTERS).collect();
     fields(evidence, &evidence_fields, "evidence")?;
     for name in ATTESTATIONS {
@@ -171,8 +142,11 @@ pub fn validate(data: &Value) -> Result<Window<'_>> {
         optional_uint(&evidence[name], name)?;
     }
 
-    let seconds_count = seconds as usize;
-    let stage_bins = fields(&data["stage_bins"], &STAGES, "stage_bins")?;
+    Ok(evidence)
+}
+
+fn validate_stage_bins(stage_bins: &Value, seconds_count: usize) -> Result<Bins> {
+    let stage_bins = fields(stage_bins, &STAGES, "stage_bins")?;
     let mut bins = Bins::new();
     for stage in STAGES {
         let counts = &stage_bins[stage];
@@ -193,6 +167,48 @@ pub fn validate(data: &Value) -> Result<Window<'_>> {
         bins.insert(stage, counts);
     }
 
+    Ok(bins)
+}
+
+struct DeliveryRows {
+    frames: Vec<DeliveryFrame>,
+    other: Vec<(Identity, u64)>,
+    displays: BTreeMap<u64, Identity>,
+    identities: BTreeMap<Identity, Option<u64>>,
+}
+
+fn parse_delivery_row(row: &Value, outcome: Outcome) -> Result<(Identity, u64, Option<u64>)> {
+    if outcome == Outcome::Matched {
+        let [epoch, id, second, display] = uint_row(row)?;
+        Ok(((epoch, id), second, Some(display)))
+    } else {
+        let [epoch, id, second] = uint_row(row)?;
+        Ok(((epoch, id), second, None))
+    }
+}
+
+fn validate_other_displays(
+    rows: &Value,
+    identities: &mut BTreeMap<Identity, Option<u64>>,
+    displays: &mut BTreeMap<u64, Identity>,
+    other: &mut Vec<(Identity, u64)>,
+) -> Result<()> {
+    for row in array(rows)? {
+        let [epoch, id, display] = uint_row(row)?;
+        let identity = (epoch, id);
+        if identities.insert(identity, None).is_some() {
+            return Err("duplicate identity".into());
+        }
+        if displays.insert(display, identity).is_some() {
+            return Err("simultaneous displays on single output".into());
+        }
+        other.push((identity, display));
+    }
+    Ok(())
+}
+
+fn validate_rows(data: &Value, seconds: u64, bins: &mut Bins) -> Result<DeliveryRows> {
+    let seconds_count = seconds as usize;
     let mut captured = vec![0; seconds_count];
     let mut frames = Vec::new();
     let mut other = Vec::new();
@@ -201,13 +217,7 @@ pub fn validate(data: &Value) -> Result<Window<'_>> {
     for outcome in Outcome::ALL {
         let mut counts = vec![0; seconds_count];
         for row in array(&data[outcome.name()])? {
-            let (identity, second, display) = if outcome == Outcome::Matched {
-                let [epoch, id, second, display] = uint_row(row)?;
-                ((epoch, id), second, Some(display))
-            } else {
-                let [epoch, id, second] = uint_row(row)?;
-                ((epoch, id), second, None)
-            };
+            let (identity, second, display) = parse_delivery_row(row, outcome)?;
             if second >= seconds {
                 return Err("capture outside cohort".into());
             }
@@ -230,29 +240,37 @@ pub fn validate(data: &Value) -> Result<Window<'_>> {
         }
         bins.insert(outcome.name(), Some(counts));
     }
-    for row in array(&data["other_first_displays"])? {
-        let [epoch, id, display] = uint_row(row)?;
-        let identity = (epoch, id);
-        if identities.insert(identity, None).is_some() {
-            return Err("duplicate identity".into());
-        }
-        if displays.insert(display, identity).is_some() {
-            return Err("simultaneous displays on single output".into());
-        }
-        other.push((identity, display));
-    }
+    validate_other_displays(
+        &data["other_first_displays"],
+        &mut identities,
+        &mut displays,
+        &mut other,
+    )?;
     bins.insert("captured", Some(captured));
 
-    check_capture_order(&identities)?;
-    check_display_order(
-        &displays,
-        &identities,
-        bins["reordered_displays"].as_deref(),
-    )?;
-    for (name, count) in [
-        ("captured", frames.len()),
-        ("first_displays", displays.len()),
-    ] {
+    Ok(DeliveryRows {
+        frames,
+        other,
+        displays,
+        identities,
+    })
+}
+
+fn validate_bounds(value: &Value, seconds: u64) -> Result<Option<[u64; 2]>> {
+    let mut bounds = None;
+    if !value.is_null() {
+        let [lo, hi] = uint_row(value)?;
+        if lo > hi || hi.checked_add(seconds * SECOND).is_none() {
+            return Err("invalid window bounds".into());
+        }
+        bounds = Some([lo, hi]);
+    }
+
+    Ok(bounds)
+}
+
+fn check_evidence_counts(evidence: &Value, captured: usize, first_displays: usize) -> Result<()> {
+    for (name, count) in [("captured", captured), ("first_displays", first_displays)] {
         if evidence[name]
             .as_u64()
             .is_some_and(|expected| expected != count as u64)
@@ -260,6 +278,51 @@ pub fn validate(data: &Value) -> Result<Window<'_>> {
             return Err("unreconciled count".into());
         }
     }
+    Ok(())
+}
+
+pub fn validate(data: &Value) -> Result<Window<'_>> {
+    fields(
+        data,
+        &[
+            "duration_s",
+            "client_start_ns",
+            "evidence",
+            "stage_bins",
+            "other_first_displays",
+            "matched",
+            "dropped",
+            "censored",
+            "unknown",
+        ],
+        "delivery",
+    )?;
+    let seconds = uint(&data["duration_s"], "duration_s")?;
+    if !matches!(seconds, 120 | 3600) {
+        return Err("unsupported duration".into());
+    }
+    let bounds = validate_bounds(&data["client_start_ns"], seconds)?;
+
+    let evidence = validate_evidence(&data["evidence"])?;
+
+    let seconds_count = seconds as usize;
+    let mut bins = validate_stage_bins(&data["stage_bins"], seconds_count)?;
+
+    let rows = validate_rows(data, seconds, &mut bins)?;
+    let DeliveryRows {
+        frames,
+        other,
+        displays,
+        identities,
+    } = rows;
+
+    check_capture_order(&identities)?;
+    check_display_order(
+        &displays,
+        &identities,
+        bins["reordered_displays"].as_deref(),
+    )?;
+    check_evidence_counts(evidence, frames.len(), displays.len())?;
     check_stages(&bins, seconds_count)?;
     Ok(Window {
         seconds,
@@ -450,4 +513,25 @@ pub fn run(path: &Path) -> Result<Value> {
     }
     let data = input::parse(&raw)?;
     Ok(report(&validate(&data)?))
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::validate;
+    use serde_json::json;
+
+    #[test]
+    fn bounds_and_evidence_precede_later_validation() {
+        let mut data = json!({
+            "duration_s": 120, "client_start_ns": [2, 1],
+            "evidence": {"manifest_approved": "invalid", "measurement_qualified": true,
+                "captured": null, "first_displays": null, "trace_losses": null,
+                "observed_ns": null, "reconnects": null, "process_restarts": null},
+            "stage_bins": {}, "other_first_displays": [], "matched": [],
+            "dropped": [], "censored": [], "unknown": []
+        });
+        assert_eq!(validate(&data).err().unwrap(), "invalid window bounds");
+        data["client_start_ns"] = json!(null);
+        assert_eq!(validate(&data).err().unwrap(), "invalid attestation");
+    }
 }

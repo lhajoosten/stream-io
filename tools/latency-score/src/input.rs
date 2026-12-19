@@ -100,45 +100,50 @@ pub fn uint_row<const N: usize>(value: &Value) -> Result<[u64; N]> {
     Ok(result)
 }
 
+fn skip_string(raw: &[u8], mut position: usize) -> usize {
+    position += 1;
+    while let Some(&byte) = raw.get(position) {
+        position += 1;
+        if byte == b'"' {
+            break;
+        }
+        if byte == b'\\' {
+            position += 1;
+        }
+    }
+    position
+}
+
+fn integer_token(raw: &[u8], start: usize, normalized: &mut Cow<'_, [u8]>) -> Result<usize> {
+    let negative = raw[start] == b'-';
+    let digits = start + usize::from(negative);
+    let mut position = digits;
+    while raw.get(position).is_some_and(u8::is_ascii_digit) {
+        position += 1;
+    }
+    if position - digits > 20 {
+        return Err("integer literals may contain at most 20 digits".into());
+    }
+    if matches!(raw.get(position), Some(b'.' | b'e' | b'E')) {
+        return Err("numbers must use JSON integer syntax".into());
+    }
+    if negative && raw.get(digits..position) == Some(b"0") {
+        normalized.to_mut()[start] = b' ';
+    }
+    Ok(position)
+}
+
 /// Check number syntax before serde_json can convert it, and normalize JSON's
 /// negative zero because it was an exact integer zero in the original parser.
 fn integer_tokens(raw: &[u8]) -> Result<Cow<'_, [u8]>> {
     let mut normalized = Cow::Borrowed(raw);
     let mut position = 0;
     while let Some(&byte) = raw.get(position) {
-        match byte {
-            b'"' => {
-                position += 1;
-                while let Some(&byte) = raw.get(position) {
-                    position += 1;
-                    if byte == b'"' {
-                        break;
-                    }
-                    if byte == b'\\' {
-                        position += 1;
-                    }
-                }
-            }
-            b'-' | b'0'..=b'9' => {
-                let negative = byte == b'-';
-                let start = position;
-                position += usize::from(negative);
-                let digits = position;
-                while raw.get(position).is_some_and(u8::is_ascii_digit) {
-                    position += 1;
-                }
-                if position - digits > 20 {
-                    return Err("integer literals may contain at most 20 digits".into());
-                }
-                if matches!(raw.get(position), Some(b'.' | b'e' | b'E')) {
-                    return Err("numbers must use JSON integer syntax".into());
-                }
-                if negative && raw.get(digits..position) == Some(b"0") {
-                    normalized.to_mut()[start] = b' ';
-                }
-            }
-            _ => position += 1,
-        }
+        position = match byte {
+            b'"' => skip_string(raw, position),
+            b'-' | b'0'..=b'9' => integer_token(raw, position, &mut normalized)?,
+            _ => position + 1,
+        };
     }
     Ok(normalized)
 }
@@ -238,4 +243,22 @@ pub fn check_size(raw: &[u8], bytes: usize, commas: usize, containers: usize) ->
         return Err("oversized input".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::integer_tokens;
+
+    #[test]
+    fn ignores_strings_and_checks_digit_limit_before_number_syntax() {
+        let raw = br#"["\"123456789012345678901.0", -0]"#;
+        assert_eq!(
+            &*integer_tokens(raw).unwrap(),
+            br#"["\"123456789012345678901.0",  0]"#
+        );
+        assert_eq!(
+            integer_tokens(b"123456789012345678901.0").unwrap_err(),
+            "integer literals may contain at most 20 digits"
+        );
+    }
 }
