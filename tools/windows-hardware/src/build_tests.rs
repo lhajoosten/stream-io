@@ -510,6 +510,29 @@ fn setup_feature_graph_rejects_drift() -> Result<()> {
     Ok(())
 }
 
+fn assert_setup_feature_command(command: &Command, root: &Path) {
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [
+            "tree",
+            "--frozen",
+            "--manifest-path",
+            "apps/laptop/src-tauri/Cargo.toml",
+            "--target",
+            TARGET,
+            "--no-default-features",
+            "--features",
+            "setup-window",
+            "-e",
+            "features",
+            "-i",
+            "stream-io-native-session",
+        ]
+        .map(OsStr::new)
+    );
+    assert_eq!(command.get_current_dir(), Some(root));
+}
+
 #[test]
 fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> {
     let work = tempfile::tempdir()?;
@@ -542,6 +565,7 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
     let mut decoders = Vec::new();
     let mut rust_bins = BTreeSet::new();
     let mut cargo_calls = Vec::new();
+    let mut setup_features_checked = false;
     let mut window_built = false;
     let mut first_run_built = false;
     let mut run = |command: &mut Command, output: Output| {
@@ -580,26 +604,21 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
             assert!(args.contains(&"--offline".into()));
         }
         if program == "cargo" && args.first().is_some_and(|arg| arg == "tree") {
-            assert_eq!(
-                args.iter().map(|arg| arg.as_ref()).collect::<Vec<&str>>(),
-                [
-                    "tree",
-                    "--frozen",
-                    "--manifest-path",
-                    "apps/laptop/src-tauri/Cargo.toml",
-                    "--target",
-                    TARGET,
-                    "--no-default-features",
-                    "--features",
-                    "setup-window",
-                    "-e",
-                    "features",
-                    "-i",
-                    "stream-io-native-session",
-                ]
+            assert!(
+                !setup_features_checked,
+                "setup features checked more than once"
             );
-            assert_eq!(command.get_current_dir(), Some(root));
+            assert!(
+                cargo_calls.is_empty(),
+                "setup features checked after cargo build"
+            );
+            assert_setup_feature_command(command, root);
+            setup_features_checked = true;
         } else if program == "cargo" {
+            assert!(
+                setup_features_checked,
+                "cargo build before setup feature check"
+            );
             cargo_calls.push((
                 command.get_current_dir().unwrap().to_path_buf(),
                 args.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -640,6 +659,7 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
         Ok(captured)
     };
     build(root, &crates, &env, &mut run)?;
+    assert!(setup_features_checked, "setup features were not checked");
     let common = [
         "build",
         "--frozen",
