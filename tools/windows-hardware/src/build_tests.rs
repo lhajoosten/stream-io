@@ -243,6 +243,14 @@ fn fixture(work: &Path) -> Result<()> {
     Ok(())
 }
 
+fn assembly_source(work: &Path) -> AssemblySource<'_> {
+    AssemblySource {
+        work,
+        revision: REVISION,
+        tag: TAG,
+    }
+}
+
 fn compiler(command: &mut Command, output: Output) -> Result<Vec<u8>> {
     assert_eq!(output, Output::Inherit);
     if command.get_program() == "rc.exe" || command.get_program() == "cl.exe" {
@@ -306,15 +314,33 @@ fn assemblies_include_exact_role_bytes_and_digest_handoff() -> Result<()> {
     let work = tempfile::tempdir()?;
     fixture(work.path())?;
     let mut log = Vec::new();
+    let mut calls = Vec::new();
+    let mut recording_compiler = |command: &mut Command, output| {
+        calls.push((
+            command.get_program().to_os_string(),
+            command
+                .get_current_dir()
+                .context("Missing working directory")?
+                .to_path_buf(),
+        ));
+        compiler(command, output)
+    };
     let output = assemble(
-        work.path(),
-        REVISION,
-        TAG,
+        &assembly_source(work.path()),
         FIXTURE_NOTICES.to_vec(),
         Path::new("ISCC.exe"),
-        &mut compiler,
+        &mut recording_compiler,
         &mut log,
     )?;
+    assert_eq!(
+        calls,
+        [
+            ("ISCC.exe".into(), work.path().join("host")),
+            ("ISCC.exe".into(), work.path().join("laptop")),
+            ("rc.exe".into(), work.path().join(TOOLS)),
+            ("cl.exe".into(), work.path().join(TOOLS)),
+        ]
+    );
     let assets = release::verify(&output, TAG, REVISION)?;
     assert_eq!(
         assets
@@ -323,18 +349,81 @@ fn assemblies_include_exact_role_bytes_and_digest_handoff() -> Result<()> {
             .collect::<Vec<_>>(),
         [crate::SETUP, INVENTORY, CHECKSUMS]
     );
-    assert!(String::from_utf8(log)?.contains(&digest(&assets[1].1)));
+    let mut expected_manifest = format!(
+        "Source {REVISION}\nTag {TAG}\nTarget {TARGET}\nUnsigned hardware preview\nSHA-256\n"
+    );
+    for role in Role::ALL {
+        for name in role.payload() {
+            let data = if name == NOTICES {
+                FIXTURE_NOTICES.to_vec()
+            } else if let Some((_, source)) = DOCS.iter().find(|(doc, _)| *doc == name) {
+                source.as_bytes().to_vec()
+            } else {
+                image(name)
+            };
+            expected_manifest.push_str(&format!("{}  {}/{name}\n", digest(&data), role.id()));
+            assert_eq!(fs::read(work.path().join(role.id()).join(name))?, data);
+        }
+    }
+    assert_eq!(assets[1].1, expected_manifest.as_bytes());
+    let expected_sums = checksums([(crate::SETUP, b"MZsetup".as_slice())]);
+    assert_eq!(assets[2].1, expected_sums);
+    assert_eq!(
+        String::from_utf8(log)?,
+        format!(
+            "{}{}{}  {INVENTORY}\n{}  {CHECKSUMS}\n",
+            expected_manifest,
+            String::from_utf8(expected_sums.clone())?,
+            digest(expected_manifest.as_bytes()),
+            digest(&expected_sums)
+        )
+    );
     for role in Role::ALL {
         assert_eq!(
             fs::read(work.path().join(role.id()).join(INVENTORY))?,
             assets[1].1
         );
-        for name in role.programs() {
-            assert_eq!(
-                fs::read(work.path().join(role.id()).join(name))?,
-                image(name)
-            );
-        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_tampering_between_role_compilers_before_bundling() -> Result<()> {
+    for (target, after_call, expected) in [
+        (
+            "laptop/video-decode.exe",
+            1,
+            "Staging mismatch in video-decode.exe",
+        ),
+        ("installers/INVENTORY.txt", 1, "Changed inventory"),
+        (
+            "installers/Stream-IO-Desktop.exe",
+            2,
+            "Changed installer Stream-IO-Desktop.exe",
+        ),
+    ] {
+        let work = tempfile::tempdir()?;
+        fixture(work.path())?;
+        let mut calls = 0;
+        let mut tampering_compiler = |command: &mut Command, output| {
+            assert_eq!(command.get_program(), OsStr::new("ISCC.exe"));
+            let result = compiler(command, output)?;
+            calls += 1;
+            if calls == after_call {
+                fs::write(work.path().join(target), b"altered")?;
+            }
+            Ok(result)
+        };
+        let error = assemble(
+            &assembly_source(work.path()),
+            FIXTURE_NOTICES.to_vec(),
+            Path::new("ISCC.exe"),
+            &mut tampering_compiler,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(calls <= 2);
     }
     Ok(())
 }
@@ -372,9 +461,7 @@ fn rejects_profile_swap_synthetic_decoder_stale_pin_and_invalid_pe() -> Result<(
         fixture(work.path())?;
         fs::write(program(work.path(), name), data)?;
         let actual = assemble(
-            work.path(),
-            REVISION,
-            TAG,
+            &assembly_source(work.path()),
             FIXTURE_NOTICES.to_vec(),
             Path::new("ISCC.exe"),
             &mut |_, _| panic!("Unexpected compiler invocation"),
@@ -396,9 +483,7 @@ fn unexpected_compiler_output_is_rejected() -> Result<()> {
         Ok(bytes)
     };
     let error = assemble(
-        work.path(),
-        REVISION,
-        TAG,
+        &assembly_source(work.path()),
         FIXTURE_NOTICES.to_vec(),
         Path::new("ISCC.exe"),
         &mut extra_output,
@@ -662,9 +747,7 @@ fn rejects_missing_wrong_and_unpinned_helpers_before_compiling_setup() -> Result
         fixture(work.path())?;
         fs::remove_file(program(work.path(), name))?;
         let error = assemble(
-            work.path(),
-            REVISION,
-            TAG,
+            &assembly_source(work.path()),
             FIXTURE_NOTICES.to_vec(),
             Path::new("ISCC.exe"),
             &mut |_, _| panic!("Unexpected compiler invocation"),
@@ -737,9 +820,7 @@ fn rejects_missing_wrong_and_unpinned_helpers_before_compiling_setup() -> Result
         first_run[start..start + previous.len()].copy_from_slice(digest(&window).as_bytes());
         fs::write(program(work.path(), crate::FIRST_RUN), first_run)?;
         let error = assemble(
-            work.path(),
-            REVISION,
-            TAG,
+            &assembly_source(work.path()),
             FIXTURE_NOTICES.to_vec(),
             Path::new("ISCC.exe"),
             &mut |_, _| panic!("Unexpected compiler invocation"),
@@ -760,9 +841,7 @@ fn rejects_missing_wrong_and_unpinned_helpers_before_compiling_setup() -> Result
         [image("video-decode.exe"), vec![1]].concat(),
     )?;
     let error = assemble(
-        work.path(),
-        REVISION,
-        TAG,
+        &assembly_source(work.path()),
         FIXTURE_NOTICES.to_vec(),
         Path::new("ISCC.exe"),
         &mut |_, _| panic!("Unexpected compiler invocation"),
@@ -809,9 +888,7 @@ fn invalid_tags_and_failed_second_compiler_leave_no_published_output() -> Result
             Ok(result)
         };
         let error = assemble(
-            work.path(),
-            REVISION,
-            TAG,
+            &assembly_source(work.path()),
             FIXTURE_NOTICES.to_vec(),
             Path::new("ISCC.exe"),
             &mut fail_second,
@@ -827,9 +904,7 @@ fn invalid_tags_and_failed_second_compiler_leave_no_published_output() -> Result
     fixture(work.path())?;
     assert!(
         assemble(
-            work.path(),
-            REVISION,
-            TAG,
+            &assembly_source(work.path()),
             Vec::new(),
             Path::new("ISCC.exe"),
             &mut |_, _| panic!("Unexpected compiler invocation"),

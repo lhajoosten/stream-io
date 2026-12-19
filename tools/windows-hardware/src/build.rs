@@ -278,15 +278,13 @@ fn program(work: &Path, name: &str) -> PathBuf {
     }
 }
 
-fn assemble(
-    work: &Path,
-    revision: &str,
-    tag: &str,
-    notices: Vec<u8>,
-    compiler: &Path,
-    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
-    log: &mut impl Write,
-) -> Result<PathBuf> {
+struct Staged {
+    output: PathBuf,
+    manifest: Vec<u8>,
+    hashes: BTreeMap<Role, Hashes>,
+}
+
+fn stage_payloads(work: &Path, notices: Vec<u8>) -> Result<BTreeMap<Role, Hashes>> {
     ensure!(
         notices.starts_with(b"Third-party notices\n") && contains(&notices, b"rustls "),
         "Missing third-party notices"
@@ -299,81 +297,137 @@ fn assemble(
 
     let mut hashes = BTreeMap::new();
     for role in Role::ALL {
-        let folder = work.join(role.id());
-        fs::create_dir(&folder)?;
-        let mut recorded = Hashes::new();
-        for name in role.programs() {
-            let data = read_program(&program(work, name))?;
-            check_executable(name, &data, !GUI.contains(&name))?;
-            verify_codec(name, &data)?;
-            fs::write(folder.join(name), &data)?;
-            recorded.insert(name.to_owned(), digest(&data));
-        }
-        for (&name, data) in &docs {
-            fs::write(folder.join(name), data)?;
-            recorded.insert(name.to_owned(), digest(data));
-        }
-        verify_pins(&folder, role, &recorded)?;
-        hashes.insert(role, recorded);
+        hashes.insert(role, stage_role(work, role, &docs)?);
     }
+    Ok(hashes)
+}
 
+fn stage_role(work: &Path, role: Role, docs: &BTreeMap<&str, Vec<u8>>) -> Result<Hashes> {
+    let folder = work.join(role.id());
+    fs::create_dir(&folder)?;
+    let mut recorded = Hashes::new();
+    for name in role.programs() {
+        let data = read_program(&program(work, name))?;
+        check_executable(name, &data, !GUI.contains(&name))?;
+        verify_codec(name, &data)?;
+        fs::write(folder.join(name), &data)?;
+        recorded.insert(name.to_owned(), digest(&data));
+    }
+    for (&name, data) in docs {
+        fs::write(folder.join(name), data)?;
+        recorded.insert(name.to_owned(), digest(data));
+    }
+    verify_pins(&folder, role, &recorded)?;
+    Ok(recorded)
+}
+
+fn stage(work: &Path, revision: &str, tag: &str, notices: Vec<u8>) -> Result<Staged> {
+    let hashes = stage_payloads(work, notices)?;
     let output = work.join("installers");
     fs::create_dir(&output)?;
     let manifest = inventory(revision, tag, &hashes)?;
     fs::write(output.join(INVENTORY), &manifest)?;
+    Ok(Staged {
+        output,
+        manifest,
+        hashes,
+    })
+}
+
+fn prepare_role(
+    work: &Path,
+    role: Role,
+    manifest: &[u8],
+    hashes: &mut BTreeMap<Role, Hashes>,
+) -> Result<PathBuf> {
+    let folder = work.join(role.id());
+    fs::write(folder.join(INVENTORY), manifest)?;
+    let mut payload = std::mem::take(hashes.get_mut(&role).context("Missing role inventory")?);
+    payload.insert(INVENTORY.to_owned(), digest(manifest));
+    for (name, expected) in &payload {
+        ensure!(
+            digest(&read_program(&folder.join(name))?) == *expected,
+            "Staging mismatch in {name}"
+        );
+    }
+    fs::write(
+        folder.join("payload.iss"),
+        payload_script(payload.keys().map(String::as_str)),
+    )?;
+    for name in SETUP_INPUTS {
+        fs::write(
+            folder.join(name),
+            read_program(&work.join(TOOLS).join(name))?,
+        )?;
+    }
+    Ok(folder)
+}
+
+fn compile_roles(
+    work: &Path,
+    tag: &str,
+    compiler: &Path,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+    staged: &mut Staged,
+) -> Result<Vec<(&'static str, Vec<u8>)>> {
     let mut assets = Vec::new();
     for role in Role::ALL {
-        let folder = work.join(role.id());
-        fs::write(folder.join(INVENTORY), &manifest)?;
-        let mut payload = std::mem::take(hashes.get_mut(&role).context("Missing role inventory")?);
-        payload.insert(INVENTORY.to_owned(), digest(&manifest));
-        for (name, expected) in &payload {
-            ensure!(
-                digest(&read_program(&folder.join(name))?) == *expected,
-                "Staging mismatch in {name}"
-            );
-        }
-        fs::write(
-            folder.join("payload.iss"),
-            payload_script(payload.keys().map(String::as_str)),
-        )?;
-        for name in SETUP_INPUTS {
-            fs::write(
-                folder.join(name),
-                read_program(&work.join(TOOLS).join(name))?,
-            )?;
-        }
+        let folder = prepare_role(work, role, &staged.manifest, &mut staged.hashes)?;
         run(
             Command::new(compiler)
                 .current_dir(&folder)
                 .arg(format!("/DKitRole={}", role.label()))
                 .arg(format!("/DKitTag={tag}"))
-                .arg(path_argument("/O", &output))
+                .arg(path_argument("/O", &staged.output))
                 .arg("installer.iss"),
             Output::Inherit,
         )?;
         let name = role.installer();
-        let data = read_program(&output.join(name))?;
+        let data = read_program(&staged.output.join(name))?;
         ensure!(data.starts_with(b"MZ"), "Invalid installer {name}");
         assets.push((name, data));
     }
+    Ok(assets)
+}
 
+fn verify_outputs(output: &Path, manifest: &[u8], assets: &[(&str, Vec<u8>)]) -> Result<()> {
     let expected = BTreeSet::from([INVENTORY, Role::Host.installer(), Role::Laptop.installer()]);
     ensure!(
-        entries(&output)? == expected.into_iter().map(String::from).collect(),
+        entries(output)? == expected.into_iter().map(String::from).collect(),
         "Unexpected installer files"
     );
     ensure!(
         read_program(&output.join(INVENTORY))? == manifest,
         "Changed inventory"
     );
-    for (name, data) in &assets {
+    for (name, data) in assets {
         ensure!(
             read_program(&output.join(name))? == *data,
             "Changed installer {name}"
         );
     }
-    let assets = bundle(work, &output, run)?;
+    Ok(())
+}
+
+struct AssemblySource<'a> {
+    work: &'a Path,
+    revision: &'a str,
+    tag: &'a str,
+}
+
+fn assemble(
+    source: &AssemblySource<'_>,
+    notices: Vec<u8>,
+    compiler: &Path,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+    log: &mut impl Write,
+) -> Result<PathBuf> {
+    let mut staged = stage(source.work, source.revision, source.tag, notices)?;
+    let assets = compile_roles(source.work, source.tag, compiler, run, &mut staged)?;
+    verify_outputs(&staged.output, &staged.manifest, &assets)?;
+    let output = staged.output;
+    let manifest = staged.manifest;
+    let assets = bundle(source.work, &output, run)?;
     let sums = checksums([(crate::SETUP, assets.as_slice())]);
     fs::write(output.join(CHECKSUMS), &sums)?;
     log.write_all(&manifest)?;
@@ -490,7 +544,12 @@ pub fn package(
     let compiler = notices::iscc()?;
     build(work, &crates, &environment, run)?;
     let notices = notices::notices(work, &crates, &environment, &compiler, run)?;
-    let output = assemble(work, revision, tag, notices, &compiler, run, log)?;
+    let source = AssemblySource {
+        work,
+        revision,
+        tag,
+    };
+    let output = assemble(&source, notices, &compiler, run, log)?;
 
     ensure!(
         git(root, &["rev-parse", "HEAD"])?.trim_ascii() == revision.as_bytes()
