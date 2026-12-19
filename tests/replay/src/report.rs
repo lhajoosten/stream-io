@@ -86,18 +86,28 @@ fn median(mut values: Vec<u32>) -> Option<u32> {
 }
 
 impl Report {
-    fn validate(&self, host: bool) -> Result<()> {
+    fn profile_allowed(&self, control: bool) -> bool {
+        (self.fps == 120 && matches!(self.mbps, 60 | 120))
+            || (control && self.fps == 60 && matches!(self.mbps, 8 | 120 | 240))
+    }
+
+    fn matches_pair(&self, other: &Self) -> bool {
+        self.run == other.run && self.mbps == other.mbps && self.fps == other.fps
+    }
+
+    fn validate(&self, host: bool, control: bool) -> Result<()> {
         if self.version != 1
             || self.host != host
             || !self.paired
-            || (self.height, self.fps, self.seconds) != (1440, 120, 15)
-            || !matches!(self.mbps, 60 | 120)
+            || self.height != 1440
+            || self.seconds != 15
+            || !self.profile_allowed(control)
         {
-            return Err("expected paired 15-second 1440p120 reports at 60 or 120 Mbps, host first");
+            return Err("unsupported paired 15-second 1440p profile or report role");
         }
         if self.events.len() != self.observed
             || self.observed > 32768
-            || self.events.iter().any(|e| e.1 >= TICKS)
+            || self.events.iter().any(|e| e.1 >= self.fps as usize * 15)
         {
             return Err("truncated history or tick outside trial");
         }
@@ -165,6 +175,7 @@ fn viewer_work(l: &Report, paints: &[usize]) -> Result<Vec<u32>> {
 
 #[derive(Serialize)]
 pub struct Stages {
+    fps: u32,
     mbps: u32,
     outcome: Outcome,
     unacknowledged_sends: usize,
@@ -263,8 +274,8 @@ fn valid_laptop((code, _, us, value): Event) -> bool {
 struct SendWindow(VecDeque<usize>);
 
 impl SendWindow {
-    fn send(&mut self, tick: usize, depth: u32) -> Result<()> {
-        if self.0.len() >= 2 || self.0.len() + 1 != depth as usize {
+    fn send(&mut self, tick: usize, depth: u32, limit: usize) -> Result<()> {
+        if self.0.len() >= limit || self.0.len() + 1 != depth as usize {
             return Err("inconsistent send window");
         }
         self.0.push_back(tick);
@@ -285,9 +296,9 @@ impl SendWindow {
         Ok(())
     }
 
-    fn observe(&mut self, (code, tick, _, depth): Event) -> Result<()> {
+    fn observe(&mut self, (code, tick, _, depth): Event, limit: usize) -> Result<()> {
         match code {
-            11 => self.send(tick, depth),
+            11 => self.send(tick, depth, limit),
             12 => self.ack(tick, depth),
             16 | 17 => self.oldest(tick, depth),
             _ => Ok(()),
@@ -302,7 +313,7 @@ fn validate_host_events(report: &Report) -> Result<()> {
         if !valid_host_native(event) && !valid_host_transport(event) {
             return Err("invalid event for report role");
         }
-        window.observe(event)?;
+        window.observe(event, if report.fps == 60 { 1 } else { 2 })?;
         if matches!(event.0, 2 | 4 | 18) && captures.binary_search(&event.1).is_err() {
             return Err("host stage has no captured tick");
         }
@@ -346,14 +357,15 @@ fn peak_outstanding(report: &Report) -> Option<Peak> {
 pub fn stages(host: &Path, laptop: &Path) -> Result<Stages> {
     let h = read(host)?;
     let l = read(laptop)?;
-    let trial = join(&h, &l)?;
+    let history = validate_pair(&h, &l, true)?;
     validate_host_events(&h)?;
     validate_laptop_events(&l)?;
     Ok(Stages {
-        mbps: trial.mbps,
-        outcome: trial.outcome,
-        unacknowledged_sends: trial.sent - h.ticks(12)?.len(),
-        received_without_paint: trial.received - trial.painted,
+        fps: h.fps,
+        mbps: h.mbps,
+        outcome: history.outcome,
+        unacknowledged_sends: history.sent.len() - history.ack.len(),
+        received_without_paint: history.received.len() - history.painted.len(),
         new_captures: h.events.iter().filter(|e| e.0 == 1 && e.3 == 0).count(),
         refresh_captures: h.events.iter().filter(|e| e.0 == 1 && e.3 == 1).count(),
         peak_outstanding_after_send: peak_outstanding(&h),
@@ -394,34 +406,77 @@ pub fn stages(host: &Path, laptop: &Path) -> Result<Stages> {
 pub fn import(host: &Path, laptop: &Path) -> Result<Trial> {
     let h = read(host)?;
     let l = read(laptop)?;
-    join(&h, &l)
+    let history = validate_pair(&h, &l, false)?;
+    trial(&h, &l, history)
 }
 
-fn join(h: &Report, l: &Report) -> Result<Trial> {
-    h.validate(true)?;
-    l.validate(false)?;
-    if h.run != l.run || h.mbps != l.mbps {
-        return Err("different runs or bitrate targets");
+struct PairHistory {
+    outcome: Outcome,
+    input: Vec<usize>,
+    encoded: Vec<usize>,
+    sent: Vec<usize>,
+    ack: Vec<usize>,
+    received: Vec<usize>,
+    painted: Vec<usize>,
+    viewer_work: Vec<u32>,
+}
+
+fn validate_pair(h: &Report, l: &Report, control: bool) -> Result<PairHistory> {
+    h.validate(true, control)?;
+    l.validate(false, control)?;
+    if !h.matches_pair(l) {
+        return Err("different runs, frame rates or bitrate targets");
     }
-    let outcome = classify(h, l)?;
-    let input = h.ticks(20)?;
-    let encoded = h.ticks(3)?;
-    let sent = h.ticks(11)?;
-    let ack = h.ticks(12)?;
-    let received = l.ticks(13)?;
-    let painted = l.ticks(7)?;
-    if !h.ticks(1)?.starts_with(&input)
-        || !input.starts_with(&encoded)
-        || !encoded.starts_with(&sent)
-        || !sent.starts_with(&received)
-        || !received.starts_with(&painted)
-        || !received.starts_with(&ack)
-        || (outcome == Outcome::Complete && (input.is_empty() || input != painted || ack != sent))
-    {
+    let mut history = PairHistory::read(h, l)?;
+    if !history.consistent(&h.ticks(1)?) {
         return Err("inconsistent stage history; cannot infer missing ticks");
     }
+    if h.events
+        .iter()
+        .filter(|e| e.0 == 1)
+        .take(history.input.len())
+        .any(|e| e.3 > 1)
+    {
+        return Err("invalid capture marker");
+    }
+    history.viewer_work = viewer_work(l, &history.painted)?;
+    Ok(history)
+}
+
+impl PairHistory {
+    fn read(h: &Report, l: &Report) -> Result<Self> {
+        Ok(Self {
+            outcome: classify(h, l)?,
+            input: h.ticks(20)?,
+            encoded: h.ticks(3)?,
+            sent: h.ticks(11)?,
+            ack: h.ticks(12)?,
+            received: l.ticks(13)?,
+            painted: l.ticks(7)?,
+            viewer_work: Vec::new(),
+        })
+    }
+
+    fn consistent(&self, captures: &[usize]) -> bool {
+        captures.starts_with(&self.input)
+            && self.input.starts_with(&self.encoded)
+            && self.encoded.starts_with(&self.sent)
+            && self.sent.starts_with(&self.received)
+            && self.received.starts_with(&self.painted)
+            && self.received.starts_with(&self.ack)
+            && (self.outcome != Outcome::Complete
+                || (!self.input.is_empty() && self.input == self.painted && self.ack == self.sent))
+    }
+}
+
+fn trial(h: &Report, l: &Report, history: PairHistory) -> Result<Trial> {
     let mut ticks = [b'.'; TICKS];
-    for &(_, tick, _, kind) in h.events.iter().filter(|e| e.0 == 1).take(input.len()) {
+    for &(_, tick, _, kind) in h
+        .events
+        .iter()
+        .filter(|e| e.0 == 1)
+        .take(history.input.len())
+    {
         ticks[tick] = match kind {
             0 => b'N',
             1 => b'R',
@@ -431,14 +486,14 @@ fn join(h: &Report, l: &Report) -> Result<Trial> {
     let reads = l.durations(5);
     Ok(Trial {
         mbps: h.mbps,
-        outcome,
-        inputs: input.len(),
-        encoded: encoded.len(),
-        sent: sent.len(),
-        received: received.len(),
-        painted: painted.len(),
-        last_ack: ack.last().copied(),
-        last_sent: sent.last().copied(),
+        outcome: history.outcome,
+        inputs: history.input.len(),
+        encoded: history.encoded.len(),
+        sent: history.sent.len(),
+        received: history.received.len(),
+        painted: history.painted.len(),
+        last_ack: history.ack.last().copied(),
+        last_sent: history.sent.last().copied(),
         full_window_wait_us: h.durations(16).into_iter().map(u64::from).sum(),
         median_encode_us: median(h.durations(3)),
         readbacks_over_budget: reads
@@ -446,7 +501,7 @@ fn join(h: &Report, l: &Report) -> Result<Trial> {
             .filter(|&&us| u64::from(us) * 120 > 1_000_000)
             .count(),
         median_readback_us: median(reads),
-        median_viewer_work_us: median(viewer_work(l, &painted)?),
+        median_viewer_work_us: median(history.viewer_work),
         schedule: ticks
             .chunks(120)
             .map(|r| r.iter().copied().map(char::from).collect())
@@ -457,6 +512,9 @@ fn join(h: &Report, l: &Report) -> Result<Trial> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn join(h: &Report, l: &Report, control: bool) -> Result<Trial> {
+        trial(h, l, validate_pair(h, l, control)?)
+    }
     fn pair() -> (Report, Report) {
         let make = |host, stages: &[u8]| Report {
             version: 1,
@@ -492,7 +550,7 @@ mod tests {
     #[test]
     fn joins_costs_by_tick_and_preserves_scheduled_gaps() {
         let (h, l) = pair();
-        let data = join(&h, &l).unwrap();
+        let data = join(&h, &l, false).unwrap();
         assert_eq!(&data.schedule[0][..5], "N..R.");
         assert_eq!(data.median_viewer_work_us, Some(15000));
         assert_eq!(data.readbacks_over_budget, 2);
@@ -501,19 +559,19 @@ mod tests {
     fn rejects_different_runs_missing_markers_and_out_of_order_ticks() {
         let (h, mut l) = pair();
         l.run[0] = 1;
-        assert!(join(&h, &l).is_err());
+        assert!(join(&h, &l, false).is_err());
         l.run = h.run;
         l.mbps = 120;
-        assert!(join(&h, &l).is_err());
+        assert!(join(&h, &l, false).is_err());
         l.mbps = 60;
         l.events[1].1 = 1;
-        assert!(join(&h, &l).is_err());
+        assert!(join(&h, &l, false).is_err());
         l.events[1].1 = 0;
         l.events[5].1 = 0;
-        assert!(join(&h, &l).is_err());
+        assert!(join(&h, &l, false).is_err());
         l.events[5].1 = TICKS;
-        assert!(join(&h, &l).is_err());
+        assert!(join(&h, &l, false).is_err());
         l.events.pop();
-        assert!(join(&h, &l).is_err());
+        assert!(join(&h, &l, false).is_err());
     }
 }

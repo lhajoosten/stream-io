@@ -117,6 +117,7 @@ fn stages_report_actual_numeric_observations_and_reject_bad_pairs() {
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(!text.contains("private-sentinel"));
         let summary: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(summary["fps"], 120);
         assert_eq!(summary["mbps"], rate);
         assert_eq!(summary["outcome"], "complete");
         assert_eq!(summary["new_captures"], 1);
@@ -365,4 +366,90 @@ fn stages_reject_inconsistent_transport_and_helper_observations() {
     let output = pair.run("stages");
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
+}
+
+fn control_pair(rate: u32) -> Pair {
+    let mut pair = Pair::new(rate);
+    pair.host["fps"] = json!(60);
+    pair.laptop["fps"] = json!(60);
+    let events = pair.host["events"].as_array_mut().unwrap();
+    let ack = events.remove(8);
+    events.insert(4, ack);
+    for event in events.iter_mut() {
+        if event[0] == 11 {
+            event[3] = json!(1);
+        }
+        if event[0] == 12 {
+            event[3] = json!(0);
+        }
+    }
+    events.insert(4, json!([17, 0, 1000, 1]));
+    let send = events.iter().rposition(|event| event[0] == 11).unwrap();
+    events.insert(send + 1, json!([17, 3, 1000, 1]));
+    pair.host["observed"] = json!(events.len());
+    pair
+}
+
+#[test]
+fn control_stages_accept_supported_rates_and_last_tick() {
+    for rate in [8, 120, 240] {
+        let mut pair = control_pair(rate);
+        for report in [&mut pair.host, &mut pair.laptop] {
+            for event in report["events"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .filter(|e| e[1] == 3)
+            {
+                event[1] = json!(899);
+            }
+        }
+        let output = pair.run("stages");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(summary["fps"], 60);
+        assert_eq!(summary["mbps"], rate);
+        assert_eq!(
+            summary["peak_outstanding_after_send"],
+            json!({"pictures":1,"tick":0})
+        );
+        assert_eq!(find(&summary, "host", "send")["last_observed_tick"], 899);
+        assert_eq!(find(&summary, "host", "oldest_pending_at_send")["count"], 2);
+        assert!(!pair.run("import").status.success());
+    }
+}
+
+#[test]
+fn control_stages_reject_mismatched_profiles_out_of_range_ticks_and_window() {
+    let mut shared_target = control_pair(120);
+    assert!(shared_target.run("stages").status.success());
+    shared_target.laptop["fps"] = json!(120);
+    let mixed = shared_target.run("stages");
+    assert!(!mixed.status.success());
+    assert!(mixed.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&mixed.stderr)
+            .contains("different runs, frame rates or bitrate targets")
+    );
+    let mut pair = control_pair(8);
+    assert!(pair.run("stages").status.success());
+    pair.laptop["fps"] = json!(120);
+    assert!(!pair.run("stages").status.success());
+    pair.laptop["fps"] = json!(60);
+    pair.laptop["mbps"] = json!(120);
+    assert!(!pair.run("stages").status.success());
+    pair.laptop["mbps"] = json!(8);
+    pair.laptop["events"][0][1] = json!(900);
+    assert!(!pair.run("stages").status.success());
+    pair.laptop["events"][0][1] = json!(0);
+    pair.host["events"][3][3] = json!(2);
+    assert!(!pair.run("stages").status.success());
+    pair.host["events"][3][3] = json!(1);
+    pair.host["mbps"] = json!(60);
+    pair.laptop["mbps"] = json!(60);
+    assert!(!pair.run("stages").status.success());
 }

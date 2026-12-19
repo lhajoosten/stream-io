@@ -24,7 +24,7 @@ cargo run --frozen --manifest-path tests/replay/Cargo.toml -- pair /tmp/stream-t
 
 Use a trusted local executable. Use `import HOST LAPTOP` in place of `pair EXE HOST LAPTOP` to print a reduced JSON fixture for review. Keep raw reports outside Git.
 
-For a stage breakdown without running the native replay, use
+For a stage breakdown without running the native replay, use a matched 15-second 1440p120 pair at 60 or 120 Mbps, or a 1440p60 control pair at 8, 120 or 240 Mbps:
 
 ```sh
 cargo run --frozen --manifest-path tests/replay/Cargo.toml -- stages /path/to/host.json /path/to/laptop.json
@@ -32,11 +32,11 @@ cargo run --frozen --manifest-path tests/replay/Cargo.toml -- stages /path/to/ho
 
 Each known stage has an observed count and last tick in local receipt order. Timed stages also show the maximum duration and its tick. Ties use the earliest tick. A zero count and null maximum mean no event was observed. A measured duration can be zero. Host capture polls are also counted separately as new acquisitions and refreshes.
 
-The peak outstanding count samples the number of pictures outstanding immediately after a host send completes. Its tick identifies that send. A null peak means no send was observed. The oldest pending age at send completion is reported separately as a timed stage. The summary also counts sent pictures without observed acknowledgements and received pictures without observed paint. Neither difference establishes a drop.
+The output identifies the frame rate and bitrate target separately. The 60 fps default target is 8 Mbps, so it differs from both 120 fps targets. The peak outstanding count samples the number of pictures outstanding immediately after a host send completes. Its tick identifies that send. A null peak means no send was observed. The 60 fps path exchanges one picture at a time. The 120 fps path allows two. The oldest pending age at send completion is reported separately as a timed stage. The summary also counts sent pictures without observed acknowledgements and received pictures without observed paint. Neither difference establishes a drop.
 
 The outcome distinguishes cancellation before video and the supported interrupted mismatch from completion. Values are observations even on interrupted runs. Helper records can arrive out of execution order or stop before the stream. Readback and encoder timings include the operations described in [SHARE.md](../../crates/session/SHARE.md#installed-desktop-history), and timings may overlap. Do not add them, compare clocks between devices, infer physical presentation, or assign a cause from a maximum.
 
-The stage breakdown uses the same replay eligibility rules as import. It supports complete pairs, the recorded mismatch/EOF combination and cancellations before video. A completed report with a withheld or otherwise unpainted picture is excluded. Reports must have matching run keys, roles, profile, intact retained history and consistent stage ticks. The stage breakdown also rejects unknown or wrong-role event codes. A rejected import means inspect the originals. Never fill gaps by matching wall times.
+The stage breakdown uses the same outcome and history eligibility rules as import, with the additional 60 fps profiles above. Import and native replay remain 120 fps only. It supports complete pairs, the recorded mismatch/EOF combination and cancellations before video. A completed report with a withheld or otherwise unpainted picture is excluded. Reports must have matching run keys, roles, profile, intact retained history and consistent stage ticks. The stage breakdown also rejects unknown or wrong-role event codes. A rejected report means inspect the originals. Never fill gaps by matching wall times.
 
 ## Reference pair and recorded evidence
 
