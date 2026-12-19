@@ -71,13 +71,22 @@ The Linux x86_64 baseline used Rust 1.100.1 at the stated commit. Frozen metadat
 
 ### Source complexity comparison
 
-The [Source complexity workflow](../.github/workflows/source-complexity.yml) pins Lint Gate to `9d31705b5de3a2829b42fd2be9bda4894845a9e3` and publishes an advisory report. The checked-in [policy](../.lint-gate/policy.json) selects `apps/**`, `crates/**` and `prototypes/account-service/**`, excluding dependency, target and distribution directories. It is report-only. It enables nesting and parameter warnings for Rust, TypeScript and TSX alongside the scanner's default complexity rules. C++, the remaining prototype trees and `tools/**` are outside this policy's scope. The workflow does not enable the optional architecture engine. Findings describe selected source constructs, not process boundaries, package membership, runtime cost or overall maintainability.
+The [Source complexity workflow](../.github/workflows/source-complexity.yml) pins Lint Gate to `9d31705b5de3a2829b42fd2be9bda4894845a9e3`. Its `complexity / complexity` job uses the [strict policy](../.lint-gate/policy.json). Any cyclomatic complexity, cognitive complexity, nesting depth or parameter count violation fails the job. Pull requests into `main` require this job to pass. The separate [App check](../.github/workflows/lint-gate-app-publisher.yml) remains advisory. Resolve any review conversations it opens before merging.
 
-For a repeatable comparison, build the scanner from the pinned Lint Gate commit with its locked dependencies. Materialize clean detached Stream I/O trees at the exact base and candidate commits, including the actual merge candidate used by CI when reproducing a PR run. Then run the built scanner with those paths and full SHAs:
+The policy covers Rust, TypeScript and TSX in `apps/**`, `crates/**` and `prototypes/account-service/**`, including tests in those paths. It excludes dependency, target and distribution directories. The cyclomatic complexity limit is 12 for all three languages. TypeScript and TSX also have a cognitive complexity limit of 12. All three allow at most three levels of nesting and five parameters. There are no baseline exceptions. C++, the remaining prototype trees and `tools/**` are outside this measurement. Check cross-process dependencies and package membership separately.
+
+Build the scanner from the pinned Lint Gate commit with `cargo build --locked --bin lint-gate`. Run the resulting binary from the Stream I/O root. The PR job reads the base branch policy, so validate and scan the candidate directly whenever the policy changes.
+
+```sh
+lint-gate validate --root .
+lint-gate scan --root . --format text
+```
+
+For a repeatable comparison, use clean trees at the exact base and candidate commits. When reproducing a PR run, use the merge candidate checked out by CI. Run the scanner with those paths and full SHAs.
 
 ```sh
 lint-gate compare --base-root /path/to/base --root /path/to/candidate \
   --base-revision "$BASE_SHA" --candidate-revision "$CANDIDATE_SHA"
 ```
 
-Record the scanner SHA, both source SHAs, policy and output, including diagnostics and comparison coverage. The comparison uses the base tree's policy for both scans. `lint-gate scan --root /path/to/candidate --format text` gives a standalone snapshot using that tree's policy. Compare only complete scans with matching scope and scanner version, and investigate excluded or unparsed files. The workflow's PR scan uses the trusted base policy and its checked-out candidate. A dispatch scans the selected revision. No Lint Gate measurement was run for this documentation change.
+Record the scanner SHA, both source SHAs, policy and output, including diagnostics and comparison coverage. The comparison uses the base tree's policy for both scans. Compare only complete scans with matching scope and scanner version, and investigate excluded or unparsed files. A manual workflow run scans the selected revision using its own policy.
