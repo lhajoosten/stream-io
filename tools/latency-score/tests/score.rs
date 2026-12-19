@@ -236,3 +236,17 @@ fn negative_zero_remains_an_exact_integer() {
         score(&data)
     );
 }
+
+#[test]
+fn legacy_decision_reasons_remain_stable() {
+    for (lower, upper, reason) in [
+        (50 * MS, 50 * MS, "upper_p95_at_or_below_target"),
+        (50 * MS, 50 * MS + 1, "bounds_straddle_target"),
+        (50 * MS + 1, 50 * MS + 1, "lower_p95_above_target"),
+    ] {
+        assert_eq!(
+            score(&cohort(vec![matched(0, lower, upper)]))["reason"],
+            reason
+        );
+    }
+}

@@ -4,6 +4,7 @@ mod delivery;
 mod endurance;
 mod input;
 mod score;
+mod score_1440;
 mod simulate;
 
 fn main() -> std::process::ExitCode {

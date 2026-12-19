@@ -98,7 +98,7 @@ pub fn validate(data: &Value) -> Result<Cohort<'_>> {
     })
 }
 
-struct Percentile {
+pub struct Percentile {
     rank: usize,
     lower: Option<u64>,
     upper: Option<u64>,
@@ -113,11 +113,11 @@ fn ranked<T: Ord>(mut finite: Vec<T>, rank: usize) -> Option<T> {
     }
 }
 
-fn percentile(frames: &[&Frame]) -> Option<Percentile> {
+fn percentile(frames: &[&Frame], percent: usize) -> Option<Percentile> {
     if frames.is_empty() {
         return None;
     }
-    let rank = (95 * frames.len()).div_ceil(100);
+    let rank = (percent * frames.len()).div_ceil(100);
     // Missing endpoints are +infinity, except that unknowns have lower bound 0.
     let lower = frames.iter().filter_map(|row| match row.outcome {
         Outcome::Unknown => Some(0),
@@ -131,82 +131,160 @@ fn percentile(frames: &[&Frame]) -> Option<Percentile> {
     })
 }
 
-fn disposition(
-    size: Option<u64>,
-    evidence: &Value,
-    p95: Option<&Percentile>,
-) -> (&'static str, &'static str) {
-    match size {
-        None => ("unverified", "cohort_size_unknown"),
-        Some(0) => ("unverified", "empty_cohort"),
-        _ if evidence["manifest_approved"] == false => ("unverified", "manifest_unapproved"),
-        _ if evidence["measurement_qualified"] == false => {
-            ("unverified", "measurement_unqualified")
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    UnknownSize,
+    Empty,
+    Unapproved,
+    Unqualified,
+    Above,
+    Straddles,
+    Incomplete,
+    Within,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Pass,
+    Fail,
+    Unverified,
+}
+
+impl Verdict {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Unverified => "unverified",
         }
-        _ => {
-            let p95 = p95.expect("a known nonempty cohort has a percentile");
-            if p95.lower.is_none_or(|lower| lower > TARGET_NS) {
-                ("fail", "lower_p95_above_target")
-            } else if p95.upper.is_none_or(|upper| upper > TARGET_NS) {
-                ("unverified", "bounds_straddle_target")
-            } else if evidence["completeness_limits_met"] == false {
-                ("unverified", "completeness_limits_unmet")
-            } else {
-                ("pass", "upper_p95_at_or_below_target")
+    }
+
+    pub fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Fail, _) | (_, Self::Fail) => Self::Fail,
+            (Self::Unverified, _) | (_, Self::Unverified) => Self::Unverified,
+            _ => Self::Pass,
+        }
+    }
+}
+
+impl Decision {
+    pub fn verdict(self) -> Verdict {
+        match self {
+            Self::Above => Verdict::Fail,
+            Self::Within => Verdict::Pass,
+            _ => Verdict::Unverified,
+        }
+    }
+
+    pub fn reason(self, legacy: bool) -> &'static str {
+        match self {
+            Self::UnknownSize => "cohort_size_unknown",
+            Self::Empty => "empty_cohort",
+            Self::Unapproved => "manifest_unapproved",
+            Self::Unqualified => "measurement_unqualified",
+            Self::Above => {
+                if legacy {
+                    "lower_p95_above_target"
+                } else {
+                    "lower_above_target"
+                }
+            }
+            Self::Straddles => "bounds_straddle_target",
+            Self::Incomplete => "completeness_limits_unmet",
+            Self::Within => {
+                if legacy {
+                    "upper_p95_at_or_below_target"
+                } else {
+                    "upper_at_or_below_target"
+                }
             }
         }
     }
 }
 
-pub fn report(cohort: &Cohort<'_>) -> Value {
-    let counts = Outcome::ALL.map(|outcome| {
-        cohort
-            .frames
-            .iter()
-            .filter(|frame| frame.outcome == outcome)
-            .count()
-    });
-    let mut all_p95 = Value::Null;
-    let mut matched_p95 = Value::Null;
-    let mut matched_size = None;
-    let mut overall = None;
-    if cohort.size.is_some() {
-        overall = percentile(&cohort.frames.iter().collect::<Vec<_>>());
-        if let Some(p) = &overall {
-            all_p95 = json!({"rank": p.rank, "lower_ns": p.lower, "upper_ns": p.upper});
+pub fn decision(
+    size: Option<u64>,
+    evidence: &Value,
+    p: Option<&Percentile>,
+    target: u64,
+) -> Decision {
+    match size {
+        None => Decision::UnknownSize,
+        Some(0) => Decision::Empty,
+        _ if evidence["manifest_approved"] == false => Decision::Unapproved,
+        _ if evidence["measurement_qualified"] == false => Decision::Unqualified,
+        _ => {
+            let p = p.expect("a known nonempty cohort has a percentile");
+            if p.lower.is_none_or(|lower| lower > target) {
+                Decision::Above
+            } else if p.upper.is_none_or(|upper| upper > target) {
+                Decision::Straddles
+            } else if evidence["completeness_limits_met"] == false {
+                Decision::Incomplete
+            } else {
+                Decision::Within
+            }
         }
-        let matched: Vec<_> = cohort
-            .frames
-            .iter()
-            .filter(|frame| frame.outcome == Outcome::Matched)
-            .collect();
-        matched_size = Some(matched.len());
-        if let Some(p) = percentile(&matched) {
-            let doubled = matched.iter().map(|frame| {
+    }
+}
+
+pub fn statistic(
+    frames: &[&Frame],
+    size_known: bool,
+    percent: usize,
+    matched: bool,
+) -> (Option<Percentile>, Value) {
+    let result = size_known.then(|| percentile(frames, percent)).flatten();
+    let value = result.as_ref().map_or(Value::Null, |p| {
+        let mut value = json!({"rank": p.rank, "lower_ns": p.lower, "upper_ns": p.upper});
+        if matched {
+            let doubled = frames.iter().map(|frame| {
                 u128::from(frame.lower.expect("matched lower bound"))
                     + u128::from(frame.upper.expect("matched upper bound"))
             });
-            matched_p95 = json!({
-                "rank": p.rank, "lower_ns": p.lower, "upper_ns": p.upper,
-                "midpoint_twice_ns": ranked(doubled.collect(), p.rank),
-            });
+            value["midpoint_twice_ns"] = json!(ranked(doubled.collect(), p.rank));
         }
-    }
-    let (decision, reason) = disposition(cohort.size, cohort.evidence, overall.as_ref());
-    let outcome_counts = Outcome::ALL
+        value
+    });
+    (result, value)
+}
+
+pub fn outcome_counts(cohort: &Cohort<'_>) -> std::collections::BTreeMap<&'static str, usize> {
+    Outcome::ALL
         .into_iter()
-        .zip(counts)
-        .map(|(outcome, count)| (outcome.name(), count))
-        .collect::<std::collections::BTreeMap<_, _>>();
+        .map(|outcome| {
+            (
+                outcome.name(),
+                cohort
+                    .frames
+                    .iter()
+                    .filter(|frame| frame.outcome == outcome)
+                    .count(),
+            )
+        })
+        .collect()
+}
+
+pub fn report(cohort: &Cohort<'_>) -> Value {
+    let all: Vec<_> = cohort.frames.iter().collect();
+    let matched: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|frame| frame.outcome == Outcome::Matched)
+        .collect();
+    let (overall, all_p95) = statistic(&all, cohort.size.is_some(), 95, false);
+    let matched_p95 = statistic(&matched, cohort.size.is_some(), 95, true).1;
+    let decision = decision(cohort.size, cohort.evidence, overall.as_ref(), TARGET_NS);
     json!({
         "all_capture": {"sample_size": cohort.size, "p95": all_p95},
-        "matched_only": {"sample_size": matched_size, "p95": matched_p95},
+        "matched_only": {"sample_size": cohort.size.map(|_| matched.len()), "p95": matched_p95},
         "observed_rows": cohort.frames.len(),
-        "outcome_counts": outcome_counts,
+        "outcome_counts": outcome_counts(cohort),
         "target_ns": TARGET_NS,
         "evidence": cohort.evidence,
-        "conditional_latency_disposition": decision,
-        "reason": reason,
+        "conditional_latency_disposition": decision.verdict().name(),
+        "reason": decision.reason(true),
     })
 }
 
