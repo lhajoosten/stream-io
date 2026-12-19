@@ -1,6 +1,7 @@
 //! Import the numeric subset of a paired installed trial. No timestamps, IDs,
 //! connection details, arbitrary strings or video leave this module.
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -258,22 +259,70 @@ fn valid_laptop((code, _, us, value): Event) -> bool {
     }
 }
 
-fn validate_stage_events(report: &Report, host: bool) -> Result<()> {
-    let received = if host { Vec::new() } else { report.ticks(13)? };
+#[derive(Default)]
+struct SendWindow(VecDeque<usize>);
+
+impl SendWindow {
+    fn send(&mut self, tick: usize, depth: u32) -> Result<()> {
+        if self.0.len() >= 2 || self.0.len() + 1 != depth as usize {
+            return Err("inconsistent send window");
+        }
+        self.0.push_back(tick);
+        Ok(())
+    }
+
+    fn ack(&mut self, tick: usize, depth: u32) -> Result<()> {
+        if self.0.pop_front() != Some(tick) || self.0.len() != depth as usize {
+            return Err("inconsistent acknowledgement window");
+        }
+        Ok(())
+    }
+
+    fn oldest(&self, tick: usize, depth: u32) -> Result<()> {
+        if self.0.front() != Some(&tick) || self.0.len() != depth as usize {
+            return Err("inconsistent oldest pending picture");
+        }
+        Ok(())
+    }
+
+    fn observe(&mut self, (code, tick, _, depth): Event) -> Result<()> {
+        match code {
+            11 => self.send(tick, depth),
+            12 => self.ack(tick, depth),
+            16 | 17 => self.oldest(tick, depth),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn validate_host_events(report: &Report) -> Result<()> {
+    let captures = report.ticks(1)?;
+    let mut window = SendWindow::default();
     for &event in &report.events {
-        let valid = if host {
-            valid_host_native(event) || valid_host_transport(event)
-        } else {
-            valid_laptop(event)
-        };
-        if !valid {
+        if !valid_host_native(event) && !valid_host_transport(event) {
             return Err("invalid event for report role");
         }
-        // Waiting screens can be recorded before any picture. Other laptop
-        // picture stages must identify a received tick, regardless of order.
-        if !host
-            && matches!(event.0, 5..=8 | 14 | 15 | 19 | 21)
-            && received.binary_search(&event.1).is_err()
+        window.observe(event)?;
+        if matches!(event.0, 2 | 4 | 18) && captures.binary_search(&event.1).is_err() {
+            return Err("host stage has no captured tick");
+        }
+    }
+    Ok(())
+}
+
+fn validate_laptop_events(report: &Report) -> Result<()> {
+    let received = report.ticks(13)?;
+    let paints = report.ticks(7)?;
+    for &event in &report.events {
+        if !valid_laptop(event) {
+            return Err("invalid event for report role");
+        }
+        if event.0 == 8 && paints.binary_search(&event.1).is_ok() {
+            return Err("picture is both painted and withheld");
+        }
+        // Waiting screens can precede pictures. Other laptop picture stages
+        // must identify a received tick, regardless of receipt order.
+        if matches!(event.0, 5..=8 | 14 | 15 | 19 | 21) && received.binary_search(&event.1).is_err()
         {
             return Err("laptop picture stage has no received tick");
         }
@@ -298,8 +347,8 @@ pub fn stages(host: &Path, laptop: &Path) -> Result<Stages> {
     let h = read(host)?;
     let l = read(laptop)?;
     let trial = join(&h, &l)?;
-    validate_stage_events(&h, true)?;
-    validate_stage_events(&l, false)?;
+    validate_host_events(&h)?;
+    validate_laptop_events(&l)?;
     Ok(Stages {
         mbps: trial.mbps,
         outcome: trial.outcome,

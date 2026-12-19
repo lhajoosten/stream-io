@@ -184,12 +184,21 @@ fn interruption_and_cancellation_remain_distinct() {
         .as_array_mut()
         .unwrap()
         .retain(|e| !(e[0] == 12 && e[1] == 3));
-    pair.host["observed"] = json!(9);
+    let events = pair.host["events"].as_array_mut().unwrap();
+    events.extend([
+        json!([1, 5, 400, 0]),
+        json!([2, 5, 100, 0]),
+        json!([4, 5, 0, 1]),
+        json!([18, 5, 0, 1]),
+    ]);
+    pair.host["observed"] = json!(events.len());
     pair.laptop["events"]
         .as_array_mut()
         .unwrap()
         .retain(|e| e[1] == 0 || ![19, 5, 6, 7].contains(&e[0].as_u64().unwrap()));
-    pair.laptop["observed"] = json!(6);
+    let events = pair.laptop["events"].as_array_mut().unwrap();
+    events.push(json!([8, 3, 0, 2]));
+    pair.laptop["observed"] = json!(events.len());
     let output = pair.run("stages");
     assert!(
         output.status.success(),
@@ -285,7 +294,11 @@ fn stages_reject_impossible_rows_and_orphan_pictures() {
 fn stages_accept_async_gaps_waits_and_repeated_oldest_tick() {
     let mut pair = Pair::new(60);
     let events = pair.host["events"].as_array_mut().unwrap();
-    events.extend([json!([17, 0, 2000, 1]), json!([17, 0, 4000, 2])]);
+    let first_send = events.iter().position(|event| event[0] == 11).unwrap();
+    events.insert(first_send + 1, json!([17, 0, 2000, 1]));
+    let second_send = events.iter().rposition(|event| event[0] == 11).unwrap();
+    events.insert(second_send + 1, json!([17, 0, 4000, 2]));
+    events.insert(second_send + 2, json!([16, 0, 2000, 2]));
     pair.host["observed"] = json!(events.len());
     let events = pair.laptop["events"].as_array_mut().unwrap();
     events.extend([
@@ -306,4 +319,50 @@ fn stages_accept_async_gaps_waits_and_repeated_oldest_tick() {
         find(&summary, "laptop", "waiting_screen_start")["last_observed_tick"],
         1799
     );
+}
+
+#[test]
+fn stages_reject_inconsistent_transport_and_helper_observations() {
+    for (code, value) in [(11, 2), (12, 0)] {
+        let mut pair = Pair::new(60);
+        let row = pair.host["events"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row[0] == code)
+            .unwrap();
+        row[3] = json!(value);
+        assert!(pair.run("import").status.success());
+        let output = pair.run("stages");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    for row in [
+        json!([16, 0, 100, 2]),
+        json!([16, 3, 100, 2]),
+        json!([17, 1799, 100, 1]),
+        json!([17, 0, 100, 2]),
+        json!([2, 1799, 100, 0]),
+        json!([4, 1799, 0, 1]),
+        json!([18, 1799, 0, 1]),
+    ] {
+        let mut pair = Pair::new(60);
+        let events = pair.host["events"].as_array_mut().unwrap();
+        // Insert after the first send, where only tick zero is outstanding.
+        let index = events.iter().position(|event| event[0] == 11).unwrap() + 1;
+        events.insert(index, row);
+        pair.host["observed"] = json!(events.len());
+        assert!(pair.run("import").status.success());
+        let output = pair.run("stages");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    let mut pair = Pair::new(60);
+    let events = pair.laptop["events"].as_array_mut().unwrap();
+    events.push(json!([8, 3, 0, 2]));
+    pair.laptop["observed"] = json!(events.len());
+    assert!(pair.run("import").status.success());
+    let output = pair.run("stages");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
 }

@@ -36,7 +36,7 @@ The peak outstanding count samples the number of pictures outstanding immediatel
 
 The outcome distinguishes cancellation before video and the supported interrupted mismatch from completion. Values are observations even on interrupted runs. Helper records can arrive out of execution order or stop before the stream. Readback and encoder timings include the operations described in [SHARE.md](../../crates/session/SHARE.md#installed-desktop-history), and timings may overlap. Do not add them, compare clocks between devices, infer physical presentation, or assign a cause from a maximum.
 
-Only complete pairs, the recorded mismatch/EOF combination and cancellations before video are supported. Reports must have matching run keys, roles, profile, intact retained history and consistent stage ticks. The stage breakdown also rejects unknown or wrong-role event codes. A rejected import means inspect the originals. Never fill gaps by matching wall times.
+The stage breakdown uses the same replay eligibility rules as import. It supports complete pairs, the recorded mismatch/EOF combination and cancellations before video. A completed report with a withheld or otherwise unpainted picture is excluded. Reports must have matching run keys, roles, profile, intact retained history and consistent stage ticks. The stage breakdown also rejects unknown or wrong-role event codes. A rejected import means inspect the originals. Never fill gaps by matching wall times.
 
 ## Reference pair and recorded evidence
 
