@@ -17,6 +17,8 @@ use stream_io_native_session::{
 #[path = "desktop.rs"]
 mod desktop;
 pub use desktop::DesktopReply;
+#[cfg(windows)]
+pub use desktop::History;
 pub(crate) use desktop::reports::export;
 #[path = "home.rs"]
 mod home;
@@ -111,24 +113,8 @@ struct Owner {
 
 impl Owner {
     fn parse(mut args: impl Iterator<Item = OsString>, home: bool) -> Option<Self> {
-        let (role, expected) = match args.next()?.to_str()? {
-            "host" => (Role::Host, "video-encode.exe"),
-            "laptop" => (Role::Laptop, "video-decode.exe"),
-            _ => return None,
-        };
-        let index = args.next()?;
-        let digits = index.to_str()?;
-        if (home && digits != "0")
-            || digits.len() > 10
-            || !digits.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
-        }
-        let adapter = digits.parse().ok()?;
-        let executable = PathBuf::from(args.next()?);
-        if !executable.is_absolute() || !executable.file_name()?.eq_ignore_ascii_case(expected) {
-            return None;
-        }
+        let (role, expected, adapter) = parse_identity(&mut args, home)?;
+        let executable = parse_executable(args.next()?, expected)?;
         let pin = parse_pin(args.next()?.to_str()?)?;
         if args.next().is_some() {
             return None;
@@ -142,23 +128,13 @@ impl Owner {
     }
 
     fn request(&self, action: &str) -> Option<Request> {
-        use Preset::*;
         let laptop = self.role == Role::Laptop;
         let (action, presenter) = match action.strip_suffix("_d3d11") {
             Some(start) if laptop => (start, Presenter::D3d11),
             Some(_) => return None,
             None => (action, Presenter::Reference),
         };
-        let (preset, save_working) = match action {
-            "live_balanced" => (Some(Balanced), false),
-            "live_low_latency" => (Some(LowLatency), false),
-            "live_high_quality" => (Some(HighQuality), false),
-            "live_saved" if laptop => (None, false),
-            "live_save_balanced" if laptop => (Some(Balanced), true),
-            "live_save_low_latency" if laptop => (Some(LowLatency), true),
-            "live_save_high_quality" if laptop => (Some(HighQuality), true),
-            _ => return None,
-        };
+        let (preset, save_working) = request_preset(action, laptop)?;
         Some(self.trial(preset, save_working, presenter))
     }
 
@@ -173,6 +149,58 @@ impl Owner {
             save_working,
         }
     }
+}
+
+fn parse_identity(
+    args: &mut impl Iterator<Item = OsString>,
+    home: bool,
+) -> Option<(Role, &'static str, u32)> {
+    let (role, expected) = parse_role(args.next()?.to_str()?)?;
+    let adapter = parse_adapter(args.next()?.to_str()?, home)?;
+    Some((role, expected, adapter))
+}
+
+fn parse_role(value: &str) -> Option<(Role, &'static str)> {
+    match value {
+        "host" => Some((Role::Host, "video-encode.exe")),
+        "laptop" => Some((Role::Laptop, "video-decode.exe")),
+        _ => None,
+    }
+}
+
+fn parse_executable(value: OsString, expected: &str) -> Option<PathBuf> {
+    let executable = PathBuf::from(value);
+    (executable.is_absolute() && executable.file_name()?.eq_ignore_ascii_case(expected))
+        .then_some(executable)
+}
+
+fn parse_adapter(digits: &str, home: bool) -> Option<u32> {
+    if (home && digits != "0") || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn request_preset(action: &str, laptop: bool) -> Option<(Option<Preset>, bool)> {
+    use Preset::*;
+    Some(match action {
+        "live_balanced" => (Some(Balanced), false),
+        "live_low_latency" => (Some(LowLatency), false),
+        "live_high_quality" => (Some(HighQuality), false),
+        _ if laptop => return laptop_preset(action),
+        _ => return None,
+    })
+}
+
+fn laptop_preset(action: &str) -> Option<(Option<Preset>, bool)> {
+    use Preset::*;
+    Some(match action {
+        "live_saved" => (None, false),
+        "live_save_balanced" => (Some(Balanced), true),
+        "live_save_low_latency" => (Some(LowLatency), true),
+        "live_save_high_quality" => (Some(HighQuality), true),
+        _ => return None,
+    })
 }
 
 fn parse_pin(hash: &str) -> Option<[u8; 32]> {
@@ -304,34 +332,7 @@ fn presentation(report: &Report) -> Presentation {
 fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
     let report = match outcome {
         Ok(report) => report,
-        Err(Failure::At(at)) => return ("failed", Some((stage(at), "none", None)), None),
-        // A desktop share cannot be retried through the synthetic test.
-        Err(Failure::DesktopEncode { .. }) => {
-            return ("failed", Some(("encode", "none", None)), None);
-        }
-        Err(Failure::HostDiscoveryPortInUse) => {
-            return ("failed", Some(("connection", "none", None)), None);
-        }
-        Err(Failure::Timeout(at)) => return ("timeout", Some((stage(at), "none", None)), None),
-        Err(Failure::Interrupted(observation)) => {
-            let at = stage(observation.step.stage());
-            let detail = (
-                observation.limit.map(Limit::code),
-                observation.step.code(),
-                observation.last.map(Step::code),
-            );
-            let reason = if observation.limit.is_some() {
-                "timeout"
-            } else {
-                "failed"
-            };
-            return (reason, Some((at, "none", Some(detail))), None);
-        }
-        Err(Failure::D3d11Unavailable) => return ("d3d11_unavailable", None, None),
-        Err(Failure::D3d11DeviceLost) => return ("d3d11_device_lost", None, None),
-        Err(Failure::ViewerClosed) => return ("viewer", None, None),
-        Err(Failure::Cancelled) => return ("cancelled", None, None),
-        Err(Failure::Cleanup) => return ("cleanup", None, None),
+        Err(failure) => return failure_snapshot(failure),
     };
     let frames = &report.frames;
     let payload = frames.iter().map(|f| u64::from(f.bytes)).sum();
@@ -392,6 +393,49 @@ fn snapshot(role: Role, outcome: Outcome) -> Snapshot {
     )
 }
 
+fn failure_snapshot(failure: Failure) -> Snapshot {
+    match failure {
+        Failure::At(at) => ("failed", Some((stage(at), "none", None)), None),
+        // A desktop share cannot be retried through the synthetic test.
+        Failure::DesktopEncode { .. } => ("failed", Some(("encode", "none", None)), None),
+        Failure::HostDiscoveryPortInUse => ("failed", Some(("connection", "none", None)), None),
+        Failure::Timeout(at) => ("timeout", Some((stage(at), "none", None)), None),
+        Failure::Interrupted(observation) => {
+            let at = stage(observation.step.stage());
+            let detail = (
+                observation.limit.map(Limit::code),
+                observation.step.code(),
+                observation.last.map(Step::code),
+            );
+            let reason = if observation.limit.is_some() {
+                "timeout"
+            } else {
+                "failed"
+            };
+            (reason, Some((at, "none", Some(detail))), None)
+        }
+        Failure::D3d11Unavailable => ("d3d11_unavailable", None, None),
+        Failure::D3d11DeviceLost => ("d3d11_device_lost", None, None),
+        Failure::ViewerClosed => ("viewer", None, None),
+        Failure::Cancelled => ("cancelled", None, None),
+        Failure::Cleanup => ("cleanup", None, None),
+    }
+}
+
+fn ended_status(reply: &Snapshot, recovery: &Recovery) -> Snapshot {
+    let mut reply = *reply;
+    if let Some((_, hint, _)) = &mut reply.1 {
+        *hint = match recovery {
+            Recovery::None => "none",
+            Recovery::Revoked => "revoked",
+            Recovery::Unverified => "unverified",
+            Recovery::Review(pin) if pin.can_repeat() => "retry",
+            Recovery::Review(_) => "saved",
+        };
+    }
+    reply
+}
+
 pub struct Live {
     owner: Owner,
     state: State,
@@ -416,13 +460,7 @@ impl Live {
     ) -> Option<Snapshot> {
         match action {
             "live_status" => return Some(self.status()),
-            "live_stop" => match &self.state {
-                State::Running(stop, _) => stop.store(true, Ordering::Release),
-                // Stop can overtake Start or Retry. Close the window to
-                // launches so a delayed retry cannot consume a later pin.
-                State::Ready | State::Ended(_, Recovery::Review(_)) => self.state = State::Closed,
-                _ => (),
-            },
+            "live_stop" => self.stop(),
             "live_clear" => {
                 if let State::Ended(reply, _) = &self.state
                     && reply.0 != "cleanup"
@@ -431,62 +469,80 @@ impl Live {
                 }
             }
             _ => {
-                let (request, retry) = if matches!(action, "live_retry" | "live_retry_saved") {
-                    let State::Ended(_, Recovery::Review(pin)) = &self.state else {
-                        return None;
-                    };
-                    let preset = match action {
-                        "live_retry" if pin.can_repeat() => pin.requested(),
-                        "live_retry_saved" if pin.can_restore() => None,
-                        _ => return None,
-                    };
-                    // Consume the original pin before launching. No new Start
-                    // or delayed retry can use it again, even if spawn fails.
-                    let State::Ended(_, Recovery::Review(pin)) =
-                        std::mem::replace(&mut self.state, State::Closed)
-                    else {
-                        unreachable!()
-                    };
-                    (self.owner.trial(preset, false, pin.presenter()), Some(pin))
-                } else {
-                    let request = self.owner.request(action)?;
-                    if !matches!(self.state, State::Ready) {
-                        return Some(self.status());
-                    }
-                    (request, None)
-                };
-                let stop = Arc::new(AtomicBool::new(false));
-                let signal = Arc::clone(&stop);
-                let role = request.role;
-                self.state = match thread::Builder::new().spawn(move || {
-                    let (result, recovery) = run(request, retry, signal);
-                    (snapshot(role, result), recovery)
-                }) {
-                    Ok(worker) => State::Running(stop, worker),
-                    Err(_) => State::Ended(Box::new(("launch", None, None)), Recovery::None),
-                };
+                if !matches!(action, "live_retry" | "live_retry_saved")
+                    && self.owner.request(action).is_some()
+                    && !matches!(self.state, State::Ready)
+                {
+                    return Some(self.status());
+                }
+                let (request, retry) = self.launch_request(action)?;
+                self.start(request, retry, run);
             }
         }
         Some(self.status())
+    }
+
+    fn stop(&mut self) {
+        match &self.state {
+            State::Running(stop, _) => stop.store(true, Ordering::Release),
+            // Stop can overtake Start or Retry; prevent delayed launches.
+            State::Ready | State::Ended(_, Recovery::Review(_)) => self.state = State::Closed,
+            _ => (),
+        }
+    }
+
+    fn start(
+        &mut self,
+        request: Request,
+        retry: Option<Retry>,
+        run: impl FnOnce(Request, Option<Retry>, Arc<AtomicBool>) -> (Outcome, Recovery)
+        + Send
+        + 'static,
+    ) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&stop);
+        let role = request.role;
+        self.state = match thread::Builder::new().spawn(move || {
+            let (result, recovery) = run(request, retry, signal);
+            (snapshot(role, result), recovery)
+        }) {
+            Ok(worker) => State::Running(stop, worker),
+            Err(_) => State::Ended(Box::new(("launch", None, None)), Recovery::None),
+        };
+    }
+
+    fn launch_request(&mut self, action: &str) -> Option<(Request, Option<Retry>)> {
+        if matches!(action, "live_retry" | "live_retry_saved") {
+            let State::Ended(_, Recovery::Review(pin)) = &self.state else {
+                return None;
+            };
+            let preset = match action {
+                "live_retry" if pin.can_repeat() => pin.requested(),
+                "live_retry_saved" if pin.can_restore() => None,
+                _ => return None,
+            };
+            // Consume the original pin before launching. No new Start
+            // or delayed retry can use it again, even if spawn fails.
+            let State::Ended(_, Recovery::Review(pin)) =
+                std::mem::replace(&mut self.state, State::Closed)
+            else {
+                unreachable!()
+            };
+            Some((self.owner.trial(preset, false, pin.presenter()), Some(pin)))
+        } else {
+            let request = self.owner.request(action)?;
+            if !matches!(self.state, State::Ready) {
+                return None;
+            }
+            Some((request, None))
+        }
     }
 
     fn status(&mut self) -> Snapshot {
         match &self.state {
             State::Ready => ("idle", None, None),
             State::Closed => ("halted", None, None),
-            State::Ended(reply, recovery) => {
-                let mut reply = **reply;
-                if let Some((_, hint, _)) = &mut reply.1 {
-                    *hint = match recovery {
-                        Recovery::None => "none",
-                        Recovery::Revoked => "revoked",
-                        Recovery::Unverified => "unverified",
-                        Recovery::Review(pin) if pin.can_repeat() => "retry",
-                        Recovery::Review(_) => "saved",
-                    };
-                }
-                reply
-            }
+            State::Ended(reply, recovery) => ended_status(reply, recovery),
             State::Running(stop, worker) if !worker.is_finished() => {
                 let label = if stop.load(Ordering::Acquire) {
                     "stopping"

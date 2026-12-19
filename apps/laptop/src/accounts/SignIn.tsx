@@ -19,21 +19,8 @@ type SignInProps = FlowActions & {
   settings: ReactNode;
 };
 
-export function SignIn({
-  page,
-  email,
-  setEmail,
-  resent,
-  setResent,
-  back,
-  cancel,
-  settings,
-  go,
-  fail,
-  done,
-  changed,
-}: SignInProps) {
-  const { kind } = page;
+export function SignIn(props: SignInProps) {
+  const { page, email, setEmail, setResent, back, cancel, settings, go, fail, done, changed } = props;
   switch (page.kind) {
     case "signin":
       return (
@@ -112,6 +99,15 @@ export function SignIn({
           {back}
         </Frame>
       );
+    default:
+      return <SignInVerification {...props} />;
+  }
+}
+
+function SignInVerification(props: SignInProps) {
+  const { page, email, setEmail, resent, setResent, back, go, fail } = props;
+  const { kind } = page;
+  switch (page.kind) {
     case "email":
     case "resend":
       return (
@@ -176,6 +172,14 @@ export function SignIn({
           {back}
         </Frame>
       );
+    default:
+      return <SignInChallenge {...props} />;
+  }
+}
+
+function SignInChallenge({ page, email, back, settings, go, fail, done }: SignInProps) {
+  const { kind } = page;
+  switch (page.kind) {
     case "otp":
     case "backup": {
       const backup = kind === "backup";
@@ -223,5 +227,7 @@ export function SignIn({
           {back}
         </Frame>
       );
+    default:
+      return null;
   }
 }

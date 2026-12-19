@@ -68,6 +68,14 @@ thread_local! {
     static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
 }
 
+#[derive(Clone, Copy)]
+struct Bounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct WinRect {
@@ -150,11 +158,25 @@ impl Surface {
         if width < pane::WIDTH as i32 || height < pane::HEIGHT as i32 {
             return Err("owned media geometry is too small to paint".into());
         }
-        self.place(parent, i32::try_from(x)?, 0, width, height)
+        self.place(
+            parent,
+            Bounds {
+                x: i32::try_from(x)?,
+                y: 0,
+                width,
+                height,
+            },
+        )
     }
 
     /// Reposition and independently remeasure the native Win32 child.
-    fn place(&self, parent: isize, x: i32, y: i32, width: i32, height: i32) -> Trial<()> {
+    fn place(&self, parent: isize, bounds: Bounds) -> Trial<()> {
+        let Bounds {
+            x,
+            y,
+            width,
+            height,
+        } = bounds;
         let child = self.child.0;
         if !pane::owned(parent)
             || !pane::owned(child)
@@ -238,24 +260,7 @@ impl Player {
             return Ok(());
         }
         if let Some(session) = self.active {
-            if self.attempts == 1
-                && self.phase.cleanup(session) == Some(Outcome::Stopped)
-                && !self.pending_probe.blocked
-            {
-                if self.phase.start().is_some() || self.worker.is_none() || self.worker_finished() {
-                    return Err("restart was not fenced while the worker was pending".into());
-                }
-                self.pending_probe.blocked = true;
-                self.mark(
-                    "media-pending-restart-denied",
-                    b"restart_denied=1 worker_pending=1",
-                )?;
-                self.pending_probe
-                    .release
-                    .take()
-                    .ok_or("missing fixed pending-worker release")?
-                    .send(())?;
-            }
+            self.probe_pending_restart(session)?;
             return Ok(());
         }
 
@@ -265,6 +270,11 @@ impl Player {
         self.paints = 0;
         self.started_at = self.clock.elapsed();
 
+        self.start_worker(session)?;
+        Ok(())
+    }
+
+    fn start_worker(&mut self, session: Session) -> Trial<()> {
         if self.attempts == 1 {
             let (release, gated) = channel();
             let started = Arc::new(AtomicBool::new(false));
@@ -294,6 +304,28 @@ impl Player {
         Ok(())
     }
 
+    fn probe_pending_restart(&mut self, session: Session) -> Trial<()> {
+        if self.attempts == 1
+            && self.phase.cleanup(session) == Some(Outcome::Stopped)
+            && !self.pending_probe.blocked
+        {
+            if self.phase.start().is_some() || self.worker.is_none() || self.worker_finished() {
+                return Err("restart was not fenced while the worker was pending".into());
+            }
+            self.pending_probe.blocked = true;
+            self.mark(
+                "media-pending-restart-denied",
+                b"restart_denied=1 worker_pending=1",
+            )?;
+            self.pending_probe
+                .release
+                .take()
+                .ok_or("missing fixed pending-worker release")?
+                .send(())?;
+        }
+        Ok(())
+    }
+
     /// Fence stale work immediately, including when a worker is still running.
     fn stop(&mut self) -> Trial<()> {
         if let Some(session) = self.active {
@@ -301,24 +333,29 @@ impl Player {
                 if !self.phase.stop(session) {
                     return Err("could not stop owned preview".into());
                 }
-                if self.attempts == 1 {
-                    if !self.pending_probe.observed
-                        || self.paints != 0
-                        || self.surface.is_some()
-                        || self.worker.is_none()
-                        || self.worker_finished()
-                    {
-                        return Err("Stop did not fence the observed pending worker".into());
-                    }
-                    self.mark(
-                        "media-pending-stopped",
-                        b"worker_pending_during_stop=1 paints=0",
-                    )?;
-                }
+                self.verify_pending_stop()?;
             }
         }
         if let Some(surface) = self.surface.take() {
             surface.close()?;
+        }
+        Ok(())
+    }
+
+    fn verify_pending_stop(&self) -> Trial<()> {
+        if self.attempts == 1 {
+            if !self.pending_probe.observed
+                || self.paints != 0
+                || self.surface.is_some()
+                || self.worker.is_none()
+                || self.worker_finished()
+            {
+                return Err("Stop did not fence the observed pending worker".into());
+            }
+            self.mark(
+                "media-pending-stopped",
+                b"worker_pending_during_stop=1 paints=0",
+            )?;
         }
         Ok(())
     }
@@ -335,17 +372,7 @@ impl Player {
             let work = self.worker.take().ok_or("missing decoder handle")?;
             let result = work.join.join().map_err(|_| "fixed worker panicked")??;
             if self.active != Some(work.owner) || self.phase.cleanup(work.owner).is_some() {
-                if matches!(result, Completion::SyntheticPending)
-                    && self.active == Some(work.owner)
-                    && self.phase.cleanup(work.owner) == Some(Outcome::Stopped)
-                    && self.pending_probe.observed
-                    && self.pending_probe.blocked
-                {
-                    if self.source.is_some() || self.surface.is_some() || self.paints != 0 {
-                        return Err("stale worker owned presentation state".into());
-                    }
-                    self.pending_probe.joined_stale = true;
-                }
+                self.observe_stale_completion(work.owner, &result)?;
                 return Ok(());
             }
             match result {
@@ -354,6 +381,21 @@ impl Player {
                     return Err("synthetic stale worker was not fenced".into());
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn observe_stale_completion(&mut self, owner: Session, result: &Completion) -> Trial<()> {
+        if matches!(result, Completion::SyntheticPending)
+            && self.active == Some(owner)
+            && self.phase.cleanup(owner) == Some(Outcome::Stopped)
+            && self.pending_probe.observed
+            && self.pending_probe.blocked
+        {
+            if self.source.is_some() || self.surface.is_some() || self.paints != 0 {
+                return Err("stale worker owned presentation state".into());
+            }
+            self.pending_probe.joined_stale = true;
         }
         Ok(())
     }
@@ -409,8 +451,7 @@ impl Player {
         Ok(())
     }
 
-    /// Accept only the fixed active-media geometry sequence on this session.
-    fn sync_geometry(&mut self, session: Session, now: Duration) -> Trial<bool> {
+    fn observe_minimized(&mut self, session: Session, now: Duration) -> Trial<bool> {
         if unsafe { IsIconic(self.parent) } != 0 {
             self.phase.visibility(session, false, now);
             if self.attempts == 3 && self.geometry == Geometry::Resized {
@@ -426,10 +467,39 @@ impl Player {
                 self.geometry = Geometry::Minimized;
                 self.mark("media-minimized", b"native_minimized=1 paints=1")?;
             }
-            return Ok(false);
+            return Ok(true);
         }
+        Ok(false)
+    }
 
-        let size = self.window.inner_size()?;
+    fn observe_restored(&mut self, size: PhysicalSize<u32>) -> Trial<()> {
+        if size != self.layout {
+            return Err("restored parent did not retain the resized geometry".into());
+        }
+        // Demonstrate reapplication, not a check of cached bounds.
+        self.apply_web_geometry(PhysicalSize::new(12, 12))?;
+        self.surface
+            .as_ref()
+            .ok_or("missing active pane during restore")?
+            .place(
+                self.parent,
+                Bounds {
+                    x: 20,
+                    y: 20,
+                    width: 12,
+                    height: 12,
+                },
+            )?;
+        self.apply_layout(size)?;
+        self.geometry = Geometry::Restored;
+        self.mark(
+            "media-restored",
+            b"native_restored_split=1 paints_before_resume=1",
+        )?;
+        Ok(())
+    }
+
+    fn observe_geometry(&mut self, size: PhysicalSize<u32>) -> Trial<()> {
         if self.attempts == 3 && self.paints == 1 {
             match self.geometry {
                 Geometry::AwaitResize if size != self.layout => {
@@ -441,25 +511,22 @@ impl Player {
                     self.mark("media-resized", b"native_resized_split=1 paints=1")?;
                 }
                 Geometry::Minimized => {
-                    if size != self.layout {
-                        return Err("restored parent did not retain the resized geometry".into());
-                    }
-                    // Demonstrate reapplication, not a check of cached bounds.
-                    self.apply_web_geometry(PhysicalSize::new(12, 12))?;
-                    self.surface
-                        .as_ref()
-                        .ok_or("missing active pane during restore")?
-                        .place(self.parent, 20, 20, 12, 12)?;
-                    self.apply_layout(size)?;
-                    self.geometry = Geometry::Restored;
-                    self.mark(
-                        "media-restored",
-                        b"native_restored_split=1 paints_before_resume=1",
-                    )?;
+                    self.observe_restored(size)?;
                 }
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    /// Accept only the fixed active-media geometry sequence on this session.
+    fn sync_geometry(&mut self, session: Session, now: Duration) -> Trial<bool> {
+        if self.observe_minimized(session, now)? {
+            return Ok(false);
+        }
+
+        let size = self.window.inner_size()?;
+        self.observe_geometry(size)?;
         if size != self.layout {
             return Err("unexpected unverified active media layout".into());
         }
@@ -467,58 +534,45 @@ impl Player {
         Ok(true)
     }
 
-    fn advance(&mut self) -> Trial<()> {
-        self.finish_worker()?;
-        let Some(session) = self.active else {
+    fn finish_session(&mut self, session: Session, outcome: Outcome) -> Trial<()> {
+        if self.worker.is_some() {
             return Ok(());
-        };
-        if let Some(outcome) = self.phase.cleanup(session) {
-            if self.worker.is_some() {
-                return Ok(());
-            }
-            if let Some(surface) = self.surface.take() {
-                surface.close()?;
-            }
-            if !self.phase.cleaned(session) {
-                return Err("cleanup acknowledgement was rejected".into());
-            }
-            self.active = None;
-            if self.closing {
-                return Ok(());
-            }
-            return match (self.attempts, outcome, self.paints) {
-                (1, Outcome::Stopped, 0) if self.pending_probe.joined_stale => self.mark(
-                    "media-stale-joined",
-                    b"worker_joined=1 stale_discarded=1 paints=0 restart_available=1",
-                ),
-                (2, Outcome::Stopped, 1) => {
-                    self.mark("media-stopped", b"stopped=1 pane_released=1")
-                }
-                (3, Outcome::Completed, 4) => self.mark(
-                    "media-completed",
-                    b"fresh_paints=4 ordered_pts=0,333333,666666,1000000 pane_released=1",
-                ),
-                (4, Outcome::Failed, 0) => self.mark(
-                    "media-setup-failed",
-                    b"setup_failed_after_attach=1 paints=0 pane_released=1",
-                ),
-                _ => Err("unexpected fixed-media completion".into()),
-            };
         }
+        if let Some(surface) = self.surface.take() {
+            surface.close()?;
+        }
+        if !self.phase.cleaned(session) {
+            return Err("cleanup acknowledgement was rejected".into());
+        }
+        self.active = None;
+        if self.closing {
+            return Ok(());
+        }
+        match (self.attempts, outcome, self.paints) {
+            (1, Outcome::Stopped, 0) if self.pending_probe.joined_stale => self.mark(
+                "media-stale-joined",
+                b"worker_joined=1 stale_discarded=1 paints=0 restart_available=1",
+            ),
+            (2, Outcome::Stopped, 1) => self.mark("media-stopped", b"stopped=1 pane_released=1"),
+            (3, Outcome::Completed, 4) => self.mark(
+                "media-completed",
+                b"fresh_paints=4 ordered_pts=0,333333,666666,1000000 pane_released=1",
+            ),
+            (4, Outcome::Failed, 0) => self.mark(
+                "media-setup-failed",
+                b"setup_failed_after_attach=1 paints=0 pane_released=1",
+            ),
+            _ => Err("unexpected fixed-media completion".into()),
+        }
+    }
 
-        let now = self.clock.elapsed();
-        if self.attempts == 1 {
-            return self.observe_pending_probe(now);
-        }
-        if !self.sync_geometry(session, now)? {
-            return Ok(());
-        }
+    fn ensure_surface(&mut self, session: Session, now: Duration) -> Trial<bool> {
         if self.surface.is_none() {
             let Some(frames) = self.source.as_ref() else {
                 if now.saturating_sub(self.started_at) > RECEIPT_LIMIT {
                     return Err("asynchronous decoder exceeded hosted probe budget".into());
                 }
-                return Ok(());
+                return Ok(false);
             };
             self.surface = Some(Surface::open(self.parent, self.layout, frames.clone())?);
             if self.attempts == 4 {
@@ -528,20 +582,28 @@ impl Player {
                 if !surface.painter.painted(0) || !self.phase.fail(session) {
                     return Err("could not fence the fixed setup failure".into());
                 }
-                return Ok(());
+                return Ok(false);
             }
             if !self.phase.ready(session, now) {
                 return Err("could not attach the native preview pane".into());
             }
         }
-        if self.paints == 1
-            && (matches!(self.attempts, 2 | 5)
-                || (self.attempts == 3 && self.geometry != Geometry::Restored))
-        {
-            // Hosted acceptance deliberately holds the first run after one
-            // real acknowledgement so Stop is deterministic, not a race.
-            return Ok(());
+        Ok(true)
+    }
+
+    fn record_paint(&mut self) -> Trial<()> {
+        if self.attempts == 2 {
+            self.mark("media-first-painted", b"native_first_paint=1 pts=0")?;
+        } else if self.attempts == 3 && self.paints == 1 {
+            self.geometry = Geometry::AwaitResize;
+            self.mark("media-restart-first", b"native_restart_first=1 pts=0")?;
+        } else if self.attempts == 5 {
+            self.mark("media-close-active", b"native_active_at_close=1 pts=0")?;
         }
+        Ok(())
+    }
+
+    fn paint_next(&mut self, session: Session, now: Duration) -> Trial<()> {
         if let Some(permit) = self.phase.next_paint(session, now) {
             let surface = self.surface.as_ref().ok_or("missing native pane")?;
             if !self.phase.owns_paint(permit) || permit.index() != self.paints {
@@ -552,15 +614,42 @@ impl Player {
                 return Err("could not commit native GDI acknowledgement".into());
             }
             self.paints += 1;
-            if self.attempts == 2 {
-                self.mark("media-first-painted", b"native_first_paint=1 pts=0")?;
-            } else if self.attempts == 3 && self.paints == 1 {
-                self.geometry = Geometry::AwaitResize;
-                self.mark("media-restart-first", b"native_restart_first=1 pts=0")?;
-            } else if self.attempts == 5 {
-                self.mark("media-close-active", b"native_active_at_close=1 pts=0")?;
-            }
+            self.record_paint()?;
         }
+        Ok(())
+    }
+
+    fn hold_after_first_paint(&self) -> bool {
+        self.paints == 1
+            && (matches!(self.attempts, 2 | 5)
+                || (self.attempts == 3 && self.geometry != Geometry::Restored))
+    }
+
+    fn advance(&mut self) -> Trial<()> {
+        self.finish_worker()?;
+        let Some(session) = self.active else {
+            return Ok(());
+        };
+        if let Some(outcome) = self.phase.cleanup(session) {
+            return self.finish_session(session, outcome);
+        }
+
+        let now = self.clock.elapsed();
+        if self.attempts == 1 {
+            return self.observe_pending_probe(now);
+        }
+        if !self.sync_geometry(session, now)? {
+            return Ok(());
+        }
+        if !self.ensure_surface(session, now)? {
+            return Ok(());
+        }
+        if self.hold_after_first_paint() {
+            // Hosted acceptance deliberately holds the first run after one
+            // real acknowledgement so Stop is deterministic, not a race.
+            return Ok(());
+        }
+        self.paint_next(session, now)?;
         Ok(())
     }
 }
@@ -606,42 +695,80 @@ unsafe extern "system" fn tick(parent: isize, _message: u32, id: usize, _time: u
     }
 }
 
+fn close_event(parent: isize, event: &WindowEvent) {
+    let WindowEvent::CloseRequested { api, .. } = event else {
+        return;
+    };
+    let result = PLAYER.with(|state| -> Trial<()> {
+        let mut slot = state.try_borrow_mut()?;
+        let Some(player) = slot.as_mut() else {
+            return Ok(());
+        };
+        player.closing = true;
+        player.stop()?;
+        if player.worker.is_some() || player.active.is_some() {
+            api.prevent_close();
+            return Ok(());
+        }
+        if unsafe { KillTimer(parent, TIMER_ID) } == 0 {
+            return Err("could not disarm owned media timer".into());
+        }
+        player.source.take();
+        player.mark(
+            "media-closed",
+            b"worker_joined=1 cache_released=1 timer_disarmed=1",
+        )?;
+        slot.take();
+        Ok(())
+    });
+    if result.is_err() {
+        std::process::exit(1);
+    }
+}
+
+fn valid_host(parent: isize, size: PhysicalSize<u32>) -> bool {
+    pane::owned(parent) && (640..=8192).contains(&size.width) && (300..=4320).contains(&size.height)
+}
+
+fn create_window(app: &tauri::App) -> Trial<Window> {
+    let config = &app.config().app.windows[0];
+    let play = MenuItem::with_id(app, PLAY, "Play fixed test clip", true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, STOP, "Stop fixed test clip", true, None::<&str>)?;
+    let group = Submenu::with_items(app, "Test media", true, &[&play, &stop])?;
+    let menu = Menu::with_items(app, &[&group])?;
+    let window = WindowBuilder::from_config(app, config)?
+        .menu(menu)
+        .on_menu_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            let result = PLAYER.with(|state| -> Trial<()> {
+                let mut slot = state.try_borrow_mut()?;
+                let player = slot.as_mut().ok_or("fixed-media player not installed")?;
+                match event.id().as_ref() {
+                    PLAY => player.play(),
+                    STOP => player.stop(),
+                    _ => Ok(()),
+                }
+            });
+            if result.is_err() {
+                std::process::exit(1);
+            }
+        })
+        .build()?;
+    Ok(window)
+}
+
 fn main() -> Trial<()> {
     let root = hosted_shell_proof::scratch()?;
     let _sta = pane::Sta::enter().map_err(|why| why.0)?;
     tauri::Builder::default()
         .setup(move |app| {
             let config = &app.config().app.windows[0];
-            let play = MenuItem::with_id(app, PLAY, "Play fixed test clip", true, None::<&str>)?;
-            let stop = MenuItem::with_id(app, STOP, "Stop fixed test clip", true, None::<&str>)?;
-            let group = Submenu::with_items(app, "Test media", true, &[&play, &stop])?;
-            let menu = Menu::with_items(app, &[&group])?;
-            let window = WindowBuilder::from_config(app, config)?
-                .menu(menu)
-                .on_menu_event(|window, event| {
-                    if window.label() != "main" {
-                        return;
-                    }
-                    let result = PLAYER.with(|state| -> Trial<()> {
-                        let mut slot = state.try_borrow_mut()?;
-                        let player = slot.as_mut().ok_or("fixed-media player not installed")?;
-                        match event.id().as_ref() {
-                            PLAY => player.play(),
-                            STOP => player.stop(),
-                            _ => Ok(()),
-                        }
-                    });
-                    if result.is_err() {
-                        std::process::exit(1);
-                    }
-                })
-                .build()?;
+            let window = create_window(app)?;
             let parent = window.hwnd()?.0 as isize;
             let size = window.inner_size()?;
-            if !pane::owned(parent)
-                || !(640..=8192).contains(&size.width)
-                || !(300..=4320).contains(&size.height)
-            {
+            if !valid_host(parent, size) {
                 return Err("invalid media host window".into());
             }
             let web_size = PhysicalSize::new(size.width / 2 - GAP / 2, size.height);
@@ -678,36 +805,7 @@ fn main() -> Trial<()> {
                     closing: false,
                 });
             });
-            window.on_window_event(move |event| {
-                let WindowEvent::CloseRequested { api, .. } = event else {
-                    return;
-                };
-                let result = PLAYER.with(|state| -> Trial<()> {
-                    let mut slot = state.try_borrow_mut()?;
-                    let Some(player) = slot.as_mut() else {
-                        return Ok(());
-                    };
-                    player.closing = true;
-                    player.stop()?;
-                    if player.worker.is_some() || player.active.is_some() {
-                        api.prevent_close();
-                        return Ok(());
-                    }
-                    if unsafe { KillTimer(parent, TIMER_ID) } == 0 {
-                        return Err("could not disarm owned media timer".into());
-                    }
-                    player.source.take();
-                    player.mark(
-                        "media-closed",
-                        b"worker_joined=1 cache_released=1 timer_disarmed=1",
-                    )?;
-                    slot.take();
-                    Ok(())
-                });
-                if result.is_err() {
-                    std::process::exit(1);
-                }
-            });
+            window.on_window_event(move |event| close_event(parent, event));
             if unsafe { SetTimer(parent, TIMER_ID, 10, Some(tick)) } != TIMER_ID {
                 return Err("could not arm owned media timer".into());
             }

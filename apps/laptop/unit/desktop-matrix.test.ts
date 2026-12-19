@@ -18,17 +18,23 @@ describe("desktop profile matrix", () => {
           ["240", "b240_"],
         ] as const) {
           expect(
-            desktopStart(
-              "host",
-              { index: 1, display: { number: 1, width: 2560, height: 1440 } },
+            desktopStart({
+              role: "host",
+              source: { index: 1, display: { number: 1, width: 2560, height: 1440 } },
               profile,
               duration,
               bitrate,
-            ),
+            }),
           ).toBe(`desktop_${ratePrefix}${prefix}${duration}_1`);
-          expect(desktopStart("laptop", undefined, profile, duration, bitrate)).toBe(
-            `desktop_${ratePrefix}${prefix}${duration}_0`,
-          );
+          expect(
+            desktopStart({
+              role: "laptop",
+              source: undefined,
+              profile,
+              duration,
+              bitrate,
+            }),
+          ).toBe(`desktop_${ratePrefix}${prefix}${duration}_0`);
         }
       }
     }

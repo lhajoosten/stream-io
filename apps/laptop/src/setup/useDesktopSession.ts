@@ -27,18 +27,24 @@ export function useDesktopSession(role: Role, collect: boolean, changing: boolea
   const { label, fps } = profiles[profile];
   const mbps = effectiveMbps(profile, bitrate);
   const experimental = profile !== "1080p" || bitrate !== "default";
-  const start = desktopStart(role, source, profile, duration, bitrate, collect);
+  const start = desktopStart({
+    role,
+    source,
+    profile,
+    duration,
+    bitrate,
+    collect,
+  });
   const listing = host && !source && !syncing;
   const read = useCallback(
     (reply: unknown, action: DesktopAction) =>
-      readDesktop(
-        reply,
+      readDesktop(reply, {
         action,
         role,
         duration,
-        (listing && action !== "desktop_sync") || action === "desktop_list",
+        listing: (listing && action !== "desktop_sync") || action === "desktop_list",
         profile,
-      ),
+      }),
     [role, duration, listing, profile],
   );
   const { session, request } = useSetup<DesktopAction, DesktopSession>({

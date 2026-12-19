@@ -92,10 +92,7 @@ impl HostDiscovery {
         let Some((packet, source)) = receive(&self.socket, &mut bytes)? else {
             return Ok(false);
         };
-        if source.ip() != IpAddr::V4(profile.client_ip) || source.port() == 0 {
-            return Ok(false);
-        }
-        let Some(challenge) = Packet::parse(packet, Role::Laptop, &self.opening) else {
+        let Some(challenge) = self.challenge(profile, packet, source) else {
             return Ok(false);
         };
         let scope = Scope {
@@ -103,15 +100,14 @@ impl HostDiscovery {
             laptop_port: source.port(),
             rendezvous_port: self.rendezvous_port,
         };
-        if self.answered.contains(&challenge.nonce) || !challenge.verify(profile, scope) {
-            return Ok(false);
-        }
         let offer = seal(
             self.signer.as_ref(),
-            Role::Host,
-            &self.opening,
-            &challenge.nonce,
-            self.tcp_port,
+            PacketSpec {
+                role: Role::Host,
+                opening: &self.opening,
+                nonce: &challenge.nonce,
+                tcp_port: self.tcp_port,
+            },
             scope,
         )?;
         if Instant::now() >= deadline || !send(&self.socket, &offer, source)? {
@@ -119,6 +115,26 @@ impl HostDiscovery {
         }
         self.answered.insert(challenge.nonce);
         Ok(true)
+    }
+    fn challenge<'a>(
+        &self,
+        profile: &Profile,
+        packet: &'a [u8],
+        source: SocketAddr,
+    ) -> Option<Packet<'a>> {
+        if source.ip() != IpAddr::V4(profile.client_ip) || source.port() == 0 {
+            return None;
+        }
+        let challenge = Packet::parse(packet, Role::Laptop, &self.opening)?;
+        let scope = Scope {
+            pair: &self.pair,
+            laptop_port: source.port(),
+            rendezvous_port: self.rendezvous_port,
+        };
+        if self.answered.contains(&challenge.nonce) || !challenge.verify(profile, scope) {
+            return None;
+        }
+        Some(challenge)
     }
 }
 
@@ -133,9 +149,16 @@ pub(crate) fn discover(
         opening,
         deadline,
         active,
-        rendezvous_ports(&profile.host.port()),
-        send,
+        ProbePorts {
+            ports: rendezvous_ports(&profile.host.port()),
+            send,
+        },
     )
+}
+
+struct ProbePorts<'a, F> {
+    ports: &'a [u16],
+    send: F,
 }
 
 fn discover_ports(
@@ -143,80 +166,147 @@ fn discover_ports(
     opening: &[u8; 4],
     deadline: Instant,
     mut active: impl FnMut() -> Result<()>,
-    ports: &[u16],
-    mut send_probe: impl FnMut(&UdpSocket, &[u8], SocketAddr) -> io::Result<bool>,
+    probes: ProbePorts<'_, impl FnMut(&UdpSocket, &[u8], SocketAddr) -> io::Result<bool>>,
 ) -> Result<SocketAddr> {
-    if profile.role != Role::Laptop || ports.is_empty() || ports.contains(&0) {
-        return Err("invalid laptop discovery configuration".into());
-    }
-    active()?;
-    remaining(deadline)?;
-    let socket = bind(SocketAddr::new(profile.client_ip.into(), 0))?;
-    let host_ip = profile.host.ip();
-    let pair = pair_identity(profile);
-    let laptop_port = socket.local_addr()?.port();
-    let scope = |rendezvous_port| Scope {
-        pair: &pair,
-        laptop_port,
-        rendezvous_port,
-    };
-    let signer = signer(profile)?;
-    let rng = SystemRandom::new();
-    let mut challenge = [0; NONCE_LEN];
-    let mut probed_ports = Vec::with_capacity(ports.len());
+    let ProbePorts {
+        ports,
+        send: mut send_probe,
+    } = probes;
+    let mut discovery = DiscoveryClient::new(profile, opening, deadline, &mut active, ports)?;
     let mut next_send = Instant::now();
     let mut bytes = [0; MAX_DATAGRAM + 1];
     loop {
         active()?;
         remaining(deadline)?;
-        if let Some((packet, source)) = receive(&socket, &mut bytes)?
-            && source.ip() == host_ip
-            && probed_ports.contains(&source.port())
-            && let Some(offer) = Packet::parse(packet, Role::Host, opening)
-            && challenge == offer.nonce
-            && offer.verify(profile, scope(source.port()))
-        {
+        if let Some(endpoint) = discovery.offer(&mut bytes)? {
             active()?;
             remaining(deadline)?;
-            return Ok(SocketAddr::new(host_ip, offer.tcp_port));
+            return Ok(endpoint);
         }
         if Instant::now() >= next_send {
-            rng.fill(&mut challenge)
-                .map_err(|_| "random source failed")?;
-            probed_ports.clear();
-            let mut denied = 0;
-            let mut first_denial = None;
-            for &port in ports {
-                let query = seal(
-                    signer.as_ref(),
-                    Role::Laptop,
-                    opening,
-                    &challenge,
-                    0,
-                    scope(port),
-                )?;
-                active()?;
-                remaining(deadline)?;
-                match send_probe(&socket, &query, SocketAddr::new(host_ip, port)) {
-                    Ok(true) => probed_ports.push(port),
-                    Ok(false) => (),
-                    // Outbound policy can deny one candidate while allowing others.
-                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                        denied += 1;
-                        first_denial.get_or_insert(error);
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            if let Some(error) = first_denial
-                && denied == ports.len()
-            {
-                return Err(error.into());
-            }
+            discovery.probe(deadline, &mut active, &mut send_probe)?;
             next_send = Instant::now() + RETRY_INTERVAL;
         }
         thread::sleep(remaining(deadline)?.min(POLL_INTERVAL));
     }
+}
+
+struct DiscoveryClient<'a> {
+    profile: &'a Profile,
+    opening: &'a [u8; 4],
+    ports: &'a [u16],
+    pair: [u8; 32],
+    laptop_port: u16,
+    socket: UdpSocket,
+    signer: Box<dyn Signer>,
+    challenge: Nonce,
+    probed_ports: Vec<u16>,
+}
+
+impl<'a> DiscoveryClient<'a> {
+    fn new(
+        profile: &'a Profile,
+        opening: &'a [u8; 4],
+        deadline: Instant,
+        active: &mut impl FnMut() -> Result<()>,
+        ports: &'a [u16],
+    ) -> Result<Self> {
+        if profile.role != Role::Laptop || ports.is_empty() || ports.contains(&0) {
+            return Err("invalid laptop discovery configuration".into());
+        }
+        active()?;
+        remaining(deadline)?;
+        let socket = bind(SocketAddr::new(profile.client_ip.into(), 0))?;
+        Ok(DiscoveryClient {
+            profile,
+            opening,
+            ports,
+            pair: pair_identity(profile),
+            laptop_port: socket.local_addr()?.port(),
+            socket,
+            signer: signer(profile)?,
+            challenge: [0; NONCE_LEN],
+            probed_ports: Vec::with_capacity(ports.len()),
+        })
+    }
+
+    fn scope(&self, rendezvous_port: u16) -> Scope<'_> {
+        Scope {
+            pair: &self.pair,
+            laptop_port: self.laptop_port,
+            rendezvous_port,
+        }
+    }
+
+    fn offer(&self, bytes: &mut [u8; MAX_DATAGRAM + 1]) -> Result<Option<SocketAddr>> {
+        let Some((packet, source)) = receive(&self.socket, bytes)? else {
+            return Ok(None);
+        };
+        if source.ip() != self.profile.host.ip() || !self.probed_ports.contains(&source.port()) {
+            return Ok(None);
+        }
+        let Some(offer) = Packet::parse(packet, Role::Host, self.opening) else {
+            return Ok(None);
+        };
+        if self.challenge != offer.nonce || !offer.verify(self.profile, self.scope(source.port())) {
+            return Ok(None);
+        }
+        Ok(Some(SocketAddr::new(
+            self.profile.host.ip(),
+            offer.tcp_port,
+        )))
+    }
+
+    fn probe(
+        &mut self,
+        deadline: Instant,
+        active: &mut impl FnMut() -> Result<()>,
+        send_probe: &mut impl FnMut(&UdpSocket, &[u8], SocketAddr) -> io::Result<bool>,
+    ) -> Result<()> {
+        SystemRandom::new()
+            .fill(&mut self.challenge)
+            .map_err(|_| "random source failed")?;
+        self.probed_ports.clear();
+        let mut denied = 0;
+        let mut first_denial = None;
+        for &port in self.ports {
+            let query = seal(
+                self.signer.as_ref(),
+                PacketSpec {
+                    role: Role::Laptop,
+                    opening: self.opening,
+                    nonce: &self.challenge,
+                    tcp_port: 0,
+                },
+                self.scope(port),
+            )?;
+            active()?;
+            remaining(deadline)?;
+            match send_probe(
+                &self.socket,
+                &query,
+                SocketAddr::new(self.profile.host.ip(), port),
+            ) {
+                Ok(true) => self.probed_ports.push(port),
+                Ok(false) => (),
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    denied += 1;
+                    first_denial.get_or_insert(error);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        all_ports_denied(first_denial, denied, self.ports.len())
+    }
+}
+
+fn all_ports_denied(first: Option<io::Error>, denied: usize, total: usize) -> Result<()> {
+    if let Some(error) = first
+        && denied == total
+    {
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn remaining(deadline: Instant) -> io::Result<Duration> {
@@ -348,14 +438,20 @@ fn verification_algorithm(
     }
 }
 
-fn seal(
-    signer: &dyn Signer,
+struct PacketSpec<'a> {
     role: Role,
-    opening: &[u8; 4],
-    nonce: &Nonce,
+    opening: &'a [u8; 4],
+    nonce: &'a Nonce,
     tcp_port: u16,
-    scope: Scope<'_>,
-) -> Result<Vec<u8>> {
+}
+
+fn seal(signer: &dyn Signer, spec: PacketSpec<'_>, scope: Scope<'_>) -> Result<Vec<u8>> {
+    let PacketSpec {
+        role,
+        opening,
+        nonce,
+        tcp_port,
+    } = spec;
     let mut packet = [
         DOMAIN,
         &[role as u8],

@@ -278,8 +278,10 @@ fn sparse_seconds_include_the_end_and_compare_exact_periods() {
             start: 0,
             end: 3_000_000,
         },
-        &paints,
-        &gaps,
+        CadenceSamples {
+            paints: &paints,
+            gaps: &gaps,
+        },
         true,
     )
     .unwrap();

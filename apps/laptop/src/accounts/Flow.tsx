@@ -38,6 +38,25 @@ function firstStep({ kind }: Entry): Step {
   return { kind: "signin" };
 }
 
+function isSignInStep(page: Step): page is SignInStep {
+  return [
+    "signin",
+    "restore",
+    "signup",
+    "email",
+    "resend",
+    "verify",
+    "verified",
+    "otp",
+    "backup",
+    "lost",
+  ].includes(page.kind);
+}
+
+function isResetStep(page: Step): page is ResetStep {
+  return ["forgot", "resetmail", "reset", "expired", "updated"].includes(page.kind);
+}
+
 export function Flow({ start, session, done, changed }: Props) {
   const user = session?.user;
   const [page, go] = useState<Step>(() => firstStep(start));
@@ -71,58 +90,44 @@ export function Flow({ start, session, done, changed }: Props) {
 
   function content() {
     const actions = { go, fail, done, changed };
-    switch (page.kind) {
-      case "signin":
-      case "restore":
-      case "signup":
-      case "email":
-      case "resend":
-      case "verify":
-      case "verified":
-      case "otp":
-      case "backup":
-      case "lost":
-        return (
-          <SignIn
-            page={page}
-            {...actions}
-            email={email}
-            setEmail={setEmail}
-            resent={resent}
-            setResent={setResent}
-            back={back}
-            cancel={cancel}
-            settings={settings}
-          />
-        );
-      case "forgot":
-      case "resetmail":
-      case "reset":
-      case "expired":
-      case "updated":
-        return (
-          <PasswordReset
-            page={page}
-            go={go}
-            fail={fail}
-            changed={changed}
-            email={email}
-            setEmail={setEmail}
-            back={back}
-            cancel={cancel}
-            signedIn={!!session}
-            close={close}
-          />
-        );
-      default:
-        if (!session)
-          return (
-            <Frame title="Session expired" text="Sign in again to make changes.">
-              {back}
-            </Frame>
-          );
-        return <ManageAccount page={page} {...actions} session={session} cancel={cancel} close={close} />;
+    if (isSignInStep(page)) {
+      return (
+        <SignIn
+          page={page}
+          {...actions}
+          email={email}
+          setEmail={setEmail}
+          resent={resent}
+          setResent={setResent}
+          back={back}
+          cancel={cancel}
+          settings={settings}
+        />
+      );
     }
+    if (isResetStep(page)) {
+      return (
+        <PasswordReset
+          page={page}
+          go={go}
+          fail={fail}
+          changed={changed}
+          email={email}
+          setEmail={setEmail}
+          back={back}
+          cancel={cancel}
+          signedIn={!!session}
+          close={close}
+        />
+      );
+    }
+    if (!session)
+      return (
+        <Frame title="Session expired" text="Sign in again to make changes.">
+          {back}
+        </Frame>
+      );
+    return <ManageAccount page={page} {...actions} session={session} cancel={cancel} close={close} />;
   }
 
   return (

@@ -2,6 +2,29 @@ use super::{Frame, GpuMisses, PresentationStats, Presenter, Result, ShareLength}
 use std::io::{BufRead, BufReader, Read};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
+#[derive(Debug)]
+pub(super) enum ReceiptError {
+    UnexpectedTick,
+    InvalidFrame,
+    UnexpectedReceipt,
+    FrameMismatch,
+    CountMismatch,
+}
+
+impl std::fmt::Display for ReceiptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UnexpectedTick => "unexpected decoder tick",
+            Self::InvalidFrame => "invalid frame receipt",
+            Self::UnexpectedReceipt => "unexpected decoder receipt",
+            Self::FrameMismatch => "frame mismatch",
+            Self::CountMismatch => "receipt count mismatch",
+        })
+    }
+}
+
+impl std::error::Error for ReceiptError {}
+
 // Match live::pending_limit in the native decoder. It may need the full
 // window before producing output, and END to release the last pictures.
 const PENDING: usize = 16;
@@ -54,7 +77,7 @@ impl Progress {
         // Never block the stdout reader, even during teardown. The final
         // PENDING releases fit without the worker needing to consume them.
         if self.submitted.try_recv()? != tick {
-            return Err("unexpected decoder tick".into());
+            return Err(ReceiptError::UnexpectedTick.into());
         }
         self.released.try_send(())?;
         Ok(())
@@ -96,27 +119,34 @@ impl PresentationStats {
         readiness: usize,
         accepted: usize,
     ) -> Result<Self> {
-        let stats = Self {
+        let stats = Self::read_fields(&mut fields)?;
+        if fields.next().is_some()
+            // The complete synthetic transfer (including decoder drain)
+            // must fit this budget, even if a slot wait overruns a frame.
+            || u128::from(stats.wait_p95_us) > ShareLength::Trial.transfer().as_micros()
+            || !stats.consistent_counts(readiness, accepted)
+        {
+            return Err("invalid GPU statistics".into());
+        }
+        Ok(stats)
+    }
+    fn read_fields<'a>(fields: &mut impl Iterator<Item = &'a str>) -> Result<Self> {
+        Ok(Self {
             wait_p95_us: number(fields.next())?,
             expired: number(fields.next())?.try_into()?,
             wake_limit: number(fields.next())?.try_into()?,
             observed: number(fields.next())?.try_into()?,
             intervals: number(fields.next())?.try_into()?,
             refresh_p95: number(fields.next())?.try_into()?,
-        };
-        if fields.next().is_some()
-            // The complete synthetic transfer (including decoder drain)
-            // must fit this budget, even if a slot wait overruns a frame.
-            || u128::from(stats.wait_p95_us) > ShareLength::Trial.transfer().as_micros()
-            || stats.expired > readiness
-            || stats.wake_limit > readiness - stats.expired
-            || stats.observed > accepted
-            || stats.intervals > stats.observed.saturating_sub(1)
-            || (stats.intervals == 0) != (stats.refresh_p95 == 0)
-        {
-            return Err("invalid GPU statistics".into());
-        }
-        Ok(stats)
+        })
+    }
+
+    fn consistent_counts(&self, readiness: usize, accepted: usize) -> bool {
+        self.expired <= readiness
+            && self.wake_limit <= readiness - self.expired
+            && self.observed <= accepted
+            && self.intervals <= self.observed.saturating_sub(1)
+            && (self.intervals == 0) == (self.refresh_p95 == 0)
     }
 }
 
@@ -128,71 +158,27 @@ impl Receipt {
         progress: Option<Progress>,
     ) -> Result<Self> {
         let mut input = BufReader::new(pipe);
-        let mut frames = Vec::new();
-        let (tag, mut gpu_misses) = match presenter {
-            Presenter::Reference => ("FRAME", None),
-            Presenter::D3d11 => ("GPU", Some(GpuMisses::default())),
-        };
-        let mut gpu = None;
-        let mut accepted = 0;
-        let (mut last, mut painted) = (0, 0);
+        let mut reader = ReceiptReader::new(ticks, presenter, progress);
         loop {
             let mut line = String::new();
             (&mut input).take(LINE_LIMIT).read_line(&mut line)?;
             let line = line.strip_suffix('\n').ok_or("truncated line")?;
-            let mut fields = line.strip_suffix('\r').unwrap_or(line).split(' ');
-            match fields.next() {
-                Some(kind) if kind == tag && gpu.is_none() && frames.len() < ticks as usize => {
-                    let tick = number(fields.next())?.try_into()?;
-                    let decoded = number(fields.next())?;
-                    let paint = number(fields.next())?;
-                    if let Some(misses) = &mut gpu_misses {
-                        misses.record(paint, fields.next())?;
-                        accepted += usize::from(paint != 0);
-                    }
-                    if tick >= ticks
-                        || decoded == 0
-                        || decoded < last
-                        || (paint != 0 && (paint < decoded || paint < painted))
-                        || fields.next().is_some()
-                    {
-                        return Err("invalid frame receipt".into());
-                    }
-                    last = decoded;
-                    painted = painted.max(paint);
-                    if let Some(window) = &progress {
-                        window.complete(tick)?;
-                    }
-                    frames.push((tick, decoded, paint));
-                }
-                Some("STATS")
-                    if gpu.is_none() && accepted > 0 && line.len() + 1 < LINE_LIMIT as usize =>
-                {
-                    let misses = gpu_misses.ok_or("unexpected GPU statistics")?;
-                    let stats = PresentationStats::parse(fields, misses.readiness, accepted)?;
-                    gpu = Some((misses, stats));
-                }
-                Some("DONE")
-                    if gpu.is_some() == gpu_misses.is_some()
-                        && painted != 0
-                        && number(fields.next())? == frames.len() as u64
-                        && fields.next().is_none()
-                        && input.fill_buf()?.is_empty() =>
-                {
-                    return Ok(Self { frames, gpu });
-                }
-                _ => return Err("unexpected decoder receipt".into()),
+            if reader.accept(line, &mut input)? {
+                return Ok(Self {
+                    frames: reader.frames,
+                    gpu: reader.gpu,
+                });
             }
         }
     }
 
     pub fn verify(self, frames: &mut [Frame]) -> Result<Option<(GpuMisses, PresentationStats)>> {
         if self.frames.len() != frames.len() {
-            return Err("receipt count mismatch".into());
+            return Err(ReceiptError::CountMismatch.into());
         }
         for ((tick, decoded, paint), frame) in self.frames.into_iter().zip(frames) {
             if tick != frame.tick {
-                return Err("frame mismatch".into());
+                return Err(ReceiptError::FrameMismatch.into());
             }
             frame.decoded_us = Some(decoded);
             if paint != 0 {
@@ -200,6 +186,102 @@ impl Receipt {
             }
         }
         Ok(self.gpu)
+    }
+}
+
+struct ReceiptReader {
+    ticks: u32,
+    tag: &'static str,
+    progress: Option<Progress>,
+    frames: Vec<(u32, u64, u64)>,
+    gpu_misses: Option<GpuMisses>,
+    gpu: Option<(GpuMisses, PresentationStats)>,
+    accepted: usize,
+    last: u64,
+    painted: u64,
+}
+
+impl ReceiptReader {
+    fn new(ticks: u32, presenter: Presenter, progress: Option<Progress>) -> Self {
+        let (tag, gpu_misses) = match presenter {
+            Presenter::Reference => ("FRAME", None),
+            Presenter::D3d11 => ("GPU", Some(GpuMisses::default())),
+        };
+        Self {
+            ticks,
+            tag,
+            progress,
+            frames: Vec::new(),
+            gpu_misses,
+            gpu: None,
+            accepted: 0,
+            last: 0,
+            painted: 0,
+        }
+    }
+
+    fn accept(&mut self, line: &str, input: &mut impl BufRead) -> Result<bool> {
+        let mut fields = line.strip_suffix('\r').unwrap_or(line).split(' ');
+        match fields.next() {
+            Some(kind) if self.can_read_frame(kind) => {
+                self.frame(fields)?;
+                Ok(false)
+            }
+            Some("STATS") if self.can_read_stats(line) => {
+                let misses = self.gpu_misses.ok_or("unexpected GPU statistics")?;
+                let stats = PresentationStats::parse(fields, misses.readiness, self.accepted)?;
+                self.gpu = Some((misses, stats));
+                Ok(false)
+            }
+            Some("DONE") if self.done(fields, input)? => Ok(true),
+            _ => Err(ReceiptError::UnexpectedReceipt.into()),
+        }
+    }
+
+    fn can_read_frame(&self, kind: &str) -> bool {
+        kind == self.tag && self.gpu.is_none() && self.frames.len() < self.ticks as usize
+    }
+
+    fn can_read_stats(&self, line: &str) -> bool {
+        self.gpu.is_none() && self.accepted > 0 && line.len() + 1 < LINE_LIMIT as usize
+    }
+
+    fn done<'a>(
+        &self,
+        mut fields: impl Iterator<Item = &'a str>,
+        input: &mut impl BufRead,
+    ) -> Result<bool> {
+        Ok(self.gpu.is_some() == self.gpu_misses.is_some()
+            && self.painted != 0
+            && number(fields.next())? == self.frames.len() as u64
+            && fields.next().is_none()
+            && input.fill_buf()?.is_empty())
+    }
+
+    fn frame<'a>(&mut self, mut fields: impl Iterator<Item = &'a str>) -> Result<()> {
+        let tick = number(fields.next())?.try_into()?;
+        let decoded = number(fields.next())?;
+        let paint = number(fields.next())?;
+        if let Some(misses) = &mut self.gpu_misses {
+            misses.record(paint, fields.next())?;
+            self.accepted += usize::from(paint != 0);
+        }
+        if !self.valid_frame(tick, decoded, paint) || fields.next().is_some() {
+            return Err(ReceiptError::InvalidFrame.into());
+        }
+        self.last = decoded;
+        self.painted = self.painted.max(paint);
+        if let Some(window) = &self.progress {
+            window.complete(tick)?;
+        }
+        self.frames.push((tick, decoded, paint));
+        Ok(())
+    }
+    fn valid_frame(&self, tick: u32, decoded: u64, paint: u64) -> bool {
+        tick < self.ticks
+            && decoded != 0
+            && decoded >= self.last
+            && (paint == 0 || (paint >= decoded && paint >= self.painted))
     }
 }
 
@@ -217,6 +299,18 @@ mod tests {
             decoded_us: None,
             paint_us: None,
         }
+    }
+
+    #[test]
+    fn malformed_receipt_preserves_typed_diagnostic() {
+        let error = Receipt::read("FRAME 0 2 1\n".as_bytes(), 1, Presenter::Reference, None)
+            .err()
+            .expect("paint before decode must fail");
+        assert_eq!(error.to_string(), "invalid frame receipt");
+        assert_eq!(
+            super::super::evidence::classify(error.as_ref()),
+            (super::super::evidence::Cause::InvalidReceipt, None)
+        );
     }
 
     #[test]

@@ -51,6 +51,26 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+#[derive(Debug)]
+enum SessionFailure {
+    UnexpectedRecord,
+    AuthorizationWithdrawn,
+    #[cfg(feature = "live-test")]
+    ApprovalChanged,
+}
+
+impl std::fmt::Display for SessionFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UnexpectedRecord => "unexpected session record",
+            Self::AuthorizationWithdrawn => "authorization withdrawn",
+            #[cfg(feature = "live-test")]
+            Self::ApprovalChanged => "approval changed",
+        })
+    }
+}
+impl Error for SessionFailure {}
+
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SESSION: Duration = Duration::from_secs(120);
 
@@ -296,7 +316,7 @@ fn receive<S: Read>(s: &mut S, tag: &[u8; 4], id: &[u8; 16]) -> Result<()> {
     let mut r = [0; 20];
     s.read_exact(&mut r)?;
     if r != record(tag, id) {
-        return Err("unexpected session record".into());
+        return Err(Box::new(SessionFailure::UnexpectedRecord));
     }
     Ok(())
 }
@@ -344,20 +364,31 @@ fn open_client_inner(
         profile,
         || cancel.load(Ordering::Acquire),
         opening,
-        fail_on_contention,
-        Route::Saved,
-        None,
+        ClientOptions {
+            fail_on_contention,
+            route: Route::Saved,
+            control: None,
+        },
     )
+}
+
+struct ClientOptions<'a, 'b> {
+    fail_on_contention: bool,
+    route: Route,
+    control: Option<&'a Events<'b>>,
 }
 
 fn open_client_while(
     profile: Profile,
     cancelled: impl Fn() -> bool,
     opening: &[u8; 4],
-    fail_on_contention: bool,
-    route: Route,
-    control: Option<&Events<'_>>,
+    options: ClientOptions<'_, '_>,
 ) -> Result<(Profile, ClientStream, SessionId)> {
+    let ClientOptions {
+        fail_on_contention,
+        route,
+        control,
+    } = options;
     if profile.role != Role::Laptop {
         return Err("laptop profile required".into());
     }
@@ -372,30 +403,32 @@ fn open_client_while(
     if cancelled() {
         return Err("cancelled".into());
     }
-    let (endpoint, connect_timeout) = match route {
-        Route::Saved => (profile.host, IO_TIMEOUT),
-        #[cfg(feature = "live-test")]
-        Route::Discovery => {
-            let active = || {
-                if cancelled() {
-                    return Err("cancelled".into());
-                }
-                authorize(&mut || Ok(()))
-            };
-            let endpoint =
-                discovery::discover(&profile, opening, Instant::now() + IO_TIMEOUT, active)?;
-            active()?;
-            if endpoint.ip() != profile.host.ip() || endpoint.port() == 0 {
-                return Err("discovered socket address does not match enrolled host".into());
-            }
-            // Finish a single private LAN dial within the Stop cleanup budget.
-            (endpoint, Duration::from_secs(1))
+    let (endpoint, connect_timeout) =
+        client_endpoint(&profile, opening, route, &cancelled, &authorize)?;
+    let mut s = client_handshake(&profile, endpoint, connect_timeout, control, &cancelled)?;
+    let mut id = [0; 16];
+    SystemRandom::new()
+        .fill(&mut id)
+        .map_err(|_| "random source failed")?;
+    authorize(&mut || {
+        if cancelled() {
+            return Err("cancelled".into());
         }
-    };
+        write_record(&mut s, opening, &id)
+    })?;
+    receive(&mut s, b"ACK!", &id)?;
+    Ok((profile, s, id))
+}
+
+fn client_handshake(
+    profile: &Profile,
+    endpoint: SocketAddr,
+    connect_timeout: Duration,
+    control: Option<&Events<'_>>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<ClientStream> {
     let tcp = TcpStream::connect_timeout(&endpoint, connect_timeout)?;
-    if tcp.local_addr()?.ip() != IpAddr::V4(profile.client_ip) || tcp.peer_addr()? != endpoint {
-        return Err("socket endpoint does not match enrolled pair".into());
-    }
+    validate_client_socket(&tcp, profile, endpoint)?;
     let mut socket = DeadlineSocket::new(tcp);
     if let Some(control) = control {
         control.prepare_io(&mut socket)?;
@@ -419,19 +452,43 @@ fn open_client_while(
         return Err("cancelled".into());
     }
     socket.phase(IO_TIMEOUT, IO_TIMEOUT);
-    let mut s = StreamOwned::new(conn, socket);
-    let mut id = [0; 16];
-    SystemRandom::new()
-        .fill(&mut id)
-        .map_err(|_| "random source failed")?;
-    authorize(&mut || {
-        if cancelled() {
-            return Err("cancelled".into());
+    Ok(StreamOwned::new(conn, socket))
+}
+
+fn validate_client_socket(tcp: &TcpStream, profile: &Profile, endpoint: SocketAddr) -> Result<()> {
+    if tcp.local_addr()?.ip() != IpAddr::V4(profile.client_ip) || tcp.peer_addr()? != endpoint {
+        return Err("socket endpoint does not match enrolled pair".into());
+    }
+    Ok(())
+}
+
+fn client_endpoint(
+    profile: &Profile,
+    _opening: &[u8; 4],
+    route: Route,
+    _cancelled: &impl Fn() -> bool,
+    _authorize: &impl Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+) -> Result<(SocketAddr, Duration)> {
+    Ok(match route {
+        Route::Saved => (profile.host, IO_TIMEOUT),
+        #[cfg(feature = "live-test")]
+        Route::Discovery => {
+            let active = || {
+                if _cancelled() {
+                    return Err("cancelled".into());
+                }
+                _authorize(&mut || Ok(()))
+            };
+            let endpoint =
+                discovery::discover(profile, _opening, Instant::now() + IO_TIMEOUT, active)?;
+            active()?;
+            if endpoint.ip() != profile.host.ip() || endpoint.port() == 0 {
+                return Err("discovered socket address does not match enrolled host".into());
+            }
+            // Finish a single private LAN dial within the Stop cleanup budget.
+            (endpoint, Duration::from_secs(1))
         }
-        write_record(&mut s, opening, &id)
-    })?;
-    receive(&mut s, b"ACK!", &id)?;
-    Ok((profile, s, id))
+    })
 }
 
 /// The authenticated host ended this no-media session. An ordinary socket
@@ -448,47 +505,90 @@ impl Error for HostStopped {}
 
 /// A fresh profile and a full handshake are mandatory for every attempt.
 pub fn connect(dir: &Path, cancel: &AtomicBool, connected: impl FnOnce()) -> Result<()> {
-    let (profile, mut s, id) = open_client(dir, cancel, b"OPEN")?;
+    let (profile, s, id) = open_client(dir, cancel, b"OPEN")?;
     if !cancel.load(Ordering::Acquire) {
         profile.authorized(|| Ok(()))?;
         connected();
     }
-    let mut deadline = Instant::now() + MAX_SESSION;
-    let stop = record(b"STOP", &id);
+    await_host_stop(&profile, s, id, cancel)
+}
+
+fn await_host_stop(
+    profile: &Profile,
+    mut s: ClientStream,
+    id: SessionId,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let mut stop = StopRecord {
+        deadline: Instant::now() + MAX_SESSION,
+        expected: record(b"STOP", &id),
+        ending: [0; 21],
+        received: 0,
+    };
     // Allow TLS fragmentation but reject any extra byte in the same read.
-    let mut ending = [0; 21];
-    let mut received = 0;
     // A timed-out blocking Winsock receive must not be reused. Poll only
     // while idle, then restore blocking mode for the bounded close exchange.
     s.sock.phase(MAX_SESSION + IO_TIMEOUT, IO_TIMEOUT);
     s.sock.tcp.set_nonblocking(true)?;
-    while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
+    poll_host_stop(profile, &mut s, cancel, &mut stop)?;
+    if stop.received != 0 {
+        return Err("incomplete session record".into());
+    }
+    s.sock.tcp.set_nonblocking(false)?;
+    close_client(profile, s, id)
+}
+
+struct StopRecord {
+    deadline: Instant,
+    expected: [u8; 20],
+    ending: [u8; 21],
+    received: usize,
+}
+
+fn poll_host_stop(
+    profile: &Profile,
+    s: &mut ClientStream,
+    cancel: &AtomicBool,
+    stop: &mut StopRecord,
+) -> Result<()> {
+    while !cancel.load(Ordering::Acquire) && Instant::now() < stop.deadline {
         profile.authorized(|| Ok(()))?;
-        match s.read(&mut ending[received..]) {
+        match s.read(&mut stop.ending[stop.received..]) {
             Ok(0) => return Err("unexpected EOF".into()),
-            Ok(n) => {
-                if received == 0 {
-                    deadline = deadline.min(Instant::now() + IO_TIMEOUT);
-                }
-                received += n;
-                if !stop.starts_with(&ending[..received]) {
-                    return Err("unexpected session record".into());
-                }
-                if received == stop.len() {
-                    return Err(Box::new(HostStopped));
-                }
-            }
+            Ok(n) => check_stop_fragment(
+                &stop.expected,
+                &stop.ending,
+                &mut stop.received,
+                &mut stop.deadline,
+                n,
+            )?,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => return Err(e.into()),
         }
     }
-    if received != 0 {
-        return Err("incomplete session record".into());
+    Ok(())
+}
+
+fn check_stop_fragment(
+    stop: &[u8; 20],
+    ending: &[u8; 21],
+    received: &mut usize,
+    deadline: &mut Instant,
+    count: usize,
+) -> Result<()> {
+    if *received == 0 {
+        *deadline = (*deadline).min(Instant::now() + IO_TIMEOUT);
     }
-    s.sock.tcp.set_nonblocking(false)?;
-    close_client(&profile, s, id)
+    *received += count;
+    if !stop.starts_with(&ending[..*received]) {
+        return Err(Box::new(SessionFailure::UnexpectedRecord));
+    }
+    if *received == stop.len() {
+        return Err(Box::new(HostStopped));
+    }
+    Ok(())
 }
 
 fn close_client(profile: &Profile, s: ClientStream, id: SessionId) -> Result<()> {
@@ -531,79 +631,58 @@ fn open_host_inner(
     opening: &[u8; 4],
     status: &mut Events<'_>,
 ) -> Result<(Profile, HostStream, SessionId)> {
-    open_host_while(dir, window, opening, Route::Saved, status, None, |_| true)
+    open_host_while(
+        dir,
+        window,
+        opening,
+        HostOptions {
+            route: Route::Saved,
+            status,
+            log: None,
+        },
+        |_| true,
+    )
+}
+
+struct HostOptions<'a, 'b> {
+    route: Route,
+    status: &'a mut Events<'b>,
+    log: Option<&'a mut dyn Write>,
 }
 
 fn open_host_while(
     dir: &Path,
     window: Duration,
     opening: &[u8; 4],
-    route: Route,
-    status: &mut Events<'_>,
-    mut log: Option<&mut dyn Write>,
+    options: HostOptions<'_, '_>,
     active: impl Fn(&Profile) -> bool,
 ) -> Result<(Profile, HostStream, SessionId)> {
-    if window.is_zero() || window > Duration::from_secs(300) {
-        return Err("listener window must be 1..300 seconds".into());
-    }
-    let profile = Profile::load(dir, Role::Host)?;
-    if !active(&profile) {
-        return Err("listener cancelled".into());
-    }
-    let (listener, deadline) = status.bind(&profile, window, route.listen_address(profile.host))?;
-    listener.set_nonblocking(true)?;
-    let local = listener.local_addr()?;
-    #[cfg(feature = "live-test")]
-    let mut discovery = match route {
-        Route::Saved => None,
-        Route::Discovery => Some(status.authorized(&profile, || {
-            host::bind_discovery(&profile, opening, local, deadline)
-        })?),
-    };
-    #[cfg(feature = "live-test")]
-    let mut offered = discovery.is_none();
-    status.waiting(window)?;
-    if let Some(out) = log.as_mut() {
-        Events::Console(out).waiting(window)?;
-    }
-    let (socket, peer) = loop {
-        if !active(&profile) || Instant::now() >= deadline {
-            return Err(Box::new(ListenerExpired));
-        }
-        status.authorized(&profile, || {
-            #[cfg(feature = "live-test")]
-            if let Some(discovery) = &mut discovery {
-                offered |= discovery.poll(&profile, deadline)?;
-            }
-            Ok(())
-        })?;
-        #[cfg(feature = "live-test")]
-        if !offered {
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
-        }
-        match listener.accept() {
-            #[cfg(feature = "live-test")]
-            Ok((_, peer))
-                if route == Route::Discovery && peer.ip() != IpAddr::V4(profile.client_ip) =>
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Ok(v) if Instant::now() < deadline => break v,
-            Ok(_) => return Err(Box::new(ListenerExpired)),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50))
-            }
-            Err(e) => return Err(e.into()),
-        }
-    };
-    drop(listener);
-    #[cfg(feature = "live-test")]
-    drop(discovery);
+    let mut options = options;
+    let (profile, socket, peer, local) = accept_host(dir, window, opening, &mut options, &active)?;
+    let HostOptions { status, log, .. } = options;
     status.authenticating()?;
     if let Some(out) = log {
         Events::Console(out).authenticating()?;
     }
+    let mut s = host_handshake(&profile, socket, peer, local, status)?;
+    status.authorized(&profile, || Ok(()))?;
+    let mut open = [0; 20];
+    s.read_exact(&mut open)?;
+    if &open[..4] != opening {
+        return Err("unexpected opening record".into());
+    }
+    let id: [u8; 16] = open[4..].try_into()?;
+    status.authorized(&profile, || write_record(&mut s, b"ACK!", &id))?;
+    Ok((profile, s, id))
+}
+
+fn host_handshake(
+    profile: &Profile,
+    socket: TcpStream,
+    peer: SocketAddr,
+    local: SocketAddr,
+    status: &Events<'_>,
+) -> Result<HostStream> {
     if peer.ip() != IpAddr::V4(profile.client_ip) || socket.local_addr()? != local {
         return Err("socket endpoint does not match enrolled pair".into());
     }
@@ -621,16 +700,129 @@ fn open_host_while(
         peer.ip(),
     )?;
     socket.phase(IO_TIMEOUT, IO_TIMEOUT);
-    let mut s = StreamOwned::new(conn, socket);
-    status.authorized(&profile, || Ok(()))?;
-    let mut open = [0; 20];
-    s.read_exact(&mut open)?;
-    if &open[..4] != opening {
-        return Err("unexpected opening record".into());
+    Ok(StreamOwned::new(conn, socket))
+}
+
+fn accept_host(
+    dir: &Path,
+    window: Duration,
+    _opening: &[u8; 4],
+    options: &mut HostOptions<'_, '_>,
+    active: &impl Fn(&Profile) -> bool,
+) -> Result<(Profile, TcpStream, SocketAddr, SocketAddr)> {
+    let HostOptions { route, status, log } = options;
+    let route = *route;
+    let profile = host_profile(dir, window, active)?;
+    let (listener, deadline) = status.bind(&profile, window, route.listen_address(profile.host))?;
+    listener.set_nonblocking(true)?;
+    let local = listener.local_addr()?;
+    #[cfg(feature = "live-test")]
+    let mut discovery = match route {
+        Route::Saved => None,
+        Route::Discovery => Some(status.authorized(&profile, || {
+            host::bind_discovery(&profile, _opening, local, deadline)
+        })?),
+    };
+    #[cfg(feature = "live-test")]
+    let mut offered = discovery.is_none();
+    status.waiting(window)?;
+    if let Some(out) = log.as_mut() {
+        Events::Console(out).waiting(window)?;
     }
-    let id: [u8; 16] = open[4..].try_into()?;
-    status.authorized(&profile, || write_record(&mut s, b"ACK!", &id))?;
-    Ok((profile, s, id))
+    let mut admission = Admission {
+        listener: &listener,
+        profile: &profile,
+        deadline,
+        #[cfg(feature = "live-test")]
+        route,
+        status,
+        #[cfg(feature = "live-test")]
+        discovery: &mut discovery,
+        #[cfg(feature = "live-test")]
+        offered: &mut offered,
+    };
+    let (socket, peer) = admission.wait(active)?;
+    drop(listener);
+    #[cfg(feature = "live-test")]
+    drop(discovery);
+    Ok((profile, socket, peer, local))
+}
+
+fn host_profile(
+    dir: &Path,
+    window: Duration,
+    active: &impl Fn(&Profile) -> bool,
+) -> Result<Profile> {
+    if window.is_zero() || window > Duration::from_secs(300) {
+        return Err("listener window must be 1..300 seconds".into());
+    }
+    let profile = Profile::load(dir, Role::Host)?;
+    if !active(&profile) {
+        return Err("listener cancelled".into());
+    }
+    Ok(profile)
+}
+
+struct Admission<'a, 'b> {
+    listener: &'a std::net::TcpListener,
+    profile: &'a Profile,
+    deadline: Instant,
+    #[cfg(feature = "live-test")]
+    route: Route,
+    status: &'a mut Events<'b>,
+    #[cfg(feature = "live-test")]
+    discovery: &'a mut Option<discovery::HostDiscovery>,
+    #[cfg(feature = "live-test")]
+    offered: &'a mut bool,
+}
+
+impl Admission<'_, '_> {
+    fn wait(&mut self, active: &impl Fn(&Profile) -> bool) -> Result<(TcpStream, SocketAddr)> {
+        loop {
+            if !active(self.profile) || Instant::now() >= self.deadline {
+                return Err(Box::new(ListenerExpired));
+            }
+            self.poll_discovery()?;
+            #[cfg(feature = "live-test")]
+            if !*self.offered {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            if let Some(accepted) = self.accept()? {
+                return Ok(accepted);
+            }
+        }
+    }
+
+    fn poll_discovery(&mut self) -> Result<()> {
+        self.status.authorized(self.profile, || {
+            #[cfg(feature = "live-test")]
+            if let Some(discovery) = &mut self.discovery {
+                *self.offered |= discovery.poll(self.profile, self.deadline)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn accept(&self) -> Result<Option<(TcpStream, SocketAddr)>> {
+        match self.listener.accept() {
+            #[cfg(feature = "live-test")]
+            Ok((_, peer))
+                if self.route == Route::Discovery
+                    && peer.ip() != IpAddr::V4(self.profile.client_ip) =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+                Ok(None)
+            }
+            Ok(v) if Instant::now() < self.deadline => Ok(Some(v)),
+            Ok(_) => Err(Box::new(ListenerExpired)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
 }
 
 /// One listener, one client, one bounded session. No retry or concurrent admission.
@@ -684,7 +876,7 @@ fn await_client_close(
         }
     }
     if close != record(b"CLOS", &id) {
-        return Err("unexpected session record".into());
+        return Err(Box::new(SessionFailure::UnexpectedRecord));
     }
     status.stopping()
 }

@@ -356,6 +356,11 @@ mod tests {
         DataReader::FromBuffer(&data)?.ReadBytes(&mut bytes)?;
         assert_eq!(bytes, UUID);
 
+        payload_round_trip(kind)?;
+        Ok(())
+    }
+
+    fn payload_round_trip(kind: u8) -> WinResult<()> {
         let host = Lan::new(Ipv4Addr::new(192, 168, 1, 21), 24, 1).unwrap();
         let ad = payload(host)?;
         let start = SystemTime::now();

@@ -68,7 +68,26 @@ function Codes({ codes, finish }: { codes: string[]; finish: () => void }) {
   );
 }
 
-export function ManageAccount({ page, session, cancel, close, go, fail, done, changed }: ManageProps) {
+const securityPrompts = {
+  enable: {
+    title: "Set up two-factor authentication",
+    text: "Confirm your password to link an authenticator app. Setup expires in 10 minutes.",
+    action: "Continue",
+  },
+  replace: {
+    title: "Replace recovery codes?",
+    text: "All existing recovery codes will stop working immediately. Confirm your password to generate a new set.",
+    action: "Replace codes",
+  },
+  disable: {
+    title: "Turn off two-factor authentication?",
+    text: "You’ll only need your password to sign in. Existing authenticator and recovery codes will stop working. Confirm your password to continue.",
+    action: "Turn off 2FA",
+  },
+} as const;
+
+export function ManageAccount(props: ManageProps) {
+  const { page, session, cancel, go, fail, done } = props;
   const { kind } = page;
   const { user } = session;
   const userId = user.id;
@@ -110,25 +129,9 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
       const setup = kind === "enable";
       const replace = kind === "replace";
       return (
-        <Frame
-          icon="shield"
-          title={
-            setup
-              ? "Set up two-factor authentication"
-              : replace
-                ? "Replace recovery codes?"
-                : "Turn off two-factor authentication?"
-          }
-          text={
-            setup
-              ? "Confirm your password to link an authenticator app. Setup expires in 10 minutes."
-              : replace
-                ? "All existing recovery codes will stop working immediately. Confirm your password to generate a new set."
-                : "You’ll only need your password to sign in. Existing authenticator and recovery codes will stop working. Confirm your password to continue."
-          }
-        >
+        <Frame icon="shield" title={securityPrompts[page.kind].title} text={securityPrompts[page.kind].text}>
           <Form
-            action={setup ? "Continue" : replace ? "Replace codes" : "Turn off 2FA"}
+            action={securityPrompts[page.kind].action}
             fail={fail}
             send={async (get, signal) => {
               const password = get("password");
@@ -151,6 +154,16 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
         </Frame>
       );
     }
+    default:
+      return <ManageSetup {...props} />;
+  }
+}
+
+function ManageSetup({ page, session, close, go, fail, done, changed }: ManageProps) {
+  const { kind } = page;
+  const { user } = session;
+  const userId = user.id;
+  switch (page.kind) {
     case "scan":
     case "manual": {
       const { setup } = page;
@@ -248,5 +261,7 @@ export function ManageAccount({ page, session, cancel, close, go, fail, done, ch
           </Button>
         </Frame>
       );
+    default:
+      return null;
   }
 }

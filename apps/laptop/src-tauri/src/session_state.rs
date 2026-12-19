@@ -182,19 +182,8 @@ impl<P: Eq> SessionState<P> {
         if active.pc.as_ref() != Some(current) {
             return Completion::PairingChanged;
         }
-        if token.load(Ordering::Acquire) {
-            if !active.connected {
-                return Completion::Cancelled;
-            }
-            if outcome != Outcome::Clean {
-                return Completion::CloseFailed;
-            }
-        }
-        if outcome == Outcome::Clean {
-            return Completion::Disconnected;
-        }
-        if outcome == Outcome::HostStopped {
-            return Completion::HostStopped;
+        if let Some(completion) = stopped_completion(token, &active, &outcome) {
+            return completion;
         }
         if active.action == Action::Connect {
             self.retry = active.pc;
@@ -204,6 +193,26 @@ impl<P: Eq> SessionState<P> {
             _ if active.connected => Completion::Lost,
             _ => Completion::Failed,
         }
+    }
+}
+
+fn stopped_completion<P>(
+    token: &Token,
+    active: &Attempt<P>,
+    outcome: &Outcome,
+) -> Option<Completion> {
+    if token.load(Ordering::Acquire) {
+        if !active.connected {
+            return Some(Completion::Cancelled);
+        }
+        if *outcome != Outcome::Clean {
+            return Some(Completion::CloseFailed);
+        }
+    }
+    match outcome {
+        Outcome::Clean => Some(Completion::Disconnected),
+        Outcome::HostStopped => Some(Completion::HostStopped),
+        _ => None,
     }
 }
 

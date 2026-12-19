@@ -78,9 +78,12 @@ function Summary({ report }: { report: Report }) {
   );
 }
 
+type View = "home" | "result" | "summary";
+type Request = (action: Action) => unknown;
+
 function App() {
   const { session, request: send } = useSetup<Action, Session>(replay);
-  const [view, setView] = useState<"home" | "result" | "summary">("result");
+  const [view, setView] = useState<View>("result");
   const main = useRef<HTMLElement>(null);
 
   function request(action: Action) {
@@ -95,7 +98,6 @@ function App() {
   }, [session.kind, view]);
 
   const last = session.kind === "ended" ? session.report : undefined;
-  const [title, advice] = last ? outcome(last) : [];
   return (
     <SetupWindow
       title="Laptop setup test"
@@ -105,23 +107,7 @@ function App() {
         {(session.kind === "idle" || (last && view === "home")) && (
           <Home previous={last} start={() => void request("setup_start")} />
         )}
-        {session.kind === "active" && (
-          <>
-            <div role="status">
-              <Heading>{progress[session.stage]}</Heading>
-            </div>
-            <p>
-              Approve only this test on the laptop. Look for color bars and a moving counter in the player.
-            </p>
-            <p>
-              The launcher allows 120 seconds plus cleanup. Stop cancels the attempt, including a pending
-              approval. Closing this window during a test requests the same stop.
-            </p>
-            <Button disabled={session.stage === "stopping"} onClick={() => void request("setup_stop")}>
-              {session.stage === "stopping" ? "Stopping…" : "Stop test"}
-            </Button>
-          </>
-        )}
+        {session.kind === "active" && <ActiveSession session={session} request={request} />}
         {session.kind === "unknown" && (
           <>
             <div role="alert">
@@ -157,32 +143,71 @@ function App() {
             </p>
           </>
         )}
-        {last && (
-          <>
-            {view !== "home" && (
-              <>
-                <Heading>{view === "summary" ? "Last session" : title}</Heading>
-                {view === "summary" && <strong>{title}</strong>}
-                <p>{advice}</p>
-                <p>Confirm both laptop programs, the gaming PC host and listener have stopped.</p>
-                {view === "summary" && <Summary report={last} />}
-              </>
-            )}
-            <Actions>
-              {view !== "home" && <Button onClick={() => setView("home")}>Back to home</Button>}
-              {view !== "summary" && (
-                <Button variant="secondary" onClick={() => setView("summary")}>
-                  Last session
-                </Button>
-              )}
-              <Button variant="secondary" onClick={() => void request("setup_clear")}>
-                Clear result
-              </Button>
-            </Actions>
-          </>
-        )}
+        {last && <ResultPanel last={last} view={view} setView={setView} request={request} />}
       </Screen>
     </SetupWindow>
+  );
+}
+
+function ActiveSession({
+  session,
+  request,
+}: {
+  session: Extract<Session, { kind: "active" }>;
+  request: Request;
+}) {
+  return (
+    <>
+      <div role="status">
+        <Heading>{progress[session.stage]}</Heading>
+      </div>
+      <p>Approve only this test on the laptop. Look for color bars and a moving counter in the player.</p>
+      <p>
+        The launcher allows 120 seconds plus cleanup. Stop cancels the attempt, including a pending approval.
+        Closing this window during a test requests the same stop.
+      </p>
+      <Button disabled={session.stage === "stopping"} onClick={() => void request("setup_stop")}>
+        {session.stage === "stopping" ? "Stopping…" : "Stop test"}
+      </Button>
+    </>
+  );
+}
+
+function ResultPanel({
+  last,
+  view,
+  setView,
+  request,
+}: {
+  last: Report;
+  view: View;
+  setView: (view: View) => void;
+  request: Request;
+}) {
+  const [title, advice] = outcome(last);
+  return (
+    <>
+      {view !== "home" && (
+        <>
+          <Heading>{view === "summary" ? "Last session" : title}</Heading>
+          {view === "summary" && <strong>{title}</strong>}
+          <p>{advice}</p>
+          <p>Confirm both laptop programs, the gaming PC host and listener have stopped.</p>
+          {view === "summary" && <Summary report={last} />}
+        </>
+      )}
+      <Actions>
+        {view !== "home" && <Button onClick={() => setView("home")}>Back to home</Button>}
+        {view !== "summary" && (
+          <Button variant="secondary" onClick={() => setView("summary")}>
+            Last session
+          </Button>
+        )}
+        <Button variant="secondary" onClick={() => void request("setup_clear")}>
+          Clear result
+        </Button>
+      </Actions>
+    </>
   );
 }
 

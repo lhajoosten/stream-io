@@ -43,6 +43,14 @@ thread_local! {
     static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
 }
 
+#[derive(Clone, Copy)]
+struct Bounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct WinRect {
@@ -116,11 +124,25 @@ impl Surface {
         if width < pane::WIDTH as i32 || height < pane::HEIGHT as i32 {
             return Err("owned media geometry is too small to paint".into());
         }
-        self.place(parent, i32::try_from(x)?, 0, width, height)
+        self.place(
+            parent,
+            Bounds {
+                x: i32::try_from(x)?,
+                y: 0,
+                width,
+                height,
+            },
+        )
     }
 
     /// Reposition and independently remeasure the native Win32 child.
-    fn place(&self, parent: isize, x: i32, y: i32, width: i32, height: i32) -> Trial<()> {
+    fn place(&self, parent: isize, bounds: Bounds) -> Trial<()> {
+        let Bounds {
+            x,
+            y,
+            width,
+            height,
+        } = bounds;
         let child = self.child.0;
         if !pane::owned(parent)
             || !pane::owned(child)
@@ -203,11 +225,15 @@ impl DiagnosticsMenu {
         let age = row("Sample age    Unknown (no marker)")?;
         let count = row("Unique software markers    Unknown")?;
         let cadence = row("Presentation cadence    Unknown (need two markers)")?;
-        row("Network RTT    Unavailable")?;
-        row("TCP retransmissions    Unavailable")?;
-        row("Packet loss    Unavailable")?;
-        row("Media arrival variation    Unavailable")?;
-        row("Capture-to-presentation latency    Unavailable")?;
+        for label in [
+            "Network RTT    Unavailable",
+            "TCP retransmissions    Unavailable",
+            "Packet loss    Unavailable",
+            "Media arrival variation    Unavailable",
+            "Capture-to-presentation latency    Unavailable",
+        ] {
+            row(label)?;
+        }
         Ok(Self {
             connection: Submenu::with_items(app, "Connection", true, &[&panel])?,
             phase,
@@ -218,27 +244,7 @@ impl DiagnosticsMenu {
     }
 
     fn render(&self, snapshot: ClipSnapshot) -> tauri::Result<()> {
-        let (age, count) = match snapshot.reading {
-            Reading::WaitingForWindow => ("Unknown (no marker)".into(), "Unknown".into()),
-            Reading::Stale { age } => (
-                format!("{} s (stale)", age.as_secs()),
-                "Unknown (stale)".into(),
-            ),
-            Reading::Fresh {
-                age,
-                unique_presentations_in_window: n,
-                ..
-            } => {
-                let age = if snapshot.phase == Status::Complete {
-                    format!("{} ms at completion", age.as_millis())
-                } else if age.as_secs() == 0 {
-                    "< 1 s".into()
-                } else {
-                    format!("{} s", age.as_secs())
-                };
-                (age, n.to_string())
-            }
-        };
+        let (age, count) = reading_labels(snapshot);
         let cadence = match (snapshot.cadence(), snapshot.span) {
             (Some(rate), Some(span)) => format!("{rate:.2} fps over {} ms", span.as_millis()),
             _ if matches!(snapshot.reading, Reading::Stale { .. }) => "Unknown (stale)".into(),
@@ -251,6 +257,30 @@ impl DiagnosticsMenu {
             .set_text(format!("Presentation cadence    {cadence}"))?;
         self.phase
             .set_text(format!("Phase    {:?}", snapshot.phase))
+    }
+}
+
+fn reading_labels(snapshot: ClipSnapshot) -> (String, String) {
+    match snapshot.reading {
+        Reading::WaitingForWindow => ("Unknown (no marker)".into(), "Unknown".into()),
+        Reading::Stale { age } => (
+            format!("{} s (stale)", age.as_secs()),
+            "Unknown (stale)".into(),
+        ),
+        Reading::Fresh {
+            age,
+            unique_presentations_in_window: n,
+            ..
+        } => {
+            let age = if snapshot.phase == Status::Complete {
+                format!("{} ms at completion", age.as_millis())
+            } else if age.as_secs() == 0 {
+                "< 1 s".into()
+            } else {
+                format!("{} s", age.as_secs())
+            };
+            (age, n.to_string())
+        }
     }
 }
 
@@ -435,7 +465,11 @@ impl Player {
         if unsafe { IsIconic(self.parent) } == 0 {
             self.fit_webview(self.window.inner_size()?, false)?;
         }
-        self.set_status(match outcome {
+        self.set_status(self.completion_status(outcome))
+    }
+
+    fn completion_status(&self, outcome: Outcome) -> Status {
+        match outcome {
             _ if self.unavailable => Status::Unavailable,
             Outcome::Stopped if self.source.is_none() && self.attempted_decode => {
                 Status::Unavailable
@@ -443,15 +477,10 @@ impl Player {
             Outcome::Stopped => Status::Stopped,
             Outcome::Completed => Status::Complete,
             Outcome::Failed => Status::Unavailable,
-        })
+        }
     }
 
-    fn pulse(&mut self) -> Trial<()> {
-        self.reap_finished()?;
-        let Some(session) = self.active else {
-            return self.disarm_timer();
-        };
-
+    fn finish_cleanup(&mut self, session: Session) -> Trial<bool> {
         if let Some(outcome) = self.policy.cleanup(session) {
             if self.worker.is_none() {
                 self.finish(session, outcome)?;
@@ -462,16 +491,97 @@ impl Player {
                 self.unavailable = true;
                 self.set_status(Status::Unavailable)?;
             }
-            return Ok(());
+            return Ok(true);
         }
+        Ok(false)
+    }
 
-        let now = self.clock.elapsed() / SLOW_MOTION;
+    fn ensure_surface(
+        &mut self,
+        session: Session,
+        size: PhysicalSize<u32>,
+        now: Duration,
+    ) -> Trial<bool> {
+        if self.surface.is_none() {
+            let Some(frames) = self.source.as_ref() else {
+                if self.started_at.elapsed() > PREPARATION_LIMIT {
+                    return Err("fixed clip preparation exceeded the budget".into());
+                }
+                return Ok(false);
+            };
+            self.fit_webview(size, true)?;
+            self.surface = Some(Surface::open(self.parent, size, frames.clone())?);
+            self.layout = size;
+            if !self.policy.ready(session, now) {
+                return Err("could not attach the fixed preview".into());
+            }
+        }
+        Ok(true)
+    }
+
+    fn paint_visible(
+        &mut self,
+        session: Session,
+        size: PhysicalSize<u32>,
+        now: Duration,
+    ) -> Trial<()> {
+        if let Some(surface) = self.surface.as_ref() {
+            if size != self.layout || self.status == Status::Paused {
+                self.policy.visibility(session, false, now);
+                surface.painter.pause(self.paints).map_err(|why| why.0)?;
+                self.fit_webview(size, true)?;
+                surface.apply_split(self.parent, size)?;
+                unsafe { pane::ShowWindow(surface.child.0, 4) };
+                self.layout = size;
+            }
+        }
+        if self.surface.is_some() {
+            self.paint_next(session, now)?;
+        }
+        Ok(())
+    }
+
+    fn paint_next(&mut self, session: Session, now: Duration) -> Trial<()> {
+        self.policy.visibility(session, true, now);
+        if let Some(permit) = self.policy.next_paint(session, now) {
+            if !self.policy.owns_paint(permit) {
+                return Err("stale fixed media paint permit".into());
+            }
+            self.surface
+                .as_ref()
+                .ok_or("missing fixed media surface")?
+                .painter
+                .paint(permit.index())
+                .map_err(|why| why.0)?;
+            if !self.policy.painted(permit) {
+                return Err("fixed media paint acknowledgement rejected".into());
+            }
+            self.paints += 1;
+            // Observe the policy's exact accepted index on the unscaled
+            // monotonic clock. Repaints and rejected permits never enter.
+            self.sampler.transition(Status::Playing);
+            self.sampler
+                .acknowledged(permit.index(), self.clock.elapsed());
+            self.refresh_diagnostics();
+            self.set_status(Status::Playing)?;
+        } else if self.status == Status::Playing && self.clock.elapsed() >= self.next_refresh {
+            self.refresh_diagnostics();
+        }
+        Ok(())
+    }
+
+    fn visible_size(
+        &mut self,
+        session: Session,
+        now: Duration,
+    ) -> Trial<Option<PhysicalSize<u32>>> {
         if unsafe { IsIconic(self.parent) } != 0 {
             self.policy.visibility(session, false, now);
             if let Some(surface) = self.surface.as_ref() {
                 surface.painter.pause(self.paints).map_err(|why| why.0)?;
             }
-            return self.set_status(Status::Paused);
+            self.set_status(Status::Paused)?;
+            return Ok(None);
         }
 
         let size = self.window.inner_size()?;
@@ -484,21 +594,28 @@ impl Player {
                 unsafe { pane::ShowWindow(surface.child.0, 0) };
             }
             self.fit_webview(size, false)?;
-            return self.set_status(Status::Paused);
+            self.set_status(Status::Paused)?;
+            return Ok(None);
         }
-        if self.surface.is_none() {
-            let Some(frames) = self.source.as_ref() else {
-                if self.started_at.elapsed() > PREPARATION_LIMIT {
-                    return Err("fixed clip preparation exceeded the budget".into());
-                }
-                return Ok(());
-            };
-            self.fit_webview(size, true)?;
-            self.surface = Some(Surface::open(self.parent, size, frames.clone())?);
-            self.layout = size;
-            if !self.policy.ready(session, now) {
-                return Err("could not attach the fixed preview".into());
-            }
+        Ok(Some(size))
+    }
+
+    fn pulse(&mut self) -> Trial<()> {
+        self.reap_finished()?;
+        let Some(session) = self.active else {
+            return self.disarm_timer();
+        };
+
+        if self.finish_cleanup(session)? {
+            return Ok(());
+        }
+
+        let now = self.clock.elapsed() / SLOW_MOTION;
+        let Some(size) = self.visible_size(session, now)? else {
+            return Ok(());
+        };
+        if !self.ensure_surface(session, size, now)? {
+            return Ok(());
         }
         if size != self.layout {
             // A synchronous resize pauses the painter without changing the
@@ -507,36 +624,7 @@ impl Player {
             self.sampler.transition(self.status);
             self.refresh_diagnostics();
         }
-        if let Some(surface) = self.surface.as_ref() {
-            if size != self.layout || self.status == Status::Paused {
-                self.policy.visibility(session, false, now);
-                surface.painter.pause(self.paints).map_err(|why| why.0)?;
-                self.fit_webview(size, true)?;
-                surface.apply_split(self.parent, size)?;
-                unsafe { pane::ShowWindow(surface.child.0, 4) };
-                self.layout = size;
-            }
-            self.policy.visibility(session, true, now);
-            if let Some(permit) = self.policy.next_paint(session, now) {
-                if !self.policy.owns_paint(permit) {
-                    return Err("stale fixed media paint permit".into());
-                }
-                surface.painter.paint(permit.index()).map_err(|why| why.0)?;
-                if !self.policy.painted(permit) {
-                    return Err("fixed media paint acknowledgement rejected".into());
-                }
-                self.paints += 1;
-                // Observe the policy's exact accepted index on the unscaled
-                // monotonic clock. Repaints and rejected permits never enter.
-                self.sampler.transition(Status::Playing);
-                self.sampler
-                    .acknowledged(permit.index(), self.clock.elapsed());
-                self.refresh_diagnostics();
-                self.set_status(Status::Playing)?;
-            } else if self.status == Status::Playing && self.clock.elapsed() >= self.next_refresh {
-                self.refresh_diagnostics();
-            }
-        }
+        self.paint_visible(session, size, now)?;
         Ok(())
     }
 }
@@ -556,12 +644,12 @@ unsafe extern "system" fn on_timer(hwnd: isize, _message: u32, id: usize, _time:
     }
     let result = std::panic::catch_unwind(|| {
         PLAYER.with(|state| {
-            if let Ok(mut slot) = state.try_borrow_mut() {
-                if let Some(player) = slot.as_mut() {
-                    if player.parent == hwnd && player.pulse().is_err() {
-                        player.fail();
-                    }
-                }
+            if let Ok(mut slot) = state.try_borrow_mut()
+                && let Some(player) = slot.as_mut()
+                && player.parent == hwnd
+                && player.pulse().is_err()
+            {
+                player.fail();
             }
         });
     });
@@ -570,6 +658,31 @@ unsafe extern "system" fn on_timer(hwnd: isize, _message: u32, id: usize, _time:
         // normal close or playback if the owner thread panicked.
         std::process::exit(1);
     }
+}
+
+fn window_event(event: &WindowEvent) {
+    PLAYER.with(|state| {
+        let Ok(mut slot) = state.try_borrow_mut() else {
+            return;
+        };
+        if matches!(event, WindowEvent::CloseRequested { .. }) {
+            if let Some(mut player) = slot.take()
+                && player.stop().and_then(|_| player.disarm_timer()).is_err()
+            {
+                std::process::exit(1);
+            }
+        } else if matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+        ) && let Some(player) = slot.as_mut()
+            && player.active.is_none()
+            && unsafe { IsIconic(player.parent) } == 0
+            && let Ok(size) = player.window.inner_size()
+            && player.fit_webview(size, false).is_err()
+        {
+            player.fail();
+        }
+    });
 }
 
 pub(crate) fn run(context: Context<Wry>) -> Trial<()> {
@@ -591,18 +704,17 @@ pub(crate) fn run(context: Context<Wry>) -> Trial<()> {
                 .on_menu_event(|window, event| {
                     let action: &str = event.id().as_ref();
                     PLAYER.with(|state| {
-                        if let Ok(mut slot) = state.try_borrow_mut() {
-                            if let Some(player) = slot.as_mut() {
-                                if player.allowed_window(window) {
-                                    let result = match action {
-                                        PLAY => player.play(),
-                                        STOP => player.stop(),
-                                        _ => Ok(()),
-                                    };
-                                    if result.is_err() {
-                                        player.fail();
-                                    }
-                                }
+                        if let Ok(mut slot) = state.try_borrow_mut()
+                            && let Some(player) = slot.as_mut()
+                            && player.allowed_window(window)
+                        {
+                            let result = match action {
+                                PLAY => player.play(),
+                                STOP => player.stop(),
+                                _ => Ok(()),
+                            };
+                            if result.is_err() {
+                                player.fail();
                             }
                         }
                     });
@@ -644,38 +756,7 @@ pub(crate) fn run(context: Context<Wry>) -> Trial<()> {
                     next_refresh: Duration::ZERO,
                 });
             });
-            window.on_window_event(|event| {
-                PLAYER.with(|state| {
-                    if let Ok(mut slot) = state.try_borrow_mut() {
-                        if matches!(event, WindowEvent::CloseRequested { .. }) {
-                            if let Some(mut player) = slot.take() {
-                                if player.stop().and_then(|_| player.disarm_timer()).is_err() {
-                                    std::process::exit(1);
-                                }
-                                // No completion can update UI after close.
-                                // A still-running isolated COM call belongs
-                                // exclusively to this process and has no GUI
-                                // references. Normal process exit ends it.
-                            }
-                        } else if matches!(
-                            event,
-                            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
-                        ) {
-                            if let Some(player) = slot.as_mut() {
-                                if player.active.is_none()
-                                    && unsafe { IsIconic(player.parent) } == 0
-                                {
-                                    if let Ok(size) = player.window.inner_size() {
-                                        if player.fit_webview(size, false).is_err() {
-                                            player.fail();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                });
-            });
+            window.on_window_event(window_event);
             Ok(())
         })
         .run(context)?;

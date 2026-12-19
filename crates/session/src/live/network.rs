@@ -33,18 +33,8 @@ impl Report {
     /// frequencies, so convert each local interval before comparing them.
     pub fn network_metrics(&self) -> Option<NetworkMetrics> {
         let t = &self.timing;
-        let [_pre, pictures @ .., _end, _post] = t.probes.as_slice() else {
-            return None;
-        };
+        let pictures = self.network_pictures()?;
         let samples = pictures.len();
-        if samples == 0
-            || samples != self.frames.len()
-            || t.host_hz == 0
-            || t.laptop_hz == 0
-            || !t.ordered(true)
-        {
-            return None;
-        }
 
         let mut exchanges = Vec::with_capacity(samples);
         let mut handoffs = Vec::with_capacity(samples);
@@ -73,6 +63,22 @@ impl Report {
             jitter_p95_us: p95(jitter),
             samples,
         })
+    }
+    fn network_pictures(&self) -> Option<&[super::timing::Probe]> {
+        let t = &self.timing;
+        let [_pre, pictures @ .., _end, _post] = t.probes.as_slice() else {
+            return None;
+        };
+        let samples = pictures.len();
+        if samples == 0
+            || samples != self.frames.len()
+            || t.host_hz == 0
+            || t.laptop_hz == 0
+            || !t.ordered(true)
+        {
+            return None;
+        }
+        Some(pictures)
     }
 }
 
@@ -318,7 +324,18 @@ mod tests {
         client.set_write_timeout(Some(timeout))?;
         server.set_read_timeout(Some(timeout))?;
 
-        let availability = match tcp_sample(&client) {
+        report_tcp_availability(&client)?;
+        client.write_all(&[42])?;
+        let mut byte = [0];
+        server.read_exact(&mut byte)?;
+        assert_eq!(byte, [42]);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn report_tcp_availability(client: &TcpStream) -> std::io::Result<()> {
+        use std::io::Write;
+        let availability = match tcp_sample(client) {
             Some((_, Some(rtt))) => {
                 assert_ne!(rtt, 0);
                 "available with RTT"
@@ -328,10 +345,6 @@ mod tests {
         };
         // Surface provider support even when the CI harness captures println!.
         writeln!(std::io::stdout(), "SIO_TCP_INFO loopback: {availability}")?;
-        client.write_all(&[42])?;
-        let mut byte = [0];
-        server.read_exact(&mut byte)?;
-        assert_eq!(byte, [42]);
         Ok(())
     }
 

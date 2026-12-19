@@ -389,43 +389,60 @@ fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
         "../../../../../../tests/fixtures/desktop-profiles.json"
     ))
     .unwrap();
+    let profiles = [
+        (Profile::P1080, "", 0xcd, 0xab, (1080, 60)),
+        (Profile::P1440, "-1440", 0xef, 0x89, (1440, 60)),
+        (Profile::H1440, "-1440-120", 0x10, 0x11, (1440, 120)),
+        (Profile::H1600, "-1600-120", 0x20, 0x21, (1600, 120)),
+        (Profile::H1800, "-1800-120", 0x30, 0x31, (1800, 120)),
+    ];
     for role in [Role::Host, Role::Laptop] {
         let live = live(role);
         let mut desktop = package(&live);
-        for (profile, suffix, host, laptop, format) in [
-            (Profile::P1080, "", 0xcd, 0xab, (1080, 60)),
-            (Profile::P1440, "-1440", 0xef, 0x89, (1440, 60)),
-            (Profile::H1440, "-1440-120", 0x10, 0x11, (1440, 120)),
-            (Profile::H1600, "-1600-120", 0x20, 0x21, (1600, 120)),
-            (Profile::H1800, "-1800-120", 0x30, 0x31, (1800, 120)),
-        ] {
-            assert_eq!(profile.height_and_fps(), format);
-            let row = matrix.iter().find(|row| row["suffix"] == suffix).unwrap();
-            assert_eq!(row["height"], format.0);
-            assert_eq!(row["fps"], format.1);
-            assert_eq!(row["host"], format!("video-share{suffix}.exe"));
-            assert_eq!(row["laptop"], format!("video-decode{suffix}.exe"));
-            for (prefix, mbps) in [("", None), ("_b120", Some(120)), ("_b240", Some(240))] {
-                let expected_mbps =
-                    mbps.unwrap_or(u32::try_from(row["mbps"].as_u64().unwrap()).unwrap());
-                for (mode, expected) in [
-                    ("trial", ShareLength::Trial),
-                    ("session", ShareLength::UpTo65Minutes),
-                ] {
-                    let (index, program, pin) = match role {
-                        Role::Host => {
-                            let mut choices = inventory();
-                            choices[0].width = 1920;
-                            choices[0].height = 1080;
-                            desktop.phase = Phase::Ready(choices);
-                            (1, "video-share", host)
-                        }
-                        Role::Laptop => (0, "video-decode", laptop),
-                    };
-                    let command =
-                        format!("desktop{prefix}{}_{mode}_{index}", suffix.replace('-', "_"));
-                    let start = Action::parse(&command, role).unwrap();
-                    desktop
+        for profile in profiles {
+            exercise_profile(role, &mut desktop, &live, &matrix, profile);
+        }
+    }
+}
+
+type ProfileCase = (Profile, &'static str, u8, u8, (u32, u32));
+
+fn exercise_profile(
+    role: Role,
+    desktop: &mut Desktop,
+    live: &Live,
+    matrix: &[serde_json::Value],
+    (profile, suffix, host, laptop, format): ProfileCase,
+) {
+    assert_eq!(profile.height_and_fps(), format);
+    let row = matrix.iter().find(|row| row["suffix"] == suffix).unwrap();
+    assert_eq!(row["height"], format.0);
+    assert_eq!(row["fps"], format.1);
+    assert_eq!(row["host"], format!("video-share{suffix}.exe"));
+    assert_eq!(row["laptop"], format!("video-decode{suffix}.exe"));
+    let variants = [("", None), ("_b120", Some(120)), ("_b240", Some(240))];
+    let modes = [
+        ("trial", ShareLength::Trial),
+        ("session", ShareLength::UpTo65Minutes),
+    ];
+    for ((prefix, mbps), (mode, expected)) in variants
+        .into_iter()
+        .flat_map(|variant| modes.into_iter().map(move |mode| (variant, mode)))
+    {
+        let expected_mbps = mbps.unwrap_or(u32::try_from(row["mbps"].as_u64().unwrap()).unwrap());
+        let (index, program, pin) = match role {
+            Role::Host => {
+                let mut choices = inventory();
+                choices[0].width = 1920;
+                choices[0].height = 1080;
+                desktop.phase = Phase::Ready(choices);
+                (1, "video-share", host)
+            }
+            Role::Laptop => (0, "video-decode", laptop),
+        };
+        let command = format!("desktop{prefix}{}_{mode}_{index}", suffix.replace('-', "_"));
+        let start = Action::parse(&command, role).unwrap();
+        desktop
                         .start(
                             start,
                             &live.owner,
@@ -464,21 +481,18 @@ fn all_profiles_bind_the_picked_display_or_laptop_adapter_to_fixed_helpers() {
                             },
                         )
                         .unwrap();
-                    if role == Role::Laptop {
-                        assert_eq!(finish(&mut desktop), DesktopReply::State("viewer"));
-                    } else {
-                        assert_eq!(
-                            finish(&mut desktop),
-                            DesktopReply::Failed("failed", "connection")
-                        );
-                        assert!(
-                            desktop
-                                .command("desktop_session_1", &live, false, |_| panic!())
-                                .is_none()
-                        );
-                    }
-                }
-            }
+        if role == Role::Laptop {
+            assert_eq!(finish(desktop), DesktopReply::State("viewer"));
+        } else {
+            assert_eq!(
+                finish(desktop),
+                DesktopReply::Failed("failed", "connection")
+            );
+            assert!(
+                desktop
+                    .command("desktop_session_1", live, false, |_| panic!())
+                    .is_none()
+            );
         }
     }
 }
@@ -644,9 +658,11 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             Role::Host,
             Profile::H1440,
             ShareLength::Trial,
-            single,
-            elapsed,
-            &transport
+            CompletedAttempt {
+                report: single,
+                elapsed,
+                transport: &transport
+            },
         )
         .into_v1(),
         (15, 1, 1799, None, 28_321, 1, 0, host)
@@ -661,9 +677,11 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             Role::Host,
             Profile::P1080,
             ShareLength::Trial,
-            report(),
-            elapsed,
-            &transport
+            CompletedAttempt {
+                report: report(),
+                elapsed,
+                transport: &transport
+            },
         )
         .into_v1(),
         (15, 3, 897, None, 28_321, 12, 3, host)
@@ -673,9 +691,11 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
             Role::Laptop,
             Profile::P1440,
             ShareLength::UpTo65Minutes,
-            report(),
-            elapsed,
-            &transport
+            CompletedAttempt {
+                report: report(),
+                elapsed,
+                transport: &transport
+            },
         )
         .into_v1(),
         (3900, 3, 233997, Some(2), 28_321, 12, 3, laptop)
@@ -686,9 +706,11 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
                 Role::Host,
                 profile,
                 ShareLength::Trial,
-                report(),
-                elapsed,
-                &transport
+                CompletedAttempt {
+                    report: report(),
+                    elapsed,
+                    transport: &transport
+                },
             )
             .into_v1(),
             (15, 3, 1797, None, 28_321, 12, 3, host)
@@ -698,9 +720,11 @@ fn successful_reports_count_distinct_pictures_skips_and_local_paints_separately(
                 Role::Laptop,
                 profile,
                 ShareLength::UpTo65Minutes,
-                report(),
-                elapsed,
-                &transport
+                CompletedAttempt {
+                    report: report(),
+                    elapsed,
+                    transport: &transport
+                },
             )
             .into_v1(),
             (3900, 3, 467997, Some(2), 28_321, 12, 3, laptop)
@@ -866,9 +890,11 @@ fn full_desktop_window_keeps_large_payload_and_all_gap_samples() {
         Role::Laptop,
         Profile::H1440,
         length,
-        report,
-        Duration::from_secs(3901),
-        &transport,
+        CompletedAttempt {
+            report,
+            elapsed: Duration::from_secs(3901),
+            transport: &transport,
+        },
     );
     eprintln!(
         "synthetic desktop summary ({} pictures): {:?}",

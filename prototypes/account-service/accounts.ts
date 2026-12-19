@@ -159,23 +159,19 @@ export async function createAccounts({ database, origin, secret, mail }: Account
     return database.prepare('INSERT OR IGNORE INTO usedTotp VALUES (?, ?)').run(digest, Date.now() + 90000).changes
   }
 
-  return async function accountRequest(path: string, input: unknown, cookie?: string): Promise<AccountResponse> {
-    prune()
-    const headers = new Headers({ cookie: cookie ?? '', origin })
-    if (path === '/get-session') {
-      const session = await api.getSession({ headers })
-      return success(session && profile(session))
-    }
-    const action = actions.get(path)
-    if (!action) return failure(404, 'NOT_FOUND')
-    const [method, fields] = action
-    const parsed = z.strictObject(fields).safeParse(input)
-    if (!parsed.success) {
-      return failure(400, parsed.error.issues[0]?.path[0] === 'email' ? 'INVALID_EMAIL' : 'INVALID_INPUT')
-    }
+  type ActionMethod = (typeof routes)[number][1][0]
+  type ActiveSession = Awaited<ReturnType<typeof api.getSession>>
+  interface ActionResult {
+    method: ActionMethod
+    expected?: string
+    active: ActiveSession
+    body: ActionInput
+    data: EndpointData
+    cookies: string[]
+    headers: Headers
+  }
 
-    const { userId: expected, ...body }: ActionInput = parsed.data
-    const active = await api.getSession({ headers })
+  function authorizeAction(method: ActionMethod, expected: string | undefined, active: ActiveSession): AccountResponse | undefined {
     if (expected && active?.user.id !== expected) return failure(401, 'UNAUTHORIZED')
     if (method === 'verifyTOTP' || method === 'verifyBackupCode') {
       // Distinguish sign-in from setup, even when another tab changed accounts.
@@ -184,21 +180,36 @@ export async function createAccounts({ database, origin, secret, mail }: Account
         return failure(401, 'ENROLLMENT_EXPIRED')
       }
     }
-    if (method === 'signInEmail') body.rememberMe = false
-    if (mailActions.has(path)) headers.delete('cookie')
+  }
 
-    const params = method === 'verifyEmail' ? { query: body } : { body }
-    // The route table supplies the input schema for the selected endpoint.
-    // TypeScript cannot preserve that relation across this dynamic lookup.
-    const endpoint = api[method] as (input: EndpointInput) => Promise<Response>
-    const response = await endpoint.call(api, { headers, ...params, asResponse: true })
-    const data: EndpointData = await response.json()
-    const cookies = response.headers.getSetCookie()
-    if (!response.ok) {
-      if (response.status >= 500) return failure(503, 'SERVICE_UNAVAILABLE')
-      return { ...failure(response.status, data.code ?? 'INVALID_INPUT'), cookies }
+  function endpointFailure(response: Response, data: EndpointData, cookies: string[]): AccountResponse {
+    if (response.status >= 500) return failure(503, 'SERVICE_UNAVAILABLE')
+    return { ...failure(response.status, data.code ?? 'INVALID_INPUT'), cookies }
+  }
+
+  function invalidInput(path: PropertyKey | undefined): AccountResponse {
+    return failure(400, path === 'email' ? 'INVALID_EMAIL' : 'INVALID_INPUT')
+  }
+
+  async function finishSession({ method, expected, body, cookies, headers }: ActionResult): Promise<AccountResponse> {
+    applySetCookies(headers, cookies)
+    const session = await api.getSession({ headers })
+    if (!session) return failure(503, 'SERVICE_UNAVAILABLE')
+    const id = session.user.id
+    if (method === 'verifyTOTP' && (!body.code || !useOnce(id, body.code))) {
+      database.prepare('DELETE FROM session WHERE id = ?').run(session.session.id)
+      return failure(401, 'INVALID_TWO_FACTOR_COOKIE')
     }
+    if (expected) {
+      revokeChallenges(id)
+      database.prepare('DELETE FROM session WHERE userId = ? AND id != ?').run(id, session.session.id)
+    }
+    if (method !== 'disableTwoFactor') return success(profile(session), cookies)
+    return success({ status: true }, cookies)
+  }
 
+  async function finishAction(result: ActionResult): Promise<AccountResponse> {
+    const { method, expected, active, data, cookies, headers } = result
     if (method === 'enableTwoFactor') {
       if (!expected || !active) return failure(401, 'UNAUTHORIZED')
       database.prepare('INSERT OR REPLACE INTO enrollment VALUES (?, ?, ?)')
@@ -215,20 +226,42 @@ export async function createAccounts({ database, origin, secret, mail }: Account
     }
     if (data.twoFactorRedirect) return success({ twoFactorRedirect: true }, cookies)
     if (['signInEmail', 'verifyTOTP', 'verifyBackupCode', 'disableTwoFactor'].includes(method)) {
-      applySetCookies(headers, cookies)
-      const session = await api.getSession({ headers })
-      if (!session) return failure(503, 'SERVICE_UNAVAILABLE')
-      const id = session.user.id
-      if (method === 'verifyTOTP' && (!body.code || !useOnce(id, body.code))) {
-        database.prepare('DELETE FROM session WHERE id = ?').run(session.session.id)
-        return failure(401, 'INVALID_TWO_FACTOR_COOKIE')
-      }
-      if (expected) {
-        revokeChallenges(id)
-        database.prepare('DELETE FROM session WHERE userId = ? AND id != ?').run(id, session.session.id)
-      }
-      if (method !== 'disableTwoFactor') return success(profile(session), cookies)
+      return finishSession(result)
     }
     return success({ status: true }, cookies)
+  }
+
+  return async function accountRequest(path: string, input: unknown, cookie?: string): Promise<AccountResponse> {
+    prune()
+    const headers = new Headers({ cookie: cookie ?? '', origin })
+    if (path === '/get-session') {
+      const session = await api.getSession({ headers })
+      return success(session && profile(session))
+    }
+    const action = actions.get(path)
+    if (!action) return failure(404, 'NOT_FOUND')
+    const [method, fields] = action
+    const parsed = z.strictObject(fields).safeParse(input)
+    if (!parsed.success) {
+      return invalidInput(parsed.error.issues[0]?.path[0])
+    }
+
+    const { userId: expected, ...body }: ActionInput = parsed.data
+    const active = await api.getSession({ headers })
+    const denied = authorizeAction(method, expected, active)
+    if (denied) return denied
+    if (method === 'signInEmail') body.rememberMe = false
+    if (mailActions.has(path)) headers.delete('cookie')
+
+    const params = method === 'verifyEmail' ? { query: body } : { body }
+    // The route table supplies the input schema for the selected endpoint.
+    // TypeScript cannot preserve that relation across this dynamic lookup.
+    const endpoint = api[method] as (input: EndpointInput) => Promise<Response>
+    const response = await endpoint.call(api, { headers, ...params, asResponse: true })
+    const data: EndpointData = await response.json()
+    const cookies = response.headers.getSetCookie()
+    if (!response.ok) return endpointFailure(response, data, cookies)
+
+    return finishAction({ method, expected, active, body, data, cookies, headers })
   }
 }

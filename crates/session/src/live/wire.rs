@@ -71,6 +71,34 @@ impl Stream {
 
     /// True only for a matching END1. No read-ahead or resynchronization.
     pub fn next(&mut self, input: &mut impl Read) -> Result<bool> {
+        let Some(tick) = self.read_prefix(input)? else {
+            return Ok(true);
+        };
+        let packet = &mut self.packet;
+        packet.resize(HEADER, 0);
+        input.read_exact(&mut packet[8..])?;
+        let bitrate = u32::from_be_bytes(packet[8..12].try_into()?);
+        let source_us = u64::from_be_bytes(packet[12..20].try_into()?);
+        let encoded_us = u64::from_be_bytes(packet[20..28].try_into()?);
+        let bytes = u32::from_be_bytes(packet[28..32].try_into()?);
+        self.validate_header(bitrate, source_us, encoded_us, bytes)?;
+        let packet = &mut self.packet;
+        packet.resize(HEADER + bytes as usize, 0);
+        input.read_exact(&mut packet[HEADER..])?;
+        if !picture(&packet[HEADER..], tick == 0) {
+            return Err(FrameError::InvalidPicture.into());
+        }
+        self.frames.push(Frame {
+            tick,
+            source_us,
+            encoded_us,
+            bytes,
+            decoded_us: None,
+            paint_us: None,
+        });
+        Ok(false)
+    }
+    fn read_prefix(&mut self, input: &mut impl Read) -> Result<Option<u32>> {
         let packet = &mut self.packet;
         packet.resize(8, 0);
         input.read_exact(packet)?;
@@ -79,7 +107,7 @@ impl Stream {
             if tick == 0 || tick as usize != self.frames.len() {
                 return Err(FrameError::InvalidTotal.into());
             }
-            return Ok(true);
+            return Ok(None);
         }
         if &packet[..4] != b"SIO1"
             || tick >= self.ticks
@@ -87,12 +115,16 @@ impl Stream {
         {
             return Err(FrameError::InvalidTick.into());
         }
-        packet.resize(HEADER, 0);
-        input.read_exact(&mut packet[8..])?;
-        let bitrate = u32::from_be_bytes(packet[8..12].try_into()?);
-        let source_us = u64::from_be_bytes(packet[12..20].try_into()?);
-        let encoded_us = u64::from_be_bytes(packet[20..28].try_into()?);
-        let bytes = u32::from_be_bytes(packet[28..32].try_into()?);
+        Ok(Some(tick))
+    }
+
+    fn validate_header(
+        &self,
+        bitrate: u32,
+        source_us: u64,
+        encoded_us: u64,
+        bytes: u32,
+    ) -> Result<()> {
         // The transfer deadline allows drain time, never more acquisition
         // time. Both peers also reject a source span over the session limit.
         if let Some(limit) = self.source_span_us
@@ -117,20 +149,7 @@ impl Stream {
         if !(1..=MAX_BODY as u32).contains(&bytes) {
             return Err(FrameError::InvalidSize.into());
         }
-        packet.resize(HEADER + bytes as usize, 0);
-        input.read_exact(&mut packet[HEADER..])?;
-        if !picture(&packet[HEADER..], tick == 0) {
-            return Err(FrameError::InvalidPicture.into());
-        }
-        self.frames.push(Frame {
-            tick,
-            source_us,
-            encoded_us,
-            bytes,
-            decoded_us: None,
-            paint_us: None,
-        });
-        Ok(false)
+        Ok(())
     }
 }
 
@@ -140,24 +159,40 @@ fn picture(body: &[u8], first: bool) -> bool {
     if !body.starts_with(&[0, 0, 1]) && !body.starts_with(&[0, 0, 0, 1]) {
         return false;
     }
-    let (mut sps, mut pps, mut slice) = (false, false, false);
+    let mut state = PictureState::default();
     for (i, _) in body.windows(3).enumerate().filter(|(_, b)| *b == [0, 0, 1]) {
         let Some(&header) = body.get(i + 3) else {
             return false;
         };
+        if !state.accept(header, first) {
+            return false;
+        }
+    }
+    state.slice
+}
+
+#[derive(Default)]
+struct PictureState {
+    sps: bool,
+    pps: bool,
+    slice: bool,
+}
+
+impl PictureState {
+    fn accept(&mut self, header: u8, first: bool) -> bool {
         if header & 128 != 0 {
             return false;
         }
         match header & 31 {
-            7 => sps = true,
-            8 => pps = sps,
-            5 if !first || pps => slice = true,
-            1 if !first => slice = true,
+            7 => self.sps = true,
+            8 => self.pps = self.sps,
+            5 if !first || self.pps => self.slice = true,
+            1 if !first => self.slice = true,
             6 | 9 | 10 | 11 | 12 => (),
             _ => return false,
         }
+        true
     }
-    slice
 }
 
 #[cfg(test)]

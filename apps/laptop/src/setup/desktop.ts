@@ -41,14 +41,23 @@ export function supports1440(role: Role, source?: Source) {
 
 // A display change never silently downgrades an experimental request.
 // Keep the original inventory ordinal, even in a mixed-resolution list.
-export function desktopStart(
-  role: Role,
-  source: Source | undefined,
-  profile: Profile,
-  duration: Duration,
-  bitrate: Bitrate = "default",
+type StartOptions = {
+  role: Role;
+  source: Source | undefined;
+  profile: Profile;
+  duration: Duration;
+  bitrate?: Bitrate;
+  collect?: boolean;
+};
+
+export function desktopStart({
+  role,
+  source,
+  profile,
+  duration,
+  bitrate = "default",
   collect = false,
-): DesktopAction | undefined {
+}: StartOptions): DesktopAction | undefined {
   if (profile !== "1080p" && !supports1440(role, source)) return;
   const index = role === "host" ? source?.index : 0;
   if (!counter(index, 15)) return;
@@ -152,35 +161,24 @@ function optionalCounter(value: unknown, max: number) {
   throw new Error();
 }
 
-function readTimings(
-  value: unknown,
-  pictures: number,
-  paints: number | null,
-  longestSkip: number,
-  seconds: number,
-  fps: FrameRate,
-) {
+type TimingContext = {
+  pictures: number;
+  paints: number | null;
+  longestSkip: number;
+  seconds: number;
+  fps: FrameRate;
+};
+
+function readTimings(value: unknown, { pictures, paints, longestSkip, seconds, fps }: TimingContext) {
   if (!Array.isArray(value) || value.length !== 12) throw new Error();
   const [capture, active, encoded, send, exchange, decoded, painted, gap, wait, write, rtt, retransmits] =
     value;
-  if (!Array.isArray(capture) || capture.length !== 4) throw new Error();
-  const [count, firstPaints, handoff, endTick] = capture;
-  if (!counter(count, pictures) || !count) throw new Error();
-  const acquisitionPaints = optionalCounter(firstPaints, Math.min(count, paints ?? 0));
-  const refreshes = pictures - count;
-  if (
-    paints === null
-      ? acquisitionPaints !== null
-      : acquisitionPaints === null || paints - acquisitionPaints > refreshes
-  )
-    throw new Error();
+  const { count, acquisitionPaints, handoff, endTick } = readCaptureTiming(capture, pictures, paints);
   const activeUs = optionalCounter(active, Number.MAX_SAFE_INTEGER);
   if (activeUs === 0) throw new Error();
 
   const budget = seconds * fps;
-  const skipEndTick = optionalCounter(endTick, budget - 1);
-  if (longestSkip === 0 ? skipEndTick !== null : skipEndTick === null || skipEndTick <= longestSkip)
-    throw new Error();
+  const skipEndTick = readSkipEndTick(endTick, budget, longestSkip);
   const pipelined = paints === null && fps === 120;
   return {
     acquisitions: count,
@@ -201,33 +199,62 @@ function readTimings(
   };
 }
 
+function readSkipEndTick(value: unknown, budget: number, longestSkip: number) {
+  const endTick = optionalCounter(value, budget - 1);
+  if (longestSkip === 0 ? endTick !== null : endTick === null || endTick <= longestSkip) throw new Error();
+  return endTick;
+}
+
+function readCaptureTiming(capture: unknown, pictures: number, paints: number | null) {
+  if (!Array.isArray(capture) || capture.length !== 4) throw new Error();
+  const [count, firstPaints, handoff, endTick] = capture;
+  if (!counter(count, pictures) || !count) throw new Error();
+  const acquisitionPaints = optionalCounter(firstPaints, Math.min(count, paints ?? 0));
+  const refreshes = pictures - count;
+  if (
+    paints === null
+      ? acquisitionPaints !== null
+      : acquisitionPaints === null || paints - acquisitionPaints > refreshes
+  )
+    throw new Error();
+  return { count, acquisitionPaints, handoff, endTick };
+}
+
 function readDisplays(data: unknown): Display[] {
   if (!Array.isArray(data) || data.length > 16) throw new Error();
   const seen = new Set<number>();
   const displays: Display[] = [];
   for (const item of data) {
-    if (!Array.isArray(item) || item.length !== 3) throw new Error();
-    const [number, width, height] = item;
-    if (!counter(number, 99999) || !number || seen.has(number)) throw new Error();
-    if (!(width === 1920 && height === 1080) && !(width === 2560 && height === 1440)) throw new Error();
+    const display = readDisplay(item, seen);
+    const { number } = display;
     seen.add(number);
-    displays.push({ number, width, height });
+    displays.push(display);
   }
   return displays;
 }
 
+function readDisplay(item: unknown, seen: Set<number>): Display {
+  if (!Array.isArray(item) || item.length !== 3) throw new Error();
+  const [number, width, height] = item;
+  if (!counter(number, 99999) || !number || seen.has(number)) throw new Error();
+  if (!(width === 1920 && height === 1080) && !(width === 2560 && height === 1440)) throw new Error();
+  return { number, width, height };
+}
+
 // Accept only the fixed tuples for the operation we requested. Never
 // display raw bridge data or pass native device identifiers back to Rust.
-export function readDesktop(
-  reply: unknown,
-  action: DesktopAction,
-  role: Role,
-  duration: Duration,
-  listing: boolean,
-  profile: Profile,
-): DesktopSession {
+type DesktopRequest = {
+  action: DesktopAction;
+  role: Role;
+  duration: Duration;
+  listing: boolean;
+  profile: Profile;
+};
+
+export function readDesktop(reply: unknown, request: DesktopRequest): DesktopSession {
+  const { role, duration, listing, profile } = request;
   if (!Array.isArray(reply) || (reply.length !== 2 && reply.length !== 3)) throw new Error();
-  const outcome = readOutcome(reply, action, role, duration, listing, profile);
+  const outcome = readOutcome(reply, request);
   if (reply.length === 2 || reply[2] === null) return outcome;
   if (listing || outcome.kind !== "ended" || ["busy", "list_failed", "idle"].includes(outcome.result.reason))
     throw new Error();
@@ -249,109 +276,140 @@ function readHistory(data: unknown, result: Result, role: Role, duration: Durati
     (spanUs !== null && (!counter(spanUs, Number.MAX_SAFE_INTEGER) || !spanUs || firstPaints < 2))
   )
     return;
-  const cadence =
-    captureGap && captureGap.samples === firstPaints - 1 && spanUs
-      ? (captureGap.samples * 1_000_000) / spanUs
-      : null;
+  const cadence = captureCadence(captureGap, firstPaints, spanUs);
   return { ...rows, captureGap, spanUs, cadence };
 }
 
-function readOutcome(
-  reply: unknown[],
-  action: DesktopAction,
-  role: Role,
-  duration: Duration,
-  listing: boolean,
-  profile: Profile,
-): DesktopSession {
+function captureCadence(
+  captureGap: ReturnType<typeof parseStage>,
+  firstPaints: number,
+  spanUs: number | null,
+) {
+  return captureGap && captureGap.samples === firstPaints - 1 && spanUs
+    ? (captureGap.samples * 1_000_000) / spanUs
+    : null;
+}
+
+function readOutcome(reply: unknown[], request: DesktopRequest): DesktopSession {
+  const { action, role, listing } = request;
   const [reason, data] = reply;
   if (listing && role !== "host") throw new Error();
-  if (data === null) {
-    if (
-      reason === "stopping" ||
-      (reason === (listing ? "listing" : "running") && action !== "desktop_stop")
-    ) {
-      return { kind: "active", stopping: reason === "stopping" };
-    }
-    if (
-      reason === "unavailable" ||
-      reason === "cleanup" ||
-      reason === "busy" ||
-      reason === "cancelled" ||
-      reason === "synced" ||
-      reason === "sync_partial" ||
-      reason === "sync_unavailable" ||
-      reason === "sync_timeout" ||
-      reason === "sync_denied" ||
-      reason === "sync_lost" ||
-      reason === "sync_failed" ||
-      (reason === "idle" && action === "desktop_status") ||
-      (reason === "viewer" && role === "laptop") ||
-      (reason === "list_failed" && listing)
-    ) {
-      return { kind: "ended", result: { reason } };
-    }
-  }
-  if (
-    (reason === "failed" || reason === "timeout") &&
-    role === "host" &&
-    !listing &&
-    Array.isArray(data) &&
-    data.length === 3
-  ) {
-    const [stage, streaming, code] = data;
-    const details = reason === "failed" ? encoderFailures : encoderTimeouts;
-    if (
-      stage !== "encode" ||
-      typeof streaming !== "boolean" ||
-      typeof code !== "string" ||
-      !Object.hasOwn(details, code)
-    )
-      throw new Error();
-    const phase = streaming ? "During streaming" : "Before streaming";
-    return { kind: "ended", result: { reason, stage, encoderDetail: `${phase} · ${details[code]}` } };
-  }
-  if (
-    (reason === "failed" || reason === "timeout") &&
-    typeof data === "string" &&
-    Object.hasOwn(advice, data) &&
-    (data !== "encode" || role === "host") &&
-    (data !== "decode" || role === "laptop") &&
-    (data !== "host_discovery_port_in_use" || (reason === "failed" && role === "host" && !listing))
-  ) {
-    return { kind: "ended", result: { reason, stage: data as keyof typeof advice } };
-  }
+  if (data === null) return readSimpleOutcome(reason, request);
+  if (reason === "failed" || reason === "timeout") return readFailure(reason, data, request);
   if (reason === "listed" && listing && action !== "desktop_stop") {
     return { kind: "listed", displays: readDisplays(data) };
   }
-  if (reason === "complete" && !listing && Array.isArray(data) && data.length === 8) {
-    const [seconds, pictures, skipped, paints, elapsedMs, payloadBytes, longestSkip, timings] = data;
-    if (
-      seconds === (duration === "trial" ? 15 : 3900) &&
-      counter(pictures, seconds * profiles[profile].fps) &&
-      pictures > 0 &&
-      skipped === seconds * profiles[profile].fps - pictures &&
-      (role === "host" ? paints === null : counter(paints, pictures) && paints > 0) &&
-      counter(elapsedMs, Number.MAX_SAFE_INTEGER) &&
-      // Each coded picture has a nonempty payload of at most 1 MiB.
-      counter(payloadBytes, pictures * 1_048_576) &&
-      payloadBytes >= pictures &&
-      counter(longestSkip, pictures === 1 ? 0 : skipped)
-    ) {
-      return {
-        kind: "ended",
-        result: {
-          reason,
-          pictures,
-          skipped,
-          paints,
-          elapsedMs,
-          payloadBytes,
-          longestSkip,
-          timings: readTimings(timings, pictures, paints, longestSkip, seconds, profiles[profile].fps),
-        },
-      };
-    }
+  if (reason === "complete" && !listing) return readComplete(data, request);
+  throw new Error();
+}
+
+function readSimpleOutcome(reason: unknown, { action, role, listing }: DesktopRequest): DesktopSession {
+  if (reason === "stopping" || (reason === (listing ? "listing" : "running") && action !== "desktop_stop")) {
+    return { kind: "active", stopping: reason === "stopping" };
+  }
+  if (reason === "idle" && action === "desktop_status") return { kind: "ended", result: { reason } };
+  if (reason === "viewer" && role === "laptop") return { kind: "ended", result: { reason } };
+  if (reason === "list_failed" && listing) return { kind: "ended", result: { reason } };
+  return readTerminalOutcome(reason);
+}
+
+function readTerminalOutcome(reason: unknown): DesktopSession {
+  switch (reason) {
+    case "unavailable":
+    case "cleanup":
+    case "busy":
+    case "cancelled":
+    case "synced":
+    case "sync_partial":
+    case "sync_unavailable":
+    case "sync_timeout":
+    case "sync_denied":
+    case "sync_lost":
+    case "sync_failed":
+      return { kind: "ended", result: { reason } };
+    default:
+      throw new Error();
+  }
+}
+
+function readFailure(reason: "failed" | "timeout", data: unknown, request: DesktopRequest): DesktopSession {
+  const { role, listing } = request;
+  if (role === "host" && !listing && Array.isArray(data) && data.length === 3) {
+    return readEncoderFailure(reason, data);
+  }
+  if (typeof data === "string" && Object.hasOwn(advice, data) && validFailureStage(data, reason, request)) {
+    return { kind: "ended", result: { reason, stage: data as keyof typeof advice } };
   }
   throw new Error();
+}
+
+function validFailureStage(
+  stage: string,
+  reason: "failed" | "timeout",
+  { role, listing }: DesktopRequest,
+): boolean {
+  if (stage === "encode" && role !== "host") return false;
+  if (stage === "decode" && role !== "laptop") return false;
+  return stage !== "host_discovery_port_in_use" || (reason === "failed" && role === "host" && !listing);
+}
+
+function readEncoderFailure(reason: "failed" | "timeout", data: unknown[]): DesktopSession {
+  const [stage, streaming, code] = data;
+  const details = reason === "failed" ? encoderFailures : encoderTimeouts;
+  if (
+    stage !== "encode" ||
+    typeof streaming !== "boolean" ||
+    typeof code !== "string" ||
+    !Object.hasOwn(details, code)
+  )
+    throw new Error();
+  const phase = streaming ? "During streaming" : "Before streaming";
+  return { kind: "ended", result: { reason, stage, encoderDetail: `${phase} · ${details[code]}` } };
+}
+
+function readComplete(data: unknown, { role, duration, profile }: DesktopRequest): DesktopSession {
+  if (!Array.isArray(data) || data.length !== 8) throw new Error();
+  const fields: unknown[] = data;
+  const [seconds, pictures, skipped, paints, elapsedMs, payloadBytes, longestSkip, timings] = fields;
+  const fps = profiles[profile].fps;
+  const expectedSeconds = duration === "trial" ? 15 : 3900;
+  if (
+    seconds !== expectedSeconds ||
+    typeof skipped !== "number" ||
+    !validFrameCounts(pictures, skipped, expectedSeconds * fps) ||
+    !validPaints(paints, pictures, role)
+  )
+    throw new Error();
+  // Each coded picture has a nonempty payload of at most 1 MiB.
+  if (
+    !counter(elapsedMs, Number.MAX_SAFE_INTEGER) ||
+    !validPayload(payloadBytes, pictures) ||
+    !counter(longestSkip, pictures === 1 ? 0 : skipped)
+  )
+    throw new Error();
+  return {
+    kind: "ended",
+    result: {
+      reason: "complete",
+      pictures,
+      skipped,
+      paints,
+      elapsedMs,
+      payloadBytes,
+      longestSkip,
+      timings: readTimings(timings, { pictures, paints, longestSkip, seconds: expectedSeconds, fps }),
+    },
+  };
+}
+
+function validFrameCounts(pictures: unknown, skipped: unknown, budget: number): pictures is number {
+  return counter(pictures, budget) && pictures > 0 && skipped === budget - pictures;
+}
+
+function validPayload(payloadBytes: unknown, pictures: number): payloadBytes is number {
+  return counter(payloadBytes, pictures * 1_048_576) && payloadBytes >= pictures;
+}
+
+function validPaints(paints: unknown, pictures: number, role: Role): paints is number | null {
+  return role === "host" ? paints === null : counter(paints, pictures) && paints > 0;
 }

@@ -34,7 +34,7 @@ pub(super) fn host(
                     Ok(Ok(false)) => true,
                     Ok(Err(error)) => return Err(error),
                     Err(RecvTimeoutError::Timeout) => false,
-                    _ => return Err("display source ended".into()),
+                    _ => return Err(super::transfer::TransferError::DisplaySourceEnded.into()),
                 };
                 let tag = if ready { b"SEND" } else { b"HOLD" };
                 profile.try_authorized(|| write_record(tls, tag, id))?;
@@ -43,7 +43,7 @@ pub(super) fn host(
                     return Ok(());
                 }
             }
-            Err("display wait expired".into())
+            Err(super::transfer::TransferError::DisplayWaitExpired.into())
         })();
         if let Err(error) = &result {
             watch.trace.error(error.as_ref());
@@ -72,5 +72,5 @@ pub(super) fn laptop(
             return Ok(());
         }
     }
-    Err("display wait expired".into())
+    Err(super::transfer::TransferError::DisplayWaitExpired.into())
 }

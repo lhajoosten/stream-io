@@ -241,29 +241,44 @@ impl Recorder {
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            for &byte in &buffer[..count] {
-                if byte == b'\n' {
-                    if let Some(bytes) = line.get(..len) {
-                        if let Some(row) = native(bytes, host, ticks) {
-                            self.update(|h| h.trace.push(row));
-                        } else if host
-                            && let Some(failure) = super::evidence::encoder_failure(bytes)
-                        {
-                            self.update(|h| {
-                                h.encoder.get_or_insert(failure);
-                            });
-                        }
-                    }
-                    len = 0;
-                } else if let Some(slot) = line.get_mut(len) {
-                    *slot = byte;
-                    len += 1;
-                } else {
-                    len = line.len() + 1;
+            self.read_chunk(
+                &buffer[..count],
+                &mut line,
+                &mut len,
+                TraceSource { host, ticks },
+            );
+        }
+    }
+    fn read_chunk(&self, bytes: &[u8], line: &mut [u8; 64], len: &mut usize, source: TraceSource) {
+        for &byte in bytes {
+            if byte == b'\n' {
+                if let Some(bytes) = line.get(..*len) {
+                    self.record_line(bytes, source.host, source.ticks);
                 }
+                *len = 0;
+            } else if let Some(slot) = line.get_mut(*len) {
+                *slot = byte;
+                *len += 1;
+            } else {
+                *len = line.len() + 1;
             }
         }
     }
+
+    fn record_line(&self, bytes: &[u8], host: bool, ticks: u32) {
+        if let Some(row) = native(bytes, host, ticks) {
+            self.update(|h| h.trace.push(row));
+        } else if host && let Some(failure) = super::evidence::encoder_failure(bytes) {
+            self.update(|h| {
+                h.encoder.get_or_insert(failure);
+            });
+        }
+    }
+}
+
+struct TraceSource {
+    host: bool,
+    ticks: u32,
 }
 
 fn native(line: &[u8], host: bool, ticks: u32) -> Option<Event> {
@@ -280,20 +295,43 @@ fn native(line: &[u8], host: bool, ticks: u32) -> Option<Event> {
     if tick >= ticks || fields.next().is_some() {
         return None;
     }
-    let allowed = match (host, event) {
-        (true, 1) => value <= 1,
-        (true, 2) | (false, 6 | 7 | 10 | 19) => value == 0,
-        (true, 3) => value <= 16,
-        (true, 4) => us == 0 && (1..=tick).contains(&value),
-        (false, 5) => value <= 15,
-        (false, 8) => us == 0 && (1..=3).contains(&value),
-        (false, 9) => us == 0 && value == 0,
-        (true, 18) => us == 0 && value > 0,
-        (true, 20) => us == 0 && (1..=4).contains(&value),
-        (false, 21) => us == 0 && (1..=16).contains(&value),
+    allowed_native(host, event, tick, us, value).then_some((
+        event.try_into().ok()?,
+        tick,
+        us,
+        value,
+    ))
+}
+
+fn allowed_native(host: bool, event: u32, tick: u32, us: u32, value: u32) -> bool {
+    if host {
+        allowed_host(event, tick, us, value)
+    } else {
+        allowed_laptop(event, us, value)
+    }
+}
+
+fn allowed_host(event: u32, tick: u32, us: u32, value: u32) -> bool {
+    match event {
+        1 => value <= 1,
+        2 => value == 0,
+        3 => value <= 16,
+        4 => us == 0 && (1..=tick).contains(&value),
+        18 => us == 0 && value > 0,
+        20 => us == 0 && (1..=4).contains(&value),
         _ => false,
-    };
-    allowed.then_some((event.try_into().ok()?, tick, us, value))
+    }
+}
+
+fn allowed_laptop(event: u32, us: u32, value: u32) -> bool {
+    match event {
+        6 | 7 | 10 | 19 => value == 0,
+        5 => value <= 15,
+        8 => us == 0 && (1..=3).contains(&value),
+        9 => us == 0 && value == 0,
+        21 => us == 0 && (1..=16).contains(&value),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

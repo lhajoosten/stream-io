@@ -60,13 +60,8 @@ async function request(path: string, signal: AbortSignal, body?: Record<string, 
   return result;
 }
 
-function readSession(result: unknown): Session {
-  if (!result || typeof result !== "object" || !("user" in result) || !("expiresAt" in result))
-    return unavailable();
-  const { user, expiresAt } = result;
+function profileFields(user: unknown) {
   if (
-    typeof expiresAt !== "string" ||
-    !(Date.parse(expiresAt) > Date.now()) ||
     !user ||
     typeof user !== "object" ||
     !("id" in user) ||
@@ -76,7 +71,11 @@ function readSession(result: unknown): Session {
     !("twoFactorEnabled" in user)
   )
     return unavailable();
-  const { id, name, email, emailVerified, twoFactorEnabled } = user;
+  return user;
+}
+
+function readProfile(value: unknown): Profile {
+  const { id, name, email, emailVerified, twoFactorEnabled } = profileFields(value);
   if (
     typeof id !== "string" ||
     !id ||
@@ -86,7 +85,15 @@ function readSession(result: unknown): Session {
     typeof twoFactorEnabled !== "boolean"
   )
     return unavailable();
-  return { expiresAt, user: { id, name, email, emailVerified, twoFactorEnabled } };
+  return { id, name, email, emailVerified, twoFactorEnabled };
+}
+
+function readSession(result: unknown): Session {
+  if (!result || typeof result !== "object" || !("user" in result) || !("expiresAt" in result))
+    return unavailable();
+  const { user, expiresAt } = result;
+  if (typeof expiresAt !== "string" || !(Date.parse(expiresAt) > Date.now())) return unavailable();
+  return { expiresAt, user: readProfile(user) };
 }
 
 function readCodes(result: unknown): string[] {

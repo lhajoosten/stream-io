@@ -27,6 +27,18 @@ export const desktopMode = homeMode === true && shell.__STREAM_DESKTOP__ === tru
 type Pending<A> = { action: A; timer?: number };
 const replyTimeoutMs = 5_000;
 
+function canStartRequest<A>(pending: Pending<A> | null, action: A, stop: A): boolean {
+  return !pending || (action === stop && pending.action !== stop);
+}
+
+// Bound stop acknowledgements and polls, never the native session itself.
+function withReplyDeadline<A>(response: Promise<unknown>, ticket: Pending<A>): Promise<unknown> {
+  const deadline = new Promise<never>((_, reject) => {
+    ticket.timer = window.setTimeout(() => reject(new Error()), replyTimeoutMs);
+  });
+  return Promise.race([response, deadline]);
+}
+
 type Protocol<A extends Action, S> = {
   status: A;
   stop: A;
@@ -55,24 +67,15 @@ export function useSetup<A extends Action, S extends { kind: string }>({
   // stale responses and errors, even after the next attempt has started.
   const request = useCallback(
     async (action: A, immediate?: S) => {
-      if (pending.current) {
-        if (action !== stop || pending.current.action === stop) return;
-        clearPending();
-      }
+      if (!canStartRequest(pending.current, action, stop)) return;
+      if (pending.current) clearPending();
       const ticket: Pending<A> = { action };
       pending.current = ticket;
       if (immediate) setSession(immediate);
       try {
         if (!bridge) throw new Error();
         let response = bridge.invoke(action);
-        // Stop may acknowledge before teardown finishes. Bound both the
-        // acknowledgement and each poll, never the native session itself.
-        if (action === stop || action === status) {
-          const deadline = new Promise<never>((_, reject) => {
-            ticket.timer = window.setTimeout(() => reject(new Error()), replyTimeoutMs);
-          });
-          response = Promise.race([response, deadline]);
-        }
+        if (action === stop || action === status) response = withReplyDeadline(response, ticket);
         const reply = await response;
         if (pending.current !== ticket) return;
         const next = read(reply, action);

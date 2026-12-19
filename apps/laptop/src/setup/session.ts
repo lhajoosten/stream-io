@@ -86,9 +86,7 @@ function playbackOf(value: unknown, complete: boolean): Playback {
       count(stalls, paints + 1) &&
       count(ticks, 1_200_000_000) &&
       ticks >= Math.floor(((paints + drops - 1) * 10_000_000) / 60) &&
-      (complete
-        ? paints === 600 && typeof within === "boolean" && (!within || stalls === 0)
-        : within === null)
+      validTiming(within, complete, paints, stalls)
     ) {
       return { verified, paints, drops, stalls, ticks, within };
     }
@@ -96,41 +94,60 @@ function playbackOf(value: unknown, complete: boolean): Playback {
   throw new Error("Unusable playback counters");
 }
 
+function validTiming(within: unknown, complete: boolean, paints: number, stalls: number): boolean {
+  return complete
+    ? paints === 600 && typeof within === "boolean" && (!within || stalls === 0)
+    : within === null;
+}
+
 export function readSession(reply: unknown): Session {
-  if (Array.isArray(reply) && reply.length === 2 && typeof reply[0] === "string") {
-    const [label, data] = reply;
-    if (data === null) {
-      if (label === "idle" || label === "blocked" || label === "halted") return { kind: label };
-      if (Object.hasOwn(progress, label)) return { kind: "active", stage: label as keyof typeof progress };
-      if (["configuration", "unavailable", "launch", "cleanup", "invalid"].includes(label)) {
-        return { kind: "ended", report: { reason: label as keyof typeof outcomes } };
-      }
-    } else if (
-      Array.isArray(data) &&
-      data.length === 4 &&
-      ["cancelled", "timeout", "receiver", "decoder", "missing", "complete"].includes(label)
-    ) {
-      const [windowed, connected, received, counters] = data;
-      const complete = label === "complete";
-      if (
-        typeof windowed === "boolean" &&
-        typeof connected === "boolean" &&
-        typeof received === "boolean" &&
-        (!received || connected) &&
-        (!complete || (received && counters !== null))
-      ) {
-        const playback = counters === null ? undefined : playbackOf(counters, complete);
-        return {
-          kind: "ended",
-          report: {
-            reason: label as keyof typeof outcomes,
-            observations: { windowed, connected, received, playback },
-          },
-        };
-      }
-    }
+  if (!Array.isArray(reply) || reply.length !== 2 || typeof reply[0] !== "string") {
+    throw new Error("Unusable setup state");
+  }
+  const [label, data] = reply;
+  if (data === null) return readSimpleSession(label);
+  return readObservedSession(label, data);
+}
+
+function readSimpleSession(label: string): Session {
+  if (label === "idle" || label === "blocked" || label === "halted") return { kind: label };
+  if (Object.hasOwn(progress, label)) return { kind: "active", stage: label as keyof typeof progress };
+  if (["configuration", "unavailable", "launch", "cleanup", "invalid"].includes(label)) {
+    return { kind: "ended", report: { reason: label as keyof typeof outcomes } };
   }
   throw new Error("Unusable setup state");
+}
+
+function readObservedSession(label: string, data: unknown): Session {
+  if (
+    !Array.isArray(data) ||
+    data.length !== 4 ||
+    !["cancelled", "timeout", "receiver", "decoder", "missing", "complete"].includes(label)
+  ) {
+    throw new Error("Unusable setup state");
+  }
+  const [windowed, connected, received, counters] = data;
+  const complete = label === "complete";
+  if (
+    typeof windowed !== "boolean" ||
+    typeof connected !== "boolean" ||
+    typeof received !== "boolean" ||
+    (received && !connected) ||
+    !validCompletion(complete, received, counters)
+  )
+    throw new Error("Unusable setup state");
+  const playback = counters === null ? undefined : playbackOf(counters, complete);
+  return {
+    kind: "ended",
+    report: {
+      reason: label as keyof typeof outcomes,
+      observations: { windowed, connected, received, playback },
+    },
+  };
+}
+
+function validCompletion(complete: boolean, received: boolean, counters: unknown): boolean {
+  return !complete || (received && counters !== null);
 }
 
 export function outcome(report: Report) {
@@ -155,44 +172,55 @@ export function outcome(report: Report) {
   return outcomes[report.reason];
 }
 
-export function measurements({ reason, observations }: Report) {
-  const playback = observations?.playback;
-  const absent =
-    reason === "configuration" || reason === "unavailable"
-      ? "Not run"
-      : reason === "invalid" || reason === "cleanup"
-        ? "Withheld"
-        : "Missing";
-  const seconds = playback ? playback.ticks / 10_000_000 : 0;
+export function measurements(report: Report) {
+  const absent = absentMeasurement(report.reason);
+  return [
+    ...connectionRows(report, absent),
+    ...playbackRows(report, absent),
+    ["Live encoding", "Not run"],
+    ["Hardware, scanout and latency", "Unverified"],
+  ] as const;
+}
+
+function connectionRows({ reason, observations }: Report, absent: string) {
   const requested = observations?.windowed ? "Windowed" : "Fixed";
-  const measured = playback && seconds > 0;
   const failed = reason === "receiver" ? "Receiver failed or declined" : absent;
   const transfer = reason === "receiver" && observations?.connected ? "Receiver stopped" : absent;
-  const player = reason === "decoder" && observations?.received ? "Player stopped or failed" : absent;
   return [
     ["Requested view", observations ? requested : absent],
     ["Authentication", observations?.connected ? "Confirmed" : failed],
     ["Transfer", observations?.received ? "600 / 600" : transfer],
+  ] as const;
+}
+
+function playbackRows({ reason, observations }: Report, absent: string) {
+  const playback = observations?.playback;
+  const seconds = playback ? playback.ticks / 10_000_000 : 0;
+  const player = reason === "decoder" && observations?.received ? "Player stopped or failed" : absent;
+  return [
     ["Verified native outputs", playback ? `${playback.verified} / 600` : player],
     ["Verified picture size", playback?.verified ? "1920 × 1080" : absent],
     ["Distinct GDI paints", playback ? `${playback.paints} / 600` : player],
     ["Local playback elapsed", playback ? `${seconds} s` : absent],
-    [
-      "Distinct paint rate",
-      measured ? `${(playback.paints / seconds).toFixed(4)} paints/s` : playback ? "Unverified" : absent,
-    ],
+    ["Distinct paint rate", paintRate(playback, seconds, absent)],
     ["Drops · stalls", playback ? `${playback.drops} · ${playback.stalls}` : absent],
-    [
-      "Timing",
-      playback?.within === true
-        ? "Within limits"
-        : playback?.within === false
-          ? "Failed · outside limits"
-          : playback
-            ? "Unverified"
-            : absent,
-    ],
-    ["Live encoding", "Not run"],
-    ["Hardware, scanout and latency", "Unverified"],
+    ["Timing", timingMeasurement(playback, absent)],
   ] as const;
+}
+
+function paintRate(playback: Playback | undefined, seconds: number, absent: string): string {
+  if (!playback) return absent;
+  return seconds > 0 ? `${(playback.paints / seconds).toFixed(4)} paints/s` : "Unverified";
+}
+
+function absentMeasurement(reason: Report["reason"]): string {
+  if (reason === "configuration" || reason === "unavailable") return "Not run";
+  if (reason === "invalid" || reason === "cleanup") return "Withheld";
+  return "Missing";
+}
+
+function timingMeasurement(playback: Playback | undefined, absent: string): string {
+  if (playback?.within === true) return "Within limits";
+  if (playback?.within === false) return "Failed · outside limits";
+  return playback ? "Unverified" : absent;
 }

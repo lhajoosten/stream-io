@@ -83,14 +83,7 @@ impl Packet {
         }
         let count = usize::from(read::<1>(input)?[0]);
         let age = Duration::from_micros(u32::from_be_bytes(read(input)?).into());
-        if count > BLOCKS
-            || (count == 0 && !age.is_zero())
-            || (count != 0
-                && (!Grants::decode(&bytes[48..64])?.audio()
-                    || !Grants::decode(&bytes[64..])?.audio()))
-        {
-            return Err("invalid audio count or grant".into());
-        }
+        validate_audio_count(count, age, &bytes)?;
         let mut blocks = Vec::with_capacity(count);
         for _ in 0..count {
             let pts = u64::from_be_bytes(read(input)?);
@@ -121,6 +114,17 @@ impl Packet {
             age,
         })
     }
+}
+
+fn validate_audio_count(count: usize, age: Duration, bytes: &[u8; CHALLENGE]) -> Result<()> {
+    if count > BLOCKS
+        || (count == 0 && !age.is_zero())
+        || (count != 0
+            && (!Grants::decode(&bytes[48..64])?.audio() || !Grants::decode(&bytes[64..])?.audio()))
+    {
+        return Err("invalid audio count or grant".into());
+    }
+    Ok(())
 }
 
 impl Action {
@@ -159,44 +163,33 @@ pub(in crate::live) struct Answer {
 }
 
 impl Challenge {
-    pub(in crate::live) fn answer(self, input: &mut impl Read) -> Result<Answer> {
+    fn verify_response(&self, input: &mut impl Read) -> Result<()> {
         if read::<4>(input)? != *b"GPI1" || read::<CHALLENGE>(input)? != self.bytes {
             return Err("unexpected pad response".into());
         }
+        Ok(())
+    }
+
+    fn input_approved(&self, peer: Grants) -> Result<bool> {
+        Ok(Grants::decode(&self.bytes[48..64])?.input()
+            && peer.input()
+            && Grants::decode(&self.bytes[64..])?.input == peer.input)
+    }
+
+    pub(in crate::live) fn answer(self, input: &mut impl Read) -> Result<Answer> {
+        self.verify_response(input)?;
         let peer = Grants::decode(&read::<16>(input)?)?;
         let flags = read::<1>(input)?[0];
         let focused = flags & 1 != 0;
         let reset = flags & 2 != 0;
-        let coords = read::<4>(input)?;
-        let pointer = if coords == ABSENT {
-            None
-        } else {
-            let x = u16::from_be_bytes(coords[..2].try_into()?);
-            let y = u16::from_be_bytes(coords[2..].try_into()?);
-            if x >= 1920 || y >= 1080 {
-                return Err("outside image".into());
-            }
-            Some((x, y))
-        };
+        let pointer = read_pointer(input)?;
         let age = Duration::from_micros(u32::from_be_bytes(read(input)?).into());
         let count = usize::from(read::<1>(input)?[0]);
         // A grant announced in this reply has not been acknowledged by
         // the host yet. Never accept input under a different grant.
-        let approved = Grants::decode(&self.bytes[48..64])?.input()
-            && peer.input()
-            && Grants::decode(&self.bytes[64..])?.input == peer.input;
-        if flags > 3
-            || (flags != 0 && !approved)
-            || (!focused && (pointer.is_some() || count != 0))
-            || count > ACTIONS
-            || (count == 0 && !age.is_zero())
-        {
-            return Err("invalid or unapproved pad state".into());
-        }
-        let mut actions = Vec::with_capacity(count);
-        for _ in 0..count {
-            actions.push(Action::decode(read::<1>(input)?[0])?);
-        }
+        let approved = self.input_approved(peer)?;
+        validate_pad_state(flags, pointer, count, age, approved)?;
+        let actions = read_actions(input, count)?;
         Ok(Answer {
             challenge: self,
             peer,
@@ -209,14 +202,48 @@ impl Challenge {
     }
 }
 
+fn read_actions(input: &mut impl Read, count: usize) -> Result<Vec<Action>> {
+    let mut actions = Vec::with_capacity(count);
+    for _ in 0..count {
+        actions.push(Action::decode(read::<1>(input)?[0])?);
+    }
+    Ok(actions)
+}
+
+fn validate_pad_state(
+    flags: u8,
+    pointer: Option<(u16, u16)>,
+    count: usize,
+    age: Duration,
+    approved: bool,
+) -> Result<()> {
+    if flags > 3
+        || (flags != 0 && !approved)
+        || (flags & 1 == 0 && (pointer.is_some() || count != 0))
+        || count > ACTIONS
+        || (count == 0 && !age.is_zero())
+    {
+        return Err("invalid or unapproved pad state".into());
+    }
+    Ok(())
+}
+
+fn read_pointer(input: &mut impl Read) -> Result<Option<(u16, u16)>> {
+    let coords = read::<4>(input)?;
+    Ok(if coords == ABSENT {
+        None
+    } else {
+        let x = u16::from_be_bytes(coords[..2].try_into()?);
+        let y = u16::from_be_bytes(coords[2..].try_into()?);
+        if x >= 1920 || y >= 1080 {
+            return Err("outside image".into());
+        }
+        Some((x, y))
+    })
+}
+
 impl State {
-    fn update(
-        &mut self,
-        peer: Grants,
-        echoed: Grants,
-        tick: u32,
-        roundtrip_us: Option<u64>,
-    ) -> Result<()> {
+    fn validate_update(&self, peer: Grants, echoed: Grants, tick: u32) -> Result<()> {
         if self.status.phase == Phase::Ended
             || (self.status.phase == Phase::Live && self.status.tick >= tick)
             || self.sent != echoed
@@ -225,6 +252,17 @@ impl State {
         {
             return Err("expired gameplay exchange".into());
         }
+        Ok(())
+    }
+
+    fn update(
+        &mut self,
+        peer: Grants,
+        echoed: Grants,
+        tick: u32,
+        roundtrip_us: Option<u64>,
+    ) -> Result<()> {
+        self.validate_update(peer, echoed, tick)?;
         // Invalidate even a pending grant on a peer withdrawal. The two
         // peers can become active one frame apart. A quick off/on change
         // while in flight must never reactivate a previously selected route.
@@ -242,6 +280,58 @@ impl State {
         self.status.peer_input = peer.input();
         self.audio(peer.audio() && self.local.audio() && echoed.audio == self.local.audio);
         self.status.input = peer.input() && self.local.input() && echoed.input == self.local.input;
+        Ok(())
+    }
+}
+
+impl State {
+    fn receive_audio(&mut self, age: Duration, blocks: Vec<TimedBlock>) -> Result<()> {
+        // Previous reply precedes this host transmission. Conservatively
+        // bound network + pipe time without assuming synchronized clocks.
+        let oldest = self.last_round.checked_sub(age);
+        if self.status.audio
+            && !blocks.is_empty()
+            && (oldest.is_none_or(|t| t.elapsed() >= AUDIO_AGE)
+                || self.blocks.len() + blocks.len() > BLOCKS)
+        {
+            self.set_audio(false);
+        }
+        if self.status.audio
+            && let Some(start) = oldest
+        {
+            for block in blocks {
+                if block.pts != self.next_pts || !valid_time(self.last_capture, block.captured_us) {
+                    return Err("unexpected audio time".into());
+                }
+                self.next_pts += 480;
+                self.last_capture = block.captured_us;
+                self.blocks.push_back((start, block));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl State {
+    fn apply_actions(&mut self, answer: Answer) -> Result<()> {
+        let mut next = self.status;
+        if answer.reset || !answer.focused {
+            next.release();
+        }
+        next.pad_focused = answer.focused;
+        next.pointer = answer.pointer;
+        for action in answer.actions {
+            if !next.button(action) {
+                return Err("invalid button transition".into());
+            }
+            next.events += 1;
+            match action {
+                Action::Left => next.position = (next.position - 1).max(-4),
+                Action::Right => next.position = (next.position + 1).min(4),
+                Action::A(_) | Action::B(_) => (),
+            }
+        }
+        self.status = next;
         Ok(())
     }
 }
@@ -299,7 +389,11 @@ impl Session {
         roundtrip_us: Option<u64>,
     ) -> Result<()> {
         let mut wire = Vec::with_capacity(4 + CHALLENGE + 26 + ACTIONS);
-        let challenge = packet.challenge;
+        let Packet {
+            challenge,
+            blocks,
+            age: packet_age,
+        } = packet;
         wire.extend_from_slice(b"GPI1");
         wire.extend_from_slice(&challenge.bytes);
         {
@@ -313,28 +407,7 @@ impl Session {
                 challenge.frame.tick,
                 roundtrip_us,
             )?;
-            // Previous reply precedes this host transmission. Conservatively
-            // bound network + pipe time without assuming synchronized clocks.
-            let oldest = s.last_round.checked_sub(packet.age);
-            if s.status.audio
-                && !packet.blocks.is_empty()
-                && (oldest.is_none_or(|t| t.elapsed() >= AUDIO_AGE)
-                    || s.blocks.len() + packet.blocks.len() > BLOCKS)
-            {
-                s.set_audio(false);
-            }
-            if s.status.audio
-                && let Some(start) = oldest
-            {
-                for block in packet.blocks {
-                    if block.pts != s.next_pts || !valid_time(s.last_capture, block.captured_us) {
-                        return Err("unexpected audio time".into());
-                    }
-                    s.next_pts += 480;
-                    s.last_capture = block.captured_us;
-                    s.blocks.push_back((start, block));
-                }
-            }
+            s.receive_audio(packet_age, blocks)?;
             let mut local = [0; 16];
             s.sent = s.local;
             s.sent.encode(&mut local);
@@ -382,24 +455,7 @@ impl Session {
             s.set_input(false);
         }
         if s.status.input {
-            let mut next = s.status;
-            if answer.reset || !answer.focused {
-                next.release();
-            }
-            next.pad_focused = answer.focused;
-            next.pointer = answer.pointer;
-            for action in answer.actions {
-                if !next.button(action) {
-                    return Err("invalid button transition".into());
-                }
-                next.events += 1;
-                match action {
-                    Action::Left => next.position = (next.position - 1).max(-4),
-                    Action::Right => next.position = (next.position + 1).min(4),
-                    Action::A(_) | Action::B(_) => (),
-                }
-            }
-            s.status = next;
+            s.apply_actions(answer)?;
         }
         Ok(())
     }

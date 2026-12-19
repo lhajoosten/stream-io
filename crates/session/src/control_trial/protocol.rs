@@ -118,15 +118,7 @@ pub(super) fn laptop(shared: &Shared, dir: &Path) -> Result<()> {
                     0 if state.status.phase != Phase::On => Phase::AwaitingApproval,
                     _ => return Err("grant withdrawn".into()),
                 };
-                match state.next_action()? {
-                    None => 0,
-                    Some(Action::Left) => 1,
-                    Some(Action::Right) => 2,
-                    Some(Action::A(true)) => 3,
-                    Some(Action::A(false)) => 4,
-                    Some(Action::B(true)) => 5,
-                    Some(Action::B(false)) => 6,
-                }
+                action_code(state.next_action()?)
             };
             tls.write_all(&response)?;
             tls.flush()?;
@@ -134,6 +126,18 @@ pub(super) fn laptop(shared: &Shared, dir: &Path) -> Result<()> {
         })?;
     }
     Err("trial limit".into())
+}
+
+fn action_code(action: Option<Action>) -> u8 {
+    match action {
+        None => 0,
+        Some(Action::Left) => 1,
+        Some(Action::Right) => 2,
+        Some(Action::A(true)) => 3,
+        Some(Action::A(false)) => 4,
+        Some(Action::B(true)) => 5,
+        Some(Action::B(false)) => 6,
+    }
 }
 
 #[cfg(test)]

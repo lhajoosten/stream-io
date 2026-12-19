@@ -45,60 +45,38 @@ fn trial(receiver: &str, decoder: &str) -> Trial {
     }
 }
 
-// Run this test in fresh subprocesses with real OS handles. process::exit
-// keeps libtest's trailing report out of the media and diagnostic streams.
-#[test]
-fn disposable_child() {
-    let Ok(role) = env::var(CHILD) else { return };
-    let bytes = (0..=255u8).cycle().take(524_288).collect::<Vec<_>>();
-    let hang = || std::thread::sleep(Duration::from_secs(30));
-    match role.as_str() {
-        "receiver" => {
-            assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
-            eprintln!("setup test connected");
-            io::stdout().write_all(&bytes).unwrap();
-            io::stdout().flush().unwrap();
-            eprintln!("setup test received 600 pictures");
+fn fake_decoder(role: &str, bytes: &[u8]) {
+    // Fill diagnostics before reading the media pipe. The libtest
+    // prelude precedes the fake media bytes and our first newline.
+    println!();
+    let private = b"private-adapter\x80".repeat(40);
+    for _ in 0..1024 {
+        io::stderr().write_all(&private).unwrap();
+        io::stdout().write_all(&private).unwrap();
+        print!("\r\n");
+    }
+    let mut input = Vec::new();
+    io::stdin().read_to_end(&mut input).unwrap();
+    assert!(input.ends_with(bytes));
+    let slower = STATS.replace("outliers=29", "outliers=30");
+    match role {
+        "decoder" => println!("{TIMING}\n{STATS}\n{FIXED}"),
+        "window" => {
+            println!("{PLACE}\n{TOGGLE}\nreceived_timing=outside_limits\n{slower}\n{WINDOWED}")
         }
-        "decoder" | "window" | "contradiction" | "partial" => {
-            // Fill diagnostics before reading the media pipe. The libtest
-            // prelude precedes the fake media bytes and our first newline.
-            println!();
-            let private = b"private-adapter\x80".repeat(40);
-            for _ in 0..1024 {
-                io::stderr().write_all(&private).unwrap();
-                io::stdout().write_all(&private).unwrap();
-                print!("\r\n");
-            }
-            let mut input = Vec::new();
-            io::stdin().read_to_end(&mut input).unwrap();
-            assert!(input.ends_with(&bytes));
-            let slower = STATS.replace("outliers=29", "outliers=30");
-            match role.as_str() {
-                "decoder" => println!("{TIMING}\n{STATS}\n{FIXED}"),
-                "window" => println!(
-                    "{PLACE}\n{TOGGLE}\nreceived_timing=outside_limits\n{slower}\n{WINDOWED}"
-                ),
-                "contradiction" => println!("{TIMING}\n{slower}\n{FIXED}"),
-                _ => println!(
-                    "{}",
-                    STATS
-                        .replace("gdi_blits=600", "gdi_blits=599")
-                        .replace("drain_blits=2", "drain_blits=1")
-                        .replace("drops=0", "drops=1")
-                ),
-            }
-        }
-        "late-failure" => {
-            println!("\n{TIMING}\n{STATS}\n{FIXED}");
-            process::exit(4);
-        }
-        "truncated" => print!("\n{TIMING}\n{STATS}\n{FIXED}"),
-        "failure" => process::exit(4),
-        "decline" => {
-            eprintln!("setup test failed or declined");
-            process::exit(1);
-        }
+        "contradiction" => println!("{TIMING}\n{slower}\n{FIXED}"),
+        _ => println!(
+            "{}",
+            STATS
+                .replace("gdi_blits=600", "gdi_blits=599")
+                .replace("drain_blits=2", "drain_blits=1")
+                .replace("drops=0", "drops=1")
+        ),
+    }
+}
+
+fn delayed_child(role: &str, hang: impl Fn()) {
+    match role {
         "eof" => {
             // The test runner writes a prelude to stdout. Wait for actual
             // pipe EOF and reject the missing media header like the player.
@@ -121,6 +99,38 @@ fn disposable_child() {
             hang();
         }
         _ => process::exit(7),
+    }
+}
+
+// Run this test in fresh subprocesses with real OS handles. process::exit
+// keeps libtest's trailing report out of the media and diagnostic streams.
+#[test]
+fn disposable_child() {
+    let Ok(role) = env::var(CHILD) else { return };
+    let bytes = (0..=255u8).cycle().take(524_288).collect::<Vec<_>>();
+    let hang = || std::thread::sleep(Duration::from_secs(30));
+    match role.as_str() {
+        "receiver" => {
+            assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
+            eprintln!("setup test connected");
+            io::stdout().write_all(&bytes).unwrap();
+            io::stdout().flush().unwrap();
+            eprintln!("setup test received 600 pictures");
+        }
+        "decoder" | "window" | "contradiction" | "partial" => {
+            fake_decoder(&role, &bytes);
+        }
+        "late-failure" => {
+            println!("\n{TIMING}\n{STATS}\n{FIXED}");
+            process::exit(4);
+        }
+        "truncated" => print!("\n{TIMING}\n{STATS}\n{FIXED}"),
+        "failure" => process::exit(4),
+        "decline" => {
+            eprintln!("setup test failed or declined");
+            process::exit(1);
+        }
+        _ => delayed_child(&role, hang),
     }
     process::exit(0);
 }

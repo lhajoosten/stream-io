@@ -53,21 +53,7 @@ fn ticks_us(ticks: u64, hz: u64) -> Option<u64> {
 }
 
 fn window(role: Role, report: &Report, paints: &[u64]) -> Result<Window, &'static str> {
-    if cfg!(feature = "loopback-fixture") {
-        return Err("loopback_fixture");
-    }
-    if role == Role::Host {
-        return Err("host_only");
-    }
-    if report.frames.iter().any(|f| f.decoded_us.is_none()) {
-        return Err("missing_receipts");
-    }
-    if paints.is_empty() {
-        return Err(match report.presenter {
-            Presenter::Reference => "no_paints",
-            Presenter::D3d11 => "no_dxgi_accepts",
-        });
-    }
+    validate_window_inputs(role, report, paints)?;
 
     // Only the completed laptop path joins the codec markers to the
     // authenticated probes. Its PRE reply precedes encoder launch and its
@@ -84,10 +70,35 @@ fn window(role: Role, report: &Report, paints: &[u64]) -> Result<Window, &'stati
     }
     let start = ticks_us(pre.c3, timing.laptop_hz).ok_or("invalid_clock")?;
     let end = ticks_us(end.c3, timing.laptop_hz).ok_or("invalid_clock")?;
+    validate_window_bounds(start, end, paints)?;
+    Ok(Window { start, end })
+}
+
+fn validate_window_bounds(start: u64, end: u64, paints: &[u64]) -> Result<(), &'static str> {
     if start >= end || !paints.is_sorted() || paints[0] < start || paints[paints.len() - 1] > end {
         return Err("invalid_window");
     }
-    Ok(Window { start, end })
+    Ok(())
+}
+
+fn validate_window_inputs(role: Role, report: &Report, paints: &[u64]) -> Result<(), &'static str> {
+    if cfg!(feature = "loopback-fixture") {
+        return Err("loopback_fixture");
+    }
+    if role == Role::Host {
+        return Err("host_only");
+    }
+    if report.frames.iter().any(|f| f.decoded_us.is_none()) {
+        return Err("missing_receipts");
+    }
+    if paints.is_empty() {
+        return Err(match report.presenter {
+            Presenter::Reference => "no_paints",
+            Presenter::D3d11 => "no_dxgi_accepts",
+        });
+    }
+
+    Ok(())
 }
 
 // Keep each subtraction in one clock domain. The frame exchange includes
@@ -135,14 +146,19 @@ fn stages(out: &mut impl Write, report: &Report, display: bool) -> io::Result<()
     )
 }
 
+struct CadenceSamples<'a> {
+    paints: &'a [u64],
+    gaps: &'a [u64],
+}
+
 fn cadence(
     out: &mut impl Write,
     Marker { short, full }: Marker,
     window: Window,
-    paints: &[u64],
-    gaps: &[u64],
+    samples: CadenceSamples<'_>,
     detailed: bool,
 ) -> io::Result<()> {
+    let CadenceSamples { paints, gaps } = samples;
     let duration = window.end - window.start;
     let head = paints[0] - window.start;
     let tail = window.end - paints[paints.len() - 1];
@@ -338,38 +354,14 @@ pub(super) fn write_report(out: &mut impl Write, role: Role, report: &Report) ->
     write_for(out, role, report, ShareLength::Trial)
 }
 
-pub(super) fn write_for(
+fn write_presenter(
     out: &mut impl Write,
     role: Role,
     report: &Report,
-    length: ShareLength,
+    marker: Marker,
 ) -> io::Result<()> {
-    let timing = &report.timing;
-    let detailed = length == ShareLength::Trial;
-    let source_ticks = length.ticks() as usize;
-    let label = if detailed {
-        TRIAL
-    } else {
-        "live_display_session"
-    };
-    writeln!(
-        out,
-        "host_hz={} laptop_hz={}",
-        timing.host_hz, timing.laptop_hz
-    )?;
-    if detailed {
-        for (n, p) in timing.probes.iter().enumerate() {
-            writeln!(out, "probe {n} {} {} {} {}", p.h1, p.c2, p.c3, p.h4)?;
-        }
-    } else {
-        compact(out, role, report)?;
-    }
     let laptop = role == Role::Laptop;
-    let marker = match report.presenter {
-        Presenter::Reference => GDI,
-        Presenter::D3d11 => DXGI,
-    };
-    let Marker { short, full } = marker;
+    let Marker { full, .. } = marker;
     if laptop && TRIAL == "live_synthetic" {
         let presenter = match report.presenter {
             Presenter::Reference => "gdi",
@@ -392,12 +384,53 @@ pub(super) fn write_for(
             )?;
         }
     }
+    Ok(())
+}
+
+fn write_header(
+    out: &mut impl Write,
+    role: Role,
+    report: &Report,
+    detailed: bool,
+    label: &str,
+) -> io::Result<Marker> {
+    let timing = &report.timing;
+    writeln!(
+        out,
+        "host_hz={} laptop_hz={}",
+        timing.host_hz, timing.laptop_hz
+    )?;
+    if detailed {
+        for (n, p) in timing.probes.iter().enumerate() {
+            writeln!(out, "probe {n} {} {} {} {}", p.h1, p.c2, p.c3, p.h4)?;
+        }
+    } else {
+        compact(out, role, report)?;
+    }
+    let marker = match report.presenter {
+        Presenter::Reference => GDI,
+        Presenter::D3d11 => DXGI,
+    };
+    write_presenter(out, role, report, marker)?;
     if label == "live_synthetic" && !cfg!(feature = "loopback-fixture") {
         synthetic(out, role, report)?;
     }
-    let paints: Vec<_> = report.frames.iter().filter_map(|f| f.paint_us).collect();
-    let window = window(role, report, &paints);
-    let display = label != "live_synthetic";
+    Ok(marker)
+}
+
+struct FrameSummary {
+    bounds: Vec<Option<Bounds>>,
+    capture_paints: usize,
+    payload: u64,
+}
+
+fn write_frames(
+    out: &mut impl Write,
+    report: &Report,
+    valid_window: bool,
+    display: bool,
+    detailed: bool,
+) -> io::Result<FrameSummary> {
     let mut bounds = Vec::with_capacity(report.frames.len());
     let mut capture_paints = 0;
     let mut payload = 0u64;
@@ -407,13 +440,15 @@ pub(super) fn write_for(
         let interval = if display && i > 0 && report.frames[i - 1].source_us == f.source_us {
             None
         } else {
-            let interval = window.as_ref().ok().and_then(|_| {
-                if display {
-                    report.source_to_paint_us(f)
-                } else {
-                    report.picture_to_paint_us(f)
-                }
-            });
+            let interval = valid_window
+                .then(|| {
+                    if display {
+                        report.source_to_paint_us(f)
+                    } else {
+                        report.picture_to_paint_us(f)
+                    }
+                })
+                .flatten();
             bounds.push(interval);
             capture_paints += usize::from(f.paint_us.is_some());
             interval
@@ -436,6 +471,90 @@ pub(super) fn write_for(
             metric(interval.map(|x| x.1))
         )?;
     }
+    Ok(FrameSummary {
+        bounds,
+        capture_paints,
+        payload,
+    })
+}
+
+struct TimingInput<'a> {
+    window: Result<Window, &'static str>,
+    paints: &'a [u64],
+    bounds: &'a [Option<Bounds>],
+    capture_paints: usize,
+    display: bool,
+    detailed: bool,
+    marker: Marker,
+}
+
+fn write_timing(
+    out: &mut impl Write,
+    report: &Report,
+    input: TimingInput<'_>,
+) -> io::Result<Vec<u64>> {
+    let TimingInput {
+        window,
+        paints,
+        bounds,
+        capture_paints,
+        display,
+        detailed,
+        marker,
+    } = input;
+    // Keep the legacy modeled gap for loopback. A bad clock or window
+    // must not turn a partial list of intervals into a valid maximum.
+    let gaps: Vec<_> =
+        if window.is_ok() || (cfg!(feature = "loopback-fixture") && paints.is_sorted()) {
+            paints.windows(2).map(|p| p[1] - p[0]).collect()
+        } else {
+            Vec::new()
+        };
+    match window {
+        Ok(window) => {
+            writeln!(out, "software_timing=diagnostic clock=uncalibrated")?;
+            stages(out, report, display)?;
+            cadence(
+                out,
+                marker,
+                window,
+                CadenceSamples {
+                    paints,
+                    gaps: &gaps,
+                },
+                detailed,
+            )?;
+            latency(out, marker, bounds, capture_paints)?;
+        }
+        Err(reason) => writeln!(out, "software_timing=unavailable reason={reason}")?,
+    }
+    Ok(gaps)
+}
+
+pub(super) fn write_for(
+    out: &mut impl Write,
+    role: Role,
+    report: &Report,
+    length: ShareLength,
+) -> io::Result<()> {
+    let detailed = length == ShareLength::Trial;
+    let source_ticks = length.ticks() as usize;
+    let label = if detailed {
+        TRIAL
+    } else {
+        "live_display_session"
+    };
+    let laptop = role == Role::Laptop;
+    let marker = write_header(out, role, report, detailed, label)?;
+    let Marker { short, full } = marker;
+    let paints: Vec<_> = report.frames.iter().filter_map(|f| f.paint_us).collect();
+    let window = window(role, report, &paints);
+    let display = label != "live_synthetic";
+    let FrameSummary {
+        bounds,
+        capture_paints,
+        payload,
+    } = write_frames(out, report, window.is_ok(), display, detailed)?;
     let decoded = report
         .frames
         .iter()
@@ -464,23 +583,19 @@ pub(super) fn write_for(
         metric(laptop.then_some(decoded)),
         metric(laptop.then_some(withheld))
     )?;
-    // Keep the legacy modeled gap for loopback. A bad clock or window
-    // must not turn a partial list of intervals into a valid maximum.
-    let gaps: Vec<_> =
-        if window.is_ok() || (cfg!(feature = "loopback-fixture") && paints.is_sorted()) {
-            paints.windows(2).map(|p| p[1] - p[0]).collect()
-        } else {
-            Vec::new()
-        };
-    match window {
-        Ok(window) => {
-            writeln!(out, "software_timing=diagnostic clock=uncalibrated")?;
-            stages(out, report, display)?;
-            cadence(out, marker, window, &paints, &gaps, detailed)?;
-            latency(out, marker, &bounds, capture_paints)?;
-        }
-        Err(reason) => writeln!(out, "software_timing=unavailable reason={reason}")?,
-    }
+    let gaps = write_timing(
+        out,
+        report,
+        TimingInput {
+            window,
+            paints: &paints,
+            bounds: &bounds,
+            capture_paints,
+            display,
+            detailed,
+            marker,
+        },
+    )?;
     writeln!(
         out,
         "payload_bytes={payload} missing_source_ticks={missing} longest_{short}_gap_us={}",

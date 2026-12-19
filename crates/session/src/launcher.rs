@@ -36,31 +36,18 @@ impl Trial {
         supervisor::run(self, WATCHDOG, cancelled, |_| {})
     }
 
-    fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Self> {
-        let (mut laptop, mut decoder, mut fixture, mut index) = (None, None, None, None);
-        let mut windowed = false;
-        while let Some(flag) = args.next() {
-            match flag.to_str()? {
-                "--laptop" if laptop.is_none() => laptop = Some(args.next()?),
-                "--decoder" if decoder.is_none() => decoder = Some(args.next()?),
-                "--fixture-dir" if fixture.is_none() => fixture = Some(args.next()?),
-                "--adapter-index" if index.is_none() => index = Some(args.next()?),
-                "--windowed" if !windowed => windowed = true,
-                _ => return None,
-            }
-        }
-        let index = index?;
-        let digits = index.to_str()?;
-        if digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let adapter = digits.parse::<u32>().ok()?;
+    fn parse(args: impl Iterator<Item = OsString>) -> Option<Self> {
+        let ParsedArgs {
+            laptop,
+            decoder,
+            fixture,
+            index,
+            windowed,
+        } = parse_args(args)?;
+        let adapter = parse_adapter(index?)?;
         let mut receiver = Command::new(checked(laptop?.into(), Some("stream-io-setup-test.exe"))?);
         let mut decoder = Command::new(checked(decoder?.into(), Some("video-decode.exe"))?);
-        let fixture = PathBuf::from(fixture?);
-        for name in ["synthetic-60.csv", "synthetic-60.h264"] {
-            checked(fixture.join(name), Some(name))?;
-        }
+        let fixture = checked_fixture(fixture?)?;
         // Only the existing owner command can prompt, open the paired
         // connection and verify the pins. Never pass a fixture profile.
         receiver.arg("laptop").arg(checked(fixture, None)?);
@@ -77,4 +64,66 @@ impl Trial {
             windowed,
         })
     }
+}
+
+struct ParsedArgs {
+    laptop: Option<OsString>,
+    decoder: Option<OsString>,
+    fixture: Option<OsString>,
+    index: Option<OsString>,
+    windowed: bool,
+}
+
+fn checked_fixture(fixture: OsString) -> Option<PathBuf> {
+    let fixture = PathBuf::from(fixture);
+    for name in ["synthetic-60.csv", "synthetic-60.h264"] {
+        checked(fixture.join(name), Some(name))?;
+    }
+    Some(fixture)
+}
+
+fn parse_adapter(index: OsString) -> Option<u32> {
+    let digits = index.to_str()?;
+    if digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn parse_args(mut args: impl Iterator<Item = OsString>) -> Option<ParsedArgs> {
+    let mut parsed = ParsedArgs {
+        laptop: None,
+        decoder: None,
+        fixture: None,
+        index: None,
+        windowed: false,
+    };
+    while let Some(flag) = args.next() {
+        parsed.accept(flag, &mut args)?;
+    }
+    Some(parsed)
+}
+
+impl ParsedArgs {
+    fn accept(&mut self, flag: OsString, args: &mut impl Iterator<Item = OsString>) -> Option<()> {
+        match flag.to_str()? {
+            "--laptop" => set_once(&mut self.laptop, args),
+            "--decoder" => set_once(&mut self.decoder, args),
+            "--fixture-dir" => set_once(&mut self.fixture, args),
+            "--adapter-index" => set_once(&mut self.index, args),
+            "--windowed" if !self.windowed => {
+                self.windowed = true;
+                Some(())
+            }
+            _ => None,
+        }
+    }
+}
+
+fn set_once(slot: &mut Option<OsString>, args: &mut impl Iterator<Item = OsString>) -> Option<()> {
+    if slot.is_some() {
+        return None;
+    }
+    *slot = Some(args.next()?);
+    Some(())
 }

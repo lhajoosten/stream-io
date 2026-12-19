@@ -137,6 +137,19 @@ fn pinned_file(path: &Path, size: usize, pin: &str) -> io::Result<Vec<u8>> {
     if !path.symlink_metadata()?.is_file() {
         return Err(error("Expected a regular fixture file."));
     }
+    let file = open_fixture(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(error("Expected a regular fixture file."));
+    }
+    let mut payload = Vec::with_capacity(size + 1);
+    file.take(size as u64 + 1).read_to_end(&mut payload)?;
+    if payload.len() != size || sha256(&payload) != pin {
+        return Err(error("Synthetic fixture pin mismatch."));
+    }
+    Ok(payload)
+}
+
+fn open_fixture(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     let file = {
         use rustix::fs::{Mode, OFlags, open};
@@ -162,15 +175,7 @@ fn pinned_file(path: &Path, size: usize, pin: &str) -> io::Result<Vec<u8>> {
     };
     #[cfg(not(any(unix, windows)))]
     let file = File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(error("Expected a regular fixture file."));
-    }
-    let mut payload = Vec::with_capacity(size + 1);
-    file.take(size as u64 + 1).read_to_end(&mut payload)?;
-    if payload.len() != size || sha256(&payload) != pin {
-        return Err(error("Synthetic fixture pin mismatch."));
-    }
-    Ok(payload)
+    Ok(file)
 }
 
 pub fn compile_codecs(session: &Path, folder: &Path, encoder: &str) -> io::Result<PathBuf> {

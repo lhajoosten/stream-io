@@ -140,6 +140,14 @@ pub fn owner_only(path: &Path) -> bool {
     if result != 0 {
         return false;
     }
+    // SAFETY: the OS returned this descriptor and the ACL borrows it.
+    let ok = unsafe { owner_acl(acl, meta.is_dir()) };
+    unsafe { LocalFree(descriptor) };
+    ok
+}
+
+/// SAFETY: the ACL must remain valid for this call and belong to the returned descriptor.
+unsafe fn owner_acl(acl: *mut ACL, is_dir: bool) -> bool {
     let mut entry = null_mut();
     // SAFETY: the OS returned this descriptor. A validated ACL, single ACE,
     // successful GetAce and exact ACCESS_ALLOWED_ACE type establish the layout
@@ -151,15 +159,13 @@ pub fn owner_only(path: &Path) -> bool {
             && GetAce(acl, 0, &mut entry) != 0;
         let ace = entry.cast::<ACCESS_ALLOWED_ACE>();
         let inherit = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
-        let ok = single
+        single
             && (*ace).Header.AceType as u32 == ACCESS_ALLOWED_ACE_TYPE
             // Header + mask + minimum SID, then its count of subauthorities.
             && (*ace).Header.AceSize >= 16
             && (*ace).Header.AceSize as usize >= 16 + 4 * (*entry.cast::<u8>().add(9) as usize)
             && (*ace).Header.AceFlags as u32 & INHERIT_ONLY_ACE == 0
-            && (!meta.is_dir() || (*ace).Header.AceFlags as u32 & inherit == inherit)
-            && current_user_matches((&raw mut (*ace).SidStart).cast());
-        LocalFree(descriptor);
-        ok
+            && (!is_dir || (*ace).Header.AceFlags as u32 & inherit == inherit)
+            && current_user_matches((&raw mut (*ace).SidStart).cast())
     }
 }

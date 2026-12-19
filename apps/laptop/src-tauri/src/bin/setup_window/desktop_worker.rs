@@ -1,8 +1,8 @@
 //! Test permission is held by one worker for the selected display. Its
 //! cancellation latch is never reset, even between independent requests.
 use super::{
-    Codec, Counts, DesktopReply, Failure, History, Output, Role, Selection, Stage, counts, failed,
-    metrics, reports,
+    Codec, CompletedAttempt, Counts, DesktopReply, Failure, History, Output, Role, Selection,
+    Stage, counts, failed, metrics, reports,
 };
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -134,8 +134,18 @@ pub(super) fn attempt(
         collection: None,
     });
     let mut attempt = Attempt::new(
-        result
-            .map(|(report, transport)| counts(role, profile, length, report, elapsed, &transport)),
+        result.map(|(report, transport)| {
+            counts(
+                role,
+                profile,
+                length,
+                CompletedAttempt {
+                    report,
+                    elapsed,
+                    transport: &transport,
+                },
+            )
+        }),
         history,
     );
     if let Some(pair) = pair {
@@ -145,11 +155,13 @@ pub(super) fn attempt(
                 let mbps = settings.mbps();
                 reports::collect(
                     &pair,
-                    role,
-                    (height, fps, mbps, length.seconds()),
-                    &attempt.reply,
-                    &attempt.history,
-                    &trace,
+                    reports::Collection {
+                        role,
+                        settings: (height, fps, mbps, length.seconds()),
+                        reply: &attempt.reply,
+                        history: &attempt.history,
+                        trace: &trace,
+                    },
                     cancelled,
                 )
             })

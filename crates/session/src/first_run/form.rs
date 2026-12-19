@@ -95,6 +95,23 @@ fn template(
         [12, 10, 328, status_height],
         text,
     );
+    add_fields(&mut item, layout, buttons);
+    add_buttons(
+        &mut item,
+        buttons,
+        advance,
+        ButtonLabels {
+            primary,
+            alternate,
+            cancel,
+        },
+    );
+    let mut template = Template([0; 1024]);
+    template.0.get_mut(..words.len())?.copy_from_slice(&words);
+    Some(template)
+}
+
+fn add_fields(item: &mut impl FnMut(u16, i32, u32, [u16; 4], &str), layout: Layout, buttons: u16) {
     if layout == Layout::Progress {
         item(0x82, COUNTDOWN, 0, [12, 138, 328, 16], "");
     }
@@ -114,7 +131,25 @@ fn template(
             "",
         );
     }
+}
 
+struct ButtonLabels<'a> {
+    primary: &'a str,
+    alternate: Option<&'a str>,
+    cancel: &'a str,
+}
+
+fn add_buttons(
+    item: &mut impl FnMut(u16, i32, u32, [u16; 4], &str),
+    buttons: u16,
+    advance: bool,
+    labels: ButtonLabels<'_>,
+) {
+    let ButtonLabels {
+        primary,
+        alternate,
+        cancel,
+    } = labels;
     // Keep Cancel on the left. Order controls independently of geometry
     // so the primary action is first on navigation and last on review.
     let right = [236, buttons, 104, 21];
@@ -139,9 +174,6 @@ fn template(
     } else {
         item(0x80, IDYES, WS_TABSTOP, right, primary);
     }
-    let mut template = Template([0; 1024]);
-    template.0.get_mut(..words.len())?.copy_from_slice(&words);
-    Some(template)
 }
 
 fn read_code(hwnd: HWND) -> Option<Zeroizing<String>> {

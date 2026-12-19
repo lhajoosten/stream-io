@@ -94,17 +94,21 @@ impl Retry {
         if !first || matches!(stage, Stage::Approval | Stage::Save) {
             return Recovery::None;
         }
-        let timeout = match failed {
-            Failure::Timeout(_) => true,
-            Failure::Interrupted(observation) => observation.limit.is_some(),
-            _ => false,
-        };
+        let timeout = timed_out(failed);
         self.saved_only = !timeout && !matches!(stage, Stage::Connection | Stage::Transfer);
         if self.can_repeat() || self.can_restore() {
             Recovery::Review(self)
         } else {
             Recovery::None
         }
+    }
+}
+
+fn timed_out(failed: Failure) -> bool {
+    match failed {
+        Failure::Timeout(_) => true,
+        Failure::Interrupted(observation) => observation.limit.is_some(),
+        _ => false,
     }
 }
 

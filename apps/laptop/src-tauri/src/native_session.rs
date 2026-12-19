@@ -10,7 +10,7 @@ use stream_io_laptop_shell::session_state::{
 use stream_io_native_session::{LaptopPairing, Preset, SavedPc, desktop};
 use tauri::{
     App, Manager, WebviewWindowBuilder, Window, Wry,
-    menu::{Menu, MenuItem, Submenu},
+    menu::{IsMenuItem, Menu, MenuItem, Submenu},
     webview::PageLoadEvent,
 };
 
@@ -104,6 +104,12 @@ fn result_notice(completion: Completion, action: Action, pc: &SavedPc) -> Option
             notice!("Stopped here. Close was not confirmed by both devices. Check the PC.")
         }
         Completion::PairingChanged => pairing_notice(pc),
+        other => failure_notice(other, action),
+    })
+}
+
+fn failure_notice(completion: Completion, action: Action) -> &'static str {
+    match completion {
         Completion::TimedOut if action == Action::Connect => notice!(
             "Connection timed out. Check both devices and restart the host wait before Retry."
         ),
@@ -118,7 +124,13 @@ fn result_notice(completion: Completion, action: Action, pc: &SavedPc) -> Option
             notice!("Connection lost after retry. Check both devices before a new test.")
         }
         Completion::Failed => notice!("Retry failed. Check both approvals before a new test."),
-    })
+        _ => unreachable!("only failure completions reach this function"),
+    }
+}
+
+struct AttemptResult {
+    action: Action,
+    outcome: Outcome,
 }
 
 #[derive(Clone)]
@@ -166,17 +178,25 @@ impl PairingMenu {
         self.status.set_text(label(&pc))?;
         self.playback.set_text(playback_label(&pc))?;
         *self.displayed.lock().unwrap() = pc;
+        self.update_actions(idle, approved, retry)
+    }
+
+    fn update_actions(&self, idle: bool, approved: bool, retry: bool) -> tauri::Result<()> {
         self.connect.set_enabled(idle && approved && !retry)?;
         self.retry.set_enabled(retry)?;
         self.manage.set_enabled(idle && !approved)?;
-        self.setup.set_enabled(idle && approved)?;
-        self.rename.set_enabled(idle && approved)?;
-        self.forget.set_enabled(idle && approved)?;
+        self.update_approved_actions(idle && approved)?;
         self.forget.set_text(if idle {
             "Forget this PC…"
         } else {
             "Disconnect before forgetting this PC"
         })
+    }
+
+    fn update_approved_actions(&self, enabled: bool) -> tauri::Result<()> {
+        self.setup.set_enabled(enabled)?;
+        self.rename.set_enabled(enabled)?;
+        self.forget.set_enabled(enabled)
     }
 
     fn review(&self, window: &Window, state: &State, action: &str) {
@@ -186,6 +206,36 @@ impl PairingMenu {
             return;
         }
         let pc = saved_pairing();
+        let handoff = self.review_action(state, action, owner, pc);
+        state.lock().unwrap().end_review();
+        if let Some((choice, reviewed)) = handoff {
+            let current = saved_pairing();
+            let script = match choice {
+                _ if reviewed != current => {
+                    notice!("Pairing changed. Refresh and check both devices before testing.")
+                }
+                None => {
+                    notice!("Setup unavailable. Check your profile and approval before retrying.")
+                }
+                Some(true) => notice!(
+                    "On the PC, choose Wait for laptop. Then use Native session to connect here."
+                ),
+                Some(false) => pairing_notice(&current),
+            };
+            let _ = self.update(state, current);
+            self.announce(window, script);
+        } else {
+            self.refresh(window, state);
+        }
+    }
+
+    fn review_action(
+        &self,
+        state: &State,
+        action: &str,
+        owner: Option<isize>,
+        pc: SavedPc,
+    ) -> Option<(Option<bool>, SavedPc)> {
         let current = pc == *self.displayed.lock().unwrap();
         let mut handoff = None;
         match (action, current, directory(), pc.status()) {
@@ -207,26 +257,7 @@ impl PairingMenu {
             }
             _ => desktop::changed(),
         }
-        state.lock().unwrap().end_review();
-        if let Some((choice, reviewed)) = handoff {
-            let current = saved_pairing();
-            let script = match choice {
-                _ if reviewed != current => {
-                    notice!("Pairing changed. Refresh and check both devices before testing.")
-                }
-                None => {
-                    notice!("Setup unavailable. Check your profile and approval before retrying.")
-                }
-                Some(true) => notice!(
-                    "On the PC, choose Wait for laptop. Then use Native session to connect here."
-                ),
-                Some(false) => pairing_notice(&current),
-            };
-            let _ = self.update(state, current);
-            self.announce(window, script);
-        } else {
-            self.refresh(window, state);
-        }
+        handoff
     }
 
     fn connect(&self, window: &Window, state: &State, action: Action) {
@@ -308,23 +339,52 @@ impl PairingMenu {
             };
             let target = window.clone();
             let _ = window.run_on_main_thread(move || {
-                items.finish(&target, &state, &token, action, outcome);
+                items.finish(&target, &state, &token, AttemptResult { action, outcome });
             });
         });
         if worker.is_err() {
             // The unstarted closure (including the reservation) has dropped.
-            self.finish(window, state, &token, action, Outcome::Failed);
+            self.finish(
+                window,
+                state,
+                &token,
+                AttemptResult {
+                    action,
+                    outcome: Outcome::Failed,
+                },
+            );
         }
     }
 
-    fn finish(
-        &self,
-        window: &Window,
-        state: &State,
-        token: &Token,
-        action: Action,
-        outcome: Outcome,
-    ) {
+    fn menu_event(&self, window: &Window, event_state: &State, id: &str) {
+        let items = self;
+        match id {
+            "manage-pair" | "setup-pair" | "rename-pair" | "forget-pair" => {
+                items.review(window, event_state, id);
+            }
+            "refresh-pair" => items.refresh(window, event_state),
+            "connect-pair" => items.connect(window, event_state, Action::Connect),
+            "retry-pair" => items.connect(window, event_state, Action::Retry),
+            "disconnect-pair" => {
+                let phase = event_state.lock().unwrap().disconnect();
+                if let Some(stop) = phase {
+                    let _ = items.disconnect.set_enabled(false);
+                    items.announce(
+                        window,
+                        if stop == Stop::Disconnect {
+                            notice!("Disconnecting. Wait for the test to finish.")
+                        } else {
+                            notice!("Cancelling. Wait for the attempt to finish.")
+                        },
+                    );
+                }
+            }
+            _ => (),
+        }
+    }
+
+    fn finish(&self, window: &Window, state: &State, token: &Token, result: AttemptResult) {
+        let AttemptResult { action, outcome } = result;
         let pc = saved_pairing();
         let completion = state.lock().unwrap().complete(token, outcome, &pc);
         if completion == Completion::Closed {
@@ -336,6 +396,11 @@ impl PairingMenu {
             self.announce(window, script);
         }
     }
+}
+
+fn pairing_menu(app: &App<Wry>, items: &[&dyn IsMenuItem<Wry>]) -> tauri::Result<Menu<Wry>> {
+    let group = Submenu::with_items(app, "&Native session (no media)", true, items)?;
+    Menu::with_items(app, &[&group])
 }
 
 pub fn attach<'a>(
@@ -397,10 +462,8 @@ pub fn attach<'a>(
     )?;
     let retry = MenuItem::with_id(app, "retry-pair", "Retry this PC once", false, None::<&str>)?;
     let disconnect = MenuItem::with_id(app, "disconnect-pair", "Disconnect", false, None::<&str>)?;
-    let group = Submenu::with_items(
+    let menu = pairing_menu(
         app,
-        "&Native session (no media)",
-        true,
         &[
             &status,
             &playback,
@@ -414,7 +477,6 @@ pub fn attach<'a>(
             &forget,
         ],
     )?;
-    let menu = Menu::with_items(app, &[&group])?;
     let state: State = Arc::new(Mutex::new(SessionState::default()));
     let event_state = state.clone();
     let items = PairingMenu {
@@ -441,28 +503,8 @@ pub fn attach<'a>(
                 }
             }
         })
-        .on_menu_event(move |window, event| match event.id().as_ref() {
-            "manage-pair" | "setup-pair" | "rename-pair" | "forget-pair" => {
-                items.review(window, &event_state, event.id().as_ref());
-            }
-            "refresh-pair" => items.refresh(window, &event_state),
-            "connect-pair" => items.connect(window, &event_state, Action::Connect),
-            "retry-pair" => items.connect(window, &event_state, Action::Retry),
-            "disconnect-pair" => {
-                let phase = event_state.lock().unwrap().disconnect();
-                if let Some(stop) = phase {
-                    let _ = items.disconnect.set_enabled(false);
-                    items.announce(
-                        window,
-                        if stop == Stop::Disconnect {
-                            notice!("Disconnecting. Wait for the test to finish.")
-                        } else {
-                            notice!("Cancelling. Wait for the attempt to finish.")
-                        },
-                    );
-                }
-            }
-            _ => (),
+        .on_menu_event(move |window, event| {
+            items.menu_event(window, &event_state, event.id().as_ref())
         });
     Ok((builder, state))
 }

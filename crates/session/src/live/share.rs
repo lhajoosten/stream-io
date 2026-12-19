@@ -71,6 +71,14 @@ fn index(token: &str) -> Option<u32> {
     (n.to_string() == token).then_some(n)
 }
 
+fn valid_device(pci: &str, luid: &str) -> bool {
+    let Some((high, low)) = luid.split_once(':') else {
+        return false;
+    };
+    let hex = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    hex(pci, 4) && pci != "0000" && hex(high, 8) && hex(low, 8) && luid != "00000000:00000000"
+}
+
 impl Display {
     /// Match the encoder's strict, local DXGI inventory syntax. The encoder
     /// rechecks the actual hardware and topology around its consent prompt.
@@ -84,17 +92,8 @@ impl Display {
         let pci = device
             .strip_prefix("0x")
             .or_else(|| device.strip_prefix("0X"))?;
-        let (high, low) = luid.split_once(':')?;
         let display = label.strip_prefix("DISPLAY")?;
-        let hex = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
-        if !hex(pci, 4)
-            || pci == "0000"
-            || !hex(high, 8)
-            || !hex(low, 8)
-            || luid == "00000000:00000000"
-            || display.len() > 5
-            || index(display)? == 0
-        {
+        if !valid_device(pci, luid) || display.len() > 5 || index(display)? == 0 {
             return None;
         }
         Some(Self {
@@ -203,6 +202,22 @@ impl Panel {
     }
 }
 
+/// Requested window format and optional bitrate, validated at execution.
+#[derive(Clone, Copy)]
+pub struct WindowSelection {
+    pub height: u32,
+    pub fps: u32,
+    pub mbps: Option<u32>,
+}
+
+/// Requested window format with an explicit bitrate override.
+#[derive(Clone, Copy)]
+pub struct BitrateSelection {
+    pub height: u32,
+    pub fps: u32,
+    pub mbps: u32,
+}
+
 /// Resolved desktop format and rate. The same choice drives execution and evidence.
 #[derive(Clone, Copy)]
 pub struct DesktopSelection {
@@ -287,6 +302,45 @@ pub(super) fn peer_hint(profile: &Profile) -> String {
         .collect()
 }
 
+#[cfg(any(test, all(windows, not(feature = "loopback-fixture"))))]
+fn review_mode(surface: &Surface, duration: &str) -> String {
+    if matches!(surface, Surface::Gameplay(_)) {
+        format!(
+            "1080p60 · 8 Mbps · {duration}. Starts view only. Both owners must separately approve sharing ALL playback on one selected host output or controlling the built-in test pad. No microphone or system input. Stop in the controls window."
+        )
+    } else if let Surface::Window(panel, rate) = surface {
+        let mbps = panel.mbps(*rate);
+        let quality = match rate {
+            Bitrate::Default => "Balanced (8 Mbps)".to_owned(),
+            _ => format!("{mbps} Mbps"),
+        };
+        if let Some(height) = panel.fast_height() {
+            let width = if height == 1440 { 2560 } else { 2880 };
+            format!(
+                "View only · GDI · Experimental {width} × {height} · 120 fps target ({mbps} Mbps) · {duration}. Requires a 2560 × 1440 source. Fits with black padding as needed. No fallback, audio or remote input. Select Stop in the app to end this attempt."
+            )
+        } else if matches!(panel, Panel::P1440) {
+            format!(
+                "View only · GDI · Experimental 2560 × 1440 at 60 Hz · {quality} · {duration}. Exact source size only. No fallback, audio or remote input. Select Stop in the app to end this attempt."
+            )
+        } else {
+            format!(
+                "View only · GDI · 1080p60 · {quality} · {duration}. No audio or remote input. Select Stop in the app to end this attempt."
+            )
+        }
+    } else {
+        format!(
+            "View only · 1080p60 · 8 Mbps · {duration}. No audio or remote input. Stop with Ctrl+C in this console."
+        )
+    }
+}
+
+#[cfg(all(windows, not(feature = "loopback-fixture")))]
+pub(super) struct DisplayReview<'a> {
+    pub length: ShareLength,
+    pub surface: &'a Surface,
+}
+
 impl Endpoint {
     pub fn role(&self) -> Role {
         match self {
@@ -355,35 +409,7 @@ impl Endpoint {
             .map(|b| format!("{b:02X}"))
             .collect();
         let executable: String = pin.iter().map(|b| format!("{b:02X}")).collect();
-        let mode = if matches!(surface, Surface::Gameplay(_)) {
-            format!(
-                "1080p60 · 8 Mbps · {duration}. Starts view only. Both owners must separately approve sharing ALL playback on one selected host output or controlling the built-in test pad. No microphone or system input. Stop in the controls window."
-            )
-        } else if let Surface::Window(panel, rate) = surface {
-            let mbps = panel.mbps(*rate);
-            let quality = match rate {
-                Bitrate::Default => "Balanced (8 Mbps)".to_owned(),
-                _ => format!("{mbps} Mbps"),
-            };
-            if let Some(height) = panel.fast_height() {
-                let width = if height == 1440 { 2560 } else { 2880 };
-                format!(
-                    "View only · GDI · Experimental {width} × {height} · 120 fps target ({mbps} Mbps) · {duration}. Requires a 2560 × 1440 source. Fits with black padding as needed. No fallback, audio or remote input. Select Stop in the app to end this attempt."
-                )
-            } else if matches!(panel, Panel::P1440) {
-                format!(
-                    "View only · GDI · Experimental 2560 × 1440 at 60 Hz · {quality} · {duration}. Exact source size only. No fallback, audio or remote input. Select Stop in the app to end this attempt."
-                )
-            } else {
-                format!(
-                    "View only · GDI · 1080p60 · {quality} · {duration}. No audio or remote input. Select Stop in the app to end this attempt."
-                )
-            }
-        } else {
-            format!(
-                "View only · 1080p60 · 8 Mbps · {duration}. No audio or remote input. Stop with Ctrl+C in this console."
-            )
-        };
+        let mode = review_mode(surface, duration);
         // Keep both full fingerprints visible in the fixed-width native dialog.
         let wrap = |digest: String| match surface {
             Surface::Console => digest,
@@ -401,10 +427,10 @@ impl Endpoint {
         &self,
         profile: &Profile,
         pin: &[u8; 32],
-        length: ShareLength,
-        surface: &Surface,
+        review: DisplayReview<'_>,
         stopped: &dyn Fn() -> bool,
     ) -> Result<()> {
+        let DisplayReview { length, surface } = review;
         use std::time::Instant;
         let prompt = self.review_text(profile, pin, length, surface);
         let started = Instant::now();
@@ -516,26 +542,27 @@ impl Share {
     pub fn run_window_bitrate(
         self,
         length: ShareLength,
-        height: u32,
-        fps: u32,
-        mbps: u32,
+        selection: BitrateSelection,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<Report, Failure> {
-        self.run_window_measured(length, height, fps, Some(mbps), cancel)
+        let selection = WindowSelection {
+            height: selection.height,
+            fps: selection.fps,
+            mbps: Some(selection.mbps),
+        };
+        self.run_window_measured(length, selection, cancel)
             .map(|(report, _)| report)
     }
 
-    /// Installed, view-only attempt. None selects the profile default.
+    /// Installed, view-only attempt. A selection without a bitrate uses the profile default.
     /// Only 120 fps hosts observe the two-picture send and wait intervals.
     pub fn run_window_measured(
         self,
         length: ShareLength,
-        height: u32,
-        fps: u32,
-        mbps: Option<u32>,
+        selection: WindowSelection,
         cancel: impl Fn() -> bool,
     ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
-        let surface = Self::window_surface(height, fps, mbps)?;
+        let surface = Self::window_surface(selection.height, selection.fps, selection.mbps)?;
         self.execute_measured(length, surface, cancel, Recorder::default())
     }
 
@@ -544,14 +571,12 @@ impl Share {
     pub fn run_window_traced(
         self,
         length: ShareLength,
-        height: u32,
-        fps: u32,
-        mbps: Option<u32>,
+        selection: WindowSelection,
         cancel: impl Fn() -> bool,
         trace: &mut DesktopTrace,
     ) -> std::result::Result<(Report, TransportMeasurements), Failure> {
-        let selection = Panel::select(height, fps)
-            .and_then(|panel| DesktopSelection::new(panel, mbps))
+        let selection = Panel::select(selection.height, selection.fps)
+            .and_then(|panel| DesktopSelection::new(panel, selection.mbps))
             .inspect_err(|_| {
                 *trace = DesktopTrace::default();
             })?;
@@ -671,23 +696,31 @@ impl Share {
         };
         if let Some(owner) = handle {
             owner.finish();
-            let reason = match &result {
-                Err(Failure::At(_) | Failure::Timeout(_))
-                    if owner.reason() == Some(Reason::HostStopped) =>
-                {
-                    Some(Reason::HostStopped)
-                }
-                Err(Failure::At(_) | Failure::Timeout(_))
-                    if SavedPc::for_role(&dir, owner.role()).status() == LaptopPairing::Revoked =>
-                {
-                    Some(Reason::Revoked)
-                }
-                Err(Failure::Timeout(_)) => Some(Reason::Timeout),
-                _ => None,
-            };
+            let reason = gameplay_reason(&result, &owner, &dir);
             owner.set_reason(reason);
         }
         result
+    }
+}
+
+fn gameplay_reason(
+    result: &std::result::Result<(Report, TransportMeasurements), Failure>,
+    owner: &Handle,
+    dir: &std::path::Path,
+) -> Option<Reason> {
+    match &result {
+        Err(Failure::At(_) | Failure::Timeout(_))
+            if owner.reason() == Some(Reason::HostStopped) =>
+        {
+            Some(Reason::HostStopped)
+        }
+        Err(Failure::At(_) | Failure::Timeout(_))
+            if SavedPc::for_role(dir, owner.role()).status() == LaptopPairing::Revoked =>
+        {
+            Some(Reason::Revoked)
+        }
+        Err(Failure::Timeout(_)) => Some(Reason::Timeout),
+        _ => None,
     }
 }
 
@@ -720,6 +753,64 @@ mod tests {
                 Err(Failure::At(Stage::Approval))
             ));
         }
+    }
+
+    #[test]
+    fn window_calls_reject_invalid_selections_and_clear_trace() {
+        let share = Share {
+            endpoint: Endpoint::Laptop(0),
+            executable: PathBuf::new(),
+            expected_sha256: [0; 32],
+            #[cfg(feature = "loopback-fixture")]
+            fixture: PathBuf::new(),
+        };
+        let mut trace = DesktopTrace::collecting();
+        trace.attempt = Some(([1; 16], [2; 32]));
+        let invalid = WindowSelection {
+            height: 1080,
+            fps: 120,
+            mbps: None,
+        };
+        assert!(matches!(
+            share
+                .clone()
+                .run_window_traced(ShareLength::Trial, invalid, || false, &mut trace),
+            Err(Failure::At(Stage::Approval))
+        ));
+        assert!(trace.attempt.is_none());
+        trace.attempt = Some(([1; 16], [2; 32]));
+        let invalid_rate = WindowSelection {
+            height: 1080,
+            fps: 60,
+            mbps: Some(8),
+        };
+        assert!(matches!(
+            share
+                .clone()
+                .run_window_traced(ShareLength::Trial, invalid_rate, || false, &mut trace),
+            Err(Failure::At(Stage::Approval))
+        ));
+        assert!(trace.attempt.is_none());
+        let invalid_rate = BitrateSelection {
+            height: 1080,
+            fps: 60,
+            mbps: 8,
+        };
+        assert!(matches!(
+            share
+                .clone()
+                .run_window_bitrate(ShareLength::Trial, invalid_rate, || false),
+            Err(Failure::At(Stage::Approval))
+        ));
+        let invalid_rate = WindowSelection {
+            height: 1080,
+            fps: 60,
+            mbps: Some(8),
+        };
+        assert!(matches!(
+            share.run_window_measured(ShareLength::Trial, invalid_rate, || false),
+            Err(Failure::At(Stage::Approval))
+        ));
     }
 
     #[test]

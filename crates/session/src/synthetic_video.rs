@@ -182,23 +182,34 @@ pub fn subscribe(
     tls.sock.tcp.set_nodelay(true)?;
     tls.sock.phase(TRANSFER, IO_TIMEOUT);
     pull(
-        &profile,
-        tls,
-        session,
+        PullConnection {
+            profile: &profile,
+            tls,
+            session,
+        },
         clip.pictures(PICTURES),
         cancel,
         consume,
     )
 }
 
-fn pull<'a>(
-    profile: &Profile,
-    mut tls: ClientStream,
+struct PullConnection<'a> {
+    profile: &'a Profile,
+    tls: ClientStream,
     session: SessionId,
+}
+
+fn pull<'a>(
+    connection: PullConnection<'_>,
     pictures: impl Iterator<Item = Picture<'a>>,
     cancel: &AtomicBool,
     mut consume: impl FnMut(Picture<'_>) -> Result<()>,
 ) -> Result<()> {
+    let PullConnection {
+        profile,
+        mut tls,
+        session,
+    } = connection;
     let mut storage = [0; MAX_PICTURE];
     let active = || -> Result<()> {
         if cancel.load(Ordering::Acquire) {

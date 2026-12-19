@@ -33,6 +33,31 @@ impl Action {
     }
 }
 
+fn run_motion(
+    request: super::Request,
+    retry: Option<super::Retry>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    motion: Option<std::sync::Arc<super::desktop::Motion>>,
+    status: impl FnOnce(Role) -> &'static str,
+) -> (super::Outcome, Recovery) {
+    // Recheck local pairing for every Start, including retries.
+    if stop.load(Ordering::Acquire) {
+        return (Err(Failure::Cancelled), Recovery::None);
+    }
+    if status(request.role) != "paired" {
+        return (Err(Failure::At(Stage::Approval)), Recovery::None);
+    }
+    match motion {
+        // Only the pinned hardware home uses the explicit
+        // in-app Start as approval for one synthetic attempt.
+        Some(pin) if pin.matches(&request) => {
+            request.run_home_motion(retry, || stop.load(Ordering::Acquire))
+        }
+        Some(_) => (Err(Failure::At(Stage::Approval)), Recovery::None),
+        None => reviewed(request, retry, stop),
+    }
+}
+
 impl Home {
     pub(super) fn new(live: Live) -> Self {
         Self {
@@ -70,21 +95,7 @@ impl Home {
         manage: impl FnOnce(Role) + Send + 'static,
     ) -> Option<Reply> {
         if action.starts_with("desktop_") {
-            let desktop = self.desktop.as_mut()?;
-            if matches!(action, "desktop_export" | "desktop_host_export") {
-                let role = self.live.owner.role;
-                return ((role == Role::Laptop) == (action == "desktop_export")
-                    && self.manager.is_none()
-                    && !desktop.busy()
-                    && matches!(self.live.state, State::Ready))
-                .then_some(Reply::Export(role, super::export));
-            }
-            let (reply, history) =
-                desktop.command(action, &self.live, self.manager.is_some(), status)?;
-            if matches!(reply, DesktopReply::State("cleanup")) {
-                self.live.state = State::Closed;
-            }
-            return Some(Reply::Desktop(reply, history));
+            return self.desktop_command(action, status);
         }
         let desktop_busy = self.desktop.as_ref().is_some_and(|d| d.busy());
         if action.starts_with("home_") {
@@ -106,28 +117,35 @@ impl Home {
         let reply = self
             .live
             .command(action, move |request, retry, stop| {
-                // Recheck local pairing for every Start, including retries.
-                if stop.load(Ordering::Acquire) {
-                    return (Err(Failure::Cancelled), Recovery::None);
-                }
-                if status(request.role) != "paired" {
-                    return (Err(Failure::At(Stage::Approval)), Recovery::None);
-                }
-                match motion {
-                    // Only the pinned hardware home uses the explicit
-                    // in-app Start as approval for one synthetic attempt.
-                    Some(pin) if pin.matches(&request) => {
-                        request.run_home_motion(retry, || stop.load(Ordering::Acquire))
-                    }
-                    Some(_) => (Err(Failure::At(Stage::Approval)), Recovery::None),
-                    None => reviewed(request, retry, stop),
-                }
+                run_motion(request, retry, stop, motion, status)
             })
             .map(|reply| Reply::Live(Box::new(reply)));
         if !matches!(self.live.state, State::Ready) {
             self.forget_displays();
         }
         reply
+    }
+
+    fn desktop_command(
+        &mut self,
+        action: &str,
+        status: impl FnOnce(Role) -> &'static str + Send + 'static,
+    ) -> Option<Reply> {
+        let desktop = self.desktop.as_mut()?;
+        if matches!(action, "desktop_export" | "desktop_host_export") {
+            let role = self.live.owner.role;
+            return ((role == Role::Laptop) == (action == "desktop_export")
+                && self.manager.is_none()
+                && !desktop.busy()
+                && matches!(self.live.state, State::Ready))
+            .then_some(Reply::Export(role, super::export));
+        }
+        let (reply, history) =
+            desktop.command(action, &self.live, self.manager.is_some(), status)?;
+        if matches!(reply, DesktopReply::State("cleanup")) {
+            self.live.state = State::Closed;
+        }
+        Some(Reply::Desktop(reply, history))
     }
 
     fn forget_displays(&mut self) {
@@ -157,11 +175,7 @@ impl Home {
         }
         let role = self.live.owner.role;
         if matches!(action, Action::Manage) {
-            let Ok(worker) = thread::Builder::new().spawn(move || manage(role)) else {
-                return "unavailable";
-            };
-            self.manager = Some(worker);
-            return "busy";
+            return self.open_manager(role, manage);
         }
         match status(role) {
             "paired" => {
@@ -174,6 +188,18 @@ impl Home {
             "review" => "review",
             _ => "unavailable",
         }
+    }
+
+    fn open_manager(
+        &mut self,
+        role: Role,
+        manage: impl FnOnce(Role) + Send + 'static,
+    ) -> &'static str {
+        let Ok(worker) = thread::Builder::new().spawn(move || manage(role)) else {
+            return "unavailable";
+        };
+        self.manager = Some(worker);
+        "busy"
     }
 
     fn reap_manager(&mut self) {

@@ -51,6 +51,10 @@ Windows VM for tests that open owned windows, run installer lifecycles, or use
 test profiles and registrations. For changes to physical capture, presentation,
 audio or input, use approved target devices for hardware acceptance.
 
+Run the [strict source complexity checks](docs/source-ownership.md#source-complexity-comparison)
+for Rust and TypeScript changes in the selected paths. The GitHub Actions job
+`complexity / complexity` checks the full selected tree, including tests.
+
 ### Portable C++ and Rust
 
 Run the repository's portable suite from the root of your worktree. It requires

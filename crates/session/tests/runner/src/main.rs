@@ -41,6 +41,20 @@ impl Mode {
         };
         let argument = argument.to_str().ok_or_else(usage)?;
         let (flag, inline) = argument.split_once('=').unwrap_or((argument, ""));
+        let mode = Self::parse_flag(flag, argument, inline, &mut args)?;
+        if args.next().is_some() {
+            return Err(usage());
+        }
+        Ok(mode)
+    }
+
+    fn parse_flag(
+        flag: &str,
+        argument: &str,
+        inline: &str,
+        args: &mut impl Iterator<Item = OsString>,
+    ) -> io::Result<Option<Self>> {
+        let usage = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
         let mut bundle = || {
             if !inline.is_empty() {
                 return Ok(PathBuf::from(inline));
@@ -59,6 +73,18 @@ impl Mode {
             "--gameplay" | "--paired-output" => {
                 return Err(error("The selected audio output fixture requires Linux."));
             }
+            _ => return Self::parse_simple(flag, argument, args),
+        };
+        Ok(Some(mode))
+    }
+
+    fn parse_simple(
+        flag: &str,
+        argument: &str,
+        args: &mut impl Iterator<Item = OsString>,
+    ) -> io::Result<Option<Self>> {
+        let usage = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+        let mode = match flag {
             _ if flag != argument => return Err(usage()),
             "-h" | "--help" if args.next().is_none() => return Ok(None),
             "--live-test" => Self::Live,
@@ -70,9 +96,6 @@ impl Mode {
             "--gameplay" => Self::Gameplay,
             _ => return Err(usage()),
         };
-        if args.next().is_some() {
-            return Err(usage());
-        }
         Ok(Some(mode))
     }
 

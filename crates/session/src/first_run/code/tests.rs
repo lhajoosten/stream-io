@@ -28,8 +28,10 @@ fn digits_only_and_loopback_requires_fixture() {
                 &host,
                 socket,
                 invalid,
-                deadline(),
-                &AtomicBool::new(false),
+                PairWindow {
+                    deadline: deadline(),
+                    cancel: &AtomicBool::new(false)
+                },
                 |_| panic!()
             ),
             Err(AUTH)
@@ -43,8 +45,10 @@ fn digits_only_and_loopback_requires_fixture() {
                 &host,
                 socket,
                 &pin,
-                deadline(),
-                &AtomicBool::new(false),
+                PairWindow {
+                    deadline: deadline(),
+                    cancel: &AtomicBool::new(false)
+                },
                 |_| panic!()
             ),
             Err(LAN)
@@ -91,8 +95,28 @@ mod loopback {
         let end = deadline();
         let cancel = AtomicBool::new(false);
         thread::scope(|scope| {
-            let server = scope.spawn(|| pair(host, a, host_pin, end, &cancel, approve_host));
-            let client = pair(laptop, b, laptop_pin, end, &cancel, approve_laptop);
+            let server = scope.spawn(|| {
+                pair(
+                    host,
+                    a,
+                    host_pin,
+                    PairWindow {
+                        deadline: end,
+                        cancel: &cancel,
+                    },
+                    approve_host,
+                )
+            });
+            let client = pair(
+                laptop,
+                b,
+                laptop_pin,
+                PairWindow {
+                    deadline: end,
+                    cancel: &cancel,
+                },
+                approve_laptop,
+            );
             (server.join().unwrap(), client)
         })
     }
@@ -257,18 +281,29 @@ mod loopback {
         let cancel = AtomicBool::new(false);
         thread::scope(|scope| {
             let server = scope.spawn(|| {
-                pair(&host, a, "314159", deadline(), &cancel, |_| {
-                    cancel.store(true, Ordering::Release);
-                    true
-                })
+                pair(
+                    &host,
+                    a,
+                    "314159",
+                    PairWindow {
+                        deadline: deadline(),
+                        cancel: &cancel,
+                    },
+                    |_| {
+                        cancel.store(true, Ordering::Release);
+                        true
+                    },
+                )
             });
             assert!(
                 pair(
                     &laptop,
                     b,
                     "314159",
-                    deadline(),
-                    &AtomicBool::new(false),
+                    PairWindow {
+                        deadline: deadline(),
+                        cancel: &AtomicBool::new(false)
+                    },
                     |_| true
                 )
                 .is_err()
@@ -287,7 +322,18 @@ mod loopback {
         let (a, b) = sockets();
         let cancel = AtomicBool::new(false);
         thread::scope(|scope| {
-            let client = scope.spawn(|| pair(&laptop, b, "012345", deadline(), &cancel, |_| true));
+            let client = scope.spawn(|| {
+                pair(
+                    &laptop,
+                    b,
+                    "012345",
+                    PairWindow {
+                        deadline: deadline(),
+                        cancel: &cancel,
+                    },
+                    |_| true,
+                )
+            });
             let endpoints = addresses(&a, Role::Host).unwrap();
             let wire = Wire::new(a, deadline(), &cancel).unwrap();
             let mut channel = Channel::open(wire, endpoints, Role::Host, "012345").unwrap();

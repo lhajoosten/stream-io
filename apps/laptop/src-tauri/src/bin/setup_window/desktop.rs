@@ -93,6 +93,15 @@ impl Action {
             "desktop_sync" => Some(Self::Sync),
             "desktop_stop" => Some(Self::Stop),
             "desktop_list" if role == Role::Host => Some(Self::List),
+            _ if name.starts_with("desktop_test_") || name.starts_with("desktop_allow_") => {
+                Self::parse_test(name, role)
+            }
+            _ => Self::parse_start(name, role),
+        }
+    }
+
+    fn parse_test(name: &str, role: Role) -> Option<Self> {
+        match name {
             "desktop_test_60" if role == Role::Laptop => {
                 Some(Self::Test(0, Some(TestRate::Standard)))
             }
@@ -101,39 +110,49 @@ impl Action {
                 ordinal(name.strip_prefix("desktop_allow_")?)?,
                 None,
             )),
-            _ => {
-                let command = name.strip_prefix("desktop_")?;
-                let collect = command.starts_with("collect_");
-                let command = command.strip_prefix("collect_").unwrap_or(command);
-                let (override_mbps, start) = match command.split_once('_') {
-                    Some(("b120", start)) => (Some(120), start),
-                    Some(("b240", start)) => (Some(240), start),
-                    _ => (None, command),
-                };
-                let (start, digits) = start.rsplit_once('_')?;
-                let (profile, mode) = match start.rsplit_once('_') {
-                    None => (Profile::P1080, start),
-                    Some(("1440", mode)) => (Profile::P1440, mode),
-                    Some(("1440_120", mode)) => (Profile::H1440, mode),
-                    Some(("1600_120", mode)) => (Profile::H1600, mode),
-                    Some(("1800_120", mode)) => (Profile::H1800, mode),
-                    _ => return None,
-                };
-                let length = match mode {
-                    "trial" => ShareLength::Trial,
-                    "session" => ShareLength::UpTo65Minutes,
-                    _ => return None,
-                };
-                let n = ordinal(digits)?;
-                let selection = Selection {
-                    collect,
-                    settings: DesktopSelection::new(profile, override_mbps).ok()?,
-                    length,
-                };
-                (role == Role::Host || n == 0).then_some(Self::Start(selection, n))
-            }
+            _ => None,
         }
     }
+
+    fn parse_start(name: &str, role: Role) -> Option<Self> {
+        let command = name.strip_prefix("desktop_")?;
+        let collect = command.starts_with("collect_");
+        let command = command.strip_prefix("collect_").unwrap_or(command);
+        let (override_mbps, start) = match command.split_once('_') {
+            Some(("b120", start)) => (Some(120), start),
+            Some(("b240", start)) => (Some(240), start),
+            _ => (None, command),
+        };
+        let (start, digits) = start.rsplit_once('_')?;
+        let (profile, mode) = parse_profile(start)?;
+        let length = parse_length(mode)?;
+        let n = ordinal(digits)?;
+        let selection = Selection {
+            collect,
+            settings: DesktopSelection::new(profile, override_mbps).ok()?,
+            length,
+        };
+        (role == Role::Host || n == 0).then_some(Self::Start(selection, n))
+    }
+}
+
+fn parse_length(mode: &str) -> Option<ShareLength> {
+    match mode {
+        "trial" => Some(ShareLength::Trial),
+        "session" => Some(ShareLength::UpTo65Minutes),
+        _ => None,
+    }
+}
+
+fn parse_profile(start: &str) -> Option<(Profile, &str)> {
+    Some(match start.rsplit_once('_') {
+        None => (Profile::P1080, start),
+        Some(("1440", mode)) => (Profile::P1440, mode),
+        Some(("1440_120", mode)) => (Profile::H1440, mode),
+        Some(("1600_120", mode)) => (Profile::H1600, mode),
+        Some(("1800_120", mode)) => (Profile::H1800, mode),
+        _ => return None,
+    })
 }
 
 enum Job {
@@ -197,14 +216,23 @@ impl Job {
     }
 }
 
+struct CompletedAttempt<'a> {
+    report: Report,
+    elapsed: Duration,
+    transport: &'a TransportMeasurements,
+}
+
 fn counts(
     role: Role,
     profile: Profile,
     length: ShareLength,
-    report: Report,
-    elapsed: Duration,
-    transport: &TransportMeasurements,
+    attempt: CompletedAttempt<'_>,
 ) -> Counts {
+    let CompletedAttempt {
+        report,
+        elapsed,
+        transport,
+    } = attempt;
     // The native wire validator enforces distinct, increasing ticks inside
     // the selected budget. Paint markers are not physical refresh evidence.
     let high_rate = profile.height_and_fps().1 == 120;
@@ -256,6 +284,15 @@ fn failed(reason: Failure, listing: bool) -> DesktopReply {
         Failure::Cancelled => State("cancelled"),
         Failure::At(Stage::Approval) => Failed("failed", "approval"),
         _ if listing => State("list_failed"),
+        reason => failed_attempt(reason),
+    }
+}
+
+fn failed_attempt(reason: Failure) -> DesktopReply {
+    use DesktopReply::{Failed, State};
+    match reason {
+        Failure::Cleanup => State("cleanup"),
+        Failure::Cancelled => State("cancelled"),
         Failure::ViewerClosed => State("viewer"),
         Failure::HostDiscoveryPortInUse => Failed("failed", "host_discovery_port_in_use"),
         Failure::At(at) => Failed("failed", stage(at)),
@@ -263,28 +300,70 @@ fn failed(reason: Failure, listing: bool) -> DesktopReply {
         Failure::DesktopEncode {
             streaming,
             observation,
-        } => {
-            use EncoderObservation::*;
-            let detail = match observation {
-                Deadline(limit) => return DesktopReply::Encode("timeout", streaming, limit.code()),
-                ExitError => "exit_error",
-                ExitUsage => "exit_usage",
-                ExitUnsupported => "exit_unsupported",
-                ExitMismatch => "exit_mismatch",
-                ExitOther => "exit_other",
-                Interrupted => "interrupted",
-            };
-            DesktopReply::Encode("failed", streaming, detail)
-        }
+        } => encode_failure(streaming, observation),
         Failure::Interrupted(obs) => Failed(
-            if obs.limit.is_some() {
-                "timeout"
-            } else {
-                "failed"
-            },
+            interruption_status(obs.limit.is_some()),
             stage(obs.step.stage()),
         ),
         Failure::D3d11Unavailable | Failure::D3d11DeviceLost => State("unavailable"),
+    }
+}
+
+fn interruption_status(timed_out: bool) -> &'static str {
+    if timed_out { "timeout" } else { "failed" }
+}
+
+fn encode_failure(streaming: bool, observation: EncoderObservation) -> DesktopReply {
+    use EncoderObservation::*;
+    let detail = match observation {
+        Deadline(limit) => return DesktopReply::Encode("timeout", streaming, limit.code()),
+        ExitError => "exit_error",
+        ExitUsage => "exit_usage",
+        ExitUnsupported => "exit_unsupported",
+        ExitMismatch => "exit_mismatch",
+        ExitOther => "exit_other",
+        Interrupted => "interrupted",
+    };
+    DesktopReply::Encode("failed", streaming, detail)
+}
+
+fn test_endpoint(
+    role: Role,
+    rate: Option<TestRate>,
+    index: u32,
+    adapter: u32,
+    displays: &mut Vec<DisplayChoice>,
+) -> Option<Endpoint> {
+    match (role, rate) {
+        (Role::Host, None) => {
+            let display = std::mem::take(displays).into_iter().nth(index as usize)?;
+            if (display.width, display.height) != (2560, 1440) {
+                return None;
+            }
+            Some(Endpoint::Host(display.endpoint))
+        }
+        (Role::Laptop, Some(_)) if index == 0 => Some(Endpoint::Laptop(adapter)),
+        _ => None,
+    }
+}
+
+fn share_endpoint(
+    role: Role,
+    profile: Profile,
+    index: u32,
+    adapter: u32,
+    displays: &mut Vec<DisplayChoice>,
+) -> Option<Endpoint> {
+    match role {
+        Role::Host => {
+            // Preserve inventory order and let the native helper recheck capture.
+            let display = std::mem::take(displays).into_iter().nth(index as usize)?;
+            if profile != Profile::P1080 && (display.width, display.height) != (2560, 1440) {
+                return None;
+            }
+            Some(Endpoint::Host(display.endpoint))
+        }
+        Role::Laptop => Some(Endpoint::Laptop(adapter)),
     }
 }
 
@@ -343,34 +422,54 @@ pub(super) struct Desktop {
     phase: Phase,
 }
 
+fn unique_pin(seen: &mut std::collections::HashSet<[u8; 32]>, raw: &str) -> Option<[u8; 32]> {
+    let pin = parse_pin(raw)?;
+    seen.insert(pin).then_some(pin)
+}
+
+fn package_folder(window: &Path) -> Option<&Path> {
+    if !window.is_absolute()
+        || !window
+            .file_name()?
+            .eq_ignore_ascii_case("stream-io-setup-window.exe")
+    {
+        return None;
+    }
+    window.parent()
+}
+
+fn installed_pins() -> Option<Pins<'static>> {
+    Some(Pins {
+        motion_host: option_env!("STREAM_IO_HOME_ENCODE_SHA256")?,
+        p1080: (
+            option_env!("STREAM_IO_SHARE_SHA256")?,
+            option_env!("STREAM_IO_SHARE_DECODE_SHA256")?,
+        ),
+        p1440: (
+            option_env!("STREAM_IO_SHARE_1440_SHA256")?,
+            option_env!("STREAM_IO_SHARE_DECODE_1440_SHA256")?,
+        ),
+        p1440_120: (
+            option_env!("STREAM_IO_SHARE_1440_120_SHA256")?,
+            option_env!("STREAM_IO_SHARE_DECODE_1440_120_SHA256")?,
+        ),
+        p1600_120: (
+            option_env!("STREAM_IO_SHARE_1600_120_SHA256")?,
+            option_env!("STREAM_IO_SHARE_DECODE_1600_120_SHA256")?,
+        ),
+        p1800_120: (
+            option_env!("STREAM_IO_SHARE_1800_120_SHA256")?,
+            option_env!("STREAM_IO_SHARE_DECODE_1800_120_SHA256")?,
+        ),
+    })
+}
+
 impl Desktop {
     pub(super) fn installed(owner: &Owner) -> Option<Self> {
         // Packaging checks that all eleven ASCII pins survived release optimization.
         // Neither the runtime environment nor the supplied motion pin grants
         // access to any other desktop executable.
-        let pins = Pins {
-            motion_host: option_env!("STREAM_IO_HOME_ENCODE_SHA256")?,
-            p1080: (
-                option_env!("STREAM_IO_SHARE_SHA256")?,
-                option_env!("STREAM_IO_SHARE_DECODE_SHA256")?,
-            ),
-            p1440: (
-                option_env!("STREAM_IO_SHARE_1440_SHA256")?,
-                option_env!("STREAM_IO_SHARE_DECODE_1440_SHA256")?,
-            ),
-            p1440_120: (
-                option_env!("STREAM_IO_SHARE_1440_120_SHA256")?,
-                option_env!("STREAM_IO_SHARE_DECODE_1440_120_SHA256")?,
-            ),
-            p1600_120: (
-                option_env!("STREAM_IO_SHARE_1600_120_SHA256")?,
-                option_env!("STREAM_IO_SHARE_DECODE_1600_120_SHA256")?,
-            ),
-            p1800_120: (
-                option_env!("STREAM_IO_SHARE_1800_120_SHA256")?,
-                option_env!("STREAM_IO_SHARE_DECODE_1800_120_SHA256")?,
-            ),
-        };
+        let pins = installed_pins()?;
         Self::package(
             owner,
             &std::env::current_exe().ok()?,
@@ -379,21 +478,11 @@ impl Desktop {
     }
 
     fn package(owner: &Owner, window: &Path, pins: Pins<'_>) -> Option<Self> {
-        if !window.is_absolute()
-            || !window
-                .file_name()?
-                .eq_ignore_ascii_case("stream-io-setup-window.exe")
-        {
-            return None;
-        }
-        let folder = window.parent()?;
+        let folder = package_folder(window)?;
         // A repeated digest could substitute a different profile or
         // allow a desktop encoder to run as the synthetic motion helper.
         let mut seen = std::collections::HashSet::new();
-        let mut unique_pin = |raw| {
-            let pin = parse_pin(raw)?;
-            seen.insert(pin).then_some(pin)
-        };
+        let mut unique_pin = |raw| unique_pin(&mut seen, raw);
         let motion_host = unique_pin(pins.motion_host)?;
         let mut codec = |suffix: &str, (host, laptop)| {
             let host = unique_pin(host)?;
@@ -462,23 +551,23 @@ impl Desktop {
         }
         match action {
             Action::Poll => Some(self.poll()),
-            Action::Stop => {
-                if let Phase::Working(worker) = &self.phase {
-                    worker.stop.store(true, Ordering::Release);
-                    // Only Status consumes a result. A late Stop cannot hide
-                    // a cleanup failure or race a second poll to rearm.
-                    return state("stopping");
-                }
-                // Stop can overtake Start. Ignore delayed launches until the
-                // owner opens a fresh window, even on the inventory-free laptop.
-                self.phase = Phase::Halted;
-                state("unavailable")
-            }
+            Action::Stop => self.stop(),
             _ if self.busy() => state("busy"),
             _ => self
                 .start(action, &live.owner, status, Job::execute)
                 .map(|reply| (reply, None)),
         }
+    }
+
+    fn stop(&mut self) -> Option<Response> {
+        if let Phase::Working(worker) = &self.phase {
+            worker.stop.store(true, Ordering::Release);
+            // Only Status consumes a result, including a cleanup failure.
+            return Some((DesktopReply::State("stopping"), None));
+        }
+        // Stop can overtake Start; prevent delayed launches.
+        self.phase = Phase::Halted;
+        Some((DesktopReply::State("unavailable"), None))
     }
 
     fn start(
@@ -493,20 +582,17 @@ impl Desktop {
         };
         let role = owner.role;
         let job = match action {
-            Action::Sync => Job::Sync(role),
-            Action::List => Job::List(self.p1080.executable.clone(), self.p1080.pin, owner.adapter),
+            Action::Sync => {
+                displays.clear();
+                Job::Sync(role)
+            }
+            Action::List => {
+                displays.clear();
+                Job::List(self.p1080.executable.clone(), self.p1080.pin, owner.adapter)
+            }
             Action::Test(index, rate) => {
-                let endpoint = match (role, rate) {
-                    (Role::Host, None) => {
-                        let display = std::mem::take(displays).into_iter().nth(index as usize)?;
-                        if (display.width, display.height) != (2560, 1440) {
-                            return None;
-                        }
-                        Endpoint::Host(display.endpoint)
-                    }
-                    (Role::Laptop, Some(_)) if index == 0 => Endpoint::Laptop(owner.adapter),
-                    _ => return None,
-                };
+                let endpoint = test_endpoint(role, rate, index, owner.adapter, displays)?;
+                displays.clear();
                 Job::Series(
                     Share {
                         endpoint,
@@ -520,27 +606,9 @@ impl Desktop {
             }
             Action::Start(selection, index) => {
                 let profile = selection.settings.profile();
-                let endpoint = match role {
-                    Role::Host => {
-                        // Keep the original inventory order across profiles.
-                        // The native helper rechecks this before capture.
-                        let display = std::mem::take(displays).into_iter().nth(index as usize)?;
-                        if profile != Profile::P1080
-                            && (display.width, display.height) != (2560, 1440)
-                        {
-                            return None;
-                        }
-                        Endpoint::Host(display.endpoint)
-                    }
-                    Role::Laptop => Endpoint::Laptop(owner.adapter),
-                };
-                let codec = match profile {
-                    Profile::P1080 => &self.p1080,
-                    Profile::P1440 => &self.p1440,
-                    Profile::H1440 => &self.p1440_120,
-                    Profile::H1600 => &self.p1600_120,
-                    Profile::H1800 => &self.p1800_120,
-                };
+                let endpoint = share_endpoint(role, profile, index, owner.adapter, displays)?;
+                displays.clear();
+                let codec = self.profile_codec(profile);
                 Job::Share(
                     Share {
                         endpoint,
@@ -552,7 +620,26 @@ impl Desktop {
             }
             _ => return None,
         };
-        displays.clear();
+        self.launch(job, role, status, run)
+    }
+
+    fn profile_codec(&self, profile: Profile) -> &Codec {
+        match profile {
+            Profile::P1080 => &self.p1080,
+            Profile::P1440 => &self.p1440,
+            Profile::H1440 => &self.p1440_120,
+            Profile::H1600 => &self.p1600_120,
+            Profile::H1800 => &self.p1800_120,
+        }
+    }
+
+    fn launch(
+        &mut self,
+        job: Job,
+        role: Role,
+        status: impl FnOnce(Role) -> &'static str + Send + 'static,
+        run: impl FnOnce(Job, &AtomicBool) -> Result<Output, Failure> + Send + 'static,
+    ) -> Option<DesktopReply> {
         let listing = matches!(job, Job::List(..));
         let stop = Arc::new(AtomicBool::new(false));
         let signal = Arc::clone(&stop);
@@ -605,6 +692,10 @@ impl Desktop {
         else {
             unreachable!()
         };
+        self.finish_worker(worker, stopped)
+    }
+
+    fn finish_worker(&mut self, worker: Worker, stopped: bool) -> Response {
         let reply = match worker.handle.join().unwrap_or(Err(Failure::Cleanup)) {
             Err(Failure::Cleanup) => {
                 self.phase = Phase::Cleanup;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { bridge, desktopMode } from "./bridge";
 import { Actions, Button, Heading, Note, Screen, Steps } from "./Controls";
 import { SetupIcon } from "./SetupIcon";
@@ -103,57 +103,18 @@ export function DeviceHome({ role, motion, setMotion, adapter, setAdapter, initi
 
   const waiting = status === "checking" || status === "managing";
   const controls = (
-    <div
-      className={
-        desktopMode && !motion
-          ? "flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 px-4 py-2 text-sm sm:px-5 dark:border-slate-700"
-          : "flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
-      }
-    >
-      {desktopMode && motion && (
-        <button type="button" disabled={changing} className={link} onClick={() => setMotion(false)}>
-          Back to desktop
-        </button>
-      )}
-      <strong className="flex items-center gap-2 text-teal-700 dark:text-teal-300">
-        {desktopMode && <SetupIcon name="paired" />}
-        Paired here
-      </strong>
-      <button type="button" disabled={changing} className={link} onClick={manage}>
-        Review pairing
-      </button>
-      {desktopMode && (
-        <button
-          type="button"
-          className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md font-semibold hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 sm:ml-auto dark:hover:text-teal-300"
-          disabled={changing}
-          aria-expanded={advanced}
-          onClick={() => setAdvanced(!advanced)}
-        >
-          <SetupIcon name="settings" /> Advanced
-        </button>
-      )}
-      {desktopMode && !advanced && adapter !== 0 && <span>Adapter {adapter}</span>}
-      {(!desktopMode || advanced) && (
-        <label className={desktopMode ? "flex items-center gap-2" : "flex items-center gap-2 sm:ml-auto"}>
-          Adapter
-          <select
-            ref={adapterInput}
-            disabled={desktopMode && changing}
-            value={adapter}
-            aria-busy={changing}
-            className="min-h-9 rounded-lg border border-slate-500 bg-white px-2 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 dark:bg-slate-900"
-            onChange={(event) => void changeAdapter(event.target.value)}
-          >
-            {adapters.map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
-        </label>
-      )}
-      {changing && <span role="status">Applying selection…</span>}
-      {selection === "unchanged" && <span role="status">Adapter unchanged. Check your selection.</span>}
-    </div>
+    <DeviceControls
+      motion={motion}
+      setMotion={setMotion}
+      adapter={adapter}
+      changing={changing}
+      selection={selection}
+      advanced={advanced}
+      setAdvanced={setAdvanced}
+      adapterInput={adapterInput}
+      manage={manage}
+      changeAdapter={changeAdapter}
+    />
   );
 
   if (status === "paired" && desktopMode && !motion) {
@@ -226,5 +187,87 @@ export function DeviceHome({ role, motion, setMotion, adapter, setAdapter, initi
         </div>
       )}
     </Screen>
+  );
+}
+
+type DeviceControlsProps = Pick<Props, "motion" | "setMotion" | "adapter"> & {
+  changing: boolean;
+  selection: "idle" | "changing" | "unchanged";
+  advanced: boolean;
+  setAdvanced: (value: boolean) => void;
+  adapterInput: RefObject<HTMLSelectElement | null>;
+  manage: () => void;
+  changeAdapter: (value: string) => void;
+};
+
+function DeviceControls(props: DeviceControlsProps) {
+  const { motion, setMotion, changing, advanced, setAdvanced, manage } = props;
+  return (
+    <div
+      className={
+        desktopMode && !motion
+          ? "flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 px-4 py-2 text-sm sm:px-5 dark:border-slate-700"
+          : "flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+      }
+    >
+      {desktopMode && motion && (
+        <button type="button" disabled={changing} className={link} onClick={() => setMotion(false)}>
+          Back to desktop
+        </button>
+      )}
+      <strong className="flex items-center gap-2 text-teal-700 dark:text-teal-300">
+        {desktopMode && <SetupIcon name="paired" />}
+        Paired here
+      </strong>
+      <button type="button" disabled={changing} className={link} onClick={manage}>
+        Review pairing
+      </button>
+      {desktopMode && (
+        <button
+          type="button"
+          className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md font-semibold hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 sm:ml-auto dark:hover:text-teal-300"
+          disabled={changing}
+          aria-expanded={advanced}
+          onClick={() => setAdvanced(!advanced)}
+        >
+          <SetupIcon name="settings" /> Advanced
+        </button>
+      )}
+      <AdapterControls {...props} />
+    </div>
+  );
+}
+
+function AdapterControls({
+  adapter,
+  changing,
+  selection,
+  advanced,
+  adapterInput,
+  changeAdapter,
+}: DeviceControlsProps) {
+  return (
+    <>
+      {desktopMode && !advanced && adapter !== 0 && <span>Adapter {adapter}</span>}
+      {(!desktopMode || advanced) && (
+        <label className={desktopMode ? "flex items-center gap-2" : "flex items-center gap-2 sm:ml-auto"}>
+          Adapter
+          <select
+            ref={adapterInput}
+            disabled={desktopMode && changing}
+            value={adapter}
+            aria-busy={changing}
+            className="min-h-9 rounded-lg border border-slate-500 bg-white px-2 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 dark:bg-slate-900"
+            onChange={(event) => void changeAdapter(event.target.value)}
+          >
+            {adapters.map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {changing && <span role="status">Applying selection…</span>}
+      {selection === "unchanged" && <span role="status">Adapter unchanged. Check your selection.</span>}
+    </>
   );
 }

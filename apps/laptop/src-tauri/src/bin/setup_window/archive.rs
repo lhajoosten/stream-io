@@ -69,57 +69,85 @@ fn write(store: &Store, mut zip: Archive) -> Result<(usize, usize, usize)> {
         "run,laptop_unix_ms,height,fps,mbps,seconds,laptop,host,observed_laptop,retained_laptop,observed_host,retained_host\n",
     );
     for id in ids.into_iter().take(LIMIT) {
-        let laptop = store.read(id, false)?.ok_or("missing laptop record")?;
-        let host = store.read(id, true)?;
-        let name = hex(id);
-        incident_row(&mut incidents, &laptop)?;
-        zip.add(
-            &format!("{name}/laptop.json"),
-            &serde_json::to_vec(&laptop)?,
-        )?;
-        let mut status = if laptop.paired {
-            "missing"
-        } else {
-            "unmatched"
-        };
-        let mut observations = String::from(",");
-        if let Some(report) = &host {
-            incident_row(&mut incidents, report)?;
-            if !laptop.paired || !report.paired || report.settings() != laptop.settings() {
-                return Err("mismatched pair".into());
-            }
-            zip.add(&format!("{name}/host.json"), &serde_json::to_vec(report)?)?;
-            status = &report.outcome;
-            observations = format!("{},{}", report.observed, report.events.len());
+        if write_pair(store, &mut zip, id, &mut incidents, &mut index)? {
             paired += 1;
         }
-        index.push_str(&format!(
-            "{name},{},{},{},{},{},{},{status},{},{},{observations}\n",
-            laptop.recorded_unix_ms,
-            laptop.height,
-            laptop.fps,
-            laptop.mbps,
-            laptop.seconds,
-            laptop.outcome,
-            laptop.observed,
-            laptop.events.len()
-        ));
     }
+    let separate = write_host_only(store, &mut zip, &mut incidents)?;
+    zip.add("interruptions.csv", incidents.as_bytes())?;
+    zip.add("runs.csv", index.as_bytes())?;
+    zip.add("README.md", include_bytes!("report-format.md"))?;
+    zip.finish()?;
+    Ok((total, paired, separate))
+}
+
+fn write_host_only(store: &Store, zip: &mut Archive, incidents: &mut String) -> Result<usize> {
     let mut separate = 0;
     for id in store.extras()?.into_iter().take(LIMIT) {
         let report = store.read(id, true)?.ok_or("missing host report")?;
-        incident_row(&mut incidents, &report)?;
+        incident_row(incidents, &report)?;
         zip.add(
             &format!("host-only/{}/host.json", hex(id)),
             &serde_json::to_vec(&report)?,
         )?;
         separate += 1;
     }
-    zip.add("interruptions.csv", incidents.as_bytes())?;
-    zip.add("runs.csv", index.as_bytes())?;
-    zip.add("README.md", include_bytes!("report-format.md"))?;
-    zip.finish()?;
-    Ok((total, paired, separate))
+    Ok(separate)
+}
+
+fn write_pair(
+    store: &Store,
+    zip: &mut Archive,
+    id: super::Id,
+    incidents: &mut String,
+    index: &mut String,
+) -> Result<bool> {
+    let laptop = store.read(id, false)?.ok_or("missing laptop record")?;
+    let host = store.read(id, true)?;
+    let name = hex(id);
+    incident_row(incidents, &laptop)?;
+    zip.add(
+        &format!("{name}/laptop.json"),
+        &serde_json::to_vec(&laptop)?,
+    )?;
+    let paired = host.is_some();
+    let mut status = if laptop.paired {
+        "missing"
+    } else {
+        "unmatched"
+    };
+    let mut observations = String::from(",");
+    if let Some(report) = &host {
+        write_paired_host(zip, incidents, &name, &laptop, report)?;
+        status = &report.outcome;
+        observations = format!("{},{}", report.observed, report.events.len());
+    }
+    index.push_str(&format!(
+        "{name},{},{},{},{},{},{},{status},{},{},{observations}\n",
+        laptop.recorded_unix_ms,
+        laptop.height,
+        laptop.fps,
+        laptop.mbps,
+        laptop.seconds,
+        laptop.outcome,
+        laptop.observed,
+        laptop.events.len()
+    ));
+    Ok(paired)
+}
+
+fn write_paired_host(
+    zip: &mut Archive,
+    incidents: &mut String,
+    name: &str,
+    laptop: &super::Report,
+    report: &super::Report,
+) -> Result<()> {
+    incident_row(incidents, report)?;
+    if !laptop.paired || !report.paired || report.settings() != laptop.settings() {
+        return Err("mismatched pair".into());
+    }
+    zip.add(&format!("{name}/host.json"), &serde_json::to_vec(report)?)
 }
 
 fn incident_row(csv: &mut String, report: &super::Report) -> Result<()> {

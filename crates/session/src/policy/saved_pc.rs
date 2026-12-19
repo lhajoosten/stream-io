@@ -145,6 +145,10 @@ impl SavedPc {
         if dir.join(NEXT).try_exists()? {
             return Err("interrupted enrollment".into());
         }
+        Self::open_shared_lock(dir)
+    }
+
+    fn open_shared_lock(dir: &Path) -> Result<Option<File>> {
         let lock = dir.join(LOCK);
         match lock.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound && !dir.join(RECORD).try_exists()? => {

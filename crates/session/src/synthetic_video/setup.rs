@@ -1,6 +1,8 @@
 //! Single-use setup command. The only output sink is a local process pipe.
 //! The private-LAN path always uses the existing native prompt and profile.
-use super::{Clip, IO_TIMEOUT, Picture, Result, open_client, open_host, pinned, pull, send};
+use super::{
+    Clip, IO_TIMEOUT, Picture, PullConnection, Result, open_client, open_host, pinned, pull, send,
+};
 use crate::Role;
 use std::{
     ffi::OsString,
@@ -85,9 +87,7 @@ fn write_picture(pipe: &mut File, picture: Picture<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Execute only the setup CLI. The binary enforces these deadlines even
-/// across blocking local file locks, diagnostics and pipe writes.
-pub fn run(arm: impl Fn(Instant) -> Result<()>) -> Result<()> {
+fn arguments() -> Result<(Role, PathBuf, Option<OsString>)> {
     let mut args = std::env::args_os().skip(1);
     let role = match args.next().as_deref().and_then(|s| s.to_str()) {
         Some("host") => Role::Host,
@@ -99,6 +99,13 @@ pub fn run(arm: impl Fn(Instant) -> Result<()>) -> Result<()> {
     if args.next().is_some() {
         return Err("unexpected argument".into());
     }
+    Ok((role, bundle, profile))
+}
+
+/// Execute only the setup CLI. The binary enforces these deadlines even
+/// across blocking local file locks, diagnostics and pipe writes.
+pub fn run(arm: impl Fn(Instant) -> Result<()>) -> Result<()> {
+    let (role, bundle, profile) = arguments()?;
     let dir = approve(role, profile)?;
     // Bound startup after consent, including the host listener and handshake.
     arm(Instant::now()
@@ -122,9 +129,19 @@ pub fn run(arm: impl Fn(Instant) -> Result<()>) -> Result<()> {
         return Ok(());
     }
 
+    receive_setup(&dir, &clip, pictures, &index, arm)
+}
+
+fn receive_setup<'a>(
+    dir: &std::path::Path,
+    clip: &Clip,
+    pictures: impl Iterator<Item = Picture<'a>>,
+    index: &[u8],
+    arm: impl Fn(Instant) -> Result<()>,
+) -> Result<()> {
     let mut pipe = output()?;
     let cancel = AtomicBool::new(false);
-    let (profile, mut tls, session) = open_client(&dir, &cancel, OPEN)?;
+    let (profile, mut tls, session) = open_client(dir, &cancel, OPEN)?;
     tls.sock.phase(TRANSFER, IO_TIMEOUT);
     let end = tls.sock.deadline;
     let writing = || arm(end.min(Instant::now() + IO_TIMEOUT));
@@ -133,7 +150,7 @@ pub fn run(arm: impl Fn(Instant) -> Result<()>) -> Result<()> {
     profile.authorized(|| Ok(()))?;
     eprintln!("setup test connected");
     pipe.write_all(b"SIOVID01")?;
-    pipe.write_all(&index)?;
+    pipe.write_all(index)?;
     pipe.write_all(&clip.bytes)?;
     arm(end)?;
 
@@ -153,11 +170,28 @@ pub fn run(arm: impl Fn(Instant) -> Result<()>) -> Result<()> {
             thread::sleep(delay);
         }
     });
-    pull(&profile, tls, session, paced, &cancel, |picture| {
-        writing()?;
-        write_picture(&mut pipe, picture)?;
-        arm(end)
-    })?;
+    pull(
+        PullConnection {
+            profile: &profile,
+            tls,
+            session,
+        },
+        paced,
+        &cancel,
+        |picture| {
+            writing()?;
+            write_picture(&mut pipe, picture)?;
+            arm(end)
+        },
+    )?;
+    finish_receive(&profile, &mut pipe, writing)
+}
+
+fn finish_receive(
+    profile: &super::Profile,
+    pipe: &mut File,
+    writing: impl Fn() -> Result<()>,
+) -> Result<()> {
     // Only the authenticated DONE, TLS close_notify and TCP EOF path reaches
     // this marker. The process exits immediately after the final diagnostic.
     profile.authorized(|| Ok(()))?;

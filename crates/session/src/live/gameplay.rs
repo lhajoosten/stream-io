@@ -169,6 +169,19 @@ struct State {
 }
 
 impl State {
+    fn queue_action(&mut self, action: Action) -> bool {
+        if !self.status.button(action) {
+            return false;
+        }
+        if self.actions.len() >= ACTIONS {
+            // Revoking both holds is safer than dropping a release.
+            self.set_input(false);
+            return false;
+        }
+        self.actions.push_back((Instant::now(), action));
+        true
+    }
+
     fn audio(&mut self, active: bool) {
         if self.status.audio != active {
             self.status.audio = active;
@@ -435,15 +448,7 @@ impl Handle {
                 state.status.pointer = Some((x, y));
             }
             PadEvent::Input(action) => {
-                if !state.status.button(action) {
-                    return false;
-                }
-                if state.actions.len() >= ACTIONS {
-                    // Revoking both holds is safer than dropping a release.
-                    state.set_input(false);
-                    return false;
-                }
-                state.actions.push_back((Instant::now(), action));
+                return state.queue_action(action);
             }
         }
         true

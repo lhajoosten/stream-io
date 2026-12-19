@@ -157,6 +157,11 @@ pub(super) fn issue(
     };
     profile.validate()?;
 
+    let bundle = bundle(&profile, &host_key)?;
+    Ok((profile, bundle))
+}
+
+fn bundle(profile: &Profile, host_key: &KeyPair) -> Result<Vec<u8>> {
     let mut bundle = Vec::new();
     for cert in [&profile.root, &profile.identity, &profile.peer] {
         if cert.len() > MAX_CERT {
@@ -166,12 +171,12 @@ pub(super) fn issue(
         bundle.extend_from_slice(cert);
     }
     bundle.extend(host_key.sign(&[BUNDLE_CONTEXT, &bundle].concat())?);
-    Ok((profile, bundle))
+    Ok(bundle)
 }
 
 pub(super) fn check_draft(draft: &Preparation) -> Result<()> {
     if Preparation::prior_approval(&draft.dir, draft.role)? != draft.before {
-        return Err("approval changed".into());
+        return Err(Box::new(crate::SessionFailure::ApprovalChanged));
     }
     // Refuse conflicting files before creating the permanent lock. Never
     // discard a stage left by an interrupted write to force an approval.
@@ -204,10 +209,12 @@ pub(super) fn install(draft: &Preparation, profile: &Profile) -> Result<()> {
     check_draft(draft)?;
     policy::commit_with(
         &draft.dir,
-        draft.role,
+        policy::CommitContext {
+            role: draft.role,
+            mode: policy::LockMode::Try,
+        },
         draft.before.clone(),
         Some(profile),
-        policy::LockMode::Try,
         || write_profile(&draft.dir, profile),
     )
 }
