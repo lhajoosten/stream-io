@@ -100,7 +100,7 @@ The default report gives probe statuses in input order, counts, holdout checks, 
 
 Any clock fault, insufficient coverage, failed holdout, excessive width, unsupported error or rate assumption, short drain or entirely negative latency invalidates timing for this run. The report clears `client_start_ns`, forces measurement qualification false and preserves all timed rows as unknown. Other mapping diagnostics remain available for investigation. `--cohort` emits only the scorer input, preserving the supplied run-local frame keys. Keep the report and original ledger to audit exclusions. No output certifies hardware.
 
-Use one regular UTF-8 file up to 32 MiB, 250,000 captures and 50,000 probe rows. The parser caps commas at 1.6 million and opening containers at 310,000. A binary search restricts each mapping to at most 128 anchor starts within ± one gap. Denser neighborhoods are rejected. The synthetic hour test exercises 216,000 images with probes at 10 Hz.
+Use one regular UTF-8 file up to 32 MiB, 432,000 captures and 50,000 probe rows. The parser caps commas at 2,460,100 and opening containers at 482,010, allowing the maximum row counts plus the enclosing schema while bounding parsing. The byte limit still applies independently. A binary search restricts each mapping to at most 128 anchor starts within ± one gap. Denser neighborhoods are rejected. Synthetic hour tests exercise 216,000 images at 60 Hz and 432,000 at 120 Hz, with probes at 10 Hz. Run the latter explicitly with `cargo test --frozen --manifest-path tools/latency-score/Cargo.toml --test calibrate synthetic_120hz_hour_cohort -- --ignored`.
 
 ## Delivery scorer
 
