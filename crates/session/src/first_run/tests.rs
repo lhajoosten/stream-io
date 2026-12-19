@@ -197,6 +197,29 @@ fn home_status_requires_live_approval_and_matching_credentials() {
     }
 }
 
+#[test]
+fn report_recovery_requires_current_local_approval() {
+    let lab = Lab::new();
+    let host = lab.begin(Role::Host);
+    let laptop = lab.begin(Role::Laptop);
+    let (server, client) = candidates(&host, &laptop);
+    for (device, profile) in [(&host, &server), (&laptop, &client)] {
+        identity::install(device, profile).unwrap();
+        assert!(crate::live::collection::Pair::load(device.dir.clone(), device.role).is_ok());
+        assert_eq!(
+            review(&device.dir, device.role, |_| true).unwrap(),
+            Change::Revoked
+        );
+        let error = crate::live::collection::Pair::load(device.dir.clone(), device.role)
+            .err()
+            .expect("revoked approval must refuse report recovery");
+        assert!(matches!(
+            error.downcast_ref::<crate::SessionFailure>(),
+            Some(crate::SessionFailure::AuthorizationWithdrawn)
+        ));
+    }
+}
+
 #[cfg(feature = "loopback-fixture")]
 #[test]
 fn installed_window_share_authenticates_with_the_enrolled_tcp_port_occupied() {
