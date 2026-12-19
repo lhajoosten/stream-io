@@ -358,6 +358,38 @@ fn display_metrics(
     (metrics, cadence, stall)
 }
 
+/// Reuse the same completeness gate for conditional delivery calculations.
+pub fn evidence_status(window: &Window<'_>) -> (&'static str, bool) {
+    let evidence = window.evidence;
+    let elapsed = evidence["observed_ns"].as_u64();
+    let interrupts = [
+        evidence["reconnects"].as_u64(),
+        evidence["process_restarts"].as_u64(),
+    ];
+    let continuity = if interrupts.iter().flatten().any(|&count| count != 0)
+        || elapsed.is_some_and(|time| time < window.seconds * SECOND)
+    {
+        "fail"
+    } else if elapsed.is_some()
+        && interrupts.iter().all(Option::is_some)
+        && evidence["manifest_approved"] == true
+    {
+        "pass"
+    } else {
+        "unverified"
+    };
+    let complete = continuity == "pass"
+        && evidence["measurement_qualified"] == true
+        && evidence["trace_losses"].as_u64() == Some(0)
+        && !evidence["captured"].is_null()
+        && !evidence["first_displays"].is_null()
+        && window
+            .rows
+            .iter()
+            .all(|row| row.outcome != Outcome::Unknown);
+    (continuity, complete)
+}
+
 pub fn report(window: &Window<'_>) -> Value {
     let Window {
         seconds,
@@ -378,29 +410,7 @@ pub fn report(window: &Window<'_>) -> Value {
             )
         })
         .collect();
-    let elapsed = evidence["observed_ns"].as_u64();
-    let interrupts = [
-        evidence["reconnects"].as_u64(),
-        evidence["process_restarts"].as_u64(),
-    ];
-    let continuity = if interrupts.iter().flatten().any(|&count| count != 0)
-        || elapsed.is_some_and(|time| time < seconds * SECOND)
-    {
-        "fail"
-    } else if elapsed.is_some()
-        && interrupts.iter().all(Option::is_some)
-        && evidence["manifest_approved"] == true
-    {
-        "pass"
-    } else {
-        "unverified"
-    };
-    let complete = continuity == "pass"
-        && evidence["measurement_qualified"] == true
-        && evidence["trace_losses"].as_u64() == Some(0)
-        && !evidence["captured"].is_null()
-        && !evidence["first_displays"].is_null()
-        && totals["unknown"] == Some(0);
+    let (continuity, complete) = evidence_status(window);
     let (nominal, cadence, stall) = match bounds {
         Some(bounds) if complete => display_metrics(*seconds, *bounds, displays),
         _ => (Value::Null, "unverified", "unverified"),
