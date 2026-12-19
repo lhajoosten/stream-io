@@ -31,6 +31,12 @@ both roles from the offline build inputs. Ship it with the source revision’s
   4.2.0 even though the current setup entry point does not import it.
   [qrcodegen-MIT.txt](qrcodegen-MIT.txt) supplies the license for the
   [QR library bundled by qrcode.react](https://github.com/zpao/qrcode.react/blob/v4.2.0/src/third-party/qrcodegen/LICENSE).
+  React 19.3.1, React DOM 19.3.1 and Scheduler 0.28.0 retain their MIT
+  root license texts. React DOM's server bundles also contain a Gary Court
+  MIT notice. The setup frontend imports `react-dom/client`, and its built
+  assets do not include those server bundles. Review that notice if server
+  rendering is introduced. Their source is available from the
+  [React repository](https://github.com/facebook/react/tree/v19.3.1).
 - The compiler installation supplies Rust 1.100.1’s standard library
   copyright inventory and license texts. The inventory includes dependencies
   specific to other targets. The installer uses the [Inno Setup](https://jrsoftware.org/)
