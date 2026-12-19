@@ -45,20 +45,7 @@ pub enum Input<'a> {
 }
 
 pub fn capture(mut command: Command, input: Input<'_>, timeout: Duration) -> io::Result<Output> {
-    let mut pipe_writer = None;
-    match input {
-        Input::Null => {
-            command.stdin(Stdio::null());
-        }
-        Input::Disk => {
-            command.stdin(disk_input(b"")?);
-        }
-        Input::Pipe(_) | Input::Stalled => {
-            let (reader, writer) = io::pipe()?;
-            command.stdin(reader);
-            pipe_writer = Some(writer);
-        }
-    }
+    let mut pipe_writer = configure_capture_input(&mut command, input)?;
     // The native live decoder requires FILE_TYPE_PIPE for stdout.
     let mut child = command
         .stdout(Stdio::piped())
@@ -68,28 +55,7 @@ pub fn capture(mut command: Command, input: Input<'_>, timeout: Duration) -> io:
     drop(command);
     let started = Instant::now();
     let remaining = || timeout.saturating_sub(started.elapsed());
-    let workers = (|| {
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        let stdout = io_worker(move || drain(stdout))?;
-        let stderr = io_worker(move || drain(stderr))?;
-        let stdin = match input {
-            Input::Null | Input::Disk => None,
-            Input::Stalled => {
-                let writer = pipe_writer.as_mut().expect("stalled pipe has a writer");
-                tolerate_closed_pipe(writer.write_all(b"S"))?;
-                None
-            }
-            Input::Pipe(data) => {
-                let mut writer = pipe_writer.take().expect("pipe input has a writer");
-                let payload = data.to_owned();
-                Some(io_worker(move || {
-                    tolerate_closed_pipe(writer.write_all(&payload))
-                })?)
-            }
-        };
-        Ok((stdout, stderr, stdin))
-    })();
+    let workers = start_capture_workers(&mut child, input, &mut pipe_writer);
     let (stdout, stderr, stdin) = match workers {
         Ok(workers) => workers,
         Err(error) => {
@@ -108,6 +74,60 @@ pub fn capture(mut command: Command, input: Input<'_>, timeout: Duration) -> io:
         stdout: finish_io(stdout, remaining(), "stdout")?,
         stderr: finish_io(stderr, remaining(), "stderr")?,
     })
+}
+
+fn configure_capture_input(
+    command: &mut Command,
+    input: Input<'_>,
+) -> io::Result<Option<std::io::PipeWriter>> {
+    let mut pipe_writer = None;
+    match input {
+        Input::Null => {
+            command.stdin(Stdio::null());
+        }
+        Input::Disk => {
+            command.stdin(disk_input(b"")?);
+        }
+        Input::Pipe(_) | Input::Stalled => {
+            let (reader, writer) = io::pipe()?;
+            command.stdin(reader);
+            pipe_writer = Some(writer);
+        }
+    }
+    Ok(pipe_writer)
+}
+
+type CaptureWorkers = (
+    mpsc::Receiver<io::Result<Vec<u8>>>,
+    mpsc::Receiver<io::Result<Vec<u8>>>,
+    Option<mpsc::Receiver<io::Result<()>>>,
+);
+
+fn start_capture_workers(
+    child: &mut Child,
+    input: Input<'_>,
+    pipe_writer: &mut Option<std::io::PipeWriter>,
+) -> io::Result<CaptureWorkers> {
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let stdout = io_worker(move || drain(stdout))?;
+    let stderr = io_worker(move || drain(stderr))?;
+    let stdin = match input {
+        Input::Null | Input::Disk => None,
+        Input::Stalled => {
+            let writer = pipe_writer.as_mut().expect("stalled pipe has a writer");
+            tolerate_closed_pipe(writer.write_all(b"S"))?;
+            None
+        }
+        Input::Pipe(data) => {
+            let mut writer = pipe_writer.take().expect("pipe input has a writer");
+            let payload = data.to_owned();
+            Some(io_worker(move || {
+                tolerate_closed_pipe(writer.write_all(&payload))
+            })?)
+        }
+    };
+    Ok((stdout, stderr, stdin))
 }
 
 fn io_worker<T: Send + 'static>(

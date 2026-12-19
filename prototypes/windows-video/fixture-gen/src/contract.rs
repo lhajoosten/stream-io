@@ -239,30 +239,7 @@ pub(crate) fn inspect_stream(
     mut run: impl FnMut(Command, bool) -> Result<Vec<u8>>,
 ) -> Result<String> {
     let size = bounded_file(path, MAX_STREAM_BYTES)?;
-    let video = profile.video();
-    let fields = "codec_name,profile,level,width,height,pix_fmt,has_b_frames,color_space,color_range,color_transfer,color_primaries";
-    let mut command = probe(ffprobe, path);
-    command.args([
-        "-read_intervals",
-        "%+#61",
-        "-show_streams",
-        "-show_packets",
-        "-show_entries",
-        &format!("stream={fields}:packet=pos,size,flags"),
-    ]);
-    let output: Value = serde_json::from_slice(&run(command, false)?)?;
-    let streams = output["streams"].as_array().map_or(&[][..], Vec::as_slice);
-    if streams.len() != 1
-        || video
-            .as_object()
-            .unwrap()
-            .iter()
-            .any(|(key, value)| streams[0][key] != *value)
-    {
-        return Err(format!("unexpected H.264 stream attributes: {streams:?}").into());
-    }
-    let packets = output["packets"].as_array().map_or(&[][..], Vec::as_slice);
-    let index = fixture_index(packets, size, profile)?;
+    let index = inspect_packets(path, ffprobe, profile, size, &mut run)?;
 
     let mut command = probe(ffprobe, path);
     command.args([
@@ -323,6 +300,39 @@ pub(crate) fn inspect_stream(
     Ok(index)
 }
 
+fn inspect_packets(
+    path: &Path,
+    ffprobe: &Path,
+    profile: Profile,
+    size: u64,
+    run: &mut impl FnMut(Command, bool) -> Result<Vec<u8>>,
+) -> Result<String> {
+    let video = profile.video();
+    let fields = "codec_name,profile,level,width,height,pix_fmt,has_b_frames,color_space,color_range,color_transfer,color_primaries";
+    let mut command = probe(ffprobe, path);
+    command.args([
+        "-read_intervals",
+        "%+#61",
+        "-show_streams",
+        "-show_packets",
+        "-show_entries",
+        &format!("stream={fields}:packet=pos,size,flags"),
+    ]);
+    let output: Value = serde_json::from_slice(&run(command, false)?)?;
+    let streams = output["streams"].as_array().map_or(&[][..], Vec::as_slice);
+    if streams.len() != 1
+        || video
+            .as_object()
+            .unwrap()
+            .iter()
+            .any(|(key, value)| streams[0][key] != *value)
+    {
+        return Err(format!("unexpected H.264 stream attributes: {streams:?}").into());
+    }
+    let packets = output["packets"].as_array().map_or(&[][..], Vec::as_slice);
+    fixture_index(packets, size, profile)
+}
+
 pub(crate) fn describe_pair(folder: &Path, profile: Profile) -> Result<Value> {
     let (schema, source) = profile.identity();
     let stream = folder.join(profile.stream_name());
@@ -355,16 +365,7 @@ fn valid_digest(value: &Value) -> bool {
 }
 
 pub(crate) fn verify_manifest(folder: &Path, profile: Profile) -> Result<Value> {
-    let path = folder.join(MANIFEST_NAME);
-    bounded_file(&path, MAX_MANIFEST_BYTES)?;
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_MANIFEST_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(format!("{MANIFEST_NAME} must be 1..{MAX_MANIFEST_BYTES} bytes").into());
-    }
-    let manifest: Value = serde_json::from_slice(&bytes)?;
+    let manifest = read_manifest(folder)?;
     let proof = describe_pair(folder, profile)?;
     let proof_fields = proof.as_object().unwrap();
     let Some(fields) = manifest.as_object() else {
@@ -382,7 +383,24 @@ pub(crate) fn verify_manifest(folder: &Path, profile: Profile) -> Result<Value> 
     {
         return Err("manifest does not match the fixed contract or fixture bytes".into());
     }
-    let tools = &fields["tools"];
+    verify_provenance(&fields["tools"])?;
+    Ok(proof)
+}
+
+fn read_manifest(folder: &Path) -> Result<Value> {
+    let path = folder.join(MANIFEST_NAME);
+    bounded_file(&path, MAX_MANIFEST_BYTES)?;
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!("{MANIFEST_NAME} must be 1..{MAX_MANIFEST_BYTES} bytes").into());
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn verify_provenance(tools: &Value) -> Result<()> {
     if tools.as_object().is_none_or(|fields| {
         fields.len() != 3
             || ["ffmpeg", "ffprobe", "pattern_sha256"]
@@ -402,7 +420,7 @@ pub(crate) fn verify_manifest(folder: &Path, profile: Profile) -> Result<Value> 
     if !valid_digest(&tools["pattern_sha256"]) {
         return Err("invalid pattern executable fingerprint".into());
     }
-    Ok(proof)
+    Ok(())
 }
 
 pub(crate) fn check_pair(checker: &Path, index: &Path, stream: &Path) -> Result<()> {

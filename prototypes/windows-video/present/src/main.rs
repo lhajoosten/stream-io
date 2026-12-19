@@ -22,25 +22,33 @@ fn fixture() -> Vec<u8> {
     let (luma, chroma) = buffer.split_at_mut(luma_bytes);
     let bar_width = WIDTH / BARS.len();
     for row in 0..CODED {
-        for column in 0..BARS.len() {
-            let (y, u, v) = if row >= VISIBLE {
-                (235, 16, 240)
-            } else if row < VISIBLE / 2 {
-                BARS[column]
-            } else {
-                BARS[BARS.len() - 1 - column]
-            };
-            let x = WIDTH * row + bar_width * column;
-            luma[x..x + bar_width].fill(y);
-            if row % 2 == 0 {
-                let x = WIDTH * (row / 2) + bar_width * column;
-                for pair in chroma[x..x + bar_width].as_chunks_mut::<2>().0 {
-                    pair.copy_from_slice(&[u, v]);
-                }
+        write_row(luma, chroma, row, bar_width);
+    }
+    buffer
+}
+
+fn write_row(luma: &mut [u8], chroma: &mut [u8], row: usize, bar_width: usize) {
+    for column in 0..BARS.len() {
+        let (y, u, v) = bar_color(row, column);
+        let x = WIDTH * row + bar_width * column;
+        luma[x..x + bar_width].fill(y);
+        if row % 2 == 0 {
+            let x = WIDTH * (row / 2) + bar_width * column;
+            for pair in chroma[x..x + bar_width].as_chunks_mut::<2>().0 {
+                pair.copy_from_slice(&[u, v]);
             }
         }
     }
-    buffer
+}
+
+fn bar_color(row: usize, column: usize) -> (u8, u8, u8) {
+    if row >= VISIBLE {
+        (235, 16, 240)
+    } else if row < VISIBLE / 2 {
+        BARS[column]
+    } else {
+        BARS[BARS.len() - 1 - column]
+    }
 }
 
 fn write_fixture(path: &Path) -> io::Result<()> {
@@ -60,16 +68,7 @@ fn output(binary: &Path, args: &[&OsStr]) -> io::Result<Output> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let mut output = Output {
-                    status,
-                    stdout: Vec::new(),
-                    stderr: Vec::new(),
-                };
-                stdout.rewind()?;
-                stderr.rewind()?;
-                stdout.read_to_end(&mut output.stdout)?;
-                stderr.read_to_end(&mut output.stderr)?;
-                return Ok(output);
+                return collect_output(status, &mut stdout, &mut stderr);
             }
             Ok(None) if start.elapsed() < Duration::from_secs(8) => {
                 thread::sleep(Duration::from_millis(10));
@@ -83,6 +82,23 @@ fn output(binary: &Path, args: &[&OsStr]) -> io::Result<Output> {
             }
         }
     }
+}
+
+fn collect_output(
+    status: std::process::ExitStatus,
+    stdout: &mut File,
+    stderr: &mut File,
+) -> io::Result<Output> {
+    let mut output = Output {
+        status,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    };
+    stdout.rewind()?;
+    stderr.rewind()?;
+    stdout.read_to_end(&mut output.stdout)?;
+    stderr.read_to_end(&mut output.stderr)?;
+    Ok(output)
 }
 
 fn contains(bytes: &[u8], marker: &str) -> bool {

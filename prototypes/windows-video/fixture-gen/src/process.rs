@@ -59,30 +59,43 @@ pub(crate) fn run_tool(mut command: Command, trace: bool) -> Result<Vec<u8>> {
     let status = child
         .wait(Duration::from_secs(120))
         .map_err(|error| format!("{program}: {error}"))?;
-    if !status.success() || (!trace && stderr.metadata()?.len() > 0) {
-        let mut detail = String::new();
-        let size = stderr.metadata()?.len();
-        stderr.seek(SeekFrom::Start(size.saturating_sub(8192)))?;
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes)?;
-        let decoded = String::from_utf8_lossy(&bytes);
-        let trimmed = decoded.trim();
-        let start = trimmed
-            .char_indices()
-            .rev()
-            .nth(1999)
-            .map_or(0, |(position, _)| position);
-        detail.push_str(&trimmed[start..]);
-        let code = status
-            .code()
-            .map_or_else(|| status.to_string(), |code| code.to_string());
-        return Err(format!("{program} failed ({code}): {detail}").into());
-    }
+    check_tool_result(&program, status, trace, &mut stderr)?;
     let output = if trace { &mut stderr } else { &mut stdout };
     output.rewind()?;
     let mut data = Vec::new();
     output.read_to_end(&mut data)?;
     Ok(data)
+}
+
+fn check_tool_result(
+    program: &str,
+    status: ExitStatus,
+    trace: bool,
+    stderr: &mut std::fs::File,
+) -> Result<()> {
+    if !status.success() || (!trace && stderr.metadata()?.len() > 0) {
+        let detail = failure_detail(stderr)?;
+        let code = status
+            .code()
+            .map_or_else(|| status.to_string(), |code| code.to_string());
+        return Err(format!("{program} failed ({code}): {detail}").into());
+    }
+    Ok(())
+}
+
+fn failure_detail(stderr: &mut std::fs::File) -> io::Result<String> {
+    let size = stderr.metadata()?.len();
+    stderr.seek(SeekFrom::Start(size.saturating_sub(8192)))?;
+    let mut bytes = Vec::new();
+    stderr.read_to_end(&mut bytes)?;
+    let decoded = String::from_utf8_lossy(&bytes);
+    let trimmed = decoded.trim();
+    let start = trimmed
+        .char_indices()
+        .rev()
+        .nth(1999)
+        .map_or(0, |(position, _)| position);
+    Ok(trimmed[start..].to_owned())
 }
 
 pub(crate) fn tool_path(command: &std::ffi::OsStr) -> Result<PathBuf> {

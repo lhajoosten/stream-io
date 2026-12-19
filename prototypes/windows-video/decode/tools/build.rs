@@ -119,6 +119,35 @@ pub struct NativeBuild {
     target: NativeTarget,
 }
 
+fn validate_toolchain(environment: &Environment) -> io::Result<(&str, &OsStr, PathBuf, PathBuf)> {
+    let toolchain = || invalid(TOOLCHAIN);
+    let x64 = |name| {
+        variable(environment, name)
+            .is_some_and(|value| value.eq_ignore_ascii_case(OsStr::new("x64")))
+    };
+    let version = variable(environment, "VCToolsVersion")
+        .and_then(OsStr::to_str)
+        .filter(|value| value.starts_with("14.44."))
+        .ok_or_else(toolchain)?;
+    let sdk = variable(environment, "WindowsSDKVersion")
+        .filter(|value| *value == "10.0.26100.0\\")
+        .ok_or_else(toolchain)?;
+    if !x64("VSCMD_ARG_HOST_ARCH") || !x64("VSCMD_ARG_TGT_ARCH") {
+        return Err(toolchain());
+    }
+    let compiler = Path::new(variable(environment, "VCToolsInstallDir").ok_or_else(toolchain)?);
+    if !compiler.is_absolute() {
+        return Err(toolchain());
+    }
+    let compiler = compiler.join("bin/Hostx64/x64");
+    let cl = compiler.join("cl.exe");
+    let dumpbin = compiler.join("dumpbin.exe");
+    if !cl.is_file() || !dumpbin.is_file() {
+        return Err(toolchain());
+    }
+    Ok((version, sdk, cl, dumpbin))
+}
+
 impl NativeBuild {
     pub fn decoder(
         source: &Path,
@@ -140,31 +169,7 @@ impl NativeBuild {
         target: NativeTarget,
         environment: &Environment,
     ) -> io::Result<Self> {
-        let toolchain = || invalid(TOOLCHAIN);
-        let x64 = |name| {
-            variable(environment, name)
-                .is_some_and(|value| value.eq_ignore_ascii_case(OsStr::new("x64")))
-        };
-        let version = variable(environment, "VCToolsVersion")
-            .and_then(OsStr::to_str)
-            .filter(|value| value.starts_with("14.44."))
-            .ok_or_else(toolchain)?;
-        let sdk = variable(environment, "WindowsSDKVersion")
-            .filter(|value| *value == "10.0.26100.0\\")
-            .ok_or_else(toolchain)?;
-        if !x64("VSCMD_ARG_HOST_ARCH") || !x64("VSCMD_ARG_TGT_ARCH") {
-            return Err(toolchain());
-        }
-        let compiler = Path::new(variable(environment, "VCToolsInstallDir").ok_or_else(toolchain)?);
-        if !compiler.is_absolute() {
-            return Err(toolchain());
-        }
-        let compiler = compiler.join("bin/Hostx64/x64");
-        let cl = compiler.join("cl.exe");
-        let dumpbin = compiler.join("dumpbin.exe");
-        if !cl.is_file() || !dumpbin.is_file() {
-            return Err(toolchain());
-        }
+        let (version, sdk, cl, dumpbin) = validate_toolchain(environment)?;
         if output.as_os_str().is_empty() {
             return Err(invalid("Use a new native build directory."));
         }

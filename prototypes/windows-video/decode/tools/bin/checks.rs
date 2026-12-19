@@ -41,6 +41,43 @@ fn decimal(value: &str) -> bool {
             && value.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+fn check_gpu_stats(mode: &str, stats_line: &str, outcomes: &[&str]) -> Result<()> {
+    let columns: Vec<_> = stats_line
+        .strip_suffix('\n')
+        .unwrap_or_default()
+        .split(' ')
+        .collect();
+    let ["STATS", wait, expired, limit, observed, intervals, gap] = columns.as_slice() else {
+        return Err(format!("{mode}: invalid STATS").into());
+    };
+    let values = [wait, expired, limit, observed, intervals, gap];
+    if stats_line.len() >= 96 || !values.iter().all(|value| decimal(value)) {
+        return Err(format!("{mode}: invalid STATS").into());
+    }
+    let values: Vec<_> = values
+        .into_iter()
+        .map(|value| value.parse::<u64>())
+        .collect::<std::result::Result<_, _>>()?;
+    let [wait, expired, limit, observed, intervals, gap] = values.as_slice() else {
+        unreachable!("exactly six STATS columns validated");
+    };
+    let misses = u64::from(mode == "gpu-drop");
+    let accepted = outcomes
+        .iter()
+        .filter(|outcome| **outcome == "accepted")
+        .count() as u64;
+    if (*expired, *limit, *observed) != (misses, misses, accepted) {
+        return Err(format!("{mode}: wrong slot or observation counts").into());
+    }
+    if intervals >= observed
+        || *gap != if *intervals > 0 { 2 } else { 0 }
+        || *wait != misses * 16000
+    {
+        return Err(format!("{mode}: wrong wait or refresh samples").into());
+    }
+    Ok(())
+}
+
 fn check_player_receipt(mode: &str, data: &[u8], outcomes: &[&str], complete: bool) -> Result<()> {
     let log = std::str::from_utf8(data)?;
     let mut lines: Vec<_> = log.split_inclusive('\n').collect();
@@ -50,41 +87,7 @@ fn check_player_receipt(mode: &str, data: &[u8], outcomes: &[&str], complete: bo
             return Err(format!("{mode}: missing DONE").into());
         }
         if gpu {
-            let stats_line = lines.pop().unwrap_or_default();
-            let columns: Vec<_> = stats_line
-                .strip_suffix('\n')
-                .unwrap_or_default()
-                .split(' ')
-                .collect();
-            let ["STATS", wait, expired, limit, observed, intervals, gap] = columns.as_slice()
-            else {
-                return Err(format!("{mode}: invalid STATS").into());
-            };
-            let values = [wait, expired, limit, observed, intervals, gap];
-            if stats_line.len() >= 96 || !values.iter().all(|value| decimal(value)) {
-                return Err(format!("{mode}: invalid STATS").into());
-            }
-            let values: Vec<_> = values
-                .into_iter()
-                .map(|value| value.parse::<u64>())
-                .collect::<std::result::Result<_, _>>()?;
-            let [wait, expired, limit, observed, intervals, gap] = values.as_slice() else {
-                unreachable!("exactly six STATS columns validated");
-            };
-            let misses = u64::from(mode == "gpu-drop");
-            let accepted = outcomes
-                .iter()
-                .filter(|outcome| **outcome == "accepted")
-                .count() as u64;
-            if (*expired, *limit, *observed) != (misses, misses, accepted) {
-                return Err(format!("{mode}: wrong slot or observation counts").into());
-            }
-            if intervals >= observed
-                || *gap != if *intervals > 0 { 2 } else { 0 }
-                || *wait != misses * 16000
-            {
-                return Err(format!("{mode}: wrong wait or refresh samples").into());
-            }
+            check_gpu_stats(mode, lines.pop().unwrap_or_default(), outcomes)?;
         }
     }
 
@@ -96,35 +99,71 @@ fn check_player_receipt(mode: &str, data: &[u8], outcomes: &[&str], complete: bo
         )
         .into());
     }
-    let marker = if gpu { "GPU" } else { "FRAME" };
+    check_player_records(mode, &lines, outcomes, gpu)?;
+    Ok(())
+}
+
+fn check_player_records(mode: &str, lines: &[&str], outcomes: &[&str], gpu: bool) -> Result<()> {
     for (tick, (line, outcome)) in lines.iter().zip(outcomes).enumerate() {
-        let line = line.strip_suffix('\n').unwrap_or_default();
-        let columns: Vec<_> = line.split(' ').collect();
-        let (kind, identity, decoded, presented) = match columns.as_slice() {
-            [kind, identity, decoded, presented] if !gpu => (kind, identity, decoded, presented),
-            [kind, identity, decoded, presented, detail] if gpu && detail == outcome => {
-                (kind, identity, decoded, presented)
-            }
-            _ => return Err(format!("{mode}: unexpected {marker} record at tick {tick}").into()),
-        };
-        if *kind != marker
-            || *identity != tick.to_string()
-            || !decimal(decoded)
-            || *decoded == "0"
-            || !decimal(presented)
-        {
-            return Err(format!("{mode}: unexpected {marker} record at tick {tick}").into());
-        }
-        let valid = if *outcome == "accepted" {
-            (presented.len(), presented) >= (decoded.len(), decoded)
-        } else {
-            *presented == "0"
-        };
-        if !valid {
-            return Err(format!("{mode}: wrong present timestamp at tick {tick}").into());
-        }
+        check_player_record(mode, line, outcome, gpu, tick)?;
     }
     Ok(())
+}
+
+fn check_player_record(
+    mode: &str,
+    line: &str,
+    outcome: &str,
+    gpu: bool,
+    tick: usize,
+) -> Result<()> {
+    let (decoded, presented) = parse_player_record(mode, line, outcome, gpu, tick)?;
+    let valid = if outcome == "accepted" {
+        (presented.len(), presented) >= (decoded.len(), decoded)
+    } else {
+        presented == "0"
+    };
+    if !valid {
+        return Err(format!("{mode}: wrong present timestamp at tick {tick}").into());
+    }
+    Ok(())
+}
+
+fn parse_player_record<'a>(
+    mode: &str,
+    line: &'a str,
+    outcome: &str,
+    gpu: bool,
+    tick: usize,
+) -> Result<(&'a str, &'a str)> {
+    let marker = if gpu { "GPU" } else { "FRAME" };
+    let line = line.strip_suffix('\n').unwrap_or_default();
+    let columns: Vec<_> = line.split(' ').collect();
+    let (kind, identity, decoded, presented) = record_fields(&columns, outcome, gpu)
+        .ok_or_else(|| format!("{mode}: unexpected {marker} record at tick {tick}"))?;
+    if kind != marker
+        || identity != tick.to_string()
+        || !decimal(decoded)
+        || decoded == "0"
+        || !decimal(presented)
+    {
+        return Err(format!("{mode}: unexpected {marker} record at tick {tick}").into());
+    }
+    Ok((decoded, presented))
+}
+
+fn record_fields<'a>(
+    columns: &[&'a str],
+    outcome: &str,
+    gpu: bool,
+) -> Option<(&'a str, &'a str, &'a str, &'a str)> {
+    match columns {
+        [kind, identity, decoded, presented] if !gpu => Some((kind, identity, decoded, presented)),
+        [kind, identity, decoded, presented, detail] if gpu && *detail == outcome => {
+            Some((kind, identity, decoded, presented))
+        }
+        _ => None,
+    }
 }
 
 fn player_case(binary: &Path, mode: &str, outcomes: &[&str]) -> Result<()> {
@@ -166,17 +205,21 @@ fn player(binary: &Path, desktop: bool) -> Result<()> {
         }
         return Ok(());
     }
-    player_case(&binary, "bars", &["accepted"; 4])?;
+    player_full_suite(&binary)
+}
+
+fn player_full_suite(binary: &Path) -> Result<()> {
+    player_case(binary, "bars", &["accepted"; 4])?;
     for mode in ["recover", "display", "display-session", "gpu-recover"] {
-        player_case(&binary, mode, SHARED_OUTCOMES)?;
+        player_case(binary, mode, SHARED_OUTCOMES)?;
     }
-    player_case(&binary, "gpu-drop", DROPS)?;
+    player_case(binary, "gpu-drop", DROPS)?;
     for mode in ["gpu-loss", "gpu-pace-close"] {
-        player_case(&binary, mode, &["accepted"])?;
+        player_case(binary, mode, &["accepted"])?;
     }
     for mode in ["escape", "disconnect", "close", "eof"] {
-        player_case(&binary, mode, &["accepted"])?;
-        player_case(&binary, &format!("gpu-{mode}"), &["accepted"])?;
+        player_case(binary, mode, &["accepted"])?;
+        player_case(binary, &format!("gpu-{mode}"), &["accepted"])?;
     }
     Ok(())
 }
@@ -213,43 +256,58 @@ fn profiles(directory: &Path) -> Result<()> {
             modes.extend(["--adapter", "--show-window60"]);
         }
         for mode in modes {
-            let display = mode.starts_with("--live-display");
-            let disabled = (target == "kit" && display) || (desktop && !display);
-            for rate in [None, Some("120"), Some("240"), Some("0120")] {
-                // Invalid record and impossible adapter keep every child on early rejection paths.
-                let mut command = Command::new(&binary);
-                command.args([mode, BAD_ADAPTER]);
-                if let Some(rate) = rate {
-                    command.args(["--mbps", rate]);
-                }
-                let output = capture(command, Input::Pipe(b"invalid!"), PRE_DEVICE)?;
-                let allowed = !disabled
-                    && (rate.is_none() || (display && matches!(rate, Some("120" | "240"))));
-                let (code, marker) = if allowed {
-                    (4, "stage=live-sequence")
-                } else {
-                    (2, "usage:")
-                };
-                if !outcome(&output, code, marker) {
-                    return Err(format!(
-                        "unexpected {target} {mode} rate={} exit {}",
-                        rate.unwrap_or("None"),
-                        output.status.code().unwrap_or(1)
-                    )
-                    .into());
-                }
-                if target == "kit"
-                    && (contains(&output.stderr, "--live-display")
-                        || contains(&output.stderr, "--mbps"))
-                {
-                    return Err("synthetic kit advertises desktop commands".into());
-                }
-                if disabled && contains(&output.stderr, mode) {
-                    return Err(format!("{target} advertises unavailable commands").into());
-                }
-            }
+            check_profile_mode(&binary, target, mode, desktop)?;
             println!("{target} {mode} guard passed");
         }
+    }
+    Ok(())
+}
+
+fn check_profile_mode(binary: &Path, target: &str, mode: &str, desktop: bool) -> Result<()> {
+    let display = mode.starts_with("--live-display");
+    let disabled = (target == "kit" && display) || (desktop && !display);
+    for rate in [None, Some("120"), Some("240"), Some("0120")] {
+        // Invalid record and impossible adapter keep every child on early rejection paths.
+        let mut command = Command::new(binary);
+        command.args([mode, BAD_ADAPTER]);
+        if let Some(rate) = rate {
+            command.args(["--mbps", rate]);
+        }
+        let output = capture(command, Input::Pipe(b"invalid!"), PRE_DEVICE)?;
+        check_profile_output(target, mode, rate, disabled, &output)?;
+    }
+    Ok(())
+}
+
+fn check_profile_output(
+    target: &str,
+    mode: &str,
+    rate: Option<&str>,
+    disabled: bool,
+    output: &Output,
+) -> Result<()> {
+    let display = mode.starts_with("--live-display");
+    let allowed = !disabled && (rate.is_none() || (display && matches!(rate, Some("120" | "240"))));
+    let (code, marker) = if allowed {
+        (4, "stage=live-sequence")
+    } else {
+        (2, "usage:")
+    };
+    if !outcome(output, code, marker) {
+        return Err(format!(
+            "unexpected {target} {mode} rate={} exit {}",
+            rate.unwrap_or("None"),
+            output.status.code().unwrap_or(1)
+        )
+        .into());
+    }
+    if target == "kit"
+        && (contains(&output.stderr, "--live-display") || contains(&output.stderr, "--mbps"))
+    {
+        return Err("synthetic kit advertises desktop commands".into());
+    }
+    if disabled && contains(&output.stderr, mode) {
+        return Err(format!("{target} advertises unavailable commands").into());
     }
     Ok(())
 }
@@ -318,21 +376,47 @@ fn received(binary: &Path) -> Result<()> {
     Ok(())
 }
 
+enum CheckCommand<'a> {
+    Player(&'a Path, bool),
+    Profiles(&'a Path),
+    Preview(&'a Path),
+    Received(&'a Path),
+    Help,
+}
+
+fn parse_command(args: &[std::ffi::OsString]) -> Option<CheckCommand<'_>> {
+    match args {
+        [kind, path, flag] if kind == "player" && flag == "--desktop-1440" => {
+            Some(CheckCommand::Player(Path::new(path), true))
+        }
+        [kind, path] => command_for_name(kind, Path::new(path)),
+        [flag] if flag == "-h" || flag == "--help" => Some(CheckCommand::Help),
+        _ => None,
+    }
+}
+
+fn command_for_name<'a>(kind: &std::ffi::OsStr, path: &'a Path) -> Option<CheckCommand<'a>> {
+    match kind.to_str() {
+        Some("player") => Some(CheckCommand::Player(path, false)),
+        Some("profiles") => Some(CheckCommand::Profiles(path)),
+        Some("preview") => Some(CheckCommand::Preview(path)),
+        Some("received") => Some(CheckCommand::Received(path)),
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let result = match args.as_slice() {
-        [kind, path, flag] if kind == "player" && flag == "--desktop-1440" => {
-            player(Path::new(path), true)
-        }
-        [kind, path] if kind == "player" => player(Path::new(path), false),
-        [kind, path] if kind == "profiles" => profiles(Path::new(path)),
-        [kind, path] if kind == "preview" => preview(Path::new(path)),
-        [kind, path] if kind == "received" => received(Path::new(path)),
-        [flag] if flag == "-h" || flag == "--help" => {
+    let result = match parse_command(&args) {
+        Some(CheckCommand::Player(path, desktop)) => player(path, desktop),
+        Some(CheckCommand::Profiles(path)) => profiles(path),
+        Some(CheckCommand::Preview(path)) => preview(path),
+        Some(CheckCommand::Received(path)) => received(path),
+        Some(CheckCommand::Help) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        _ => {
+        None => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         }

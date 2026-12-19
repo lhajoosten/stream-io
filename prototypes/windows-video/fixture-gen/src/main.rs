@@ -182,17 +182,23 @@ struct Options {
     profile: Profile,
 }
 
-fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
-    let mode = args.next().ok_or("provide generate or verify")?;
-    let generate = match mode.to_str() {
-        Some("generate") => true,
-        Some("verify") => false,
-        _ => return Err("expected generate or verify".into()),
-    };
-    let bundle = args
-        .next()
-        .filter(|path| !path.is_empty())
-        .ok_or("missing bundle path")?;
+fn parse_profile(value: &OsStr) -> Result<Profile> {
+    match value.to_str() {
+        Some("1080p60") => Ok(Profile::Baseline),
+        Some("1440p60") => Ok(Profile::Qhd),
+        _ => Err("expected profile 1080p60 or 1440p60".into()),
+    }
+}
+
+struct ParsedOptions {
+    checker: Option<PathBuf>,
+    emitter: Option<PathBuf>,
+    ffmpeg: OsString,
+    ffprobe: OsString,
+    profile: Profile,
+}
+
+fn parse_option_values(mut args: impl Iterator<Item = OsString>) -> Result<ParsedOptions> {
     let mut checker = None;
     let mut emitter = None;
     let mut ffmpeg = OsString::from("ffmpeg");
@@ -214,15 +220,38 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--ffmpeg") => ffmpeg = value,
             Some("--ffprobe") => ffprobe = value,
             Some("--profile") => {
-                profile = match value.to_str() {
-                    Some("1080p60") => Profile::Baseline,
-                    Some("1440p60") => Profile::Qhd,
-                    _ => return Err("expected profile 1080p60 or 1440p60".into()),
-                }
+                profile = parse_profile(&value)?;
             }
             _ => return Err(format!("unknown option {}", name.to_string_lossy()).into()),
         }
     }
+    Ok(ParsedOptions {
+        checker,
+        emitter,
+        ffmpeg,
+        ffprobe,
+        profile,
+    })
+}
+
+fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
+    let mode = args.next().ok_or("provide generate or verify")?;
+    let generate = match mode.to_str() {
+        Some("generate") => true,
+        Some("verify") => false,
+        _ => return Err("expected generate or verify".into()),
+    };
+    let bundle = args
+        .next()
+        .filter(|path| !path.is_empty())
+        .ok_or("missing bundle path")?;
+    let ParsedOptions {
+        checker,
+        emitter,
+        ffmpeg,
+        ffprobe,
+        profile,
+    } = parse_option_values(args)?;
     if generate && emitter.is_none() {
         return Err("generate requires --pattern-emitter".into());
     }
