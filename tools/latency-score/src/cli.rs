@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::ser::{Formatter, Serializer};
 
-use crate::{calibrate, delivery, endurance, score, score_1440, simulate};
+use crate::{calibrate, delivery, delivery_1440, endurance, score, score_1440, simulate};
 
 const USAGE: &str = "Usage: latency-score <command> [arguments]
 
@@ -14,6 +14,7 @@ Commands:
   score <cohort.json>
   score-1440p120 <cohort.json> <60|120>
   calibrate <run.json> [--audit | --cohort]
+  delivery-1440p120 <input.json> <60|120>
   delivery <delivery.json>
   endurance <original-directory> [repeat-directory]
   simulate-endurance
@@ -24,6 +25,7 @@ enum Command {
     Score1440(PathBuf, u16),
     Calibrate(PathBuf, calibrate::Mode),
     Delivery(PathBuf),
+    Delivery1440(PathBuf, u16),
     Endurance(PathBuf, Option<PathBuf>),
     Simulate,
 }
@@ -38,6 +40,9 @@ fn help(command: &str) -> Option<&'static str> {
         ),
         "calibrate" => Some(
             "Usage: latency-score calibrate <run.json> [--audit | --cohort]\n\nBound one reconciled capture cohort using offline four-stamp QPC probes.\n",
+        ),
+        "delivery-1440p120" => Some(
+            "Usage: latency-score delivery-1440p120 <input.json> <60|120>\n\nScore one reconciled 1440p120 motion window.\n",
         ),
         "delivery" => Some(
             "Usage: latency-score delivery <delivery.json>\n\nScore delivery in one reconciled 1080p60 window.\n",
@@ -95,6 +100,15 @@ fn scan_options(name: &str, args: Vec<OsString>) -> Option<(Vec<OsString>, calib
     Some((positional, mode))
 }
 
+fn parse_1440(name: &str, path: OsString, rate: &OsStr) -> Option<Command> {
+    let bitrate = bitrate(rate)?;
+    match name {
+        "score-1440p120" => Some(Command::Score1440(path.into(), bitrate)),
+        "delivery-1440p120" => Some(Command::Delivery1440(path.into(), bitrate)),
+        _ => None,
+    }
+}
+
 fn parse(name: &str, args: Vec<OsString>) -> Option<Command> {
     let (positional, mode) = scan_options(name, args)?;
     let mut positional = positional.into_iter();
@@ -105,8 +119,8 @@ fn parse(name: &str, args: Vec<OsString>) -> Option<Command> {
     }
     match (name, first, second) {
         ("score", Some(path), None) => Some(Command::Score(path.into())),
-        ("score-1440p120", Some(path), Some(rate)) => {
-            Some(Command::Score1440(path.into(), bitrate(&rate)?))
+        ("score-1440p120" | "delivery-1440p120", Some(path), Some(rate)) => {
+            parse_1440(name, path, &rate)
         }
         ("calibrate", Some(path), None) => Some(Command::Calibrate(path.into(), mode)),
         ("delivery", Some(path), None) => Some(Command::Delivery(path.into())),
@@ -185,6 +199,11 @@ fn run(command: Command) -> Result<(Value, Format), String> {
         Command::Calibrate(path, mode) => calibrate::run(&path, mode)
             .map(|report| (report, Format::Compact))
             .map_err(|_| "Invalid calibration file. Check the schema, limits and ledger.".into()),
+        Command::Delivery1440(path, bitrate) => delivery_1440::run(&path, bitrate)
+            .map(|report| (report, Format::Pretty))
+            .map_err(|_| {
+                "Invalid 1440p120 delivery file. Check the schema and ledger counts.".into()
+            }),
         Command::Delivery(path) => delivery::run(&path)
             .map(|report| (report, Format::Spaced))
             .map_err(|_| "Invalid delivery file. Check the schema and ledger counts.".into()),
