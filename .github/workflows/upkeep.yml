@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      UPKEEP_SHA: 044e9ea729b03831a057dea8a228ad7d23d8f79b # v0.8.0
+      UPKEEP_SHA: f2febe048cc844b026265b7c07ade5c3e6b8bef7 # v0.11.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
