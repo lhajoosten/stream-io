@@ -734,6 +734,11 @@ mod tests {
             wait_cleanup(&mut child, &worker, Some(&diagnostics), expired),
             Err(Failure::Cleanup)
         );
+        // The worker must also finish when a diagnostics reader is present.
+        assert_eq!(
+            wait_cleanup(&mut child, &diagnostics, Some(&worker), expired),
+            Err(Failure::Cleanup)
+        );
         release_diagnostics.send(()).unwrap();
         wait_finished(&diagnostics);
         assert_eq!(
