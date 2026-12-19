@@ -1043,3 +1043,49 @@ fn history_serialization_preserves_v1_positions() {
         ])
     );
 }
+
+#[test]
+fn shared_command_cases_cover_roles_and_worker_states() {
+    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../../../tests/fixtures/desktop-commands.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let role = match case["role"].as_str().unwrap() {
+            "host" => Role::Host,
+            "laptop" => Role::Laptop,
+            other => panic!("unknown role: {other}"),
+        };
+        let command = case["command"].as_str().unwrap();
+        let state = case["state"].as_str().unwrap();
+        let live = live(role);
+        let mut desktop = package(&live);
+        let managing = match state {
+            "ready" => false,
+            "managing" => true,
+            "cleanup" => {
+                desktop.phase = Phase::Cleanup;
+                false
+            }
+            other => panic!("unknown state: {other}"),
+        };
+        assert_eq!(
+            Action::parse(command, role).is_some(),
+            case["parsed"],
+            "{name}"
+        );
+        let response = desktop.command(command, &live, managing, |_| panic!("unexpected worker"));
+        let actual = response.map(|(reply, history)| match reply {
+            DesktopReply::State(label) => {
+                serde_json::to_value(crate::desktop_state_reply(label, history)).unwrap()
+            }
+            other => panic!("unexpected reply for {name}: {other:?}"),
+        });
+        assert_eq!(
+            actual.unwrap_or(serde_json::Value::Null),
+            case["reply"],
+            "{name}"
+        );
+    }
+}
