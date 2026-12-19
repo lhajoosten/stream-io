@@ -48,6 +48,19 @@ The hardware builder compiles eleven helpers before the setup window. It passes 
 
 First Run separately pins the window and motion helpers. Staging and the disposable installation test check each role’s embedded hashes against its actual files. The [private first-run kit](first-run-kit.md) clears the hardware pins and omits the display encoders and all dedicated desktop decoders.
 
+## Compare local downloads
+
+Compare two current-format download folders without executing the installers. Set the folder paths and the expected tags and full lowercase source SHAs from trusted build records before running the command.
+
+```sh
+cargo +1.100.1 run --frozen --manifest-path tools/windows-hardware/Cargo.toml -- compare \
+  "$LEFT_FOLDER" "$LEFT_TAG" "$LEFT_SHA" "$RIGHT_FOLDER" "$RIGHT_TAG" "$RIGHT_SHA"
+```
+
+The release verifier checks each folder against its expected identity. A successful comparison exits zero even when the packages differ. Read `Setup checksum differs` and `Payload hash differences` separately. The output lists each changed inventory entry by role, including notices and helpers. Invalid input produces an error and a nonzero exit status.
+
+The inventory contains declared payload hashes. Compare downloads against trusted build evidence and retain the Windows installation and lifecycle checks. This command alone cannot establish provenance, embedded contents, compilation or runtime parity.
+
 ## How a release gets its downloads
 
 1. [Rolling Release](rolling-release.md) owns release proposals, tags and publication. After a successful **Rolling Release** push run for protected default `main`, the separate Windows workflow reads that exact pushed commit. This works when the release was published through the repository App or the workflow token. It needs no App credentials. Ordinary merges leave `.rolling-release/review.json` unchanged and skip the Windows build. Failed runs, PR runs and manual Rolling Release retries do not trigger uploads.
