@@ -504,7 +504,11 @@ fn inspect_reports_interruptions_unpainted_and_truncated_histories() {
     assert!(String::from_utf8_lossy(&replay.stderr).contains("unsupported outcome pair"));
 
     let events = pair.host["events"].as_array_mut().unwrap();
-    events.drain(..4);
+    let original = std::mem::take(events);
+    // Fill an extended tail, then evict its oldest observed event.
+    events.extend((0..32758).map(|tick| json!([2, tick % 1800, 1, 0])));
+    events.extend(original);
+    pair.host["observed"] = json!(32769);
     let output = pair.run("inspect");
     assert!(
         output.status.success(),
@@ -513,10 +517,23 @@ fn inspect_reports_interruptions_unpainted_and_truncated_histories() {
     );
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["host"]["history"], "truncated");
-    assert_eq!(result["host"]["observed_events"], 10);
-    assert_eq!(result["host"]["retained_events"], 6);
+    assert_eq!(result["host"]["observed_events"], 32769);
+    assert_eq!(result["host"]["retained_events"], 32768);
     assert!(!pair.run("stages").status.success());
     assert!(!pair.run("import").status.success());
+    for event in pair.laptop["events"].as_array_mut().unwrap() {
+        if event[1] == 3 {
+            event[1] = json!(4);
+        }
+    }
+    assert!(!pair.run("inspect").status.success());
+    for event in pair.laptop["events"].as_array_mut().unwrap() {
+        if event[1] == 4 {
+            event[1] = json!(3);
+        }
+    }
+    pair.host["events"].as_array_mut().unwrap().remove(0);
+    assert!(!pair.run("inspect").status.success());
 }
 
 #[test]
@@ -569,4 +586,32 @@ fn inspect_accepts_one_role_without_fabricating_peer_evidence() {
     assert!(summary["last_common_sent_received_tick"].is_null());
     assert!(!run("-", "-").status.success());
     assert!(!run("-", host.to_str().unwrap()).status.success());
+}
+
+#[test]
+fn inspect_treats_missing_helper_rows_as_unknown() {
+    let mut pair = Pair::new(60);
+    let events = pair.host["events"].as_array_mut().unwrap();
+    events.retain(|e| ![1, 20, 3].contains(&e[0].as_u64().unwrap()));
+    pair.host["observed"] = json!(events.len());
+    let output = pair.run("inspect");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["host"]["helper_observations"], "may_be_omitted");
+    assert_eq!(result["last_common_sent_received_tick"], 3);
+    assert!(!pair.run("stages").status.success());
+    assert!(!pair.run("import").status.success());
+}
+
+#[test]
+fn inspect_rejects_transport_orphans_in_an_intact_history() {
+    let mut pair = Pair::new(60);
+    let events = pair.laptop["events"].as_array_mut().unwrap();
+    events.push(json!([14, 4, 0, 0]));
+    pair.laptop["observed"] = json!(events.len());
+    assert!(!pair.run("inspect").status.success());
 }

@@ -45,7 +45,7 @@ cargo run --frozen --manifest-path tests/replay/Cargo.toml -- inspect /path/to/h
 cargo run --frozen --manifest-path tests/replay/Cargo.toml -- inspect /path/to/host.json -
 ```
 
-Use `-` for exactly one missing peer. Supplied reports must have the correct roles, a supported paired profile and matching run keys. Inspection accepts other interruptions, unpainted pictures and truncated histories. It validates event values, ordered picture ticks, prerequisites and transport state. A missing prerequisite is allowed only when its report declares an evicted prefix. Inspection does not change `stages`, `import` or `pair` eligibility.
+Use `-` for exactly one missing peer. Supplied reports must have the correct roles, a supported paired profile and matching run keys. Inspection accepts other interruptions, unpainted pictures and truncated histories. It validates event values, ordered picture ticks, prerequisites and transport state. Missing transport prerequisites are allowed only before a declared evicted prefix. Native helper records can be omitted independently, so their absence is unknown. Inspection does not change `stages`, `import` or `pair` eligibility.
 
 Each side reports a bounded outcome, with unsupported interruptions grouped as `other_interruption`, along with the observed total, retained count, history completeness, per-stage retained counts and last observed stage in local receipt order. The laptop also counts retained receives without a retained paint. This does not establish a drop, particularly with truncated history. A missing side is null, truncated counts exclude evicted rows and a null last stage means no retained event was observed.
 

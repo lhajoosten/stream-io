@@ -588,6 +588,7 @@ pub struct Inspection {
 
 #[derive(Serialize)]
 struct InspectionSide {
+    helper_observations: &'static str,
     outcome: &'static str,
     history: &'static str,
     observed_events: usize,
@@ -665,8 +666,7 @@ fn validate_inspection_header(r: &Report, host: bool) -> Result<()> {
 }
 
 fn validate_inspection_history(r: &Report) -> Result<()> {
-    if r.events.len() > 32768
-        || r.observed < r.events.len()
+    if r.events.len() != r.observed.min(32768)
         || r.observed > u32::MAX as usize
         || r.events.iter().any(|e| e.1 >= r.fps as usize * 15)
     {
@@ -675,8 +675,8 @@ fn validate_inspection_history(r: &Report) -> Result<()> {
     Ok(())
 }
 
-// A missing prerequisite can only be attributed to an evicted prefix of its
-// own report. Do not infer a missing row from a peer or from elapsed time.
+// Transport observations are ordered by scheduled tick. A missing row can
+// precede the retained prefix but cannot occur within that prefix.
 fn require_ticks(before: &Report, before_code: u8, after: &Report, after_code: u8) -> Result<()> {
     let prior = before.ticks(before_code)?;
     let later = after
@@ -684,11 +684,11 @@ fn require_ticks(before: &Report, before_code: u8, after: &Report, after_code: u
         .iter()
         .filter(|e| e.0 == after_code)
         .map(|e| e.1);
-    if before.events.len() == before.observed
-        && later
-            .into_iter()
-            .any(|tick| prior.binary_search(&tick).is_err())
-    {
+    if later.into_iter().any(|tick| {
+        prior.binary_search(&tick).is_err()
+            && (before.events.len() == before.observed
+                || prior.first().is_some_and(|first| tick >= *first))
+    }) {
         return Err("stage has no prerequisite tick");
     }
     Ok(())
@@ -722,11 +722,8 @@ fn validate_inspection_events(r: &Report) -> Result<()> {
 }
 
 fn validate_inspection_host(r: &Report) -> Result<()> {
-    for code in [2, 4, 18, 20] {
-        require_ticks(r, 1, r, code)?;
-    }
-    require_ticks(r, 20, r, 3)?;
-    require_ticks(r, 3, r, 11)?;
+    // Native helper records can be omitted independently of transport rows.
+    // Their absence does not establish an impossible send or encoder stage.
     require_ticks(r, 11, r, 12)?;
     validate_inspection_window(r)
 }
@@ -851,6 +848,7 @@ fn inspection_side(r: &Report) -> InspectionSide {
         )
     };
     InspectionSide {
+        helper_observations: "may_be_omitted",
         outcome: match r.outcome.as_str() {
             "complete" => "complete",
             "failed" => "failed",
