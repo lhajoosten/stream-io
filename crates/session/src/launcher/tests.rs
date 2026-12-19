@@ -8,7 +8,7 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     process::{self, Command},
     time::Duration,
 };
@@ -24,6 +24,7 @@ const WINDOWED: &str = "status=received_window_complete frames=600";
 const PLACE: &str = "player_mode=windowed x=-1400 y=200 width=1120 height=700";
 const TOGGLE: &str = "player_mode=fullscreen x=-1920 y=0 width=1920 height=1080";
 const CHILD: &str = "STREAM_IO_DISPOSABLE_CHILD";
+const READY: &str = "fixture receiver ready";
 
 fn fake(role: &str) -> Command {
     let mut cmd = Command::new(env::current_exe().unwrap());
@@ -39,8 +40,16 @@ fn fake(role: &str) -> Command {
 
 fn trial(receiver: &str, decoder: &str) -> Trial {
     Trial {
-        receiver: fake(receiver),
-        decoder: fake(decoder),
+        receiver: fake(if receiver == "hang" {
+            "ready-hang"
+        } else {
+            receiver
+        }),
+        decoder: fake(if decoder == "early" {
+            "early-decoder"
+        } else {
+            decoder
+        }),
         windowed: decoder == "window",
     }
 }
@@ -85,8 +94,12 @@ fn delayed_child(role: &str, hang: impl Fn()) {
             assert!(!input.windows(8).any(|bytes| bytes == b"SIOVID01"));
             process::exit(4);
         }
-        "early" => (),
-        "hang" => hang(),
+        "early" | "early-decoder" => (),
+        "unready" | "hang" => hang(),
+        "ready-hang" => {
+            println!("{READY}");
+            hang();
+        }
         "flood" => {
             println!();
             for _ in 0..4097 {
@@ -102,6 +115,25 @@ fn delayed_child(role: &str, hang: impl Fn()) {
     }
 }
 
+fn wait_for_receiver(role: &str) {
+    if matches!(
+        role,
+        "early-decoder" | "failure" | "late-failure" | "truncated" | "long" | "flood"
+    ) {
+        // The receiver's libtest prelude writes to the media pipe before its
+        // fixture starts. Wait until it has finished writing that prelude.
+        let mut input = io::stdin().lock();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(input.read_line(&mut line).unwrap(), 0);
+            if line.trim_end() == READY {
+                break;
+            }
+        }
+    }
+}
+
 // Run this test in fresh subprocesses with real OS handles. process::exit
 // keeps libtest's trailing report out of the media and diagnostic streams.
 #[test]
@@ -109,6 +141,7 @@ fn disposable_child() {
     let Ok(role) = env::var(CHILD) else { return };
     let bytes = (0..=255u8).cycle().take(524_288).collect::<Vec<_>>();
     let hang = || std::thread::sleep(Duration::from_secs(30));
+    wait_for_receiver(&role);
     match role.as_str() {
         "receiver" => {
             assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
@@ -194,6 +227,17 @@ fn premature_exit_and_bad_diagnostics_stop_the_peer() {
         assert!(report.text().contains("received_timing=unknown"));
         assert_eq!(report.reason.code(), 1);
     }
+}
+
+#[test]
+fn early_decoder_waits_for_receiver_fixture_readiness() {
+    let report = run(
+        trial("unready", "early"),
+        Duration::from_millis(250),
+        || false,
+    );
+    assert_eq!(report.reason, Reason::Timeout);
+    assert!(report.text().contains("received_timing=unknown"));
 }
 
 #[test]
