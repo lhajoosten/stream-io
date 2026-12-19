@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -6,12 +6,13 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::ser::{Formatter, Serializer};
 
-use crate::{calibrate, delivery, endurance, score, simulate};
+use crate::{calibrate, delivery, endurance, score, score_1440, simulate};
 
 const USAGE: &str = "Usage: latency-score <command> [arguments]
 
 Commands:
   score <cohort.json>
+  score-1440p120 <cohort.json> <60|120>
   calibrate <run.json> [--audit | --cohort]
   delivery <delivery.json>
   endurance <original-directory> [repeat-directory]
@@ -20,6 +21,7 @@ Commands:
 
 enum Command {
     Score(PathBuf),
+    Score1440(PathBuf, u16),
     Calibrate(PathBuf, calibrate::Mode),
     Delivery(PathBuf),
     Endurance(PathBuf, Option<PathBuf>),
@@ -30,6 +32,9 @@ fn help(command: &str) -> Option<&'static str> {
     match command {
         "score" => Some(
             "Usage: latency-score score <cohort.json>\n\nScore one reconciled capture cohort using exact integer nanoseconds.\n",
+        ),
+        "score-1440p120" => Some(
+            "Usage: latency-score score-1440p120 <cohort.json> <60|120>\n\nScore one reconciled cohort for the selected bitrate in Mbps.\n",
         ),
         "calibrate" => Some(
             "Usage: latency-score calibrate <run.json> [--audit | --cohort]\n\nBound one reconciled capture cohort using offline four-stamp QPC probes.\n",
@@ -47,8 +52,32 @@ fn help(command: &str) -> Option<&'static str> {
     }
 }
 
-fn parse(name: &str, args: Vec<OsString>) -> Option<Command> {
-    let mut paths = Vec::new();
+fn parse_mode(arg: &OsString, mode: calibrate::Mode) -> Option<calibrate::Mode> {
+    let flag = arg.to_str()?;
+    // Argparse accepted unambiguous long-option prefixes.
+    let new_mode = if "--audit".starts_with(flag) {
+        calibrate::Mode::Audit
+    } else if "--cohort".starts_with(flag) {
+        calibrate::Mode::Cohort
+    } else {
+        return None;
+    };
+    if mode != calibrate::Mode::Report && mode != new_mode {
+        return None;
+    }
+    Some(new_mode)
+}
+
+fn bitrate(rate: &OsStr) -> Option<u16> {
+    match rate.to_str()? {
+        "60" => Some(60),
+        "120" => Some(120),
+        _ => None,
+    }
+}
+
+fn scan_options(name: &str, args: Vec<OsString>) -> Option<(Vec<OsString>, calibrate::Mode)> {
+    let mut positional = Vec::new();
     let mut mode = calibrate::Mode::Report;
     let mut options = true;
     for arg in args {
@@ -58,34 +87,33 @@ fn parse(name: &str, args: Vec<OsString>) -> Option<Command> {
             if name != "calibrate" {
                 return None;
             }
-            let flag = arg.to_str()?;
-            // Argparse accepted unambiguous long-option prefixes.
-            let new_mode = if "--audit".starts_with(flag) {
-                calibrate::Mode::Audit
-            } else if "--cohort".starts_with(flag) {
-                calibrate::Mode::Cohort
-            } else {
-                return None;
-            };
-            if mode != calibrate::Mode::Report && mode != new_mode {
-                return None;
-            }
-            mode = new_mode;
+            mode = parse_mode(&arg, mode)?;
         } else {
-            paths.push(PathBuf::from(arg));
+            positional.push(arg);
         }
     }
-    let mut paths = paths.into_iter();
-    let first = paths.next();
-    let second = paths.next();
-    if paths.next().is_some() {
+    Some((positional, mode))
+}
+
+fn parse(name: &str, args: Vec<OsString>) -> Option<Command> {
+    let (positional, mode) = scan_options(name, args)?;
+    let mut positional = positional.into_iter();
+    let first = positional.next();
+    let second = positional.next();
+    if positional.next().is_some() {
         return None;
     }
     match (name, first, second) {
-        ("score", Some(path), None) => Some(Command::Score(path)),
-        ("calibrate", Some(path), None) => Some(Command::Calibrate(path, mode)),
-        ("delivery", Some(path), None) => Some(Command::Delivery(path)),
-        ("endurance", Some(original), repeat) => Some(Command::Endurance(original, repeat)),
+        ("score", Some(path), None) => Some(Command::Score(path.into())),
+        ("score-1440p120", Some(path), Some(rate)) => {
+            Some(Command::Score1440(path.into(), bitrate(&rate)?))
+        }
+        ("calibrate", Some(path), None) => Some(Command::Calibrate(path.into(), mode)),
+        ("delivery", Some(path), None) => Some(Command::Delivery(path.into())),
+        ("endurance", Some(original), repeat) => Some(Command::Endurance(
+            original.into(),
+            repeat.map(PathBuf::from),
+        )),
         ("simulate-endurance", None, None) => Some(Command::Simulate),
         _ => None,
     }
@@ -151,6 +179,9 @@ fn run(command: Command) -> Result<(Value, Format), String> {
         Command::Score(path) => score::run(&path)
             .map(|report| (report, Format::Pretty))
             .map_err(|error| format!("latency-score score: {error}")),
+        Command::Score1440(path, bitrate) => score_1440::run(&path, bitrate)
+            .map(|report| (report, Format::Pretty))
+            .map_err(|error| format!("latency-score score-1440p120: {error}")),
         Command::Calibrate(path, mode) => calibrate::run(&path, mode)
             .map(|report| (report, Format::Compact))
             .map_err(|_| "Invalid calibration file. Check the schema, limits and ledger.".into()),

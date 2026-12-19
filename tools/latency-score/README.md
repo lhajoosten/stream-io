@@ -1,6 +1,6 @@
 # Capture cohort scorer
 
-This offline Rust CLI scores reconciled capture cohorts and delivery windows, calibrates clock probes, and reconciles endurance evidence. The capture score follows the frame outcomes and p95 rules in [section C2](../../docs/measurement/001-capture-to-presentation.md#c2--clock-mapping-and-latency-decision). Run from the repository root with Rust 1.100.1. Fetch the locked dependencies before using frozen commands.
+This offline Rust CLI scores reconciled capture cohorts and delivery windows, calibrates clock probes, and reconciles endurance evidence. The legacy `score` command uses a 50 ms p95 target. The opt-in 1440p120 mode follows both percentile targets in [section C2](../../docs/measurement/001-capture-to-presentation.md#c2--clock-mapping-and-latency-decision). Run from the repository root with Rust 1.100.1. Fetch the locked dependencies before using frozen commands.
 
 ```sh
 cargo fetch --manifest-path tools/latency-score/Cargo.toml --locked
@@ -49,9 +49,24 @@ The JSON report gives the observed row count, each outcome count, the supplied e
 
 Within a `p95` object, a `null` endpoint represents positive infinity. A `null` `p95` means no rank is available. An empty cohort has zero sample sizes and no ranks. When cohort size is unknown, the report includes observed outcome counts, leaves sample sizes and ranks `null`, and gives an `unverified` disposition.
 
-The `conditional_latency_disposition` uses the caller's attestations. With an approved manifest, qualified measurement and known nonempty cohort, `fail` requires the all-capture lower p95 to exceed 50 ms. `pass` requires the upper p95 to be at most 50 ms and the completeness limits to hold. The remaining cases yield `unverified`. The `reason` field identifies the first applicable decision condition.
+For the legacy `score` command, `conditional_latency_disposition` uses the caller's attestations. With an approved manifest, qualified measurement and known nonempty cohort, `fail` requires the all-capture lower p95 to exceed 50 ms. `pass` requires the upper p95 to be at most 50 ms and the completeness limits to hold. The remaining cases yield `unverified`. The `reason` field identifies the first applicable decision condition.
 
 The scorer's scope starts after ledger reconciliation, trace qualification, clock calibration and bound calculation. The report covers the supplied latency cohort. Hardware acceptance requires independent evidence from the target Windows run and separate evaluation of the cadence, loss and stall criteria. The CLI tests exercise synthetic cohorts, including the three published 100-frame examples, the cutoff and threshold, absent cohorts, invalid input and evidence gating.
+
+## Conditional 1440p120 latency score
+
+Score each reconciled cohort separately and select its nominal bitrate explicitly.
+
+```sh
+cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- score-1440p120 cohort.json 60
+cargo run --manifest-path tools/latency-score/Cargo.toml --frozen -- score-1440p120 other-cohort.json 120
+```
+
+The required final argument is exactly `60` or `120` Mbps. It labels the caller's selection. The input does not establish the bitrate, resolution, frame rate, run identity or hardware path. Use the same input schema and evidence attestations described above for each run. Keep independent run metadata and reconciliation evidence. The command scores one cohort and does not combine runs.
+
+The report gives independently ranked all-capture and matched-only p95 and p99 intervals. Matched-only percentiles also include independently ranked exact doubled midpoints. Infinity and unavailable ranks use the same `null` conventions as `score`. The targets are an all-capture p95 at most 30 ms and p99 at most 50 ms. Each has its own conditional disposition. With approved and qualified evidence, a lower bound above its target fails. An upper bound at or below its target passes only when completeness limits hold. Otherwise the target is unverified. Overall latency fails if either target fails, passes only if both pass, and is otherwise unverified. These statistics have no population confidence guarantee.
+
+This mode implements only the C2 conditional latency decision. It does not validate the supplied profile or attestations, qualify hardware, or decide cadence, loss, stall or overall acceptance. The legacy `score`, calibration and endurance commands retain their existing 50 ms p95 rules.
 
 ## Offline clock calibration
 
