@@ -356,6 +356,11 @@ mod tests {
 
     #[test]
     fn only_a_current_confirmed_forget_removes_the_playback_preference() {
+        // A forked fixture can inherit a policy lock until its child execs.
+        #[cfg(any(feature = "live-test", feature = "setup-test"))]
+        let _fork_guard = crate::TEST_FORK_ISOLATION
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = std::env::temp_dir().join(format!("sio-forget-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         let scratch = Scratch(path);
