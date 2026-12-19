@@ -61,8 +61,9 @@ export function useDesktopSession(role: Role, collect: boolean, changing: boolea
     void request("desktop_list", active);
   }
 
+  const canStart = !!start && !changing;
   function begin(detail: number) {
-    if (detail <= 1 && start) void request(start, active);
+    if (detail <= 1 && canStart && start) void request(start, active);
   }
   function syncReports() {
     setSyncing(true);
@@ -88,6 +89,6 @@ export function useDesktopSession(role: Role, collect: boolean, changing: boolea
     },
     summary: { label, fps, mbps, experimental },
     status: { session, syncing, listing, stopping, checkStatus, stop },
-    commands: { canStart: !!start && !changing, begin, syncReports },
+    commands: { canStart, begin, syncReports },
   };
 }
