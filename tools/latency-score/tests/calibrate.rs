@@ -400,3 +400,42 @@ fn audit_and_cohort_are_mutually_exclusive() {
         &["--audit", "--cohort"],
     ));
 }
+
+#[test]
+#[ignore = "full 120 Hz hour characterization; run explicitly"]
+fn synthetic_120hz_hour_cohort() {
+    let mut data = example();
+    let (start, end) = (120_000u64, 432_120_000u64);
+    update(
+        &mut data["manifest"],
+        json!({
+            "host_hz": 120_000, "client_hz": 120_000,
+            "start": start, "end": end, "drain_ns": 2000 * MS, "cutoff": end + 240_120,
+            "cadence_ns": 100 * MS, "max_gap_ns": 300 * MS, "holdout_every": 5,
+        }),
+    );
+    data["probes"] = (0..end + 276_120)
+        .step_by(12_000)
+        .enumerate()
+        .map(|(i, time)| json!([i + 1, "ok", time, time + 120, time + 240, time + 360]))
+        .collect();
+    data["frames"] = (0..432_000)
+        .map(|id| {
+            let h = start + id * 1000;
+            json!([0, id, h, "matched", h + 1440])
+        })
+        .collect();
+    data["cohort_size"] = json!(432_000);
+    let result = cohort(&data);
+    assert_eq!(result["frames"].as_array().unwrap().len(), 432_000);
+    for i in [0, 215_999, 431_999] {
+        assert_eq!(
+            result["frames"][i],
+            json!({
+                "stream_epoch": 0, "frame_id": i, "outcome": "matched",
+                "lower_ns": 11 * MS, "upper_ns": 13 * MS,
+            })
+        );
+    }
+    assert_eq!(result["evidence"]["measurement_qualified"], true);
+}

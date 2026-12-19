@@ -12,6 +12,12 @@ use crate::input::{
 use crate::score;
 
 const MAX_LOCAL: usize = 128;
+const MAX_CAPTURES: usize = 432_000;
+const MAX_PROBES: usize = 50_000;
+// Each capture contributes five commas and one container, each probe six
+// commas and one container; the small allowance covers the enclosing schema.
+const MAX_COMMAS: usize = 5 * MAX_CAPTURES + 6 * MAX_PROBES + 100;
+const MAX_CONTAINERS: usize = MAX_CAPTURES + MAX_PROBES + 10;
 const MANIFEST: [&str; 15] = [
     "host_hz",
     "client_hz",
@@ -597,6 +603,13 @@ fn frame_bounds(
     Ok(output)
 }
 
+fn check_row_counts(frames: usize, probes: usize) -> Result<()> {
+    if frames > MAX_CAPTURES || probes > MAX_PROBES {
+        return Err("invalid row count".into());
+    }
+    Ok(())
+}
+
 fn analyze(data: &Value, mode: Mode) -> Result<Value> {
     fields(
         data,
@@ -605,9 +618,7 @@ fn analyze(data: &Value, mode: Mode) -> Result<Value> {
     )?;
     let frames = array(&data["frames"])?;
     let probes = array(&data["probes"])?;
-    if frames.len() > 250_000 || probes.len() > 50_000 {
-        return Err("invalid row count".into());
-    }
+    check_row_counts(frames.len(), probes.len())?;
     let mut clock = Clock::new(&data["manifest"])?;
     let evidence_fields: Vec<_> = ATTESTATIONS.into_iter().chain(score::EVIDENCE).collect();
     let evidence = fields(&data["evidence"], &evidence_fields, "evidence")?;
@@ -681,6 +692,32 @@ fn analyze(data: &Value, mode: Mode) -> Result<Value> {
 
 pub fn run(path: &Path, mode: Mode) -> Result<Value> {
     let raw = input::read_bounded(path, LEDGER_BYTES, true).map_err(|error| error.to_string())?;
-    input::check_size(&raw, LEDGER_BYTES, 1_600_000, 310_000)?;
+    input::check_size(&raw, LEDGER_BYTES, MAX_COMMAS, MAX_CONTAINERS)?;
     analyze(&input::parse(&raw)?, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_count_limits_are_inclusive() {
+        assert!(check_row_counts(MAX_CAPTURES, MAX_PROBES).is_ok());
+        assert!(check_row_counts(MAX_CAPTURES + 1, MAX_PROBES).is_err());
+        assert!(check_row_counts(MAX_CAPTURES, MAX_PROBES + 1).is_err());
+    }
+
+    #[test]
+    fn structural_and_byte_limits_are_inclusive() {
+        for (byte, limit) in [
+            (b',', MAX_COMMAS),
+            (b'[', MAX_CONTAINERS),
+            (b' ', LEDGER_BYTES),
+        ] {
+            let mut raw = vec![byte; limit];
+            assert!(input::check_size(&raw, LEDGER_BYTES, MAX_COMMAS, MAX_CONTAINERS).is_ok());
+            raw.push(byte);
+            assert!(input::check_size(&raw, LEDGER_BYTES, MAX_COMMAS, MAX_CONTAINERS).is_err());
+        }
+    }
 }
