@@ -64,6 +64,13 @@ fn allowed(label: &str, url: &Url, body: &InvokeBody) -> bool {
         && matches!(body, InvokeBody::Json(value) if value.as_object().is_some_and(|o| o.is_empty()))
 }
 
+fn desktop_state_reply<T>(
+    label: &'static str,
+    history: Option<T>,
+) -> (&'static str, (), Option<T>) {
+    (label, (), history)
+}
+
 #[cfg(windows)]
 fn resolve_desktop(
     resolver: tauri::ipc::InvokeResolver<Wry>,
@@ -72,7 +79,7 @@ fn resolve_desktop(
 ) {
     use control::DesktopReply;
     match reply {
-        DesktopReply::State(label) => resolver.resolve((label, (), history)),
+        DesktopReply::State(label) => resolver.resolve(desktop_state_reply(label, history)),
         DesktopReply::Failed(label, stage) => resolver.resolve((label, stage, history)),
         DesktopReply::Encode(label, streaming, detail) => {
             resolver.resolve((label, ("encode", streaming, detail), history))
