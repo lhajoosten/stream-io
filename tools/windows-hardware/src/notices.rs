@@ -32,7 +32,7 @@ const PORTABLE_SUPPLEMENTS: &str = "tools/windows-packages/licenses";
 
 // Complete reviewed component sets. See ../notices/README.md.
 const CARGO_SHA: &str = "dc5318da9be336537cff16f817279aa632f149126bae9c73554f3be0c871f9f2";
-const PNPM_WEB_SHA: &str = "4e5d88a5aa0fe923a405e35ea0df76140c2b7afd405af98e9fb9eb37d9f3920f";
+const PNPM_WEB_SHA: &str = "0cd9bc0cd2e16bb8bebc2a730e110cd3356d431cffbb553ce978bff282f5e9c5";
 const WEB_SHA: &str = "3fc76f0c71c30cda322d822fd50149c8001708c1ec08818ac36394c1833ed7c1";
 const LOADER_SHA: &str = "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8";
 
