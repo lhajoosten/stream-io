@@ -12,7 +12,7 @@ use first_run_kit::{
     read_program, require_new_destination,
 };
 use windows_packages::{
-    CHECKSUMS, SourceCrates, check_executable, checksums, digest, git, source_archive,
+    CHECKSUMS, SourceCrates, TARGET, check_executable, checksums, digest, git, source_archive,
     source_crates,
 };
 
@@ -39,6 +39,56 @@ fn command(cwd: &Path, env: &Environment, program: &str) -> Command {
     let mut command = Command::new(program);
     command.current_dir(cwd).env_clear().envs(env);
     command
+}
+
+// Check the resolved target graph, including transitive feature activation, in the
+// extracted source used for the build. Cargo's feature tree includes each enabled
+// feature as a separate node, even when it arrives through another dependency.
+fn verify_setup_features(tree: &[u8]) -> Result<()> {
+    let tree = std::str::from_utf8(tree).context("Cargo feature tree is not UTF-8")?;
+    let features: BTreeSet<_> = tree
+        .lines()
+        .filter_map(|line| {
+            let (_, feature) = line.split_once("stream-io-native-session feature \"")?;
+            feature.split_once('"').map(|(name, _)| name)
+        })
+        .collect();
+    ensure!(
+        features.contains("setup-test") && features.contains("live-test"),
+        "Setup window is missing required native-session features"
+    );
+    ensure!(
+        !features.contains("loopback-fixture"),
+        "Setup window unexpectedly enables native-session loopback-fixture"
+    );
+    Ok(())
+}
+
+fn check_setup_features(
+    work: &Path,
+    crates: &SourceCrates,
+    env: &Environment,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let tree = run(
+        command(work, env, "cargo").args([
+            "tree",
+            "--frozen",
+            "--manifest-path",
+            &format!("{}/Cargo.toml", crates.client),
+            "--target",
+            TARGET,
+            "--no-default-features",
+            "--features",
+            "setup-window",
+            "-e",
+            "features",
+            "-i",
+            "stream-io-native-session",
+        ]),
+        Output::Capture,
+    )?;
+    verify_setup_features(&tree)
 }
 
 pub fn build_launcher(
@@ -140,6 +190,7 @@ pub fn build(
         let target = format!("decode-{profile}");
         build_decoder(work, env, Some(&target), run)?;
     }
+    check_setup_features(work, crates, env, run)?;
     build_programs(work, crates, env.clone(), true, run)?;
 
     let cargo = |directory: &str, args: &[&str]| {
