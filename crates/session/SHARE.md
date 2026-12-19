@@ -3,9 +3,9 @@
 The installed hardware app and `stream-io-share` each run one **view-only**
 Windows session for [#272](https://github.com/lhajoosten/stream-io/issues/272).
 The host can send the **whole selected desktop**, including visible overlays
-and notifications. The default is **15 seconds** (900 source ticks at
+and notifications. The CLI defaults to **15 seconds** (900 source ticks at
 60 Hz). Both owners may separately opt into **up to 65 minutes** for one
-attended session. Neither choice can extend an existing connection.
+attended CLI session. A choice cannot extend an existing connection.
 The default is progressive 1920 × 1080 H.264 at 8,000,000 bps.
 The installed app also offers experimental 2560 × 1440 at the same rate
 and three experimental 120 fps targets at 60,000,000 bps by default.
@@ -192,13 +192,28 @@ These openings and argument lists apply to profile defaults.
 | 1800p120 · 15 seconds | `H181` | `--share-display-once` | `H1815` | `--live-display` | 0–1799 |
 | 1800p120 · up to 65 minutes | `H182` | `--share-display-session` | `H1865` | `--live-display-session` | 0–467999 |
 
+The session API supports 1, 5, 15 and 60 minute choices for desktop windows.
+Both endpoints independently approve the exact same profile, bitrate and duration.
+For default rates, append `3`, `4`, `5` or `6` respectively to the profile
+prefix `DSP`, `DQP`, `H14`, `H16` or `H18` in the table above. The
+corresponding local greeting is `M`, the profile letter `A`–`E`, and the
+three-digit minute count. Examples include `MA001`, `MC015` and `ME060`.
+The host uses `--share-display-1m`, `--share-display-5m`,
+`--share-display-15m` or `--share-display-60m`. The viewer uses the
+matching `--live-display-1m`, `--live-display-5m`, `--live-display-15m`
+or `--live-display-60m`. Tick ceilings are duration in seconds times the
+profile frame rate. Allowed ticks start at zero and end one below the ceiling.
+Different choices have different openings and cannot acknowledge each other.
+These minute choices are limited to the desktop window, leaving the CLI,
+short test series and separate gameplay choices unchanged.
+
 An override retains the pinned executable and five-byte local greeting.
 Both helpers receive exactly two additional trailing arguments,
 `--mbps 120` or `--mbps 240`. Before either helper launches, the
 authenticated four-byte opening uses `B1` for 120 Mbps or `B2` for
 240 Mbps, then a profile letter and duration digit. Letters `A` through
 `E` identify 1080p60, 1440p60, 1440p120, 1600p120 and 1800p120
-respectively. Digit `1` requests a trial and `2` the longer session.
+respectively. Digit `1` requests a trial, `2` the legacy longer session, and `3`–`6` the 1, 5, 15 and 60 minute choices respectively.
 For example, `B2D1` requests 1600p120 at 240 Mbps for 15 seconds.
 Each side checks every SIO1 header against the agreed rate in bits per
 second (120,000,000 or 240,000,000 for an override). A rate change

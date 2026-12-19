@@ -257,6 +257,12 @@ impl Request {
     }
 
     fn validate_mode(&self, mode: &Mode) -> Result<()> {
+        if let Mode::Display(_, length, surface) = mode
+            && !matches!(length, ShareLength::Trial | ShareLength::UpTo65Minutes)
+            && !matches!(surface, Surface::Window(..))
+        {
+            return Err("duration requires a desktop window".into());
+        }
         if matches!(mode, Mode::Synthetic(MotionReview::Home)) && !self.home_motion_allowed() {
             return Err("unavailable home motion review".into());
         }
@@ -315,6 +321,8 @@ impl Approved {
             },
             Mode::Display(_, ShareLength::Trial, Surface::Gameplay(_)) => *b"PLY1",
             Mode::Display(_, ShareLength::UpTo65Minutes, Surface::Gameplay(_)) => *b"PLY2",
+            // validate_mode rejects these combinations before an Approved exists.
+            Mode::Display(_, _, Surface::Console | Surface::Gameplay(_)) => unreachable!(),
         }
     }
 
@@ -544,5 +552,55 @@ fn display_opening_and_local_greeting_bind_both_dimensions_and_duration() {
         assert_eq!(&approved.opening(), opening);
         assert_eq!(approved.greeting(), greeting);
         assert!(approved.channels().is_none());
+    }
+}
+
+#[test]
+fn minute_choices_reject_legacy_modes_before_approval() {
+    let request = Request {
+        role: Role::Laptop,
+        presenter: Presenter::Reference,
+        adapter: 0,
+        preset: Some(Preset::Balanced),
+        executable: PathBuf::new(),
+        expected_sha256: [0; 32],
+        save_working: false,
+        #[cfg(feature = "loopback-fixture")]
+        fixture: PathBuf::new(),
+    };
+    for length in [
+        ShareLength::OneMinute,
+        ShareLength::FiveMinutes,
+        ShareLength::FifteenMinutes,
+        ShareLength::SixtyMinutes,
+    ] {
+        assert!(
+            request
+                .validate_mode(&Mode::Display(
+                    Endpoint::Laptop(0),
+                    length,
+                    Surface::Console
+                ))
+                .is_err()
+        );
+        let (game, _) = Session::new(Role::Laptop);
+        assert!(
+            request
+                .validate_mode(&Mode::Display(
+                    Endpoint::Laptop(0),
+                    length,
+                    Surface::Gameplay(game)
+                ))
+                .is_err()
+        );
+        assert!(
+            request
+                .validate_mode(&Mode::Display(
+                    Endpoint::Laptop(0),
+                    length,
+                    Surface::Window(Panel::P1080, Bitrate::Default)
+                ))
+                .is_ok()
+        );
     }
 }
