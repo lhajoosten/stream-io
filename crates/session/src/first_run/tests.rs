@@ -7,19 +7,19 @@ use std::fs;
 
 // On Unix, fork can briefly share every open file description until exec,
 // keeping a different test's editor or policy lock alive after it closes.
-// Isolate only Unix fixtures from one another. Keep Windows tests parallel
-// and exercise actual lock contention and concurrent changes inside each case.
+// Exclude fixture process creation while a Unix lab holds policy locks. Keep
+// Windows tests parallel and exercise contention and concurrent changes inside each case.
 #[cfg(unix)]
-fn isolate_forks() -> std::sync::MutexGuard<'static, ()> {
-    static LAB: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LAB.lock()
+fn isolate_forks() -> std::sync::RwLockWriteGuard<'static, ()> {
+    crate::TEST_FORK_ISOLATION
+        .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(super) struct Lab {
     base: PathBuf,
     #[cfg(unix)]
-    _guard: std::sync::MutexGuard<'static, ()>,
+    _guard: std::sync::RwLockWriteGuard<'static, ()>,
 }
 
 impl Lab {
@@ -400,6 +400,45 @@ fn busy_policy_rejects_pairing_without_waiting_or_changing_revocation() {
     identity::install(&fresh, &replacement).unwrap();
 }
 
+// Always collect both outcomes. If the laptop fails before connecting, stop
+// the host listener so diagnosis does not wait for its production budget.
+#[cfg(feature = "loopback-fixture")]
+fn paired_outcomes<T: Send, U>(
+    phase: &str,
+    host: impl FnOnce(&std::sync::atomic::AtomicBool) -> crate::Result<T> + Send,
+    laptop: impl FnOnce() -> crate::Result<U>,
+) -> (T, U) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| host(&stop));
+        let client = std::panic::catch_unwind(std::panic::AssertUnwindSafe(laptop));
+        let host_stop_requested = !matches!(client, Ok(Ok(_)));
+        if host_stop_requested {
+            stop.store(true, Ordering::Release);
+        }
+        let server = worker.join();
+        match (server, client) {
+            (Ok(Ok(host)), Ok(Ok(laptop))) => (host, laptop),
+            (host, laptop) => {
+                let host = match host {
+                    Ok(Ok(_)) => "ok".to_owned(),
+                    Ok(Err(error)) => format!("error: {error}"),
+                    Err(_) => "panicked".to_owned(),
+                };
+                let laptop = match laptop {
+                    Ok(Ok(_)) => "ok".to_owned(),
+                    Ok(Err(error)) => format!("error: {error}"),
+                    Err(_) => "panicked".to_owned(),
+                };
+                panic!(
+                    "{phase}: host {host}; laptop {laptop}; host stop requested: {host_stop_requested}"
+                );
+            }
+        }
+    })
+}
+
 #[cfg(feature = "loopback-fixture")]
 #[test]
 fn paired_reports_retry_only_requested_attempts_after_reopening() {
@@ -429,7 +468,7 @@ fn paired_reports_retry_only_requested_attempts_after_reopening() {
             Ok(self.0.contains(&id).then(|| vec![id[0]; 250_000]))
         }
         fn accept(&mut self, id: Id, data: &[u8]) -> crate::Result<()> {
-            assert_eq!(data, vec![id[0]; 250_000]);
+            assert!(data == vec![id[0]; 250_000], "incorrect report content");
             self.0.push(id);
             Ok(())
         }
@@ -445,18 +484,26 @@ fn paired_reports_retry_only_requested_attempts_after_reopening() {
     let mut stored = Cache(vec![[1; 16], [3; 16], [4; 16]]);
     let mut received = Cache(vec![]);
     assert!(host.sync(&mut stored, || true).is_err());
-    std::thread::scope(|s| {
-        let send = s.spawn(|| host.sync(&mut stored, || false));
-        laptop.sync(&mut received, || false).unwrap();
-        send.join().unwrap().unwrap();
-    });
+    paired_outcomes(
+        "report sync",
+        |stop| {
+            host.sync(&mut stored, || {
+                stop.load(std::sync::atomic::Ordering::Acquire)
+            })
+        },
+        || laptop.sync(&mut received, || false),
+    );
     assert_eq!(received.0, vec![[1; 16], [3; 16]]);
     stored.0.push([2; 16]);
-    std::thread::scope(|s| {
-        let send = s.spawn(|| host.recover(&mut stored, || false));
-        laptop.recover(&mut received, || false).unwrap();
-        send.join().unwrap().unwrap();
-    });
+    paired_outcomes(
+        "report recovery",
+        |stop| {
+            host.recover(&mut stored, || {
+                stop.load(std::sync::atomic::Ordering::Acquire)
+            })
+        },
+        || laptop.recover(&mut received, || false),
+    );
     assert_eq!(received.0, vec![[1; 16], [3; 16], [4; 16], [2; 16]]);
 }
 
@@ -474,15 +521,21 @@ fn paired_tests_change_rate_without_repairing_and_honor_stop() {
     let laptop = Pair::load(laptop.dir.clone(), Role::Laptop).unwrap();
     assert!(host.test_request(Some(TestRate::High), || false).is_err());
     assert!(laptop.test_request(None, || false).is_err());
-    for rate in [TestRate::Standard, TestRate::High, TestRate::Standard] {
-        std::thread::scope(|s| {
-            let ready = s.spawn(|| host.test_request(None, || false));
-            assert_eq!(
-                laptop.test_request(Some(rate), || false).unwrap().rate(),
-                rate
-            );
-            assert_eq!(ready.join().unwrap().unwrap().rate(), rate);
-        });
+    for (index, rate) in [TestRate::Standard, TestRate::High, TestRate::Standard]
+        .into_iter()
+        .enumerate()
+    {
+        let phase = match rate {
+            TestRate::Standard => format!("standard rate request {}", index + 1),
+            TestRate::High => format!("high rate request {}", index + 1),
+        };
+        let (ready, requested) = paired_outcomes(
+            &phase,
+            |stop| host.test_request(None, || stop.load(std::sync::atomic::Ordering::Acquire)),
+            || laptop.test_request(Some(rate), || false),
+        );
+        assert_eq!(requested.rate(), rate);
+        assert_eq!(ready.rate(), rate);
     }
     assert!(host.test_request(None, || true).is_err());
 }
