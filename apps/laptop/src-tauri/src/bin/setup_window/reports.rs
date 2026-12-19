@@ -92,7 +92,7 @@ impl Report {
             || r.events.len() != (r.observed as usize).min(32768)
             || r.maxima.len() > 21
             || r.events.iter().chain(&r.maxima).any(|&(code, tick, _, _)| {
-                tick > r.seconds * r.fps
+                tick >= r.seconds * r.fps
                     || !(if host {
                         matches!(code,1..=4|11|12|16..=18|20)
                     } else {

@@ -57,6 +57,59 @@ fn v1_reader_rejects_wrong_role_version_and_incomplete_history() {
     }
 }
 
+#[test]
+fn v1_ticks_use_an_exclusive_frame_budget_without_rewriting_records() {
+    let lab = Lab::new();
+    let store = Store(lab.0.clone());
+    let path = store.path(RUN_ID, true);
+    for fps in [60, 120] {
+        for seconds in [15, 3900] {
+            for field in ["events", "maxima"] {
+                check_v1_ticks(&store, &path, fps, seconds, field);
+            }
+        }
+    }
+}
+
+fn check_v1_ticks(store: &Store, path: &std::path::Path, fps: u32, seconds: u32, field: &str) {
+    let budget = fps * seconds;
+    for (tick, valid) in [
+        (0, true),
+        (budget - 1, true),
+        (budget, false),
+        (budget + 1, false),
+    ] {
+        let mut record: serde_json::Value = serde_json::from_slice(HOST_V1).unwrap();
+        record["fps"] = fps.into();
+        record["seconds"] = seconds.into();
+        zero_v1_ticks(&mut record);
+        record[field][0][1] = tick.into();
+        let bytes = serde_json::to_vec(&record).unwrap();
+        fs::write(path, &bytes).unwrap();
+        let result = store.read(RUN_ID, true);
+        assert_eq!(
+            result.is_ok(),
+            valid,
+            "{field}, {fps} fps, {seconds}s, tick {tick}"
+        );
+        if !valid {
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                "invalid diagnostic record"
+            );
+        }
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+}
+
+fn zero_v1_ticks(record: &mut serde_json::Value) {
+    for entries in ["events", "maxima"] {
+        for entry in record[entries].as_array_mut().unwrap() {
+            entry[1] = 0.into();
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn v1_zip_preserves_paired_json_and_csv_columns() {
