@@ -369,16 +369,41 @@ fn send_permission_error_only_fails_when_all_candidates_are_denied() {
 }
 
 #[cfg(feature = "loopback-fixture")]
+fn reserve_discovery(
+    host: &mut Profile,
+    tcp_port: u16,
+    candidates: impl IntoIterator<Item = TcpListener>,
+) -> (TcpListener, HostDiscovery) {
+    for legacy_tcp in candidates {
+        host.host = legacy_tcp.local_addr().unwrap();
+        match HostDiscovery::bind(host, OPENING, tcp_port) {
+            Ok(discovery) => return (legacy_tcp, discovery),
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::AddrInUse) => {}
+            Err(error) => panic!("bind discovery: {error}"),
+        }
+    }
+    panic!("could not reserve matching UDP and TCP ports");
+}
+
+#[cfg(feature = "loopback-fixture")]
 #[test]
 fn loopback_entry_points_use_the_saved_port_for_udp_only() {
     let (mut host, mut laptop, _) = profiles(&PKCS_ECDSA_P256_SHA256);
-    let legacy_tcp = TcpListener::bind((LOOPBACK, 0)).unwrap();
-    let configured = legacy_tcp.local_addr().unwrap();
     let current_tcp = TcpListener::bind((LOOPBACK, 0)).unwrap();
     let current = current_tcp.local_addr().unwrap();
-    host.host = configured;
+    let candidates = || (0..16).map(|_| TcpListener::bind((LOOPBACK, 0)).unwrap());
+    let (first_tcp, occupied_udp) = reserve_discovery(&mut host, current.port(), candidates());
+    let (legacy_tcp, mut discovery) = reserve_discovery(
+        &mut host,
+        current.port(),
+        std::iter::once(first_tcp).chain(candidates()),
+    );
+    let configured = legacy_tcp.local_addr().unwrap();
+    assert_ne!(configured, occupied_udp.socket.local_addr().unwrap());
     laptop.host = configured;
-    let mut discovery = HostDiscovery::bind(&host, OPENING, current.port()).unwrap();
     assert_eq!(discovery.socket.local_addr().unwrap(), configured);
     let deadline = Instant::now() + TEST_WINDOW;
     thread::scope(|scope| {
