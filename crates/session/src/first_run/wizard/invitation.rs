@@ -12,7 +12,7 @@ const INVITE: &[u8] = b"Stream IO pairing 1";
 const UDP: u16 = 49017;
 const TICK: Duration = Duration::from_millis(50);
 pub(super) const TCP: u16 = 49018;
-pub(super) const TIMEOUT: &str = "Found the gaming PC, but TCP 49018 timed out. If the code is still open, check the PC’s Private inbound rule for stream-io-first-run.exe on TCP 49018 and check for guest Wi-Fi or client isolation. Keep the firewall on.";
+pub(super) const TIMEOUT: &str = "Found the gaming PC, but TCP 49018 timed out. If the code is still open, check the PC’s Private inbound rule on TCP 49018 for stream-io-setup-window.exe (installed or private kit) or stream-io-first-run.exe (standalone), and check for guest Wi-Fi or client isolation. Keep the firewall on.";
 pub(super) const EXPIRED: &str =
     "Pairing stopped or timed out. Check both devices before trying a new code.";
 
@@ -312,6 +312,21 @@ mod tests {
             assert!(lan.find(end, &cancel).is_none());
             assert_eq!(lan.listen(end, &cancel).unwrap_err(), EXPIRED);
         }
+    }
+
+    #[test]
+    fn timeout_advice_identifies_installed_and_standalone_pc_programs() {
+        let start = Instant::now();
+        let message = connect_wait(
+            start,
+            start + Duration::from_secs(180),
+            start + Duration::from_secs(10),
+        )
+        .unwrap_err();
+        assert_eq!(
+            message,
+            "Found the gaming PC, but TCP 49018 timed out. If the code is still open, check the PC’s Private inbound rule on TCP 49018 for stream-io-setup-window.exe (installed or private kit) or stream-io-first-run.exe (standalone), and check for guest Wi-Fi or client isolation. Keep the firewall on."
+        );
     }
 
     #[test]
