@@ -90,16 +90,7 @@ export function Presets({
   );
 }
 
-export function Review({
-  inAppApproval,
-  role,
-  adapter,
-  choice,
-  retry,
-  back,
-  start,
-  change,
-}: {
+type ReviewProps = {
   role: Role;
   inAppApproval: boolean;
   adapter?: number;
@@ -108,73 +99,81 @@ export function Review({
   back: () => void;
   start: () => void;
   change: (choice: Choice) => void;
-}) {
+};
+
+export function Review(props: ReviewProps) {
+  const { role, choice, retry, change } = props;
   const laptop = role === "laptop";
-  const action = retry ? "Start retry" : "Start live test";
   return (
     <>
-      <p className="font-semibold text-teal-700 dark:text-teal-300">
-        {retry ? "One retry · Same paired devices" : "2 of 2 · Review test"}
-      </p>
-      <Heading>{laptop ? "Receive the test pattern" : "Send the test pattern"}</Heading>
-      <p>
-        <strong>
-          {requestLabel(choice.preset)}
-          {choice.preset === "Saved" && !inAppApproval && " · check the local prompt"}
-        </strong>{" "}
-        · 1920 × 1080 at 60 pictures/s requested
-        {adapter !== undefined && ` · Adapter ${adapter}`}
-        {laptop && retry && ` · ${presenters[choice.presenter]}`}
-      </p>
-      {laptop && !retry && (
-        <fieldset className="min-w-0">
-          <legend className="font-semibold text-teal-700 dark:text-teal-300">
-            Player for this test only
-          </legend>
-          <div className="flex flex-wrap gap-x-6 gap-y-1">
-            {(["gdi", "d3d11"] as const).map((presenter) => (
-              <label
-                key={presenter}
-                className="flex cursor-pointer items-start gap-3 py-1 text-slate-950 dark:text-slate-100"
-              >
-                <input
-                  type="radio"
-                  name="presenter"
-                  className={inputClasses}
-                  checked={choice.presenter === presenter}
-                  onChange={() => change({ ...choice, presenter })}
-                />
-                {presenters[presenter]}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      )}
-      <Steps>
-        <span>
-          {retry
-            ? "Check that both tests, the player and listener have closed. Confirm the same pairing and get fresh permission on both devices."
-            : "Confirm approval for this pair, private LAN, reviewed programs and adapters. Close other sessions on both devices."}
-        </span>
-        <span>
-          {laptop
-            ? "Start the test on the gaming PC first. Connect here during its 60-second listening window."
-            : "Start here first. Once approved, the gaming PC listens for up to 60 seconds. Start on the laptop during that time."}
-        </span>
-        <span>
-          {inAppApproval
-            ? choice.preset === "Saved"
-              ? "Match the gaming PC to this pair’s saved preset. If unsure, go back and choose a named preset."
-              : "Choose the same preset on both devices. Only a generated pattern is sent. No desktop, audio or input."
-            : "Check the local prompt on each device. Decline if the presets or approvals differ. No fallback or automatic retry."}
-        </span>
-      </Steps>
+      <ReviewHeading {...props} />
+      {laptop && !retry && <PresenterPicker choice={choice} change={props.change} />}
+      <ReviewSteps {...props} />
       {laptop && !retry && choice.preset !== "Saved" && (
         <Check checked={choice.save} change={(save) => change({ ...choice, save })}>
           Replace this pair’s saved preset only if this test succeeds.
         </Check>
       )}
       {retry && <Note>Both devices must authenticate again. This test won’t replace a saved preset.</Note>}
+      <ReviewActions {...props} />
+    </>
+  );
+}
+
+function PresenterPicker({ choice, change }: Pick<ReviewProps, "choice" | "change">) {
+  return (
+    <fieldset className="min-w-0">
+      <legend className="font-semibold text-teal-700 dark:text-teal-300">Player for this test only</legend>
+      <div className="flex flex-wrap gap-x-6 gap-y-1">
+        {(["gdi", "d3d11"] as const).map((presenter) => (
+          <label
+            key={presenter}
+            className="flex cursor-pointer items-start gap-3 py-1 text-slate-950 dark:text-slate-100"
+          >
+            <input
+              type="radio"
+              name="presenter"
+              className={inputClasses}
+              checked={choice.presenter === presenter}
+              onChange={() => change({ ...choice, presenter })}
+            />
+            {presenters[presenter]}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function ReviewSteps({ role, inAppApproval, choice, retry }: ReviewProps) {
+  const laptop = role === "laptop";
+  return (
+    <Steps>
+      <span>
+        {retry
+          ? "Check that both tests, the player and listener have closed. Confirm the same pairing and get fresh permission on both devices."
+          : "Confirm approval for this pair, private LAN, reviewed programs and adapters. Close other sessions on both devices."}
+      </span>
+      <span>
+        {laptop
+          ? "Start the test on the gaming PC first. Connect here during its 60-second listening window."
+          : "Start here first. Once approved, the gaming PC listens for up to 60 seconds. Start on the laptop during that time."}
+      </span>
+      <span>
+        {inAppApproval
+          ? choice.preset === "Saved"
+            ? "Match the gaming PC to this pair’s saved preset. If unsure, go back and choose a named preset."
+            : "Choose the same preset on both devices. Only a generated pattern is sent. No desktop, audio or input."
+          : "Check the local prompt on each device. Decline if the presets or approvals differ. No fallback or automatic retry."}
+      </span>
+    </Steps>
+  );
+}
+
+function ReviewActions({ inAppApproval, retry, back, start }: ReviewProps) {
+  const action = retry ? "Start retry" : "Start live test";
+  return (
+    <>
       <p id="start-confirmation" className="text-sm leading-6">
         {inAppApproval ? (
           <>
@@ -202,6 +201,27 @@ export function Review({
           {action}
         </Button>
       </Actions>
+    </>
+  );
+}
+
+function ReviewHeading({ inAppApproval, role, adapter, choice, retry }: ReviewProps) {
+  const laptop = role === "laptop";
+  return (
+    <>
+      <p className="font-semibold text-teal-700 dark:text-teal-300">
+        {retry ? "One retry · Same paired devices" : "2 of 2 · Review test"}
+      </p>
+      <Heading>{laptop ? "Receive the test pattern" : "Send the test pattern"}</Heading>
+      <p>
+        <strong>
+          {requestLabel(choice.preset)}
+          {choice.preset === "Saved" && !inAppApproval && " · check the local prompt"}
+        </strong>{" "}
+        · 1920 × 1080 at 60 pictures/s requested
+        {adapter !== undefined && ` · Adapter ${adapter}`}
+        {laptop && retry && ` · ${presenters[choice.presenter]}`}
+      </p>
     </>
   );
 }

@@ -117,15 +117,20 @@ function readObservation(value: unknown, role: Role, stage: Stage, timeout: bool
     localOperation(step, role) &&
     operations[step][1] === stage &&
     (last === null || (localOperation(last, role) && last !== "close")) &&
-    (timeout
-      ? limit === "inactivity" ||
-        limit === "total" ||
-        (limit === "socket" && (stage === "transfer" || stage === "completion"))
-      : limit === null)
+    validLimit(limit, stage, timeout)
   ) {
     return { limit, step, last };
   }
   throw new Error();
+}
+
+function validLimit(limit: unknown, stage: Stage, timeout: boolean): limit is Observation["limit"] {
+  if (!timeout) return limit === null;
+  return (
+    limit === "inactivity" ||
+    limit === "total" ||
+    (limit === "socket" && (stage === "transfer" || stage === "completion"))
+  );
 }
 
 // Order matches the aggregate counters in setup_window/control.rs.
@@ -256,23 +261,28 @@ function readPresentation(value: unknown, presenter: Presenter, frames: number):
   if (
     !count(successes, frames) ||
     (activeUs !== null && (successes < 2 || !count(activeUs, maxIntervalUs))) ||
-    (gapUs === null ? activeUs !== null : successes < 2 || !counter(gapUs, activeUs ?? 0))
+    !validPresentationGap(gapUs, activeUs, successes)
   ) {
     throw new Error();
   }
-  if (misses !== null) {
-    if (presenter !== "d3d11" || !Array.isArray(misses) || misses.length !== gpuMissLabels.length) {
-      throw new Error();
-    }
-    let remaining = frames - successes;
-    for (const missed of misses) {
-      if (!counter(missed, remaining)) throw new Error();
-      remaining -= missed;
-    }
-    if (remaining !== 0) throw new Error();
-  }
+  validateMisses(misses, presenter, frames - successes);
   const dxgi = readDxgi(stats, successes, misses?.[0]);
   return { presenter, count: successes, activeUs, misses, gapUs, dxgi };
+}
+
+function validPresentationGap(gapUs: unknown, activeUs: number | null, successes: number): boolean {
+  return gapUs === null ? activeUs === null : successes >= 2 && counter(gapUs, activeUs ?? 0);
+}
+
+function validateMisses(misses: unknown, presenter: Presenter, remaining: number): void {
+  if (misses === null) return;
+  if (presenter !== "d3d11" || !Array.isArray(misses) || misses.length !== gpuMissLabels.length)
+    throw new Error();
+  for (const missed of misses) {
+    if (!counter(missed, remaining)) throw new Error();
+    remaining -= missed;
+  }
+  if (remaining !== 0) throw new Error();
 }
 
 // Match only the fixed tuples in setup_window/control.rs. Reject extra
@@ -286,105 +296,174 @@ export function readLive(
 ): LiveSession {
   if (!Array.isArray(reply) || reply.length !== 3) throw new Error();
   const [reason, detail, data] = reply;
-  if (action === "live_clear") {
-    if (reason === "idle" && detail === null && data === null) return { kind: "idle" };
-    throw new Error();
+  const context = { action, role, choice, recoveryBlocked };
+  if (action === "live_clear") return readCleared(reason, detail, data);
+  if (detail === null && data === null) return readSimple(reason, context);
+  if ((reason === "failed" || reason === "timeout") && data === null) {
+    return readFailure(reason, detail, context);
   }
-  if (detail === null && data === null) {
-    if (reason === "stopping" || (reason === "running" && action !== "live_stop")) {
-      return { kind: "active", stopping: reason === "stopping" };
-    }
-    if (
-      reason === "cleanup" ||
-      reason === "cancelled" ||
-      reason === "launch" ||
-      reason === "halted" ||
-      ((reason === "d3d11_unavailable" || reason === "d3d11_device_lost") &&
-        role === "laptop" &&
-        choice.presenter === "d3d11") ||
-      (reason === "viewer" && role === "laptop")
-    ) {
-      return { kind: "ended", result: { reason } };
-    }
+  if (reason === "complete" && detail === null) return readComplete(data, context);
+  throw new Error();
+}
+
+function readCleared(reason: unknown, detail: unknown, data: unknown): LiveSession {
+  if (reason === "idle" && detail === null && data === null) return { kind: "idle" };
+  throw new Error();
+}
+
+type ReadContext = { action: LiveAction; role: Role; choice: Choice; recoveryBlocked: boolean };
+
+function readSimple(reason: unknown, { action, role, choice }: ReadContext): LiveSession {
+  if (reason === "stopping" || (reason === "running" && action !== "live_stop")) {
+    return { kind: "active", stopping: reason === "stopping" };
   }
-  if (
-    (reason === "failed" || reason === "timeout") &&
-    data === null &&
-    Array.isArray(detail) &&
-    (detail.length === 2 || detail.length === 3)
-  ) {
-    const [stage, recovery] = detail;
-    const mayReview =
-      !recoveryBlocked &&
-      action !== "live_stop" &&
-      action !== "live_retry" &&
-      action !== "live_retry_saved" &&
-      stage !== "approval" &&
-      stage !== "save";
-    const repeat = reason === "timeout" || stage === "connection" || stage === "transfer";
-    if (
-      typeof stage === "string" &&
-      Object.hasOwn(stages, stage) &&
-      (stage !== "save" || (role === "laptop" && choice.save && reason === "failed")) &&
-      (stage !== "decode" || role === "laptop") &&
-      (stage !== "encode" || role === "host") &&
-      (stage !== "approval" || reason === "failed") &&
-      (recovery === "none" ||
-        recovery === "revoked" ||
-        recovery === "unverified" ||
-        (mayReview && repeat && recovery === "retry") ||
-        (mayReview && !repeat && recovery === "saved" && role === "laptop" && choice.preset !== "Saved"))
-    ) {
-      // Older workers reported only the stage and recovery policy.
-      const observation = readObservation(
-        detail.length === 2 ? null : detail[2],
-        role,
-        stage as Stage,
-        reason === "timeout",
-      );
-      return { kind: "ended", result: { reason, stage: stage as Stage, recovery, observation } };
-    }
+  if (reason === "cleanup" || reason === "cancelled" || reason === "launch" || reason === "halted") {
+    return { kind: "ended", result: { reason } };
   }
-  if (reason === "complete" && detail === null && Array.isArray(data) && data.length === 10) {
-    const [preset, saved, frames, bytes, local, elapsedUs, metrics, retransmittedBytes, tcpRttUs, engine] =
-      data;
-    if (
-      typeof preset === "string" &&
-      Object.hasOwn(profiles, preset) &&
-      (preset === choice.preset || (role === "laptop" && choice.preset === "Saved")) &&
-      saved === choice.save &&
-      (role === "laptop" || !saved) &&
-      count(frames, 900) &&
-      count(bytes, frames * 1_048_576) &&
-      bytes >= frames &&
-      (elapsedUs === null || count(elapsedUs, maxIntervalUs)) &&
-      (retransmittedBytes === null || counter(retransmittedBytes, 0xffff_ffff)) &&
-      (tcpRttUs === null || count(tcpRttUs, 0xffff_ffff))
-    ) {
-      let presentation = null;
-      if (role === "laptop") {
-        presentation = readPresentation(local, choice.presenter, frames);
-        if (elapsedUs !== null && presentation.activeUs !== null && presentation.activeUs > elapsedUs) {
-          throw new Error();
-        }
-      } else if (local !== null) throw new Error();
-      return {
-        kind: "ended",
-        result: {
-          reason,
-          preset: preset as Profile,
-          saved,
-          frames,
-          bytes,
-          presentation,
-          elapsedUs,
-          network: readNetwork(metrics, frames),
-          retransmittedBytes,
-          tcpRttUs,
-          engine: readEngine(engine),
-        },
-      };
-    }
+  if (isLaptopReason(reason, role, choice)) {
+    return { kind: "ended", result: { reason } };
   }
   throw new Error();
+}
+
+function isLaptopReason(
+  reason: unknown,
+  role: Role,
+  choice: Choice,
+): reason is "viewer" | "d3d11_unavailable" | "d3d11_device_lost" {
+  return (
+    role === "laptop" &&
+    (reason === "viewer" ||
+      (choice.presenter === "d3d11" && (reason === "d3d11_unavailable" || reason === "d3d11_device_lost")))
+  );
+}
+
+function validStage(
+  stage: unknown,
+  reason: "failed" | "timeout",
+  { role, choice }: ReadContext,
+): stage is Stage {
+  if (typeof stage !== "string" || !Object.hasOwn(stages, stage)) return false;
+  if (stage === "save" && !(role === "laptop" && choice.save && reason === "failed")) return false;
+  if (stage === "decode" && role !== "laptop") return false;
+  if (stage === "encode" && role !== "host") return false;
+  return stage !== "approval" || reason === "failed";
+}
+
+function validRecovery(
+  recovery: unknown,
+  stage: Stage,
+  reason: "failed" | "timeout",
+  context: ReadContext,
+): recovery is Recovery {
+  if (recovery === "none" || recovery === "revoked" || recovery === "unverified") return true;
+  const { action, role, choice, recoveryBlocked } = context;
+  if (recoveryBlocked || !reviewAllowed(action, stage)) return false;
+  const repeat = reason === "timeout" || stage === "connection" || stage === "transfer";
+  if (repeat) return recovery === "retry";
+  return recovery === "saved" && role === "laptop" && choice.preset !== "Saved";
+}
+
+function reviewAllowed(action: LiveAction, stage: Stage): boolean {
+  return (
+    action !== "live_stop" &&
+    action !== "live_retry" &&
+    action !== "live_retry_saved" &&
+    stage !== "approval" &&
+    stage !== "save"
+  );
+}
+
+function readFailure(reason: "failed" | "timeout", detail: unknown, context: ReadContext): LiveSession {
+  if (!Array.isArray(detail) || (detail.length !== 2 && detail.length !== 3)) throw new Error();
+  const [stage, recovery] = detail;
+  if (!validStage(stage, reason, context) || !validRecovery(recovery, stage, reason, context))
+    throw new Error();
+  // Older workers reported only the stage and recovery policy.
+  const observation = readObservation(
+    detail.length === 2 ? null : detail[2],
+    context.role,
+    stage,
+    reason === "timeout",
+  );
+  return { kind: "ended", result: { reason, stage, recovery, observation } };
+}
+
+function readComplete(data: unknown, context: ReadContext): LiveSession {
+  const { role, choice } = context;
+  if (!Array.isArray(data) || data.length !== 10) throw new Error();
+  const fields: unknown[] = data;
+  const counts = readCompleteCounts(fields, context);
+  const times = readCompleteTimes(fields);
+  const presentation = readLocalPresentation(
+    fields[4],
+    role,
+    choice.presenter,
+    counts.frames,
+    times.elapsedUs,
+  );
+  return {
+    kind: "ended",
+    result: {
+      reason: "complete",
+      ...counts,
+      presentation,
+      ...times,
+      network: readNetwork(fields[6], counts.frames),
+      engine: readEngine(fields[9]),
+    },
+  };
+}
+
+function readCompleteCounts(fields: unknown[], { role, choice }: ReadContext) {
+  const [preset, saved, frames, bytes] = fields;
+  if (
+    !isChosenProfile(preset, role, choice) ||
+    typeof saved !== "boolean" ||
+    saved !== choice.save ||
+    (role !== "laptop" && saved) ||
+    !count(frames, 900) ||
+    !count(bytes, frames * 1_048_576) ||
+    bytes < frames
+  )
+    throw new Error();
+  return { preset, saved, frames, bytes };
+}
+
+function isChosenProfile(preset: unknown, role: Role, choice: Choice): preset is Profile {
+  return (
+    typeof preset === "string" &&
+    Object.hasOwn(profiles, preset) &&
+    (preset === choice.preset || (role === "laptop" && choice.preset === "Saved"))
+  );
+}
+
+function readCompleteTimes(fields: unknown[]) {
+  const elapsedUs = fields[5];
+  const retransmittedBytes = fields[7];
+  const tcpRttUs = fields[8];
+  if (
+    (elapsedUs !== null && !count(elapsedUs, maxIntervalUs)) ||
+    (retransmittedBytes !== null && !counter(retransmittedBytes, 0xffff_ffff)) ||
+    (tcpRttUs !== null && !count(tcpRttUs, 0xffff_ffff))
+  )
+    throw new Error();
+  return { elapsedUs, retransmittedBytes, tcpRttUs };
+}
+
+function readLocalPresentation(
+  local: unknown,
+  role: Role,
+  presenter: Presenter,
+  frames: number,
+  elapsedUs: number | null,
+): Presentation | null {
+  if (role === "host") {
+    if (local !== null) throw new Error();
+    return null;
+  }
+  const presentation = readPresentation(local, presenter, frames);
+  if (elapsedUs !== null && presentation.activeUs !== null && presentation.activeUs > elapsedUs)
+    throw new Error();
+  return presentation;
 }

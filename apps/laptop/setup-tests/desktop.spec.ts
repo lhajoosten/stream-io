@@ -561,6 +561,29 @@ for (const role of ["host", "laptop"]) {
   });
 }
 
+async function expectHighRateCounts(page: Page, host: boolean) {
+  await expect(page.locator("dl")).toContainText(host ? "46500000" : "18000000000");
+  await expect(page.locator("dl")).toContainText(host ? "5 ticks" : "23 ticks");
+  await expect(page.locator("dl")).toContainText(
+    host ? "Skipped source ticks100" : "Distinct GDI paints440000",
+  );
+}
+
+async function prepareHighRateDisplays(page: Page, choices: ReturnType<typeof highRate>[]) {
+  await button(page, "Find displays").click();
+  await display(page).selectOption("0");
+  for (const option of choices) await expect(option).toBeDisabled();
+  await display(page).selectOption("1");
+}
+
+async function expectHighRateHostDetails(page: Page) {
+  await page.getByText("Frame timings", { exact: true }).click();
+  await expect(page.locator("details")).toContainText("TLS write");
+  await expect(page.locator("details")).toContainText("Full-window ACK wait");
+  await expect(page.locator("details")).toContainText("1040 bytes retransmitted");
+  await expect(page.locator("details")).toContainText("TCP RTT unavailable");
+}
+
 for (const role of ["host", "laptop"]) {
   test(`${role} · high frame rate needs explicit selection and reports only the chosen profile`, async ({
     page,
@@ -588,12 +611,7 @@ for (const role of ["host", "laptop"]) {
     const scaled = highRate(page, "2880 × 1600");
     const tall = highRate(page, "2880 × 1800");
     await expect(main).toContainText("GDI player · 60 fps target · 8 Mbps");
-    if (host) {
-      await button(page, "Find displays").click();
-      await display(page).selectOption("0");
-      for (const option of [native, scaled, tall]) await expect(option).toBeDisabled();
-      await display(page).selectOption("1");
-    }
+    if (host) await prepareHighRateDisplays(page, [native, scaled, tall]);
     await experimental(page).focus();
     await page.keyboard.press("ArrowRight");
     await expect(native).toBeChecked();
@@ -623,19 +641,9 @@ for (const role of ["host", "laptop"]) {
       `${host ? "2880 × 1600" : "2880 × 1800"} stream (experimental) · 120 fps target · 60 Mbps`,
     );
     await expect(main).toContainText("sustained 120 fps");
-    if (host) {
-      await page.getByText("Frame timings", { exact: true }).click();
-      await expect(page.locator("details")).toContainText("TLS write");
-      await expect(page.locator("details")).toContainText("Full-window ACK wait");
-      await expect(page.locator("details")).toContainText("1040 bytes retransmitted");
-      await expect(page.locator("details")).toContainText("TCP RTT unavailable");
-    }
+    if (host) await expectHighRateHostDetails(page);
     await expect(main).toContainText("packet loss");
-    await expect(page.locator("dl")).toContainText(host ? "46500000" : "18000000000");
-    await expect(page.locator("dl")).toContainText(host ? "5 ticks" : "23 ticks");
-    await expect(page.locator("dl")).toContainText(
-      host ? "Skipped source ticks100" : "Distinct GDI paints440000",
-    );
+    await expectHighRateCounts(page, host);
     await button(page, "Back to home").click();
     await expect(standard(page)).toBeChecked();
     await expect(trial(page)).toBeChecked();

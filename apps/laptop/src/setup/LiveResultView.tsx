@@ -33,16 +33,12 @@ function MetricList({
   );
 }
 
-export function LiveResultView({ role, choice, result, advice, primary, review, clear }: Props) {
-  const blocked = result.reason === "cleanup" || result.reason === "halted";
+type Complete = Extract<LiveResult, { reason: "complete" }>;
+type Presentation = NonNullable<Complete["presentation"]>;
+
+export function LiveResultView(props: Props) {
+  const { role, choice, result, advice } = props;
   const complete = result.reason === "complete";
-  const laptop = role === "laptop";
-  const presentation = complete && laptop ? result.presentation : null;
-  const misses = presentation?.misses;
-  const dxgi = presentation?.dxgi;
-  const recovery = "recovery" in result ? result.recovery : "none";
-  const repeat = recovery === "retry";
-  const restore = (repeat || recovery === "saved") && laptop && choice.preset !== "Saved";
   return (
     <>
       <p>
@@ -51,112 +47,147 @@ export function LiveResultView({ role, choice, result, advice, primary, review, 
         )}
         {advice}
       </p>
-      {complete && laptop && (
+      {complete && role === "laptop" && (
         <p>
           <strong>{result.saved ? "Preset saved for this pair." : "Saved preset unchanged."}</strong>
         </p>
       )}
-      {!blocked && (
-        <>
-          <p>Verify the encoder, player and listener have closed on both devices before a new test.</p>
-          {(repeat || restore) && (
-            <Note>
-              {repeat
-                ? `You can try ${choice.preset} once more with fresh approval for this pair.`
-                : `The ${choice.preset} test failed.`}
-              {restore &&
-                " Saved looks up this pair’s last working preset when you start. If unavailable, the test stops."}
-            </Note>
-          )}
-          <Actions align="end">
-            <Button
-              ref={repeat || restore ? undefined : primary}
-              variant={repeat || restore ? "secondary" : "primary"}
-              onClick={clear}
-            >
-              Back to presets
-            </Button>
-            {restore && (
-              <Button
-                ref={repeat ? undefined : primary}
-                variant={repeat ? "secondary" : "primary"}
-                onClick={() => review("saved")}
-              >
-                Review saved choice
-              </Button>
-            )}
-            {repeat && (
-              <Button ref={primary} onClick={() => review("same")}>
-                Review retry
-              </Button>
-            )}
-          </Actions>
-        </>
-      )}
+      <ResultActions {...props} />
       <Measurements compact={complete} rows={liveMeasurements(role, choice, result)} />
-      {complete && (
+      {complete && <CompleteResult role={role} result={result} />}
+    </>
+  );
+}
+
+function ResultActions(props: Props) {
+  const { role, choice, result } = props;
+  if (result.reason === "cleanup" || result.reason === "halted") return null;
+  const recovery = "recovery" in result ? result.recovery : "none";
+  const repeat = recovery === "retry";
+  const restore = (repeat || recovery === "saved") && role === "laptop" && choice.preset !== "Saved";
+  return (
+    <>
+      <p>Verify the encoder, player and listener have closed on both devices before a new test.</p>
+      {(repeat || restore) && (
         <Note>
-          Full test rates include startup and shutdown between probes. GPU samples count intervals with
-          activity for the local codec process. Sampling can miss work and cannot verify each picture.{" "}
-          {!laptop
-            ? "See the laptop for decoded size and presentation counts."
-            : presentation?.presenter === "d3d11"
-              ? "Active rate and gaps use accepted submissions. Acceptance does not confirm what appeared on screen."
-              : "Active rate and gaps use software paints. Physical display timing is unknown."}
+          {repeat
+            ? `You can try ${choice.preset} once more with fresh approval for this pair.`
+            : `The ${choice.preset} test failed.`}
+          {restore &&
+            " Saved looks up this pair’s last working preset when you start. If unavailable, the test stops."}
         </Note>
       )}
-      {presentation?.presenter === "d3d11" && (
-        <>
-          <section
-            aria-label="DXGI observations"
-            className="space-y-2 border-t border-slate-300 pt-4 dark:border-slate-700"
-          >
-            <h2 className="font-bold">DXGI observations</h2>
-            <MetricList rows={dxgiMeasurements(presentation)} />
-            <Note>
-              Refresh gaps cover only matched video presents with continuous DXGI statistics. Slot waits
-              include immediate polls.
-            </Note>
-          </section>
-          <section aria-label="D3D11 misses" className="space-y-2">
-            <h2 className="font-bold">
-              D3D11 misses · {misses ? misses.reduce((sum, n) => sum + n, 0) : "Unavailable"}
-            </h2>
-            {misses && (
-              <>
-                <MetricList
-                  compact
-                  rows={gpuMissLabels.map((label, index) => [label, String(misses[index])])}
-                />
-                <Note>
-                  {dxgi
-                    ? `Of ${misses[0]} slot readiness misses, ${dxgi.expired} ran out of time and ${dxgi.wakeLimit} reached the wake limit.`
-                    : "Slot readiness details unavailable."}
-                </Note>
-              </>
-            )}
-          </section>
-        </>
-      )}
-      {complete && (
-        <section
-          aria-label="Connection measurements"
-          className="space-y-2 border-t border-slate-300 pt-4 dark:border-slate-700"
-        >
-          <h2 className="font-bold">
-            Connection
-            {result.network &&
-              ` · ${result.network.samples} picture${result.network.samples === 1 ? "" : "s"}`}
-          </h2>
-          <MetricList rows={connectionMeasurements(result)} />
-          <Note>
-            Exchange latency includes decoder handoff and acknowledgement waits. Handoff runs from laptop
-            receipt to the start of the reply. Jitter compares send and arrival gaps and can include app
-            delays. TCP RTT is this device’s final round-trip estimate. Resent bytes cannot establish packet
-            loss.
-          </Note>
-        </section>
-      )}
+      <RecoveryButtons {...props} repeat={repeat} restore={restore} />
     </>
+  );
+}
+
+function RecoveryButtons({
+  primary,
+  review,
+  clear,
+  repeat,
+  restore,
+}: Props & { repeat: boolean; restore: boolean }) {
+  return (
+    <Actions align="end">
+      <Button
+        ref={repeat || restore ? undefined : primary}
+        variant={repeat || restore ? "secondary" : "primary"}
+        onClick={clear}
+      >
+        Back to presets
+      </Button>
+      {restore && (
+        <Button
+          ref={repeat ? undefined : primary}
+          variant={repeat ? "secondary" : "primary"}
+          onClick={() => review("saved")}
+        >
+          Review saved choice
+        </Button>
+      )}
+      {repeat && (
+        <Button ref={primary} onClick={() => review("same")}>
+          Review retry
+        </Button>
+      )}
+    </Actions>
+  );
+}
+
+function CompleteResult({ role, result }: { role: Role; result: Complete }) {
+  const presentation = role === "laptop" ? result.presentation : null;
+  return (
+    <>
+      <Note>
+        Full test rates include startup and shutdown between probes. GPU samples count intervals with activity
+        for the local codec process. Sampling can miss work and cannot verify each picture.{" "}
+        {presentationAdvice(role, presentation)}
+      </Note>
+      {presentation?.presenter === "d3d11" && <DxgiSections presentation={presentation} />}
+      <ConnectionSection result={result} />
+    </>
+  );
+}
+
+function presentationAdvice(role: Role, presentation: Presentation | null) {
+  if (role !== "laptop") return "See the laptop for decoded size and presentation counts.";
+  return presentation?.presenter === "d3d11"
+    ? "Active rate and gaps use accepted submissions. Acceptance does not confirm what appeared on screen."
+    : "Active rate and gaps use software paints. Physical display timing is unknown.";
+}
+
+function DxgiSections({ presentation }: { presentation: Presentation }) {
+  const { misses, dxgi } = presentation;
+  return (
+    <>
+      <section
+        aria-label="DXGI observations"
+        className="space-y-2 border-t border-slate-300 pt-4 dark:border-slate-700"
+      >
+        <h2 className="font-bold">DXGI observations</h2>
+        <MetricList rows={dxgiMeasurements(presentation)} />
+        <Note>
+          Refresh gaps cover only matched video presents with continuous DXGI statistics. Slot waits include
+          immediate polls.
+        </Note>
+      </section>
+      <section aria-label="D3D11 misses" className="space-y-2">
+        <h2 className="font-bold">
+          D3D11 misses · {misses ? misses.reduce((sum, n) => sum + n, 0) : "Unavailable"}
+        </h2>
+        {misses && (
+          <>
+            <MetricList compact rows={gpuMissLabels.map((label, index) => [label, String(misses[index])])} />
+            <Note>
+              {dxgi
+                ? `Of ${misses[0]} slot readiness misses, ${dxgi.expired} ran out of time and ${dxgi.wakeLimit} reached the wake limit.`
+                : "Slot readiness details unavailable."}
+            </Note>
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+function ConnectionSection({ result }: { result: Complete }) {
+  return (
+    <section
+      aria-label="Connection measurements"
+      className="space-y-2 border-t border-slate-300 pt-4 dark:border-slate-700"
+    >
+      <h2 className="font-bold">
+        Connection
+        {result.network && ` · ${result.network.samples} picture${result.network.samples === 1 ? "" : "s"}`}
+      </h2>
+      <MetricList rows={connectionMeasurements(result)} />
+      <Note>
+        Exchange latency includes decoder handoff and acknowledgement waits. Handoff runs from laptop receipt
+        to the start of the reply. Jitter compares send and arrival gaps and can include app delays. TCP RTT
+        is this device’s final round-trip estimate. Resent bytes cannot establish packet loss.
+      </Note>
+    </section>
   );
 }

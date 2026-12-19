@@ -28,8 +28,7 @@ function reply(
   time: number | null = 15_000_000,
   metrics: unknown = network,
   bytes: unknown = 0,
-  rtt: unknown = null,
-  engine: unknown = null,
+  { rtt = null, engine = null }: { rtt?: unknown; engine?: unknown } = {},
 ) {
   return ["complete", null, [...counts.slice(0, 4), local, time, metrics, bytes, rtt, engine]];
 }
@@ -201,7 +200,7 @@ describe("live setup", () => {
       ["Local TCP bytes retransmitted", "0"],
       ["Packet loss (%)", "Unavailable"],
     ]);
-    const host = result(reply(null, null, null, null, 900, [5, 0]), "host");
+    const host = result(reply(null, null, null, null, { rtt: 900, engine: [5, 0] }), "host");
     if (host.reason !== "complete") throw new Error();
     expect(connectionMeasurements(host)).toContainEqual(["Local TCP RTT snapshot", "0.900 ms"]);
     expect(liveMeasurements("host", balanced, host)).toContainEqual([
@@ -209,10 +208,10 @@ describe("live setup", () => {
       "0 of 5 samples active",
     ]);
     for (const rtt of [0, -1, 4294967296, 1.5, "private"]) {
-      expect(() => result(reply(null, null, null, null, rtt), "host")).toThrow();
+      expect(() => result(reply(null, null, null, null, { rtt }), "host")).toThrow();
     }
     for (const samples of [[0, 0], [1, 2], [4, -1], [4, 2.5], [4, 2, "private"], "private"]) {
-      expect(() => result(reply(null, null, null, null, null, samples), "host")).toThrow();
+      expect(() => result(reply(null, null, null, null, { engine: samples }), "host")).toThrow();
     }
   });
 
@@ -311,6 +310,16 @@ describe("live setup", () => {
     for (const reply of bad) expect(() => result(reply)).toThrow();
     expect(() => result(["complete", null, counts], "host")).toThrow();
     expect(() => readLive(["running", null, null], "live_stop", "laptop", balanced)).toThrow();
+  });
+
+  it("accepts laptop-only terminal replies only for their selected presenter", () => {
+    expect(result(["viewer", null, null])).toEqual({ reason: "viewer" });
+    expect(() => result(["viewer", null, null], "host")).toThrow();
+    for (const reason of ["d3d11_unavailable", "d3d11_device_lost"] as const) {
+      expect(result([reason, null, null], "laptop", gpu)).toEqual({ reason });
+      expect(() => result([reason, null, null])).toThrow();
+      expect(() => result([reason, null, null], "host", gpu)).toThrow();
+    }
   });
 
   it("keeps unavailable approval, a timed out transfer and a save failure distinct", () => {

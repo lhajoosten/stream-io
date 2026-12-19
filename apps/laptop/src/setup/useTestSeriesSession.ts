@@ -11,7 +11,14 @@ export function useTestSeriesSession(role: Role) {
   const [rate, setRate] = useState<60 | 120>(60);
   const listing = host && !source;
   const read = useCallback(
-    (reply: unknown, action: DesktopAction) => readDesktop(reply, action, role, "trial", listing, "1440p120"),
+    (reply: unknown, action: DesktopAction) =>
+      readDesktop(reply, {
+        action,
+        role,
+        duration: "trial",
+        listing,
+        profile: "1440p120",
+      }),
     [role, listing],
   );
   const { session, request } = useSetup<DesktopAction, DesktopSession>({

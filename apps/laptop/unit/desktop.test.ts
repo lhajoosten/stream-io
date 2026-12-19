@@ -1,9 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { desktopStart, effectiveMbps, readDesktop } from "../src/setup/desktop";
 
-const hostList = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", true, "1080p");
-const host = (reply: unknown) => readDesktop(reply, "desktop_status", "host", "trial", false, "1080p");
-const laptop = (reply: unknown) => readDesktop(reply, "desktop_status", "laptop", "session", false, "1440p");
+const hostList = (reply: unknown) =>
+  readDesktop(reply, {
+    action: "desktop_status",
+    role: "host",
+    duration: "trial",
+    listing: true,
+    profile: "1080p",
+  });
+const host = (reply: unknown) =>
+  readDesktop(reply, {
+    action: "desktop_status",
+    role: "host",
+    duration: "trial",
+    listing: false,
+    profile: "1080p",
+  });
+const laptop = (reply: unknown) =>
+  readDesktop(reply, {
+    action: "desktop_status",
+    role: "laptop",
+    duration: "session",
+    listing: false,
+    profile: "1440p",
+  });
 
 const unavailable = [[1, null, null, null], null, null, null, null, null, null, null, null, null, null, null];
 const oneSkip = unavailable.with(0, [1, null, null, 2]);
@@ -75,7 +96,15 @@ describe("paired desktop bridge", () => {
     ])
       expect(() => host(reply)).toThrow();
     expect(() => laptop(["timeout", "encode"])).toThrow();
-    expect(() => readDesktop(["running", null], "desktop_stop", "host", "trial", false, "1080p")).toThrow();
+    expect(() =>
+      readDesktop(["running", null], {
+        action: "desktop_stop",
+        role: "host",
+        duration: "trial",
+        listing: false,
+        profile: "1080p",
+      }),
+    ).toThrow();
   });
 
   it("requires the selected budget, local-only paints, integer measurements and consistent tick accounting", () => {
@@ -276,23 +305,47 @@ describe("explicit desktop starts", () => {
           const override = bitrate === "default" ? "" : `b${bitrate}_`;
           expect(effectiveMbps(profile, bitrate)).toBe(bitrate === "default" ? mbps : Number(bitrate));
           const stem = `desktop_${override}${prefix}${duration}_`;
-          expect(desktopStart("host", high, profile, duration, bitrate)).toBe(`${stem}15`);
-          expect(desktopStart("laptop", undefined, profile, duration, bitrate)).toBe(`${stem}0`);
-          expect(desktopStart("host", full, profile, duration, bitrate)).toBe(
-            profile === "1080p" ? `${stem}0` : undefined,
-          );
+          expect(
+            desktopStart({
+              role: "host",
+              source: high,
+              profile,
+              duration,
+              bitrate,
+            }),
+          ).toBe(`${stem}15`);
+          expect(
+            desktopStart({
+              role: "laptop",
+              source: undefined,
+              profile,
+              duration,
+              bitrate,
+            }),
+          ).toBe(`${stem}0`);
+          expect(
+            desktopStart({
+              role: "host",
+              source: full,
+              profile,
+              duration,
+              bitrate,
+            }),
+          ).toBe(profile === "1080p" ? `${stem}0` : undefined);
         }
       });
     }
     for (const height of [1440, 1600, 1800] as const) {
       it(`${duration} at ${height}p120 requires the full source and preserves ordinals on both devices`, () => {
         const profile = `${height}p120` as const;
-        expect(desktopStart("host", high, profile, duration)).toBe(`desktop_${height}_120_${duration}_15`);
-        expect(desktopStart("laptop", undefined, profile, duration)).toBe(
+        expect(desktopStart({ role: "host", source: high, profile, duration: duration })).toBe(
+          `desktop_${height}_120_${duration}_15`,
+        );
+        expect(desktopStart({ role: "laptop", source: undefined, profile, duration: duration })).toBe(
           `desktop_${height}_120_${duration}_0`,
         );
         for (const source of [undefined, full, { ...high, index: 16 }])
-          expect(desktopStart("host", source, profile, duration)).toBeUndefined();
+          expect(desktopStart({ role: "host", source, profile, duration: duration })).toBeUndefined();
       });
       it(`${duration} at ${height}p120 checks 120 fps accounting and refuses 60 fps results`, () => {
         const seconds = duration === "trial" ? 15 : 3900;
@@ -314,11 +367,13 @@ describe("explicit desktop starts", () => {
                   role === "host" ? unavailable : noTiming,
                 ],
               ],
-              "desktop_status",
-              role,
-              duration,
-              false,
-              `${height}p120`,
+              {
+                action: "desktop_status",
+                role,
+                duration,
+                listing: false,
+                profile: `${height}p120`,
+              },
             );
           expect(complete(budget, 0)).toMatchObject({ result: { pictures: budget, paints } });
           expect(complete(1, budget - 1)).toMatchObject({ result: { pictures: 1, paints } });
@@ -332,28 +387,42 @@ describe("explicit desktop starts", () => {
                 "complete",
                 [seconds, budget, 0, paints, 100, budget, 0, role === "host" ? unavailable : noTiming],
               ],
-              "desktop_status",
-              role,
-              duration,
-              false,
-              "1440p",
+              { action: "desktop_status", role, duration, listing: false, profile: "1440p" },
             ),
           ).toThrow();
         }
       });
     }
     it(`${duration} uses distinct resolution commands and the native ordinal`, () => {
-      expect(desktopStart("host", full, "1080p", duration)).toBe(`desktop_${duration}_0`);
-      expect(desktopStart("host", high, "1080p", duration)).toBe(`desktop_${duration}_15`);
-      expect(desktopStart("host", high, "1440p", duration)).toBe(`desktop_1440_${duration}_15`);
-      expect(desktopStart("laptop", undefined, "1440p", duration)).toBe(`desktop_1440_${duration}_0`);
-      expect(desktopStart("laptop", undefined, "1080p", duration)).toBe(`desktop_${duration}_0`);
+      expect(desktopStart({ role: "host", source: full, profile: "1080p", duration: duration })).toBe(
+        `desktop_${duration}_0`,
+      );
+      expect(desktopStart({ role: "host", source: high, profile: "1080p", duration: duration })).toBe(
+        `desktop_${duration}_15`,
+      );
+      expect(desktopStart({ role: "host", source: high, profile: "1440p", duration: duration })).toBe(
+        `desktop_1440_${duration}_15`,
+      );
+      expect(desktopStart({ role: "laptop", source: undefined, profile: "1440p", duration: duration })).toBe(
+        `desktop_1440_${duration}_0`,
+      );
+      expect(desktopStart({ role: "laptop", source: undefined, profile: "1080p", duration: duration })).toBe(
+        `desktop_${duration}_0`,
+      );
     });
     it(`${duration} refuses missing and incompatible selections without fallback`, () => {
-      expect(desktopStart("host", undefined, "1080p", duration)).toBeUndefined();
-      expect(desktopStart("host", undefined, "1440p", duration)).toBeUndefined();
-      expect(desktopStart("host", full, "1440p", duration)).toBeUndefined();
-      expect(desktopStart("host", { ...high, index: 16 }, "1440p", duration)).toBeUndefined();
+      expect(
+        desktopStart({ role: "host", source: undefined, profile: "1080p", duration: duration }),
+      ).toBeUndefined();
+      expect(
+        desktopStart({ role: "host", source: undefined, profile: "1440p", duration: duration }),
+      ).toBeUndefined();
+      expect(
+        desktopStart({ role: "host", source: full, profile: "1440p", duration: duration }),
+      ).toBeUndefined();
+      expect(
+        desktopStart({ role: "host", source: { ...high, index: 16 }, profile: "1440p", duration: duration }),
+      ).toBeUndefined();
     });
   }
 });
@@ -410,7 +479,13 @@ it("retains a full 120 fps history with earlier maxima and two outstanding sends
     ],
   ];
   const reply = ["failed", "transfer", history];
-  const session = readDesktop(reply, "desktop_status", "host", "trial", false, "1440p120");
+  const session = readDesktop(reply, {
+    action: "desktop_status",
+    role: "host",
+    duration: "trial",
+    listing: false,
+    profile: "1440p120",
+  });
   expect(session).toMatchObject({ history: { total: 400, peak: 2, skipped: 2 } });
   if (session.kind !== "ended") throw new Error();
   expect(session.history?.events).toHaveLength(256);
