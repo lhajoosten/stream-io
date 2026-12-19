@@ -125,38 +125,79 @@ fn template() -> Template {
 
 fn message(status: Status) -> &'static str {
     match status {
+        Status::Running(phase) => running_message(phase),
+        Status::Finished(outcome) => finished_message(outcome),
         Status::Idle => {
             "Idle. No connection requested.\r\nWait up to 60 seconds for one connection from the approved laptop."
         }
-        Status::Running(Phase::Preparing) => "Checking local approval…",
-        Status::Running(Phase::Waiting) => {
+    }
+}
+
+fn running_message(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Preparing => "Checking local approval…",
+        Phase::Waiting => {
             "Waiting for the approved laptop…\r\nChoose Connect to paired gaming PC on the laptop."
         }
-        Status::Running(Phase::Authenticating) => "Authenticating the laptop…",
-        Status::Running(Phase::Connected) => {
+        Phase::Authenticating => "Authenticating the laptop…",
+        Phase::Connected => {
             "Laptop connected via TLS 1.3. No sharing.\r\nThe laptop disconnects after two minutes. Stop here to interrupt the connection."
         }
-        Status::Running(Phase::Stopping) => {
-            "Stopping…\r\nKeep this window open until cleanup finishes."
-        }
-        Status::Finished(Outcome::Unavailable) => {
+        Phase::Stopping => "Stopping…\r\nKeep this window open until cleanup finishes.",
+    }
+}
+
+fn finished_message(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Unavailable => {
             "Cannot listen.\r\nCheck pairing, profile access and port availability before trying again."
         }
-        Status::Finished(Outcome::Expired) => {
+        Outcome::Expired => {
             "Wait expired. No connection.\r\nChoose Wait again for another 60 seconds."
         }
-        Status::Finished(Outcome::Rejected) => {
+        Outcome::Rejected => {
             "Authentication or session approval failed.\r\nCheck pairing on both devices."
         }
-        Status::Finished(Outcome::Interrupted) => {
+        Outcome::Interrupted => {
             "Connection interrupted.\r\nCheck pairing and the private network before trying again."
         }
-        Status::Finished(Outcome::Stopped) => {
+        Outcome::Stopped => {
             "Stopped on this PC.\r\nAn interrupted connection may appear as failed on the laptop."
         }
-        Status::Finished(Outcome::Disconnected) => "Disconnected.\r\nThe session ended normally.",
-        Status::Finished(Outcome::CleanupFailed) => {
+        Outcome::Disconnected => "Disconnected.\r\nThe session ended normally.",
+        Outcome::CleanupFailed => {
             "Cleanup unconfirmed. Waiting again is blocked.\r\nClose this window and check the host before trying again."
+        }
+    }
+}
+
+fn pairing_message(
+    status: LaptopPairing,
+    explicit: bool,
+    verified: bool,
+    changed: bool,
+) -> &'static str {
+    match status {
+        LaptopPairing::Missing => {
+            "No laptop paired. Open First Run on both devices. Pair with a code, then Recheck."
+        }
+        LaptopPairing::Revoked => {
+            "Revoked here. Open First Run on both devices to pair with a new code, then Recheck."
+        }
+        LaptopPairing::Unreadable => {
+            "Pairing busy or incomplete. Keep both apps offline and check Stream I/O Pair here."
+        }
+        LaptopPairing::Approved if !explicit => {
+            "Paired here. Use Recheck to verify local credentials. Laptop availability unknown."
+        }
+        LaptopPairing::Approved if verified && changed => {
+            "Pairing updated. Review the laptop and any display choice before choosing Wait."
+        }
+        LaptopPairing::Approved if verified => {
+            "Paired here. Local approval verified. Check the laptop’s approval before choosing Wait."
+        }
+        LaptopPairing::Approved => {
+            "Approval saved but could not be verified. Check the local profile and choose Recheck."
         }
     }
 }
@@ -217,29 +258,7 @@ impl Window {
         let pairing = desktop::HostPairing::read();
         let changed = self.pairing.as_ref() != Some(&pairing);
         let verified = explicit && desktop::directory().is_ok_and(|dir| pairing.checked_here(&dir));
-        let text = match pairing.status() {
-            LaptopPairing::Missing => {
-                "No laptop paired. Open First Run on both devices. Pair with a code, then Recheck."
-            }
-            LaptopPairing::Revoked => {
-                "Revoked here. Open First Run on both devices to pair with a new code, then Recheck."
-            }
-            LaptopPairing::Unreadable => {
-                "Pairing busy or incomplete. Keep both apps offline and check Stream I/O Pair here."
-            }
-            LaptopPairing::Approved if !explicit => {
-                "Paired here. Use Recheck to verify local credentials. Laptop availability unknown."
-            }
-            LaptopPairing::Approved if verified && changed => {
-                "Pairing updated. Review the laptop and any display choice before choosing Wait."
-            }
-            LaptopPairing::Approved if verified => {
-                "Paired here. Local approval verified. Check the laptop’s approval before choosing Wait."
-            }
-            LaptopPairing::Approved => {
-                "Approval saved but could not be verified. Check the local profile and choose Recheck."
-            }
-        };
+        let text = pairing_message(pairing.status(), explicit, verified, changed);
         Self::set_text(hwnd, PAIR, text)?;
         let editable = pairing.status() == LaptopPairing::Approved && (!explicit || verified);
         Self::review_name(hwnd, editable, changed)?;
@@ -291,6 +310,12 @@ impl Window {
         Self::set_text(hwnd, STATUS, message(status))?;
         Self::set_text(hwnd, IDCANCEL, action)?;
         self.shown = Some(status);
+        self.update_status_details(hwnd, status)?;
+        self.update_controls(hwnd, status)?;
+        Ok(())
+    }
+
+    fn update_status_details(&mut self, hwnd: HWND, status: Status) -> Result<()> {
         if matches!(
             status,
             Status::Running(Phase::Stopping) | Status::Finished(_)
@@ -311,6 +336,10 @@ impl Window {
             )?;
             Self::set_text(hwnd, SELECTION, &self.displays.locked_status())?;
         }
+        Ok(())
+    }
+
+    fn update_controls(&mut self, hwnd: HWND, status: Status) -> Result<()> {
         if matches!(
             status,
             Status::Running(Phase::Preparing) | Status::Finished(_)
@@ -342,89 +371,116 @@ impl Window {
     }
 
     fn handle(&mut self, hwnd: HWND, msg: u32, w: WPARAM) -> Result<isize> {
-        match (msg, w) {
-            (WM_INITDIALOG, _) => {
-                self.show(hwnd, Status::Idle)?;
-                // SAFETY: EM_LIMITTEXT on the UI thread's edit control.
-                // Allow one extra UTF-16 unit to detect overlong input.
-                unsafe { SendDlgItemMessageW(hwnd, NAME, 0x00c5, 25, 0) };
-                // Hidden control tests never read a real profile or device.
-                if !cfg!(test) {
-                    self.refresh(hwnd, false)?;
-                    // SAFETY: timer belongs to the live UI dialog. No callback.
-                    if unsafe { SetTimer(hwnd, MONITORS, 2000, None) } == 0 {
-                        return Err("cannot monitor display changes".into());
-                    }
-                }
-            }
-            (WM_TIMER, MONITORS) | (WM_DISPLAYCHANGE, _) | (WM_DEVICECHANGE, _)
-                if !cfg!(test)
-                    && !matches!(
-                        self.shown,
-                        Some(
-                            Status::Running(Phase::Stopping)
-                                | Status::Finished(Outcome::CleanupFailed)
-                        )
-                    ) =>
-            {
+        match msg {
+            WM_INITDIALOG => self.initialize(hwnd)?,
+            WM_TIMER => return self.timer(hwnd, w),
+            WM_DISPLAYCHANGE | WM_DEVICECHANGE if self.should_monitor(msg, w) => {
                 self.refresh_list(hwnd, displays::enumerate(), msg == WM_DISPLAYCHANGE)?;
             }
-            (WM_COMMAND, id) if id == RECHECK as usize && self.can_select() => {
-                self.refresh(hwnd, true)?;
-            }
-            (WM_COMMAND, id)
-                if self.can_select()
-                    && id == (SCREEN as usize | ((CBN_SELCHANGE as usize) << 16)) =>
-            {
-                self.choose(hwnd, false)?;
-            }
-            (WM_COMMAND, id) if self.can_select() && id == APPROVE as usize => {
-                self.choose(hwnd, true)?;
-            }
-            (WM_TIMER, TICK) if matches!(self.shown, Some(Status::Running(_))) => {
-                let status = self.session.poll();
-                self.show(hwnd, status)?;
-                if matches!(status, Status::Finished(_)) {
-                    // SAFETY: this UI thread owns both hwnd and its timer.
-                    unsafe { KillTimer(hwnd, TICK) };
-                }
-            }
-            (WM_COMMAND, id) if id == WAIT as usize && self.can_select() => {
-                if !self.refresh(hwnd, true)? {
-                    return Ok(1);
-                }
-                if !valid_name(hwnd) {
-                    Self::set_text(
-                        hwnd,
-                        PAIR,
-                        "Use 1–24 characters with a letter or number. A–Z, a–z, digits, spaces and hyphens only.",
-                    )?;
-                    return Ok(1);
-                }
-                // SAFETY: User32 posts WM_TIMER to this live dialog, with no
-                // callback or pointers. The timer belongs to the window.
-                match desktop::directory() {
-                    Ok(dir) if unsafe { SetTimer(hwnd, TICK, 50, None) } != 0 => {
-                        self.show(hwnd, Status::Running(Phase::Preparing))?;
-                        let reviewed = self.pairing.as_ref().ok_or("missing pairing")?;
-                        self.session.wait(dir, Duration::from_secs(60), reviewed);
-                    }
-                    _ => self.show(hwnd, Status::Finished(Outcome::Unavailable))?,
-                }
-            }
-            (WM_DESTROY, _) => {
-                // SAFETY: release a timer on abnormal dialog teardown too.
+            WM_COMMAND => return self.command(hwnd, w),
+            WM_CLOSE => self.cancel(hwnd)?,
+            WM_DESTROY => {
+                // SAFETY: release timers on abnormal dialog teardown too.
                 unsafe {
                     KillTimer(hwnd, TICK);
                     KillTimer(hwnd, MONITORS);
                 }
                 return Ok(0);
             }
-            (WM_COMMAND, id) if id == IDCANCEL as usize => self.cancel(hwnd)?,
-            (WM_CLOSE, _) => self.cancel(hwnd)?,
             _ => return Ok(0),
         }
         Ok(1)
+    }
+
+    fn timer(&mut self, hwnd: HWND, id: WPARAM) -> Result<isize> {
+        if id == TICK && matches!(self.shown, Some(Status::Running(_))) {
+            self.poll_session(hwnd)?;
+        } else if self.should_monitor(WM_TIMER, id) {
+            self.refresh_list(hwnd, displays::enumerate(), false)?;
+        } else {
+            return Ok(0);
+        }
+        Ok(1)
+    }
+
+    fn poll_session(&mut self, hwnd: HWND) -> Result<()> {
+        let status = self.session.poll();
+        self.show(hwnd, status)?;
+        if matches!(status, Status::Finished(_)) {
+            // SAFETY: this UI thread owns both hwnd and its timer.
+            unsafe { KillTimer(hwnd, TICK) };
+        }
+        Ok(())
+    }
+
+    fn initialize(&mut self, hwnd: HWND) -> Result<()> {
+        self.show(hwnd, Status::Idle)?;
+        // SAFETY: EM_LIMITTEXT on the UI thread's edit control. Allow one
+        // extra UTF-16 unit to detect overlong input.
+        unsafe { SendDlgItemMessageW(hwnd, NAME, 0x00c5, 25, 0) };
+        if !cfg!(test) {
+            self.refresh(hwnd, false)?;
+            // SAFETY: timer belongs to the live UI dialog. No callback.
+            if unsafe { SetTimer(hwnd, MONITORS, 2000, None) } == 0 {
+                return Err("cannot monitor display changes".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn should_monitor(&self, msg: u32, w: WPARAM) -> bool {
+        (msg != WM_TIMER || w == MONITORS)
+            && !cfg!(test)
+            && !matches!(
+                self.shown,
+                Some(Status::Running(Phase::Stopping) | Status::Finished(Outcome::CleanupFailed))
+            )
+    }
+
+    fn command(&mut self, hwnd: HWND, id: WPARAM) -> Result<isize> {
+        if id == IDCANCEL as usize {
+            self.cancel(hwnd)?;
+        } else if self.can_select() {
+            if id == RECHECK as usize {
+                self.refresh(hwnd, true)?;
+            } else if id == (SCREEN as usize | ((CBN_SELCHANGE as usize) << 16)) {
+                self.choose(hwnd, false)?;
+            } else if id == APPROVE as usize {
+                self.choose(hwnd, true)?;
+            } else if id == WAIT as usize {
+                self.start_wait(hwnd)?;
+            } else {
+                return Ok(0);
+            }
+        } else {
+            return Ok(0);
+        }
+        Ok(1)
+    }
+
+    fn start_wait(&mut self, hwnd: HWND) -> Result<()> {
+        if !self.refresh(hwnd, true)? {
+            return Ok(());
+        }
+        if !valid_name(hwnd) {
+            Self::set_text(
+                hwnd,
+                PAIR,
+                "Use 1–24 characters with a letter or number. A–Z, a–z, digits, spaces and hyphens only.",
+            )?;
+            return Ok(());
+        }
+        // SAFETY: User32 posts WM_TIMER to this live dialog, with no
+        // callback or pointers. The timer belongs to the window.
+        match desktop::directory() {
+            Ok(dir) if unsafe { SetTimer(hwnd, TICK, 50, None) } != 0 => {
+                self.show(hwnd, Status::Running(Phase::Preparing))?;
+                let reviewed = self.pairing.as_ref().ok_or("missing pairing")?;
+                self.session.wait(dir, Duration::from_secs(60), reviewed);
+            }
+            _ => self.show(hwnd, Status::Finished(Outcome::Unavailable))?,
+        }
+        Ok(())
     }
 
     fn can_select(&self) -> bool {

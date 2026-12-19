@@ -37,30 +37,48 @@ fn points_into(key: &str, root: &Path, name: &str) -> bool {
             == Some(root)
 }
 
+fn valid_directories(
+    parent: &Path,
+    root: &Path,
+    canonical_root: &Path,
+) -> Result<bool, Box<dyn Error>> {
+    Ok(parent.is_absolute()
+        && plain_directory(parent)
+        && plain_directory(root)
+        && canonical_root.parent() == Some(parent.canonicalize()?.as_path()))
+}
+
+fn proof_suffix(root: &Path) -> &str {
+    root.file_name()
+        .and_then(|part| part.to_str())
+        .and_then(|name| name.strip_prefix("stream-io-shell-smoke-"))
+        .unwrap_or_default()
+}
+
+fn valid_suffix(suffix: &str) -> bool {
+    suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn valid_profile(root: &Path, canonical_root: &Path) -> bool {
+    points_into("WEBVIEW2_USER_DATA_FOLDER", canonical_root, "profile")
+        && points_into("LOCALAPPDATA", canonical_root, "local-app-data")
+        && plain_directory(&root.join("local-app-data"))
+        && fs::symlink_metadata(root.join("profile"))
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
 pub(super) fn scratch() -> Result<PathBuf, Box<dyn Error>> {
     let parent = PathBuf::from(
         env::var_os("STREAM_IO_SHELL_PROOF_PARENT")
             .ok_or("missing disposable shell proof parent")?,
     );
     let root = env::current_dir()?;
-    let suffix = root
-        .file_name()
-        .and_then(|part| part.to_str())
-        .and_then(|name| name.strip_prefix("stream-io-shell-smoke-"))
-        .unwrap_or_default();
+    let suffix = proof_suffix(&root);
     let canonical_root = root.canonicalize()?;
     if env::args_os().count() != 1
-        || !parent.is_absolute()
-        || !plain_directory(&parent)
-        || !plain_directory(&root)
-        || canonical_root.parent() != Some(parent.canonicalize()?.as_path())
-        || suffix.len() != 32
-        || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || !points_into("WEBVIEW2_USER_DATA_FOLDER", &canonical_root, "profile")
-        || !points_into("LOCALAPPDATA", &canonical_root, "local-app-data")
-        || !plain_directory(&root.join("local-app-data"))
-        || !fs::symlink_metadata(root.join("profile"))
-            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+        || !valid_directories(&parent, &root, &canonical_root)?
+        || !valid_suffix(suffix)
+        || !valid_profile(&root, &canonical_root)
     {
         return Err("invalid disposable shell proof directory or profile".into());
     }

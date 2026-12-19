@@ -126,24 +126,30 @@ fn post_statuses(window: &WebviewWindow, expected_main: isize) -> Trial<()> {
                 return Err("existing WebView web messages are unavailable".into());
             }
 
-            for status in [Status::Ready, Status::Playing] {
-                let mut source = Default::default();
-                let result = unsafe { core.Source(&mut source) };
-                let _allocation = SourceMemory(source.0.cast());
-                result?;
-                let url = Url::parse(&unsafe { bounded_source(source.0)? })?;
-                let hwnd = target.hwnd()?.0 as isize;
-                if !owned(hwnd) || !eligible(target.label(), hwnd, expected_main, &url) {
-                    return Err("native document source no longer matches main".into());
-                }
+            // Keep the COM core and each source allocation on this thread;
+            // only fixed status literals are sent after revalidating the target.
+            let post = || -> Trial<()> {
+                for status in [Status::Ready, Status::Playing] {
+                    let mut source = Default::default();
+                    let result = unsafe { core.Source(&mut source) };
+                    let _allocation = SourceMemory(source.0.cast());
+                    result?;
+                    let url = Url::parse(&unsafe { bounded_source(source.0)? })?;
+                    let hwnd = target.hwnd()?.0 as isize;
+                    if !owned(hwnd) || !eligible(target.label(), hwnd, expected_main, &url) {
+                        return Err("native document source no longer matches main".into());
+                    }
 
-                // Reuse the locked pointer wrapper type, not the Source
-                // allocation. The stack-owned buffer is a fixed JSON
-                // literal plus terminator; no user or runtime interpolation.
-                let mut text: Vec<u16> = status.json().encode_utf16().chain([0]).collect();
-                source.0 = text.as_mut_ptr();
-                unsafe { core.PostWebMessageAsJson(source)? };
-            }
+                    // Reuse the locked pointer wrapper type, not the Source
+                    // allocation. The stack-owned buffer is a fixed JSON
+                    // literal plus terminator; no user or runtime interpolation.
+                    let mut text: Vec<u16> = status.json().encode_utf16().chain([0]).collect();
+                    source.0 = text.as_mut_ptr();
+                    unsafe { core.PostWebMessageAsJson(source)? };
+                }
+                Ok(())
+            };
+            post()?;
             Ok(())
         };
         if deliver().is_err() {
@@ -220,6 +226,30 @@ fn verify_audit_context(context: &tauri::Context<tauri::Wry>) -> Trial<()> {
     verify_audit_assets(index.as_ref(), script.as_ref())
 }
 
+fn verify_decoy(
+    app: &tauri::App,
+    config: &tauri::utils::config::WindowConfig,
+    hwnd: isize,
+) -> Trial<()> {
+    // A real, same-origin sibling must remain ineligible. It never
+    // receives an event, is hidden, and is closed during setup.
+    let mut decoy = config.clone();
+    decoy.label = "status-decoy".into();
+    decoy.visible = false;
+    let decoy = WebviewWindowBuilder::from_config(app, &decoy)?
+        .on_navigation(offline_navigation::allow_embedded_navigation)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_download(|_, _| false)
+        .build()?;
+    let decoy_hwnd = decoy.hwnd()?.0 as isize;
+    if decoy_hwnd == hwnd || !owned(decoy_hwnd) || post_statuses(&decoy, hwnd).is_ok() {
+        return Err("auxiliary WebView was not rejected".into());
+    }
+    decoy.close()?;
+
+    Ok(())
+}
+
 fn main() -> Trial<()> {
     hosted_shell_proof::scratch()?;
     check_fixed_guards()?;
@@ -250,21 +280,7 @@ fn main() -> Trial<()> {
                 return Err("status main is not owned".into());
             }
 
-            // A real, same-origin sibling must remain ineligible. It never
-            // receives an event, is hidden, and is closed during setup.
-            let mut decoy = config.clone();
-            decoy.label = "status-decoy".into();
-            decoy.visible = false;
-            let decoy = WebviewWindowBuilder::from_config(app, &decoy)?
-                .on_navigation(offline_navigation::allow_embedded_navigation)
-                .on_new_window(|_, _| NewWindowResponse::Deny)
-                .on_download(|_, _| false)
-                .build()?;
-            let decoy_hwnd = decoy.hwnd()?.0 as isize;
-            if decoy_hwnd == hwnd || !owned(decoy_hwnd) || post_statuses(&decoy, hwnd).is_ok() {
-                return Err("auxiliary WebView was not rejected".into());
-            }
-            decoy.close()?;
+            verify_decoy(app, config, hwnd)?;
 
             // Do not block or construct a window in a page-load callback.
             // Wait off-thread for bounded page readiness, then dispatch to

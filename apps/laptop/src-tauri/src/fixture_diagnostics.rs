@@ -203,6 +203,10 @@ impl FixtureHealth {
         }
 
         self.latest = Some(window);
+        self.record(window);
+    }
+
+    fn record(&mut self, window: FixtureWindow) {
         let fails =
             window.stall_observed || window.unique_presentations < self.minimum_presentations.get();
         if fails {

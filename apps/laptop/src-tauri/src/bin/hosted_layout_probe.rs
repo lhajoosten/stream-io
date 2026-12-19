@@ -34,6 +34,14 @@ const SW_MINIMIZE: i32 = 6;
 const SW_RESTORE: i32 = 9;
 const STATIC: [u16; 7] = [83, 84, 65, 84, 73, 67, 0];
 
+#[derive(Clone, Copy)]
+struct Bounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct Rect {
@@ -92,14 +100,13 @@ fn owned(window: isize) -> bool {
 }
 
 /// Ask Win32 for the actual native child bounds in the parent coordinate space.
-fn compare_native_bounds(
-    window: isize,
-    parent: isize,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-) -> ProbeResult<()> {
+fn compare_native_bounds(window: isize, parent: isize, bounds: Bounds) -> ProbeResult<()> {
+    let Bounds {
+        x,
+        y,
+        width,
+        height,
+    } = bounds;
     let mut rect = Rect::default();
     let mut origin = Point::default();
     let mut corner = Point::default();
@@ -128,14 +135,13 @@ fn compare_native_bounds(
 }
 
 /// Resize only the parent or fixed sibling created by this probe.
-fn move_owned(
-    window: isize,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    flags: u32,
-) -> ProbeResult<()> {
+fn move_owned(window: isize, bounds: Bounds, flags: u32) -> ProbeResult<()> {
+    let Bounds {
+        x,
+        y,
+        width,
+        height,
+    } = bounds;
     if !owned(window) || unsafe { SetWindowPos(window, 0, x, y, width, height, flags) } == 0 {
         return Err("could not reposition owned probe window".into());
     }
@@ -177,7 +183,16 @@ impl Split {
         if view.size()? != self.web || view.position()? != PhysicalPosition::new(0, 0) {
             return Err("unexpected WebView child bounds".into());
         }
-        compare_native_bounds(pane, parent, self.pane_x, 0, self.pane_width, self.height)
+        compare_native_bounds(
+            pane,
+            parent,
+            Bounds {
+                x: self.pane_x,
+                y: 0,
+                width: self.pane_width,
+                height: self.height,
+            },
+        )
     }
 
     /// The WebView and fixed sibling must be updated explicitly together.
@@ -188,10 +203,12 @@ impl Split {
         })?;
         move_owned(
             pane,
-            self.pane_x,
-            0,
-            self.pane_width,
-            self.height,
+            Bounds {
+                x: self.pane_x,
+                y: 0,
+                width: self.pane_width,
+                height: self.height,
+            },
             SWP_NOZORDER | SWP_NOACTIVATE,
         )?;
         self.verify(view, pane, parent)
@@ -207,10 +224,12 @@ fn exercise_layout(view: &Webview, pane: isize, parent: isize, initial: Split) -
     }
     move_owned(
         parent,
-        0,
-        0,
-        outer.right - outer.left + 80,
-        outer.bottom - outer.top + 60,
+        Bounds {
+            x: 0,
+            y: 0,
+            width: outer.right - outer.left + 80,
+            height: outer.bottom - outer.top + 60,
+        },
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
     )?;
     let resized = Split::measure(parent)?;
@@ -219,6 +238,47 @@ fn exercise_layout(view: &Webview, pane: isize, parent: isize, initial: Split) -
     }
     resized.apply(view, pane, parent)?;
 
+    minimize_restore(parent, resized)?;
+
+    perturb_children(view, pane, parent)?;
+    resized.apply(view, pane, parent)
+}
+
+fn perturb_children(view: &Webview, pane: isize, parent: isize) -> ProbeResult<()> {
+    // Perturb both children after restore so unchanged cached bounds cannot
+    // masquerade as proof that the split was reapplied.
+    let tiny = PhysicalSize::new(12, 12);
+    view.set_bounds(TauriRect {
+        position: PhysicalPosition::new(0, 0).into(),
+        size: tiny.into(),
+    })?;
+    move_owned(
+        pane,
+        Bounds {
+            x: 20,
+            y: 20,
+            width: 12,
+            height: 12,
+        },
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    )?;
+    compare_native_bounds(
+        pane,
+        parent,
+        Bounds {
+            x: 20,
+            y: 20,
+            width: 12,
+            height: 12,
+        },
+    )?;
+    if view.size()? != tiny || view.position()? != PhysicalPosition::new(0, 0) {
+        return Err("expected visible test perturbation before restore layout".into());
+    }
+    Ok(())
+}
+
+fn minimize_restore(parent: isize, resized: Split) -> ProbeResult<()> {
     // ShowWindow is synchronous on the same thread that owns the parent.
     unsafe { ShowWindow(parent, SW_MINIMIZE) };
     if unsafe { IsIconic(parent) } == 0 {
@@ -229,19 +289,7 @@ fn exercise_layout(view: &Webview, pane: isize, parent: isize, initial: Split) -
         return Err("expected restored resized client".into());
     }
 
-    // Perturb both children after restore so unchanged cached bounds cannot
-    // masquerade as proof that the split was reapplied.
-    let tiny = PhysicalSize::new(12, 12);
-    view.set_bounds(TauriRect {
-        position: PhysicalPosition::new(0, 0).into(),
-        size: tiny.into(),
-    })?;
-    move_owned(pane, 20, 20, 12, 12, SWP_NOZORDER | SWP_NOACTIVATE)?;
-    compare_native_bounds(pane, parent, 20, 20, 12, 12)?;
-    if view.size()? != tiny || view.position()? != PhysicalPosition::new(0, 0) {
-        return Err("expected visible test perturbation before restore layout".into());
-    }
-    resized.apply(view, pane, parent)
+    Ok(())
 }
 
 fn run(root: PathBuf) -> ProbeResult<()> {
