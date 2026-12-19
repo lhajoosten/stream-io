@@ -29,6 +29,9 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
           cargo fetch --locked --manifest-path tests/Cargo.toml
           cargo fetch --locked --manifest-path tools/latency-score/Cargo.toml
+          cargo fetch --locked --manifest-path tools/first-run-kit/Cargo.toml
+          cargo fetch --locked --manifest-path tools/windows-hardware/Cargo.toml
+          cargo fetch --locked --manifest-path tools/windows-packages/Cargo.toml
           cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path crates/session/Cargo.toml
           cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path apps/laptop/src-tauri/Cargo.toml
       - name: Check Rust formatting and lint
@@ -39,6 +42,11 @@ jobs:
           cargo clippy --manifest-path tools/latency-score/Cargo.toml --target-dir .swarm/build/portable/cargo --frozen --all-targets -- -D warnings
       - name: Run portable Rust tests
         run: cargo test --manifest-path tests/Cargo.toml --workspace --frozen
+      - name: Run portable packaging tests
+        run: |
+          cargo test --frozen --manifest-path tools/first-run-kit/Cargo.toml
+          cargo test --frozen --manifest-path tools/windows-hardware/Cargo.toml
+          cargo test --frozen --manifest-path tools/windows-packages/Cargo.toml
       - name: Run session library tests
         run: cargo test --frozen --manifest-path crates/session/Cargo.toml --lib --features loopback-fixture,live-test,setup-test
       - name: Run setup window tests
