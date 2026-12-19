@@ -67,6 +67,8 @@ flowchart LR
 
 ### Why the folders are confusing
 
+The [source ownership guide](source-ownership.md) maps prototype targets, shared dependencies and gates for a future move.
+
 Use the [role inventory](../tools/windows-hardware/src/lib.rs) to check which programs ship. Use the shortcut and worker paths above to determine which ones run during a desktop share.
 
 - [crates/session](../crates/session/Cargo.toml) builds the Rust session library and the separate [host](../apps/host/src/bin/stream-io-host.rs) and [pairing](../apps/host/src/bin/stream-io-pair.rs) utilities. The installed home runs the session library in its own process. There is no separate host server to start first.
