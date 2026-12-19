@@ -9,7 +9,7 @@ import type { Role } from "./live";
 import { useTestSeriesSession } from "./useTestSeriesSession";
 
 type SeriesState = ReturnType<typeof useTestSeriesSession>;
-type SeriesProps = { role: Role; state: SeriesState };
+type ActiveSeriesProps = { role: Role } & Pick<SeriesState, "display" | "run" | "status">;
 
 export function TestSeries({ role, back }: { role: Role; back: () => void }) {
   const state = useTestSeriesSession(role);
@@ -22,9 +22,16 @@ export function TestSeries({ role, back }: { role: Role; back: () => void }) {
   return (
     <Screen ref={main} centered>
       {active ? (
-        <ActiveSeries role={role} state={state} />
+        <ActiveSeries role={role} display={state.display} run={state.run} status={state.status} />
       ) : (
-        <ReadySeries role={role} state={state} back={back} picker={picker} />
+        <ReadySeries
+          role={role}
+          display={state.display}
+          run={state.run}
+          status={state.status}
+          back={back}
+          picker={picker}
+        />
       )}
     </Screen>
   );
@@ -37,7 +44,7 @@ function activeHeading(role: Role, status: SeriesState["status"]) {
   return role === "host" ? "Laptop tests enabled" : "Running test";
 }
 
-function ActiveSeries({ role, state: { display, run, status } }: SeriesProps) {
+function ActiveSeries({ role, display, run, status }: ActiveSeriesProps) {
   const host = role === "host";
   return (
     <>
@@ -77,11 +84,13 @@ function readyHeading(role: Role, result: EndedSession["result"] | undefined) {
 
 function ReadySeries({
   role,
-  state,
+  display,
+  run,
+  status,
   back,
   picker,
-}: SeriesProps & { back: () => void; picker: RefObject<HTMLSelectElement | null> }) {
-  const ended = state.status.session.kind === "ended" ? state.status.session : undefined;
+}: ActiveSeriesProps & { back: () => void; picker: RefObject<HTMLSelectElement | null> }) {
+  const ended = status.session.kind === "ended" ? status.session : undefined;
   const result = ended?.result;
   return (
     <>
@@ -89,22 +98,13 @@ function ReadySeries({
         Test series · 1440p · 120 fps · 15 seconds
       </p>
       <Heading>{readyHeading(role, result)}</Heading>
-      {state.status.blocked ? (
+      {status.blocked ? (
         <Note>Check that both devices have stopped and reopen Stream I/O before testing again.</Note>
       ) : (
-        !result && <SeriesIntro role={role} display={state.display} picker={picker} />
+        !result && <SeriesIntro role={role} display={display} picker={picker} />
       )}
-      {ended && (
-        <SeriesResult
-          role={role}
-          session={ended}
-          settings={state.run.settings}
-          blocked={state.status.blocked}
-        />
-      )}
-      {!state.status.blocked && (
-        <SeriesActions role={role} run={state.run} hasResult={!!result} back={back} />
-      )}
+      {ended && <SeriesResult role={role} session={ended} settings={run.settings} blocked={status.blocked} />}
+      {!status.blocked && <SeriesActions role={role} run={run} hasResult={!!result} back={back} />}
     </>
   );
 }
@@ -222,6 +222,7 @@ function SeriesActions({
         : ([60, 120] as const).map((value) => (
             <Button
               key={value}
+              disabled={!run.canRun}
               variant={value === run.rate ? "primary" : "secondary"}
               onClick={() => run.start(value)}
             >
