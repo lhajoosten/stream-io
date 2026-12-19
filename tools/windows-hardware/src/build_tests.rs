@@ -27,6 +27,161 @@ fn write_file(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+type HostSources = [(&'static str, String, String); 4];
+
+fn commit_archive_fixture(root: &Path) -> Result<()> {
+    git(root, &["add", "."])?;
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "source",
+        ],
+    )?;
+    Ok(())
+}
+
+fn write_archive_sources(
+    root: &Path,
+    host: &str,
+    host_sources: &HostSources,
+    windows: bool,
+) -> Result<()> {
+    for (source, moved, selected) in host_sources {
+        write_file(&root.join(selected), source.as_bytes())?;
+        if host == LEGACY_HOST {
+            write_file(&root.join(moved).join("unrelated"), b"exclude")?;
+        }
+    }
+    let windows_neighbor = "crates/windows/src/unrelated.rs";
+    write_file(&root.join(windows_neighbor), b"exclude")?;
+    if windows {
+        for path in WINDOWS_SOURCES {
+            write_file(&root.join(path), path.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+fn archive_fixture(
+    root: &Path,
+    host: &str,
+    laptop: &str,
+    moved_sources: &[&str],
+    windows: bool,
+) -> Result<(String, HostSources)> {
+    git(root, &["init", "-q"])?;
+    git(root, &["config", "core.autocrlf", "true"])?;
+    let client = format!("{laptop}/src-tauri");
+    let host_sources = HOST_SOURCES.map(|source| {
+        let moved = format!("apps/host/src/bin/{source}");
+        let selected = if moved_sources.contains(&source) {
+            moved.clone()
+        } else {
+            format!("{host}/src/bin/{source}")
+        };
+        (source, moved, selected)
+    });
+    let neighbor = "apps/host/src/bin/stream-io-host/window/unrelated.rs";
+    let files = [
+        (format!("{host}/Cargo.toml"), "host"),
+        (format!("{host}/Cargo.lock"), "host lock\n"),
+        (neighbor.to_owned(), "exclude"),
+        (format!("{client}/Cargo.toml"), "client"),
+        (format!("{client}/Cargo.lock"), "client lock\n"),
+        (format!("{VIDEO}/tracked"), "video"),
+        (format!("{AUDIO}/tracked"), "audio"),
+        (format!("{INPUT}/tracked"), "input"),
+        (
+            "tools/windows-hardware/notices/tracked".to_owned(),
+            "notices",
+        ),
+        (
+            "tools/windows-packages/licenses/tracked".to_owned(),
+            "license",
+        ),
+        (format!("{TOOLS}/uninstall.cpp"), "launcher"),
+        (format!("{TOOLS}/uninstall.rc"), "resources"),
+        (PROBE.to_owned(), "preflight"),
+        (ROUTING.to_owned(), "routing"),
+        (
+            "prototypes/windows-dxgi-capture/host_routing.hpp".to_owned(),
+            "routing header",
+        ),
+    ];
+    let files = files
+        .into_iter()
+        .chain(DOCS.iter().map(|(_, path)| (path.to_string(), "doc")))
+        .chain(
+            SETUP_INPUTS
+                .iter()
+                .map(|name| (format!("{TOOLS}/{name}"), "setup")),
+        );
+    for (path, value) in files {
+        write_file(&root.join(path), value.as_bytes())?;
+    }
+    write_archive_sources(root, host, &host_sources, windows)?;
+    write_file(&root.join("unrelated"), b"exclude")?;
+    write_file(&root.join(".gitignore"), b"ignored\n")?;
+    write_file(&root.join(laptop).join("ignored"), b"exclude")?;
+    commit_archive_fixture(root)?;
+    Ok((client, host_sources))
+}
+
+fn verify_archived_sources(
+    archive: &Path,
+    host_sources: HostSources,
+    moved_sources: &[&str],
+    windows: bool,
+) -> Result<()> {
+    let neighbor = "apps/host/src/bin/stream-io-host/window/unrelated.rs";
+    let windows_neighbor = "crates/windows/src/unrelated.rs";
+    for (source, moved, selected) in host_sources {
+        assert_eq!(fs::read(archive.join(selected))?, source.as_bytes());
+        assert_eq!(
+            archive.join(moved).exists(),
+            moved_sources.contains(&source)
+        );
+    }
+    assert!(!archive.join(neighbor).exists());
+    assert!(!archive.join(windows_neighbor).exists());
+    for path in WINDOWS_SOURCES {
+        let archived = archive.join(path);
+        if windows {
+            assert_eq!(fs::read(archived)?, path.as_bytes());
+        } else {
+            assert!(!archived.exists());
+        }
+    }
+    Ok(())
+}
+
+fn dirty_archive_worktree(
+    root: &Path,
+    host: &str,
+    host_sources: &HostSources,
+    moved_sources: &[&str],
+) -> Result<()> {
+    write_file(&root.join(host).join("Cargo.lock"), b"stale working tree")?;
+    for (source, moved, selected) in host_sources {
+        write_file(&root.join(selected), b"stale working tree")?;
+        if host == HOST && !moved_sources.contains(source) {
+            write_file(&root.join(moved), b"untracked working tree")?;
+        }
+    }
+    for path in WINDOWS_SOURCES {
+        write_file(&root.join(path), b"stale working tree")?;
+    }
+    Ok(())
+}
+
 #[test]
 fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
     for (host, laptop, moved_sources, windows) in [
@@ -39,102 +194,13 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
     ] {
         let root = tempfile::tempdir()?;
         let root = root.path();
-        git(root, &["init", "-q"])?;
-        git(root, &["config", "core.autocrlf", "true"])?;
-        let client = format!("{laptop}/src-tauri");
-        let host_sources = HOST_SOURCES.map(|source| {
-            let moved = format!("apps/host/src/bin/{source}");
-            let selected = if moved_sources.contains(&source) {
-                moved.clone()
-            } else {
-                format!("{host}/src/bin/{source}")
-            };
-            (source, moved, selected)
-        });
-        let neighbor = "apps/host/src/bin/stream-io-host/window/unrelated.rs";
-        let files = [
-            (format!("{host}/Cargo.toml"), "host"),
-            (format!("{host}/Cargo.lock"), "host lock\n"),
-            (neighbor.to_owned(), "exclude"),
-            (format!("{client}/Cargo.toml"), "client"),
-            (format!("{client}/Cargo.lock"), "client lock\n"),
-            (format!("{VIDEO}/tracked"), "video"),
-            (format!("{AUDIO}/tracked"), "audio"),
-            (format!("{INPUT}/tracked"), "input"),
-            (
-                "tools/windows-hardware/notices/tracked".to_owned(),
-                "notices",
-            ),
-            (
-                "tools/windows-packages/licenses/tracked".to_owned(),
-                "license",
-            ),
-            (format!("{TOOLS}/uninstall.cpp"), "launcher"),
-            (format!("{TOOLS}/uninstall.rc"), "resources"),
-            (PROBE.to_owned(), "preflight"),
-            (ROUTING.to_owned(), "routing"),
-            (
-                "prototypes/windows-dxgi-capture/host_routing.hpp".to_owned(),
-                "routing header",
-            ),
-        ];
-        let files = files
-            .into_iter()
-            .chain(DOCS.iter().map(|(_, path)| (path.to_string(), "doc")))
-            .chain(
-                SETUP_INPUTS
-                    .iter()
-                    .map(|name| (format!("{TOOLS}/{name}"), "setup")),
-            );
-        for (path, value) in files {
-            write_file(&root.join(path), value.as_bytes())?;
-        }
-        for (source, moved, selected) in &host_sources {
-            write_file(&root.join(selected), source.as_bytes())?;
-            if host == LEGACY_HOST {
-                write_file(&root.join(moved).join("unrelated"), b"exclude")?;
-            }
-        }
-        let windows_neighbor = "crates/windows/src/unrelated.rs";
-        write_file(&root.join(windows_neighbor), b"exclude")?;
-        if windows {
-            for path in WINDOWS_SOURCES {
-                write_file(&root.join(path), path.as_bytes())?;
-            }
-        }
-        write_file(&root.join("unrelated"), b"exclude")?;
-        write_file(&root.join(".gitignore"), b"ignored\n")?;
-        write_file(&root.join(laptop).join("ignored"), b"exclude")?;
-        git(root, &["add", "."])?;
-        git(
-            root,
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-qm",
-                "source",
-            ],
-        )?;
+        let (client, host_sources) = archive_fixture(root, host, laptop, moved_sources, windows)?;
         let revision = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?;
         let revision = revision.trim();
         let selected = source_crates(root, revision)?;
         assert_eq!(selected.host, host);
         assert_eq!(selected.client, client);
-        write_file(&root.join(host).join("Cargo.lock"), b"stale working tree")?;
-        for (source, moved, selected) in &host_sources {
-            write_file(&root.join(selected), b"stale working tree")?;
-            if host == HOST && !moved_sources.contains(source) {
-                write_file(&root.join(moved), b"untracked working tree")?;
-            }
-        }
-        for path in WINDOWS_SOURCES {
-            write_file(&root.join(path), b"stale working tree")?;
-        }
+        dirty_archive_worktree(root, host, &host_sources, moved_sources)?;
         let archive = tempfile::tempdir()?;
         let mut log = Vec::new();
         archive_source(root, revision, &selected, archive.path(), &mut log)?;
@@ -146,23 +212,7 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
             fs::read(archive.path().join(&client).join("Cargo.lock"))?,
             b"client lock\n"
         );
-        for (source, moved, selected) in host_sources {
-            assert_eq!(fs::read(archive.path().join(selected))?, source.as_bytes());
-            assert_eq!(
-                archive.path().join(moved).exists(),
-                moved_sources.contains(&source)
-            );
-        }
-        assert!(!archive.path().join(neighbor).exists());
-        assert!(!archive.path().join(windows_neighbor).exists());
-        for path in WINDOWS_SOURCES {
-            let archived = archive.path().join(path);
-            if windows {
-                assert_eq!(fs::read(archived)?, path.as_bytes());
-            } else {
-                assert!(!archived.exists());
-            }
-        }
+        verify_archived_sources(archive.path(), host_sources, moved_sources, windows)?;
         assert!(
             archive
                 .path()
@@ -190,6 +240,18 @@ fn archive_uses_exact_git_tree_and_role_locks() -> Result<()> {
     Ok(())
 }
 
+fn append_helper_pins(data: &mut Vec<u8>, name: &str) {
+    if name == crate::WINDOW {
+        for (_, helper) in DESKTOP_PINS {
+            data.extend(digest(&image(helper)).to_ascii_uppercase().as_bytes());
+        }
+    } else {
+        for helper in [crate::WINDOW, "video-encode.exe", "video-decode.exe"] {
+            data.extend(digest(&image(helper)).as_bytes());
+        }
+    }
+}
+
 fn image(name: &str) -> Vec<u8> {
     let mut data = vec![0; 512];
     data[..2].copy_from_slice(b"MZ");
@@ -206,16 +268,7 @@ fn image(name: &str) -> Vec<u8> {
             b"--live-synthetic <index> --live-display <index> --live-display-session <index>",
         ),
         "dxgi-routing.exe" => data.extend(b"--check-host-routing scope=routing-only"),
-        crate::WINDOW => {
-            for (_, helper) in DESKTOP_PINS {
-                data.extend(digest(&image(helper)).to_ascii_uppercase().as_bytes());
-            }
-        }
-        crate::FIRST_RUN => {
-            for helper in [crate::WINDOW, "video-encode.exe", "video-decode.exe"] {
-                data.extend(digest(&image(helper)).as_bytes());
-            }
-        }
+        crate::WINDOW | crate::FIRST_RUN => append_helper_pins(&mut data, name),
         name if name.starts_with("video-share-") => {
             data.extend(b"--share-display-once --share-display-session")
         }
@@ -533,6 +586,65 @@ fn assert_setup_feature_command(command: &Command, root: &Path) {
     assert_eq!(command.get_current_dir(), Some(root));
 }
 
+fn check_built_binary(
+    bin: &str,
+    build_env: &BTreeMap<&str, &str>,
+    decoders: &[String],
+    window_built: &mut bool,
+    first_run_built: &mut bool,
+) {
+    match bin {
+        "stream-io-setup-window" => {
+            assert_eq!(
+                *decoders,
+                [
+                    "decode-1440",
+                    "decode-1440-120",
+                    "decode-1600-120",
+                    "decode-1800-120",
+                    "decode"
+                ]
+            );
+            for (key, name) in DESKTOP_PINS {
+                assert_eq!(build_env[key], digest(&image(name)).to_ascii_uppercase());
+            }
+            *window_built = true;
+        }
+        "stream-io-first-run" => {
+            assert!(*window_built);
+            for (key, name) in first_run_kit::MOTION_PINS {
+                assert_eq!(build_env[key], digest(&image(name)));
+            }
+            *first_run_built = true;
+        }
+        _ => assert!(!build_env.contains_key("STREAM_IO_SHARE_SHA256")),
+    }
+}
+
+fn check_build_environment<'a>(
+    command: &'a Command,
+    output: Output,
+) -> (Vec<u8>, BTreeMap<&'a str, &'a str>) {
+    let program = command.get_program().to_string_lossy();
+    let captured = match (program.as_ref(), output) {
+            ("cargo", Output::Capture) => b"stream-io-native-session feature \"setup-test\"\nstream-io-native-session feature \"live-test\"\n".to_vec(),
+            ("rustc", Output::Capture) => b"rustc 1.100.1 fixture\n".to_vec(),
+            ("node.exe", Output::Capture) => b"v24.22.3\n".to_vec(),
+            ("cmd.exe", Output::Capture) => b"11.19.1\n".to_vec(),
+            (_, Output::Inherit) => Vec::new(),
+            _ => panic!("Unexpected tool invocation {command:?}"),
+        };
+    let build_env: BTreeMap<_, _> = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?)))
+        .collect();
+    assert!(!build_env.contains_key("STREAM_IO_SYNTHETIC_KIT"));
+    assert!(!build_env.contains_key("_CL_"));
+    assert_eq!(build_env["NPM_CONFIG_OFFLINE"], "true");
+    assert_eq!(build_env["PACKAGING_TEST_INHERITED"], "preserved");
+    (captured, build_env)
+}
+
 #[test]
 fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> {
     let work = tempfile::tempdir()?;
@@ -574,22 +686,7 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
             .map(|arg| arg.to_string_lossy())
             .collect();
         let program = command.get_program().to_string_lossy();
-        let captured = match (program.as_ref(), output) {
-            ("cargo", Output::Capture) => b"stream-io-native-session feature \"setup-test\"\nstream-io-native-session feature \"live-test\"\n".to_vec(),
-            ("rustc", Output::Capture) => b"rustc 1.100.1 fixture\n".to_vec(),
-            ("node.exe", Output::Capture) => b"v24.22.3\n".to_vec(),
-            ("cmd.exe", Output::Capture) => b"11.19.1\n".to_vec(),
-            (_, Output::Inherit) => Vec::new(),
-            _ => panic!("Unexpected tool invocation {command:?}"),
-        };
-        let build_env: BTreeMap<_, _> = command
-            .get_envs()
-            .filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?)))
-            .collect();
-        assert!(!build_env.contains_key("STREAM_IO_SYNTHETIC_KIT"));
-        assert!(!build_env.contains_key("_CL_"));
-        assert_eq!(build_env["NPM_CONFIG_OFFLINE"], "true");
-        assert_eq!(build_env["PACKAGING_TEST_INHERITED"], "preserved");
+        let (captured, build_env) = check_build_environment(command, output);
         if program == "cl.exe" {
             profile_flags.extend(
                 args.iter()
@@ -628,32 +725,13 @@ fn hardware_build_pins_distinct_profiles_after_offline_compiles() -> Result<()> 
             assert!(args.contains(&TARGET.into()));
             for pair in args.windows(2).filter(|pair| pair[0] == "--bin") {
                 rust_bins.insert(pair[1].to_string());
-                match pair[1].as_ref() {
-                    "stream-io-setup-window" => {
-                        assert_eq!(
-                            decoders,
-                            [
-                                "decode-1440",
-                                "decode-1440-120",
-                                "decode-1600-120",
-                                "decode-1800-120",
-                                "decode"
-                            ]
-                        );
-                        for (key, name) in DESKTOP_PINS {
-                            assert_eq!(build_env[key], digest(&image(name)).to_ascii_uppercase());
-                        }
-                        window_built = true;
-                    }
-                    "stream-io-first-run" => {
-                        assert!(window_built);
-                        for (key, name) in first_run_kit::MOTION_PINS {
-                            assert_eq!(build_env[key], digest(&image(name)));
-                        }
-                        first_run_built = true;
-                    }
-                    _ => assert!(!build_env.contains_key("STREAM_IO_SHARE_SHA256")),
-                }
+                check_built_binary(
+                    &pair[1],
+                    &build_env,
+                    &decoders,
+                    &mut window_built,
+                    &mut first_run_built,
+                );
             }
         }
         Ok(captured)
@@ -786,12 +864,32 @@ fn package_refuses_dirty_source_or_existing_destination_before_starting_tools() 
     let target = parent.path().join("new");
     let mut run = |_: &mut Command, _: Output| panic!("Unexpected build command");
     let mut logs = Vec::new();
-    let error = package(root, &target, TAG, None, &mut run, &mut logs).unwrap_err();
+    let error = package(
+        PackageRequest {
+            root,
+            destination: &target,
+            tag: TAG,
+            expected_source: None,
+        },
+        &mut run,
+        &mut logs,
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("clean checkout"));
     assert!(!target.exists());
 
     fs::create_dir(&target)?;
-    let error = package(root, &target, TAG, None, &mut run, &mut logs).unwrap_err();
+    let error = package(
+        PackageRequest {
+            root,
+            destination: &target,
+            tag: TAG,
+            expected_source: None,
+        },
+        &mut run,
+        &mut logs,
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("new destination"));
     assert!(entries(&target)?.is_empty());
     assert!(logs.is_empty());
@@ -815,6 +913,11 @@ fn rejects_missing_wrong_and_unpinned_helpers_before_compiling_setup() -> Result
         assert!(format!("{error:#}").contains(name));
     }
 
+    Ok(())
+}
+
+#[test]
+fn rejects_mismatched_codec_profiles_and_routing_capabilities() -> Result<()> {
     for prefix in ["video-share-", "video-decode-"] {
         let profiles = ["1440", "1440-120", "1600-120", "1800-120"];
         for profile in profiles {
@@ -847,6 +950,11 @@ fn rejects_missing_wrong_and_unpinned_helpers_before_compiling_setup() -> Result
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_executables_and_unpinned_helpers() -> Result<()> {
     for (offset, marker) in [(68, "AMD64"), (156, "subsystem"), (232, "certificate")] {
         let mut data = image("video-decode.exe");
         data[offset] = 2;

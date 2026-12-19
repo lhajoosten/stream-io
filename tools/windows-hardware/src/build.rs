@@ -128,9 +128,8 @@ pub fn build_launcher(
     Ok(())
 }
 
-pub fn build(
+fn build_video(
     work: &Path,
-    crates: &SourceCrates,
     env: &Environment,
     run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
 ) -> Result<()> {
@@ -190,6 +189,16 @@ pub fn build(
         let target = format!("decode-{profile}");
         build_decoder(work, env, Some(&target), run)?;
     }
+    Ok(())
+}
+
+pub fn build(
+    work: &Path,
+    crates: &SourceCrates,
+    env: &Environment,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<()> {
+    build_video(work, env, run)?;
     check_setup_features(work, crates, env, run)?;
     build_programs(work, crates, env.clone(), true, run)?;
 
@@ -555,27 +564,49 @@ fn archive_source(
     Ok(())
 }
 
-pub fn package(
-    root: &Path,
-    destination: &Path,
-    tag: &str,
-    expected_source: Option<&str>,
-    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
-    log: &mut impl Write,
-) -> Result<()> {
+pub struct PackageRequest<'a> {
+    pub root: &'a Path,
+    pub destination: &'a Path,
+    pub tag: &'a str,
+    pub expected_source: Option<&'a str>,
+}
+
+fn validate_package_source(request: &PackageRequest<'_>) -> Result<(String, SourceCrates)> {
+    let PackageRequest {
+        root,
+        destination,
+        tag,
+        expected_source,
+    } = *request;
     require_new_destination(destination)?;
     ensure!(
         git(root, &["status", "--porcelain"])?.is_empty(),
         "Use a clean checkout"
     );
     let revision = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?;
-    let revision = revision.trim();
-    release::check_tag(tag, revision)?;
+    let revision = revision.trim().to_owned();
+    release::check_tag(tag, &revision)?;
     ensure!(
         expected_source.is_none_or(|value| value == revision),
         "Wrong source checkout"
     );
-    let crates = source_crates(root, revision)?;
+    let crates = source_crates(root, &revision)?;
+    Ok((revision, crates))
+}
+
+pub fn package(
+    request: PackageRequest<'_>,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+    log: &mut impl Write,
+) -> Result<()> {
+    let (revision, crates) = validate_package_source(&request)?;
+    let PackageRequest {
+        root,
+        destination,
+        tag,
+        ..
+    } = request;
+    let revision = revision.as_str();
     writeln!(
         log,
         "Building unsigned hardware preview {tag} at {revision}"

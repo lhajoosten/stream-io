@@ -74,13 +74,12 @@ fn read(path: &Path) -> Result<String> {
     Ok(text)
 }
 
-fn cargo(
+fn cargo_packages(
     work: &Path,
     crates: &SourceCrates,
     env: &Environment,
-    loader_sha: &str,
     run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
-) -> Result<String> {
+) -> Result<Vec<Package>> {
     let mut locals = BTreeMap::from([
         ("stream-io-audio-clock", AUDIO),
         ("stream-io-audio-output", "prototypes/windows-audio/output"),
@@ -150,19 +149,12 @@ fn cargo(
         local.iter().map(String::as_str).eq(locals.keys().copied()),
         "Incomplete local Cargo resolution"
     );
-    let packages: Vec<_> = registry.into_values().collect();
-    let mut extra =
-        vec!["Unmodified MPL-2.0 sources are available under the MPL at these URLs:".to_owned()];
-    for package in &packages {
-        if package.license.as_deref() == Some("MPL-2.0") {
-            extra.push(format!(
-                "https://crates.io/api/v1/crates/{}/{}/download",
-                package.name, package.version
-            ));
-        }
-    }
+    Ok(registry.into_values().collect())
+}
+
+fn cargo_extra_notices(packages: &[Package], extra: &mut Vec<String>) -> Result<Option<PathBuf>> {
     let mut loader = None;
-    for package in &packages {
+    for package in packages {
         let root = package
             .manifest_path
             .parent()
@@ -192,17 +184,10 @@ fn cargo(
         }
     }
 
-    let root_text = dependency_notices(
-        &serde_json::to_vec(&Metadata { packages })?,
-        &work.join(PORTABLE_SUPPLEMENTS),
-    )?;
-    let loader = loader.context("Review Microsoft WebView2 SDK version")?;
-    regular_file(&loader).context("Review changed Microsoft WebView2 loader")?;
-    ensure!(
-        digest(&fs::read(loader)?) == loader_sha,
-        "Review changed Microsoft WebView2 loader"
-    );
+    Ok(loader)
+}
 
+fn append_cargo_supplements(work: &Path, extra: &mut Vec<String>) -> Result<()> {
     let supplement = |name| read(&work.join(SUPPLEMENTS).join(name));
     extra.extend([
         "Additional copyright notices from ring, rustls-webpki and curve25519-dalek".to_owned(),
@@ -215,6 +200,41 @@ fn cargo(
         "Microsoft C++ Standard Library | Visual Studio 2022 17.14".to_owned(),
         supplement("MSVC-STL.txt")?,
     ]);
+    Ok(())
+}
+
+fn cargo(
+    work: &Path,
+    crates: &SourceCrates,
+    env: &Environment,
+    loader_sha: &str,
+    run: &mut impl FnMut(&mut Command, Output) -> Result<Vec<u8>>,
+) -> Result<String> {
+    let packages = cargo_packages(work, crates, env, run)?;
+    let mut extra =
+        vec!["Unmodified MPL-2.0 sources are available under the MPL at these URLs:".to_owned()];
+    for package in &packages {
+        if package.license.as_deref() == Some("MPL-2.0") {
+            extra.push(format!(
+                "https://crates.io/api/v1/crates/{}/{}/download",
+                package.name, package.version
+            ));
+        }
+    }
+    let loader = cargo_extra_notices(&packages, &mut extra)?;
+
+    let root_text = dependency_notices(
+        &serde_json::to_vec(&Metadata { packages })?,
+        &work.join(PORTABLE_SUPPLEMENTS),
+    )?;
+    let loader = loader.context("Review Microsoft WebView2 SDK version")?;
+    regular_file(&loader).context("Review changed Microsoft WebView2 loader")?;
+    ensure!(
+        digest(&fs::read(loader)?) == loader_sha,
+        "Review changed Microsoft WebView2 loader"
+    );
+
+    append_cargo_supplements(work, &mut extra)?;
     extra.insert(0, String::from_utf8(root_text)?);
     Ok(extra.join("\n"))
 }
@@ -352,18 +372,20 @@ impl PnpmDependencies {
     }
 }
 
-fn pnpm_web(work: &Path, ui: &Path, graph: &[u8]) -> Result<String> {
-    let projects: Vec<PnpmDependencies> = serde_json::from_slice(graph)?;
-    let [project] = projects.as_slice() else {
-        anyhow::bail!("Expected one locked frontend project");
-    };
-    let mut production = BTreeMap::new();
-    project.closure(&mut production)?;
-    ensure!(
-        production.keys().copied().collect::<BTreeSet<_>>() == BTreeSet::from(PRODUCTION),
-        "Review changed frontend dependencies"
-    );
+fn pnpm_package_root(
+    name: &str,
+    package: Option<&&PnpmPackage>,
+    modules: &Path,
+    vite_modules: &Path,
+) -> Result<PathBuf> {
+    Ok(match package {
+        Some(package) => package.path.canonicalize()?,
+        None if matches!(name, "rollup" | "esbuild") => vite_modules.join(name).canonicalize()?,
+        None => modules.join(name).canonicalize()?,
+    })
+}
 
+fn pnpm_notice_lines(ui: &Path, production: &BTreeMap<&str, &PnpmPackage>) -> Result<Vec<String>> {
     let modules = ui.join("node_modules").canonicalize()?;
     let vite = modules.join("vite").canonicalize()?;
     let vite_modules = vite.parent().context("Missing Vite dependency directory")?;
@@ -375,13 +397,7 @@ fn pnpm_web(work: &Path, ui: &Path, graph: &[u8]) -> Result<String> {
         .collect::<BTreeSet<_>>()
     {
         let package = production.get(name);
-        let root = match package {
-            Some(package) => package.path.canonicalize()?,
-            None if matches!(name, "rollup" | "esbuild") => {
-                vite_modules.join(name).canonicalize()?
-            }
-            None => modules.join(name).canonicalize()?,
-        };
+        let root = pnpm_package_root(name, package, &modules, vite_modules)?;
         ensure!(
             root.starts_with(&modules),
             "Unexpected frontend package location for {name}"
@@ -394,6 +410,22 @@ fn pnpm_web(work: &Path, ui: &Path, graph: &[u8]) -> Result<String> {
             &mut lines,
         )?;
     }
+    Ok(lines)
+}
+
+fn pnpm_web(work: &Path, ui: &Path, graph: &[u8]) -> Result<String> {
+    let projects: Vec<PnpmDependencies> = serde_json::from_slice(graph)?;
+    let [project] = projects.as_slice() else {
+        anyhow::bail!("Expected one locked frontend project");
+    };
+    let mut production = BTreeMap::new();
+    project.closure(&mut production)?;
+    ensure!(
+        production.keys().copied().collect::<BTreeSet<_>>() == BTreeSet::from(PRODUCTION),
+        "Review changed frontend dependencies"
+    );
+
+    let lines = pnpm_notice_lines(ui, &production)?;
     web_footer(work, lines)
 }
 

@@ -133,14 +133,23 @@ fn payload(source: &Path, work: &Path, role: Role, version: Version) -> Result<P
     Ok(files)
 }
 
+struct SetupSources<'a> {
+    source: &'a Path,
+    work: &'a Path,
+    compiler: &'a Path,
+}
+
 fn compile_setup(
-    source: &Path,
-    work: &Path,
+    sources: &SetupSources<'_>,
     role: Role,
     version: Version,
-    compiler: &Path,
     runner: &mut impl Runner,
 ) -> Result<Fixture> {
+    let SetupSources {
+        source,
+        work,
+        compiler,
+    } = *sources;
     let label = role.label();
     let tag = version.tag();
     let folder = work.join(label).join(tag);
@@ -192,8 +201,13 @@ impl Installation {
         compiler: &Path,
         runner: &mut impl Runner,
     ) -> Result<Self> {
-        let old = compile_setup(source, work, profile.role, Version::Old, compiler, runner)?;
-        let new = compile_setup(source, work, profile.role, Version::New, compiler, runner)?;
+        let sources = SetupSources {
+            source,
+            work,
+            compiler,
+        };
+        let old = compile_setup(&sources, profile.role, Version::Old, runner)?;
+        let new = compile_setup(&sources, profile.role, Version::New, runner)?;
         Ok(Self { profile, old, new })
     }
 
@@ -304,6 +318,30 @@ impl Installation {
     }
 }
 
+fn prepare_pairing_data(data: &Path) -> Result<PathBuf> {
+    let pair = data.join("Pair");
+    let marker = pair.join("synthetic.txt");
+    fs::create_dir(data)?;
+    fs::create_dir(&pair)?;
+    fs::write(&marker, KEEP)?;
+    Ok(marker)
+}
+
+fn upgrade_and_remove(
+    host: &Installation,
+    laptop: &Installation,
+    probe: &Path,
+    runner: &mut impl Runner,
+) -> Result<()> {
+    host.install(Version::New, runner)?;
+    laptop.verify(Version::Old, runner)?;
+    laptop.install(Version::New, runner)?;
+    host.remove(probe, runner)?;
+    laptop.verify(Version::New, runner)?;
+    laptop.remove(probe, runner)?;
+    Ok(())
+}
+
 fn exercise(
     host: &Installation,
     laptop: &Installation,
@@ -314,24 +352,15 @@ fn exercise(
     for item in [host, laptop] {
         item.profile.clean(runner)?;
     }
-    let pair = data.join("Pair");
-    let marker = pair.join("synthetic.txt");
-    fs::create_dir(data)?;
-    fs::create_dir(&pair)?;
-    fs::write(&marker, KEEP)?;
+    let marker = prepare_pairing_data(data)?;
     for item in [host, laptop] {
         item.cancel(probe, runner)?;
         item.install(Version::Old, runner)?;
     }
-    host.install(Version::New, runner)?;
-    laptop.verify(Version::Old, runner)?;
-    laptop.install(Version::New, runner)?;
-    host.remove(probe, runner)?;
-    laptop.verify(Version::New, runner)?;
-    laptop.remove(probe, runner)?;
+    upgrade_and_remove(host, laptop, probe, runner)?;
     ensure!(fs::read(&marker)? == KEEP, "Pairing data changed");
     fs::remove_file(marker)?;
-    fs::remove_dir(pair)?;
+    fs::remove_dir(data.join("Pair"))?;
     fs::remove_dir(data)?;
     Ok(())
 }

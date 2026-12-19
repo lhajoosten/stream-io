@@ -183,10 +183,12 @@ pub(crate) mod isolated {
         let programs = known_folder(&FOLDERID_Programs)?;
         let paths = isolated_profile(
             scratch,
-            &profile,
-            &local,
-            &roaming,
-            &programs,
+            ProfileFolders {
+                profile: &profile,
+                local: &local,
+                roaming: &roaming,
+                programs: &programs,
+            },
             |name| env::var_os(name),
             native::same_folder,
         )?;
@@ -254,15 +256,26 @@ fn empty_scratch(scratch: &Path, is_local_dir: impl FnOnce(&Path) -> Result<bool
 }
 
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+struct ProfileFolders<'a> {
+    profile: &'a Path,
+    local: &'a Path,
+    roaming: &'a Path,
+    programs: &'a Path,
+}
+
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 fn isolated_profile(
     scratch: &Path,
-    profile: &Path,
-    local: &Path,
-    roaming: &Path,
-    programs: &Path,
+    folders: ProfileFolders<'_>,
     value: impl Fn(&str) -> Option<OsString>,
     same_path: impl Fn(&Path, &Path) -> bool,
 ) -> Result<InstallerPaths> {
+    let ProfileFolders {
+        profile,
+        local,
+        roaming,
+        programs,
+    } = folders;
     for (name, path) in [
         ("USERPROFILE", profile),
         ("LOCALAPPDATA", local),
@@ -494,80 +507,110 @@ pub fn smoke(root: &Path, folder: &Path, tag: &str) -> Result<()> {
         .into_iter()
         .find_map(|(name, bytes)| (name == INVENTORY).then_some(bytes))
         .context("Missing verified inventory")?;
-    check_installers(&hosted, folder, tag, revision, &manifest, &mut Real)
+    check_installers(
+        &InstallerCheck {
+            hosted: &hosted,
+            folder,
+            tag,
+            revision,
+            manifest: &manifest,
+        },
+        &mut Real,
+    )
 }
 
-fn check_installers(
-    hosted: &InstallerPaths,
-    folder: &Path,
-    tag: &str,
-    revision: &str,
-    manifest: &[u8],
+struct InstallerCheck<'a> {
+    hosted: &'a InstallerPaths,
+    folder: &'a Path,
+    tag: &'a str,
+    revision: &'a str,
+    manifest: &'a [u8],
+}
+
+fn check_installed_role(
+    check: &InstallerCheck<'_>,
+    role: Role,
     runner: &mut impl Runner,
-) -> Result<()> {
+) -> Result<Hashes> {
+    let InstallerCheck {
+        hosted,
+        folder,
+        manifest,
+        ..
+    } = *check;
+    let profile = hosted.profile(role);
+    profile.clean(runner)?;
+    let installer = folder.join(crate::SETUP);
+    checked(
+        runner,
+        Command::new(installer).arg(format!("/silent-{}", role.id())),
+        Duration::from_secs(180),
+    )?;
+    ensure!(
+        profile.registered(runner)?,
+        "Expected a per-user uninstall entry"
+    );
+    profile.check_registered_uninstaller(runner)?;
+    let app_link = format!("Stream-IO {}.lnk", role.label());
+    let files = role.payload();
+    profile.check_entries(
+        files.iter().copied().chain([INVENTORY]),
+        &[&app_link, "Start Here.lnk", "Stream-IO Uninstaller.lnk"],
+    )?;
+    ensure!(
+        fs::read(profile.app.join(INVENTORY))? == manifest,
+        "Wrong installed inventory"
+    );
+    let installed = files
+        .into_iter()
+        .map(|name| Ok((name.to_owned(), digest(&fs::read(profile.app.join(name))?))))
+        .collect::<Result<Hashes>>()?;
+    verify_pins(&profile.app, role, &installed)?;
+    let expected = format!("{}  {}/{LAUNCHER}", installed[LAUNCHER], role.id());
+    ensure!(
+        manifest
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == expected.as_bytes()),
+        "Wrong installed removal launcher"
+    );
+    let invalid = runner.run(
+        Command::new(profile.launcher()).arg("/SILENT"),
+        Duration::from_secs(15),
+    )?;
+    ensure!(invalid == 2, "Launcher accepted arbitrary arguments");
+    let log = profile.app.join(UNINSTALL_LOG);
+    let backup = profile.app.join("test-uninstall-log.dat");
+    fs::rename(&log, &backup)?;
+    let missing = runner.run(
+        Command::new(profile.launcher()).args(SILENT),
+        Duration::from_secs(15),
+    );
+    fs::rename(backup, log).context("Could not restore the uninstall log")?;
+    ensure!(missing? == 1, "Launcher accepted a missing uninstall log");
+    fs::write(profile.app.join(SMOKE_MARKER), UNMANAGED)?;
+    profile.uninstall(runner, SMOKE_MARKER, Duration::from_secs(180))?;
+    println!(
+        "Checked {} per-user install, shortcuts, file list and removal",
+        role.id()
+    );
+    Ok(installed)
+}
+
+fn check_installers(check: &InstallerCheck<'_>, runner: &mut impl Runner) -> Result<()> {
+    let InstallerCheck {
+        hosted,
+        tag,
+        revision,
+        manifest,
+        ..
+    } = *check;
     // Check both roles before mutating either one.
     for role in Role::ALL {
         hosted.profile(role).clean(runner)?;
     }
     let mut hashes = BTreeMap::new();
     for role in Role::ALL {
-        let profile = hosted.profile(role);
-        profile.clean(runner)?;
-        let installer = folder.join(crate::SETUP);
-        checked(
-            runner,
-            Command::new(installer).arg(format!("/silent-{}", role.id())),
-            Duration::from_secs(180),
-        )?;
-        ensure!(
-            profile.registered(runner)?,
-            "Expected a per-user uninstall entry"
-        );
-        profile.check_registered_uninstaller(runner)?;
-        let app_link = format!("Stream-IO {}.lnk", role.label());
-        let files = role.payload();
-        profile.check_entries(
-            files.iter().copied().chain([INVENTORY]),
-            &[&app_link, "Start Here.lnk", "Stream-IO Uninstaller.lnk"],
-        )?;
-        ensure!(
-            fs::read(profile.app.join(INVENTORY))? == manifest,
-            "Wrong installed inventory"
-        );
-        let installed = files
-            .into_iter()
-            .map(|name| Ok((name.to_owned(), digest(&fs::read(profile.app.join(name))?))))
-            .collect::<Result<Hashes>>()?;
-        verify_pins(&profile.app, role, &installed)?;
-        let expected = format!("{}  {}/{LAUNCHER}", installed[LAUNCHER], role.id());
-        ensure!(
-            manifest
-                .split(|byte| *byte == b'\n')
-                .any(|line| line == expected.as_bytes()),
-            "Wrong installed removal launcher"
-        );
-        hashes.insert(role, installed);
-
-        let invalid = runner.run(
-            Command::new(profile.launcher()).arg("/SILENT"),
-            Duration::from_secs(15),
-        )?;
-        ensure!(invalid == 2, "Launcher accepted arbitrary arguments");
-        let log = profile.app.join(UNINSTALL_LOG);
-        let backup = profile.app.join("test-uninstall-log.dat");
-        fs::rename(&log, &backup)?;
-        let missing = runner.run(
-            Command::new(profile.launcher()).args(SILENT),
-            Duration::from_secs(15),
-        );
-        fs::rename(backup, log).context("Could not restore the uninstall log")?;
-        ensure!(missing? == 1, "Launcher accepted a missing uninstall log");
-        fs::write(profile.app.join(SMOKE_MARKER), UNMANAGED)?;
-        profile.uninstall(runner, SMOKE_MARKER, Duration::from_secs(180))?;
-        println!(
-            "Checked {} per-user install, shortcuts, file list and removal",
-            role.id()
-        );
+        hashes.insert(role, check_installed_role(check, role, runner)?);
     }
     ensure!(
         inventory(revision, tag, &hashes)? == manifest,
