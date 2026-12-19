@@ -1089,3 +1089,6 @@ fn shared_command_cases_cover_roles_and_worker_states() {
         );
     }
 }
+
+#[path = "desktop_transition_tests.rs"]
+mod transitions;
