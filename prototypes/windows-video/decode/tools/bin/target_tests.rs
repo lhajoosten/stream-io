@@ -152,6 +152,47 @@ fn invalid_options_never_launch_decoder() {
 }
 
 #[test]
+fn options_preserve_inline_values_and_reject_values_for_flags() {
+    let config = parse_args(&[
+        "--decoder=first.exe",
+        "--decoder=second.exe",
+        "--adapter-index=0002",
+        "--fixture-dir=.",
+        "--show-final-ms=100",
+        "--show-final-ms=5000",
+    ])
+    .unwrap();
+    assert_eq!(config.decoder, PathBuf::from("second.exe"));
+    match config.action {
+        Action::Replay {
+            adapter,
+            display: Some(Display::Final(duration)),
+            ..
+        } => {
+            assert_eq!(adapter, "2");
+            assert_eq!(duration, "5000");
+        }
+        _ => panic!("expected final preview"),
+    }
+    for flag in [
+        "--list-adapters=",
+        "--show-window60=",
+        "--show-continuous60=1",
+    ] {
+        assert!(
+            parse_args(&["--decoder=x.exe", flag])
+                .unwrap_err()
+                .to_string()
+                .contains("unrecognized option")
+        );
+    }
+    assert_eq!(
+        parse_args(&["--decoder"]).unwrap_err().to_string(),
+        "missing option value"
+    );
+}
+
+#[test]
 fn missing_pins_never_launch_decoder() {
     let folder = tempfile::tempdir().unwrap();
     let decoder = folder.path().join("mock.exe");

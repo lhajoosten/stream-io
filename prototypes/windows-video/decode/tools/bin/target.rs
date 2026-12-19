@@ -114,56 +114,115 @@ fn preview_duration(value: OsString) -> Result<String> {
     Ok(value)
 }
 
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Config> {
-    let mut decoder = None;
-    let mut list = false;
-    let mut adapter = None;
-    let mut fixture = None;
-    let mut display = None;
-    while let Some(option) = args.next() {
-        let (key, inline) = option
-            .to_str()
-            .and_then(|option| option.split_once('='))
-            .map_or((option.as_os_str(), None), |(key, value)| {
-                (OsStr::new(key), Some(OsString::from(value)))
-            });
-        let mut value = || {
-            inline
-                .clone()
-                .or_else(|| args.next())
-                .ok_or("missing option value")
-        };
-        let requested_display = match key.to_str() {
-            Some("--decoder") => {
-                decoder = Some(value()?.into());
-                None
-            }
-            Some("--list-adapters") if inline.is_none() => {
-                list = true;
-                None
-            }
-            Some("--adapter-index") => {
-                adapter = Some(adapter_index(&value()?)?);
-                None
-            }
-            Some("--fixture-dir") => {
-                fixture = Some(value()?.into());
-                None
-            }
-            Some("--show-final-ms") => Some(Display::Final(preview_duration(value()?)?)),
-            Some("--show-continuous60") if inline.is_none() => Some(Display::Continuous),
-            Some("--show-window60") if inline.is_none() => Some(Display::Window),
-            _ => return Err(format!("unrecognized option {}", option.to_string_lossy()).into()),
-        };
-        if let Some(requested) = requested_display {
-            if let Some(previous) = &display
-                && std::mem::discriminant(previous) != std::mem::discriminant(&requested)
-            {
-                return Err("select only one preview mode".into());
-            }
-            display = Some(requested);
-        }
+#[derive(Default)]
+struct ParseState {
+    decoder: Option<PathBuf>,
+    list: bool,
+    adapter: Option<String>,
+    fixture: Option<PathBuf>,
+    display: Option<Display>,
+}
+
+enum ParsedOption {
+    Decoder(PathBuf),
+    List,
+    Adapter(String),
+    Fixture(PathBuf),
+    Display(Display),
+}
+
+enum OptionKind {
+    Value(ValueKind),
+    List,
+    Continuous,
+    Window,
+}
+
+enum ValueKind {
+    Decoder,
+    Adapter,
+    Fixture,
+    Final,
+}
+
+fn option_kind(key: &OsStr, inline: bool) -> Option<OptionKind> {
+    match key.to_str() {
+        Some("--decoder") => Some(OptionKind::Value(ValueKind::Decoder)),
+        Some("--list-adapters") if !inline => Some(OptionKind::List),
+        Some("--adapter-index") => Some(OptionKind::Value(ValueKind::Adapter)),
+        Some("--fixture-dir") => Some(OptionKind::Value(ValueKind::Fixture)),
+        Some("--show-final-ms") => Some(OptionKind::Value(ValueKind::Final)),
+        Some("--show-continuous60") if !inline => Some(OptionKind::Continuous),
+        Some("--show-window60") if !inline => Some(OptionKind::Window),
+        _ => None,
     }
+}
+
+fn parse_option(option: &OsStr, args: &mut impl Iterator<Item = OsString>) -> Result<ParsedOption> {
+    let (key, inline) = option
+        .to_str()
+        .and_then(|option| option.split_once('='))
+        .map_or((option, None), |(key, value)| {
+            (OsStr::new(key), Some(OsString::from(value)))
+        });
+    let kind = option_kind(key, inline.is_some())
+        .ok_or_else(|| format!("unrecognized option {}", option.to_string_lossy()))?;
+    match kind {
+        OptionKind::List => Ok(ParsedOption::List),
+        OptionKind::Continuous => Ok(ParsedOption::Display(Display::Continuous)),
+        OptionKind::Window => Ok(ParsedOption::Display(Display::Window)),
+        OptionKind::Value(kind) => parse_option_value(
+            kind,
+            inline
+                .or_else(|| args.next())
+                .ok_or("missing option value")?,
+        ),
+    }
+}
+
+fn parse_option_value(kind: ValueKind, value: OsString) -> Result<ParsedOption> {
+    match kind {
+        ValueKind::Decoder => Ok(ParsedOption::Decoder(value.into())),
+        ValueKind::Adapter => Ok(ParsedOption::Adapter(adapter_index(&value)?)),
+        ValueKind::Fixture => Ok(ParsedOption::Fixture(value.into())),
+        ValueKind::Final => Ok(ParsedOption::Display(Display::Final(preview_duration(
+            value,
+        )?))),
+    }
+}
+
+impl ParseState {
+    fn apply(&mut self, option: ParsedOption) -> Result<()> {
+        match option {
+            ParsedOption::Decoder(decoder) => self.decoder = Some(decoder),
+            ParsedOption::List => self.list = true,
+            ParsedOption::Adapter(adapter) => self.adapter = Some(adapter),
+            ParsedOption::Fixture(fixture) => self.fixture = Some(fixture),
+            ParsedOption::Display(requested) => {
+                if let Some(previous) = &self.display
+                    && std::mem::discriminant(previous) != std::mem::discriminant(&requested)
+                {
+                    return Err("select only one preview mode".into());
+                }
+                self.display = Some(requested);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Config> {
+    let mut state = ParseState::default();
+    while let Some(option) = args.next() {
+        state.apply(parse_option(&option, &mut args)?)?;
+    }
+    let ParseState {
+        decoder,
+        list,
+        adapter,
+        fixture,
+        display,
+    } = state;
     let decoder = decoder.ok_or("--decoder is required")?;
     let action = match (list, adapter, fixture, display) {
         (true, None, None, None) => Action::List,
@@ -186,14 +245,8 @@ enum TargetError {
     Other(Box<dyn std::error::Error>),
 }
 
-fn target(
-    config: Config,
-    read: impl FnOnce(&Path) -> Result<Vec<u8>>,
-    mut run: impl FnMut(&Path, &[&str], Option<&[u8]>, Duration) -> io::Result<i32>,
-    mut stdout: impl Write,
-) -> std::result::Result<i32, TargetError> {
-    let decoder = config
-        .decoder
+fn validate_decoder(decoder: &Path) -> std::result::Result<PathBuf, TargetError> {
+    let decoder = decoder
         .canonicalize()
         .map_err(|error| TargetError::Other(error.into()))?;
     if !decoder.is_file()
@@ -205,6 +258,16 @@ fn target(
             "--decoder must be a regular .exe file".into(),
         ));
     }
+    Ok(decoder)
+}
+
+fn target(
+    config: Config,
+    read: impl FnOnce(&Path) -> Result<Vec<u8>>,
+    mut run: impl FnMut(&Path, &[&str], Option<&[u8]>, Duration) -> io::Result<i32>,
+    mut stdout: impl Write,
+) -> std::result::Result<i32, TargetError> {
+    let decoder = validate_decoder(&config.decoder)?;
     let mut native = |args: &[&str], payload, timeout| {
         run(&decoder, args, payload, timeout).map_err(|error| {
             if error.kind() == io::ErrorKind::TimedOut {
