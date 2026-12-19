@@ -228,7 +228,7 @@ fn timing(window: &Window<'_>, bounds: [u64; 2]) -> Option<Value> {
     }))
 }
 
-fn report(data: &Value, bitrate: u16) -> Result<Value> {
+pub(crate) fn report(data: &Value, bitrate: u16) -> Result<Value> {
     fields(
         data,
         &["profile", "delivery", "schedule", "motion"],

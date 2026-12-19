@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::ser::{Formatter, Serializer};
 
-use crate::{calibrate, delivery, delivery_1440, endurance, score, score_1440, simulate};
+use crate::{calibrate, delivery, delivery_1440, endurance, packaged, score, score_1440, simulate};
 
 const USAGE: &str = "Usage: latency-score <command> [arguments]
 
@@ -17,6 +17,7 @@ Commands:
   delivery-1440p120 <input.json> <60|120>
   delivery <delivery.json>
   endurance <original-directory> [repeat-directory]
+  packaged-1440p120 <candidate-directory> <60|120> [baseline-directory]
   simulate-endurance
 ";
 
@@ -27,6 +28,7 @@ enum Command {
     Delivery(PathBuf),
     Delivery1440(PathBuf, u16),
     Endurance(PathBuf, Option<PathBuf>),
+    Packaged(PathBuf, u16, Option<PathBuf>),
     Simulate,
 }
 
@@ -49,6 +51,9 @@ fn help(command: &str) -> Option<&'static str> {
         ),
         "endurance" => Some(
             "Usage: latency-score endurance <original-directory> [repeat-directory]\n\nReconcile an offline 1080p60 gameplay attempt and an optional independent repeat.\n",
+        ),
+        "packaged-1440p120" => Some(
+            "Usage: latency-score packaged-1440p120 <candidate-directory> <60|120> [baseline-directory]\n\nAssess a packaged candidate and optional qualified baseline.\n",
         ),
         "simulate-endurance" => Some(
             "Usage: latency-score simulate-endurance\n\nGenerate two disposable simulated hours and reconcile them.\n",
@@ -111,6 +116,28 @@ fn parse_1440(name: &str, path: OsString, rate: &OsStr) -> Option<Command> {
 
 fn parse(name: &str, args: Vec<OsString>) -> Option<Command> {
     let (positional, mode) = scan_options(name, args)?;
+    if name == "packaged-1440p120" {
+        return parse_packaged(positional);
+    }
+    parse_existing(name, positional, mode)
+}
+
+fn parse_packaged(positional: Vec<OsString>) -> Option<Command> {
+    let mut positional = positional.into_iter();
+    let first = positional.next()?;
+    let second = positional.next()?;
+    let baseline = positional.next();
+    if positional.next().is_some() {
+        return None;
+    }
+    Some(Command::Packaged(
+        first.into(),
+        bitrate(&second)?,
+        baseline.map(PathBuf::from),
+    ))
+}
+
+fn parse_existing(name: &str, positional: Vec<OsString>, mode: calibrate::Mode) -> Option<Command> {
     let mut positional = positional.into_iter();
     let first = positional.next();
     let second = positional.next();
@@ -210,6 +237,13 @@ fn run(command: Command) -> Result<(Value, Format), String> {
         Command::Endurance(original, repeat) => endurance::run(&original, repeat.as_deref())
             .map(|report| (report, Format::Pretty))
             .map_err(|_| "Invalid endurance bundle. Check run.json and the scorer inputs.".into()),
+        Command::Packaged(candidate, rate, baseline) => {
+            packaged::run(&candidate, rate, baseline.as_deref())
+                .map(|report| (report, Format::Pretty))
+                .map_err(|_| {
+                    "Invalid packaged bundle. Check run.json and the scorer inputs.".into()
+                })
+        }
         Command::Simulate => simulate::run()
             .map(|report| (report, Format::Pretty))
             .map_err(|_| "Could not reconcile the synthetic endurance bundles.".into()),
