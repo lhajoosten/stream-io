@@ -6,7 +6,9 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::ser::{Formatter, Serializer};
 
-use crate::{calibrate, delivery, delivery_1440, endurance, packaged, score, score_1440, simulate};
+use crate::{
+    calibrate, delivery, delivery_1440, endurance, packaged, score, score_1440, simulate, startup,
+};
 
 const USAGE: &str = "Usage: latency-score <command> [arguments]
 
@@ -18,6 +20,7 @@ Commands:
   delivery <delivery.json>
   endurance <original-directory> [repeat-directory]
   packaged-1440p120 <candidate-directory> <60|120> [baseline-directory]
+  startup-1440p120 <input.json> <60|120>
   simulate-endurance
 ";
 
@@ -29,6 +32,7 @@ enum Command {
     Delivery1440(PathBuf, u16),
     Endurance(PathBuf, Option<PathBuf>),
     Packaged(PathBuf, u16, Option<PathBuf>),
+    Startup(PathBuf, u16),
     Simulate,
 }
 
@@ -54,6 +58,9 @@ fn help(command: &str) -> Option<&'static str> {
         ),
         "packaged-1440p120" => Some(
             "Usage: latency-score packaged-1440p120 <candidate-directory> <60|120> [baseline-directory]\n\nAssess a packaged candidate and optional qualified baseline.\n",
+        ),
+        "startup-1440p120" => Some(
+            "Usage: latency-score startup-1440p120 <input.json> <60|120>\n\nScore offline saved-pair startup attempts for one bitrate.\n",
         ),
         "simulate-endurance" => Some(
             "Usage: latency-score simulate-endurance\n\nGenerate two disposable simulated hours and reconcile them.\n",
@@ -110,6 +117,7 @@ fn parse_1440(name: &str, path: OsString, rate: &OsStr) -> Option<Command> {
     match name {
         "score-1440p120" => Some(Command::Score1440(path.into(), bitrate)),
         "delivery-1440p120" => Some(Command::Delivery1440(path.into(), bitrate)),
+        "startup-1440p120" => Some(Command::Startup(path.into(), bitrate)),
         _ => None,
     }
 }
@@ -146,7 +154,7 @@ fn parse_existing(name: &str, positional: Vec<OsString>, mode: calibrate::Mode) 
     }
     match (name, first, second) {
         ("score", Some(path), None) => Some(Command::Score(path.into())),
-        ("score-1440p120" | "delivery-1440p120", Some(path), Some(rate)) => {
+        ("score-1440p120" | "delivery-1440p120" | "startup-1440p120", Some(path), Some(rate)) => {
             parse_1440(name, path, &rate)
         }
         ("calibrate", Some(path), None) => Some(Command::Calibrate(path.into(), mode)),
@@ -244,6 +252,11 @@ fn run(command: Command) -> Result<(Value, Format), String> {
                     "Invalid packaged bundle. Check run.json and the scorer inputs.".into()
                 })
         }
+        Command::Startup(path, rate) => startup::run(&path, rate)
+            .map(|report| (report, Format::Pretty))
+            .map_err(|_| {
+                "Invalid startup file. Check the schema, limits and attempt history.".into()
+            }),
         Command::Simulate => simulate::run()
             .map(|report| (report, Format::Pretty))
             .map_err(|_| "Could not reconcile the synthetic endurance bundles.".into()),

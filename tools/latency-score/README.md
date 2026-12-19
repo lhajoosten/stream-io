@@ -249,3 +249,41 @@ This is an offline conditional assessment. Digests and
 attestations cannot prove provenance, completeness, actual installation or
 clock quality. Preserve approved procedures, original evidence and failed
 attempts. Hardware acceptance and independent reproduction remain unverified.
+
+## Offline saved-pair startup scoring
+
+`startup-1440p120 <input.json> <60|120>` scores one bitrate independently.
+It accepts at most 1 MiB and 1,000 attempts, with the strict JSON rules used by
+other scorers. The root has exactly `bitrate_mbps` (matching the selected
+profile), `scope` (`simulated` or `windows_lan`), and `attempts`. Every attempt
+has a unique unsigned integer `id`, `group` (`cold` or `warm`), `outcome`
+(`success`, `denied`, `timeout`, or `incomplete`), `approval` (`required`,
+`not_required`, or `unknown`), `unexpected_retries`, `unexpected_timeouts`,
+`single_clock`, `saved_pair`, `display_qualified`, and `markers`. Counts and
+booleans may be null when unknown. The last three booleans are operator
+attestations. Only true supports scoring. `display_qualified` must be supported
+by evidence of the first qualified display, not merely a decoder receipt.
+
+`markers` contains exactly `connect`, `discovery`, `tcp`, `authentication`,
+`approval_start`, `approval_end`, `helper`, `decode`, `display`, and `end`.
+Each is an unsigned integer nanosecond reading on the **same monotonic clock**,
+or null when missing. They must be in the listed order. Connect begins the
+attempt, the named stages mark their completion, and end records termination.
+For success, end equals display. Approval start and end bracket only the
+measured human wait. Set both to null for `not_required`. An `unknown` approval state or missing
+required markers prevent scoring. Do not combine unsynchronized host and
+client timestamps. Raw evidence must substantiate the timeline and attestations.
+
+The report retains each history, gaps, wall time and stage durations. It
+subtracts only measured human approval time and reports nearest-rank p95 for
+cold, warm and combined scored successes. A conditional pass needs at least 20
+complete attempts, including both groups, combined p95 at most two seconds,
+and no denial, timeout, unexpected retry or unexpected timeout. A denial, timeout, unexpected retry or unexpected timeout fails even when the
+sample is too small or a group is missing. A percentile can fail only when the
+sample has at least 20 attempts and includes both groups. With that sample,
+missing times are treated optimistically for a failure verdict. The percentile
+fails only if even treating every unscored attempt as fast cannot bring it
+within the limit. Otherwise missing markers, unknown counts, incomplete attempts,
+too few attempts or a missing group leave the result unverified.
+The scorer does not establish hardware acceptance or production provenance.
+Retain failed attempts and independently verify the procedure and evidence.
