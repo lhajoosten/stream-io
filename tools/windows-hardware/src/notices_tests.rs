@@ -15,6 +15,89 @@ struct Fixture {
     calls: RefCell<Vec<String>>,
 }
 
+fn cargo_fixture(root: &Path, crates: &SourceCrates) -> Result<Vec<Package>> {
+    let mut packages = Vec::new();
+    for (name, path) in [
+        ("stream-io-audio-clock", AUDIO),
+        ("stream-io-audio-output", "prototypes/windows-audio/output"),
+        ("stream-io-input-fixture", INPUT),
+        ("stream-io-native-session", &crates.host),
+        ("stream-io-laptop-shell", &crates.client),
+    ] {
+        let manifest_path = root.join(path).join("Cargo.toml");
+        write(&manifest_path, "local fixture")?;
+        packages.push(Package {
+            name: name.into(),
+            version: "0.1.0".into(),
+            license: None,
+            source: None,
+            manifest_path,
+        });
+    }
+    for (name, version, license) in [
+        ("ring", "0.17.14", "Apache-2.0 AND ISC"),
+        ("webview2-com-sys", "0.39.1", "MIT"),
+        ("selectors", "0.41.0", "MPL-2.0"),
+        ("option-ext", "0.2.0", "MPL-2.0"),
+    ] {
+        let manifest_path = root.join("registry").join(name).join("Cargo.toml");
+        write(&manifest_path, "cached fixture")?;
+        packages.push(Package {
+            name: name.into(),
+            version: version.into(),
+            license: Some(license.into()),
+            source: Some("registry+https://github.com/rust-lang/crates.io-index".into()),
+            manifest_path,
+        });
+    }
+    for path in [
+        "ring/LICENSE",
+        "ring/src/polyfill/once_cell/LICENSE-APACHE",
+        "ring/src/polyfill/once_cell/LICENSE-MIT",
+        "ring/third_party/fiat/LICENSE",
+        "option-ext/LICENSE",
+        "option-ext/UNLICENSE",
+        "webview2-com-sys/x64/WebView2LoaderStatic.lib",
+    ] {
+        write(&root.join("registry").join(path), path)?;
+    }
+
+    Ok(packages)
+}
+
+fn frontend_fixture(root: &Path) -> Result<()> {
+    let mut locked = serde_json::Map::new();
+    locked.insert(String::new(), json!({}));
+    for (name, dev) in [
+        ("react", false),
+        ("react-dom", false),
+        ("scheduler", false),
+        ("qrcode.react", false),
+        ("tailwindcss", true),
+        ("rollup", true),
+        ("esbuild", true),
+        ("vite", true),
+    ] {
+        let key = format!("node_modules/{name}");
+        let package = json!({"name": name, "license": "MIT", "version": "1.0.0", "dev": dev});
+        let path = root.join(LAPTOP).join(&key);
+        write(&path.join("package.json"), &package.to_string())?;
+        let license = if ["rollup", "esbuild", "vite"].contains(&name) {
+            "LICENSE.md"
+        } else {
+            "LICENSE"
+        };
+        write(&path.join(license), &format!("Original {name} text"))?;
+        locked.insert(key, package);
+    }
+    write(
+        &root.join(LAPTOP).join("package-lock.json"),
+        &json!({"packages": locked}).to_string(),
+    )?;
+
+    Ok(())
+}
+
 impl Fixture {
     fn new() -> Result<Self> {
         let temp = tempfile::tempdir()?;
@@ -46,80 +129,9 @@ impl Fixture {
             host: HOST.into(),
             client: format!("{LAPTOP}/src-tauri"),
         };
-        let mut packages = Vec::new();
-        for (name, path) in [
-            ("stream-io-audio-clock", AUDIO),
-            ("stream-io-audio-output", "prototypes/windows-audio/output"),
-            ("stream-io-input-fixture", INPUT),
-            ("stream-io-native-session", &crates.host),
-            ("stream-io-laptop-shell", &crates.client),
-        ] {
-            let manifest_path = root.join(path).join("Cargo.toml");
-            write(&manifest_path, "local fixture")?;
-            packages.push(Package {
-                name: name.into(),
-                version: "0.1.0".into(),
-                license: None,
-                source: None,
-                manifest_path,
-            });
-        }
-        for (name, version, license) in [
-            ("ring", "0.17.14", "Apache-2.0 AND ISC"),
-            ("webview2-com-sys", "0.39.1", "MIT"),
-            ("selectors", "0.41.0", "MPL-2.0"),
-            ("option-ext", "0.2.0", "MPL-2.0"),
-        ] {
-            let manifest_path = root.join("registry").join(name).join("Cargo.toml");
-            write(&manifest_path, "cached fixture")?;
-            packages.push(Package {
-                name: name.into(),
-                version: version.into(),
-                license: Some(license.into()),
-                source: Some("registry+https://github.com/rust-lang/crates.io-index".into()),
-                manifest_path,
-            });
-        }
-        for path in [
-            "ring/LICENSE",
-            "ring/src/polyfill/once_cell/LICENSE-APACHE",
-            "ring/src/polyfill/once_cell/LICENSE-MIT",
-            "ring/third_party/fiat/LICENSE",
-            "option-ext/LICENSE",
-            "option-ext/UNLICENSE",
-            "webview2-com-sys/x64/WebView2LoaderStatic.lib",
-        ] {
-            write(&root.join("registry").join(path), path)?;
-        }
+        let packages = cargo_fixture(root, &crates)?;
 
-        let mut locked = serde_json::Map::new();
-        locked.insert(String::new(), json!({}));
-        for (name, dev) in [
-            ("react", false),
-            ("react-dom", false),
-            ("scheduler", false),
-            ("qrcode.react", false),
-            ("tailwindcss", true),
-            ("rollup", true),
-            ("esbuild", true),
-            ("vite", true),
-        ] {
-            let key = format!("node_modules/{name}");
-            let package = json!({"name": name, "license": "MIT", "version": "1.0.0", "dev": dev});
-            let path = root.join(LAPTOP).join(&key);
-            write(&path.join("package.json"), &package.to_string())?;
-            let license = if ["rollup", "esbuild", "vite"].contains(&name) {
-                "LICENSE.md"
-            } else {
-                "LICENSE"
-            };
-            write(&path.join(license), &format!("Original {name} text"))?;
-            locked.insert(key, package);
-        }
-        write(
-            &root.join(LAPTOP).join("package-lock.json"),
-            &json!({"packages": locked}).to_string(),
-        )?;
+        frontend_fixture(root)?;
 
         let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for (directory, names) in [

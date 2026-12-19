@@ -92,7 +92,15 @@ fn isolated_vm_requires_the_current_unredirected_profile_and_no_overrides() -> R
     };
     let same_path = |a: &Path, b: &Path| a == b;
     let paths = isolated_profile(
-        &scratch, &user, &local, &roaming, &programs, value, same_path,
+        &scratch,
+        ProfileFolders {
+            profile: &user,
+            local: &local,
+            roaming: &roaming,
+            programs: &programs,
+        },
+        value,
+        same_path,
     )?;
     assert_eq!(paths.temp, scratch);
     assert_eq!(
@@ -117,10 +125,12 @@ fn isolated_vm_requires_the_current_unredirected_profile_and_no_overrides() -> R
         assert!(
             isolated_profile(
                 &scratch,
-                &user,
-                &local,
-                &roaming,
-                &programs,
+                ProfileFolders {
+                    profile: &user,
+                    local: &local,
+                    roaming: &roaming,
+                    programs: &programs
+                },
                 override_one,
                 same_path
             )
@@ -138,10 +148,12 @@ fn isolated_vm_requires_the_current_unredirected_profile_and_no_overrides() -> R
     assert!(
         isolated_profile(
             &scratch,
-            &user,
-            &redirected,
-            &roaming,
-            &programs,
+            ProfileFolders {
+                profile: &user,
+                local: &redirected,
+                roaming: &roaming,
+                programs: &programs
+            },
             redirected_local,
             same_path
         )
@@ -150,10 +162,12 @@ fn isolated_vm_requires_the_current_unredirected_profile_and_no_overrides() -> R
     assert!(
         isolated_profile(
             &scratch,
-            &user,
-            &local,
-            &roaming,
-            &redirected,
+            ProfileFolders {
+                profile: &user,
+                local: &local,
+                roaming: &roaming,
+                programs: &redirected
+            },
             value,
             same_path
         )
@@ -197,6 +211,32 @@ struct Fake<'a> {
     machine_registration: Option<Role>,
 }
 
+impl Fake<'_> {
+    fn install_role(&mut self, role: Role, timeout: Duration) -> Result<()> {
+        let profile = self.hosted.profile(role);
+        assert_eq!(timeout, Duration::from_secs(180));
+        fs::create_dir_all(&profile.app)?;
+        fs::create_dir_all(&profile.menu)?;
+        for (file, data) in files(role) {
+            fs::write(profile.app.join(file), data)?;
+        }
+        for file in [UNINSTALLER, UNINSTALL_LOG] {
+            fs::write(profile.app.join(file), b"inert")?;
+        }
+        fs::write(profile.app.join(INVENTORY), self.manifest)?;
+        for link in [
+            format!("Stream-IO {}.lnk", role.label()),
+            "Start Here.lnk".into(),
+            "Stream-IO Uninstaller.lnk".into(),
+        ] {
+            fs::write(profile.menu.join(link), b"inert")?;
+        }
+        self.install.insert(role);
+        self.calls.push((role, "install"));
+        Ok(())
+    }
+}
+
 impl Runner for Fake<'_> {
     fn run(&mut self, command: &mut Command, timeout: Duration) -> Result<i32> {
         let exe = Path::new(command.get_program());
@@ -208,25 +248,7 @@ impl Runner for Fake<'_> {
             let profile = self.hosted.profile(role);
             let payload = files(role);
             if exe == self.folder.join(crate::SETUP) && args == [format!("/silent-{}", role.id())] {
-                assert_eq!(timeout, Duration::from_secs(180));
-                fs::create_dir_all(&profile.app)?;
-                fs::create_dir_all(&profile.menu)?;
-                for (file, data) in payload {
-                    fs::write(profile.app.join(file), data)?;
-                }
-                for file in [UNINSTALLER, UNINSTALL_LOG] {
-                    fs::write(profile.app.join(file), b"inert")?;
-                }
-                fs::write(profile.app.join(INVENTORY), self.manifest)?;
-                for link in [
-                    format!("Stream-IO {}.lnk", role.label()),
-                    "Start Here.lnk".into(),
-                    "Stream-IO Uninstaller.lnk".into(),
-                ] {
-                    fs::write(profile.menu.join(link), b"inert")?;
-                }
-                self.install.insert(role);
-                self.calls.push((role, "install"));
+                self.install_role(role, timeout)?;
                 return Ok(0);
             }
             if exe == profile.launcher() {
@@ -310,11 +332,13 @@ fn smoke_installs_and_removes_both_payloads_without_running_apps() -> Result<()>
         machine_registration: None,
     };
     check_installers(
-        &hosted,
-        &folder,
-        "v1.2.3",
-        "test-revision",
-        &manifest,
+        &InstallerCheck {
+            hosted: &hosted,
+            folder: &folder,
+            tag: "v1.2.3",
+            revision: "test-revision",
+            manifest: &manifest,
+        },
         &mut runner,
     )?;
     let expected: Vec<_> = Role::ALL
@@ -355,11 +379,13 @@ fn smoke_rejects_machine_registration_before_install_and_restores_log_after_prob
     };
     let run = |runner: &mut Fake| {
         check_installers(
-            &hosted,
-            &folder,
-            "v1.2.3",
-            "test-revision",
-            &manifest,
+            &InstallerCheck {
+                hosted: &hosted,
+                folder: &folder,
+                tag: "v1.2.3",
+                revision: "test-revision",
+                manifest: &manifest,
+            },
             runner,
         )
     };

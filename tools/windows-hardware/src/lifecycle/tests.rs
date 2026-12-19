@@ -20,17 +20,8 @@ impl Fake<'_> {
             .unwrap()
     }
 
-    fn stage_install(&mut self, role: Role, version: Version, staged: &Path) -> Result<()> {
+    fn stage_shortcuts(&self, role: Role, version: Version) -> Result<()> {
         let profile = self.hosted.profile(role);
-        fs::create_dir_all(&profile.app)?;
-        fs::create_dir_all(&profile.menu)?;
-        let script = fs::read_to_string(staged.join("payload.iss"))?;
-        for entry in script.lines() {
-            let name = entry.split('"').nth(1).unwrap();
-            fs::copy(staged.join(name), profile.app.join(name))?;
-        }
-        fs::write(profile.app.join(UNINSTALLER), b"inert Inno")?;
-        fs::write(profile.app.join("unins000.dat"), b"inert log")?;
         let label = role.label();
         let (app, remove) = match version {
             Version::Old => (
@@ -53,6 +44,75 @@ impl Fake<'_> {
         for name in [&app, &remove, "Start Here.lnk"] {
             fs::write(profile.menu.join(name), b"inert link")?;
         }
+        Ok(())
+    }
+
+    fn check_compiler(command: &Command, timeout: Duration, args: &[&str]) -> Result<()> {
+        assert_eq!(timeout, TIMEOUT);
+        let folder = command.get_current_dir().unwrap();
+        let label = folder
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let tag = folder.file_name().unwrap().to_str().unwrap();
+        assert_eq!(args[0], format!("/DKitRole={label}"));
+        assert_eq!(args[1], format!("/DKitTag={tag}"));
+        assert_eq!(args[2], format!("/O{}", folder.display()));
+        let selected = fs::read_to_string(folder.join(args[3]))?;
+        assert!(
+            selected
+                .lines()
+                .any(|line| line == "AppId=StreamIOHardware{#KitRole}")
+        );
+        Ok(())
+    }
+
+    fn probe(&mut self, timeout: Duration, args: &[&str]) {
+        assert_eq!(timeout, TIMEOUT);
+        let role = self.role_for(args[1]);
+        if args[0] == "cancel" {
+            assert_eq!(Path::new(args[2]).file_name().unwrap(), role.installer());
+            assert!(!self.versions.contains_key(&role));
+        } else {
+            assert_eq!(args[0], "decline");
+            assert_eq!(Path::new(args[2]), self.hosted.profile(role).launcher());
+            assert!(self.versions[&role] == Version::New);
+        }
+        self.actions.push(format!("{} {}", args[1], args[0]));
+    }
+
+    fn remove_role(&mut self, role: Role, timeout: Duration, args: &[&str]) -> Result<()> {
+        assert_eq!(timeout, Duration::from_secs(15));
+        assert_eq!(args, SILENT);
+        let profile = self.hosted.profile(role);
+        for entry in fs::read_dir(&profile.app)? {
+            let entry = entry?;
+            if entry.file_name() != MARKER {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        fs::remove_dir_all(&profile.menu)?;
+        self.versions.remove(&role);
+        self.actions.push(format!("{} remove", role.label()));
+        Ok(())
+    }
+
+    fn stage_install(&mut self, role: Role, version: Version, staged: &Path) -> Result<()> {
+        let profile = self.hosted.profile(role);
+        fs::create_dir_all(&profile.app)?;
+        fs::create_dir_all(&profile.menu)?;
+        let script = fs::read_to_string(staged.join("payload.iss"))?;
+        for entry in script.lines() {
+            let name = entry.split('"').nth(1).unwrap();
+            fs::copy(staged.join(name), profile.app.join(name))?;
+        }
+        fs::write(profile.app.join(UNINSTALLER), b"inert Inno")?;
+        fs::write(profile.app.join("unins000.dat"), b"inert log")?;
+        self.stage_shortcuts(role, version)?;
+        let label = role.label();
         self.versions.insert(role, version);
         self.actions.push(format!("{label} {}", version.tag()));
         Ok(())
@@ -67,57 +127,18 @@ impl Runner for Fake<'_> {
             .map(|value| value.to_str().unwrap())
             .collect();
         if exe == Path::new("iscc-test") {
-            assert_eq!(timeout, TIMEOUT);
-            let folder = command.get_current_dir().unwrap();
-            let label = folder
-                .parent()
-                .unwrap()
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap();
-            let tag = folder.file_name().unwrap().to_str().unwrap();
-            assert_eq!(args[0], format!("/DKitRole={label}"));
-            assert_eq!(args[1], format!("/DKitTag={tag}"));
-            assert_eq!(args[2], format!("/O{}", folder.display()));
-            let selected = fs::read_to_string(folder.join(args[3]))?;
-            assert!(
-                selected
-                    .lines()
-                    .any(|line| line == "AppId=StreamIOHardware{#KitRole}")
-            );
+            Self::check_compiler(command, timeout, &args)?;
             return Ok(0);
         }
         if exe.file_name().unwrap() == PROBE {
-            assert_eq!(timeout, TIMEOUT);
-            let role = self.role_for(args[1]);
-            if args[0] == "cancel" {
-                assert_eq!(Path::new(args[2]).file_name().unwrap(), role.installer());
-                assert!(!self.versions.contains_key(&role));
-            } else {
-                assert_eq!(args[0], "decline");
-                assert_eq!(Path::new(args[2]), self.hosted.profile(role).launcher());
-                assert!(self.versions[&role] == Version::New);
-            }
-            self.actions.push(format!("{} {}", args[1], args[0]));
+            self.probe(timeout, &args);
             return Ok(0);
         }
         if let Some(role) = Role::ALL
             .into_iter()
             .find(|role| exe == self.hosted.profile(*role).launcher())
         {
-            assert_eq!(timeout, Duration::from_secs(15));
-            assert_eq!(args, SILENT);
-            let profile = self.hosted.profile(role);
-            for entry in fs::read_dir(&profile.app)? {
-                let entry = entry?;
-                if entry.file_name() != MARKER {
-                    fs::remove_file(entry.path())?;
-                }
-            }
-            fs::remove_dir_all(&profile.menu)?;
-            self.versions.remove(&role);
-            self.actions.push(format!("{} remove", role.label()));
+            self.remove_role(role, timeout, &args)?;
             return Ok(0);
         }
         assert_eq!(timeout, TIMEOUT);

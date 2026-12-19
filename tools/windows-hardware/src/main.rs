@@ -74,10 +74,12 @@ fn build(args: &[OsString]) -> Result<()> {
             let destination = Path::new(destination);
             first_run_kit::validate_destination(&source, destination)?;
             windows_hardware::build::package(
-                &source,
-                destination,
-                tag.to_str().context("Expected ASCII tag")?,
-                env::var("SOURCE_SHA").ok().as_deref(),
+                windows_hardware::build::PackageRequest {
+                    root: &source,
+                    destination,
+                    tag: tag.to_str().context("Expected ASCII tag")?,
+                    expected_source: env::var("SOURCE_SHA").ok().as_deref(),
+                },
                 &mut first_run_kit::run_command,
                 &mut std::io::stdout().lock(),
             )

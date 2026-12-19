@@ -14,9 +14,7 @@ struct History {
 }
 
 impl History {
-    fn new() -> Result<Self> {
-        let root = tempfile::tempdir()?;
-        let path = root.path();
+    fn init(path: &Path) -> Result<()> {
         git(path, &["init", "-qb", "main"])?;
         git(path, &["config", "user.name", "Test"])?;
         git(path, &["config", "user.email", "test@example.invalid"])?;
@@ -30,6 +28,13 @@ impl History {
             fs::create_dir_all(path.parent().unwrap())?;
             fs::write(path, "fixture")?;
         }
+        Ok(())
+    }
+
+    fn new() -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        Self::init(path)?;
         let base = Self::commit(path)?;
         fs::create_dir(path.join(".rolling-release"))?;
         fs::write(

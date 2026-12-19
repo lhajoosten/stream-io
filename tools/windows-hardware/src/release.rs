@@ -53,12 +53,52 @@ pub struct Selection {
     pub revision: String,
 }
 
-pub fn select(
-    root: &Path,
+fn workflow_selection(root: &Path, event: &Value, publishing: bool) -> Result<Option<Selection>> {
+    let run = &event["workflow_run"];
+    ensure!(
+        event["action"] == "completed"
+            && run["conclusion"] == "success"
+            && run["event"] == "push"
+            && run["head_branch"] == "main"
+            && run["head_repository"]["full_name"] == REPOSITORY
+            && run["path"] == ".github/workflows/rolling-release.yaml",
+        "Expected Rolling Release after a main push"
+    );
+    let revision = run["head_sha"]
+        .as_str()
+        .context("Missing workflow run revision")?;
+    check_revision(revision)?;
+    if git(
+        root,
+        &[
+            "diff",
+            "--name-only",
+            &format!("{revision}^"),
+            revision,
+            "--",
+            REVIEW,
+        ],
+    )?
+    .is_empty()
+    {
+        ensure!(!publishing, "No release landing");
+        return Ok(None);
+    }
+    let record: Value =
+        serde_json::from_slice(&git(root, &["show", &format!("{revision}:{REVIEW}")])?)?;
+    let version = record["version"]
+        .as_str()
+        .context("Missing reviewed release version")?;
+    Ok(Some(Selection {
+        tag: format!("v{version}"),
+        revision: revision.to_owned(),
+    }))
+}
+
+fn validate_release_context(
     get: &impl Fn(&str) -> Result<String>,
     event: &Value,
-    publishing: bool,
-) -> Result<Option<Selection>> {
+) -> Result<(String, String)> {
     let kind = get("GITHUB_EVENT_NAME")?;
     let repo = &event["repository"];
     ensure!(
@@ -73,73 +113,13 @@ pub fn select(
     );
     let main = get("GITHUB_SHA")?;
     check_revision(&main)?;
-    let selection = match kind.as_str() {
-        "workflow_run" => {
-            let run = &event["workflow_run"];
-            ensure!(
-                event["action"] == "completed"
-                    && run["conclusion"] == "success"
-                    && run["event"] == "push"
-                    && run["head_branch"] == "main"
-                    && run["head_repository"]["full_name"] == REPOSITORY
-                    && run["path"] == ".github/workflows/rolling-release.yaml",
-                "Expected Rolling Release after a main push"
-            );
-            let revision = run["head_sha"]
-                .as_str()
-                .context("Missing workflow run revision")?;
-            check_revision(revision)?;
-            if git(
-                root,
-                &[
-                    "diff",
-                    "--name-only",
-                    &format!("{revision}^"),
-                    revision,
-                    "--",
-                    REVIEW,
-                ],
-            )?
-            .is_empty()
-            {
-                ensure!(!publishing, "No release landing");
-                return Ok(None);
-            }
-            let record: Value =
-                serde_json::from_slice(&git(root, &["show", &format!("{revision}:{REVIEW}")])?)?;
-            let version = record["version"]
-                .as_str()
-                .context("Missing reviewed release version")?;
-            Selection {
-                tag: format!("v{version}"),
-                revision: revision.to_owned(),
-            }
-        }
-        "workflow_dispatch" => {
-            let inputs = &event["inputs"];
-            ensure!(
-                !publishing || inputs["publish"] == "true",
-                "Manual upload requires confirmation"
-            );
-            Selection {
-                tag: inputs["tag"]
-                    .as_str()
-                    .context("Missing release tag")?
-                    .to_owned(),
-                revision: inputs["revision"]
-                    .as_str()
-                    .context("Missing release revision")?
-                    .to_owned(),
-            }
-        }
-        _ => bail!("Unexpected trigger"),
-    };
-    check_revision(&selection.revision)?;
-    ensure!(is_release_tag(&selection.tag), "Expected vX.Y.Z");
-    check_landing(root, &selection.tag, &selection.revision, &main)?;
+    Ok((kind, main))
+}
+
+fn check_installer_history(root: &Path, revision: &str) -> Result<()> {
     let installers = tracked_files(
         root,
-        &selection.revision,
+        revision,
         &[
             "tools/windows-hardware/build.py",
             "tools/windows-hardware/src/build.rs",
@@ -149,6 +129,46 @@ pub fn select(
         !installers.is_empty(),
         "This release predates hardware installers"
     );
+    Ok(())
+}
+
+fn manual_selection(event: &Value, publishing: bool) -> Result<Selection> {
+    let inputs = &event["inputs"];
+    ensure!(
+        !publishing || inputs["publish"] == "true",
+        "Manual upload requires confirmation"
+    );
+    Ok(Selection {
+        tag: inputs["tag"]
+            .as_str()
+            .context("Missing release tag")?
+            .to_owned(),
+        revision: inputs["revision"]
+            .as_str()
+            .context("Missing release revision")?
+            .to_owned(),
+    })
+}
+
+pub fn select(
+    root: &Path,
+    get: &impl Fn(&str) -> Result<String>,
+    event: &Value,
+    publishing: bool,
+) -> Result<Option<Selection>> {
+    let (kind, main) = validate_release_context(get, event)?;
+    let selection = match kind.as_str() {
+        "workflow_run" => match workflow_selection(root, event, publishing)? {
+            Some(selection) => selection,
+            None => return Ok(None),
+        },
+        "workflow_dispatch" => manual_selection(event, publishing)?,
+        _ => bail!("Unexpected trigger"),
+    };
+    check_revision(&selection.revision)?;
+    ensure!(is_release_tag(&selection.tag), "Expected vX.Y.Z");
+    check_landing(root, &selection.tag, &selection.revision, &main)?;
+    check_installer_history(root, &selection.revision)?;
     Ok(Some(selection))
 }
 
@@ -244,8 +264,28 @@ pub fn inspect(folder: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
+fn publish_handoff(
+    folder: &Path,
+    tag: &str,
+    revision: &str,
+    get: &impl Fn(&str) -> Result<String>,
+) -> Result<()> {
+    use windows_packages::release::{append_assets, github};
+    let assets = verify_handoff(folder, tag, revision, &get("MANIFEST")?)?;
+    append_assets(
+        &mut github(get("GH_TOKEN")?),
+        tag,
+        revision,
+        get("RELEASE_ID")?.parse()?,
+        asset_slices(&assets),
+        Some(AUTHORS),
+    )?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
 pub fn run(root: &Path, publish_folder: Option<&Path>) -> Result<()> {
-    use windows_packages::release::{append_assets, github, release_id};
+    use windows_packages::release::{github, release_id};
     use windows_packages::source_crates;
 
     let get = |name: &str| env::var(name).with_context(|| format!("Missing {name}"));
@@ -257,16 +297,7 @@ pub fn run(root: &Path, publish_folder: Option<&Path>) -> Result<()> {
     };
     println!("Selected {tag} at {revision}");
     if let Some(folder) = publish_folder {
-        let assets = verify_handoff(folder, &tag, &revision, &get("MANIFEST")?)?;
-        append_assets(
-            &mut github(get("GH_TOKEN")?),
-            &tag,
-            &revision,
-            get("RELEASE_ID")?.parse()?,
-            asset_slices(&assets),
-            Some(AUTHORS),
-        )?;
-        return Ok(());
+        return publish_handoff(folder, &tag, &revision, &get);
     }
     let crates = source_crates(root, &revision)?;
     let laptop = Path::new(&crates.client)
