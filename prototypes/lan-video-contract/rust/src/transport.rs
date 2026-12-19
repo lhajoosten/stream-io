@@ -198,6 +198,15 @@ impl Write for TimedSocket {
         self.raw.write(data)
     }
 
+    fn write_vectored(&mut self, data: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        // rustls can queue multiple records when sending a fatal alert.
+        self.raw.set_write_timeout(Some(remaining(
+            self.deadline,
+            "replay write deadline exceeded",
+        )?))?;
+        self.raw.write_vectored(data)
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         self.raw.flush()
     }
@@ -333,4 +342,32 @@ pub fn connect_expect(
     let session = ClientConnection::new(config, ServerName::IpAddress(expected_ip.into()))
         .map_err(io::Error::other)?;
     Tls::handshake(session.into(), socket.into())?.require_pin(pin)
+}
+
+#[cfg(test)]
+mod timed_socket_tests {
+    use super::*;
+
+    #[test]
+    fn vectored_write_delivers_all_short_slices_and_respects_deadline() {
+        let listener = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        let raw = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let mut socket = TimedSocket {
+            raw,
+            deadline: Instant::now() + TIMEOUT,
+        };
+        let parts = [io::IoSlice::new(b"first"), io::IoSlice::new(b"second")];
+        assert_eq!(socket.write_vectored(&parts).unwrap(), 11);
+        let mut received = [0; 11];
+        peer.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"firstsecond");
+
+        socket.deadline = Instant::now();
+        assert_eq!(
+            socket.write_vectored(&parts).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
 }

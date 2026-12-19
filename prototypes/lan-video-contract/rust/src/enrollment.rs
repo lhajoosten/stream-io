@@ -297,10 +297,11 @@ fn test_tls_rejects_wrong_role_and_expected_host_address() {
             CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. }
         ))
     ));
-    assert!(matches!(
-        tls_error(&host.unwrap_err()),
-        Some(TlsError::AlertReceived(_))
-    ));
+    let host_error = host.unwrap_err();
+    assert!(
+        matches!(tls_error(&host_error), Some(TlsError::AlertReceived(_))),
+        "host error: {host_error:?}"
+    );
 }
 
 #[test]
