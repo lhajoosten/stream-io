@@ -238,3 +238,72 @@ fn stages_reject_unknown_and_wrong_role_events_without_changing_import() {
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn stages_reject_impossible_rows_and_orphan_pictures() {
+    for (code, value) in [(11, 0), (11, u32::MAX), (12, 2), (20, 5)] {
+        let mut pair = Pair::new(60);
+        let event = pair.host["events"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|event| event[0] == code)
+            .unwrap();
+        event[3] = json!(value);
+        assert!(pair.run("import").status.success());
+        let output = pair.run("stages");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    for (host, row) in [
+        (false, json!([5, 1799, 30000, 0])),
+        (true, json!([4, 3, 1, 1])),
+        (true, json!([16, 3, 0, 1])),
+        (true, json!([17, 3, 0, 0])),
+        (false, json!([8, 3, 0, 4])),
+        (false, json!([9, 1799, 1, 0])),
+        (false, json!([21, 3, 0, 17])),
+        (false, json!([14, 3, 0, 1])),
+    ] {
+        let mut pair = Pair::new(60);
+        let report = if host {
+            &mut pair.host
+        } else {
+            &mut pair.laptop
+        };
+        let events = report["events"].as_array_mut().unwrap();
+        events.push(row);
+        report["observed"] = json!(events.len());
+        assert!(pair.run("import").status.success());
+        let output = pair.run("stages");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn stages_accept_async_gaps_waits_and_repeated_oldest_tick() {
+    let mut pair = Pair::new(60);
+    let events = pair.host["events"].as_array_mut().unwrap();
+    events.extend([json!([17, 0, 2000, 1]), json!([17, 0, 4000, 2])]);
+    pair.host["observed"] = json!(events.len());
+    let events = pair.laptop["events"].as_array_mut().unwrap();
+    events.extend([
+        json!([9, 1799, 0, 0]),
+        json!([10, 1799, 2000, 0]),
+        json!([21, 3, 0, 1]),
+    ]);
+    pair.laptop["observed"] = json!(events.len());
+    let output = pair.run("stages");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(find(&summary, "host", "oldest_pending_at_send")["count"], 2);
+    assert_eq!(
+        find(&summary, "laptop", "waiting_screen_start")["last_observed_tick"],
+        1799
+    );
+}

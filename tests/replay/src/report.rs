@@ -225,18 +225,57 @@ fn stage_list(report: &Report, definitions: &[(u8, &'static str, bool)]) -> Vec<
         .collect()
 }
 
+// These constraints mirror the helper parser and the two-picture transport recorder.
+fn valid_host_native((code, tick, us, value): Event) -> bool {
+    match code {
+        1 => value <= 1,
+        2 => value == 0,
+        3 => value <= 16,
+        4 => us == 0 && value > 0 && value as usize <= tick,
+        18 => us == 0 && value > 0,
+        20 => us == 0 && (1..=4).contains(&value),
+        _ => false,
+    }
+}
+
+fn valid_host_transport((code, _, _, value): Event) -> bool {
+    match code {
+        11 | 17 => (1..=2).contains(&value),
+        12 => value <= 1,
+        16 => value == 2,
+        _ => false,
+    }
+}
+
+fn valid_laptop((code, _, us, value): Event) -> bool {
+    match code {
+        5 => value <= 15,
+        6 | 7 | 10 | 13..=15 | 19 => value == 0,
+        8 => us == 0 && (1..=3).contains(&value),
+        9 => us == 0 && value == 0,
+        21 => us == 0 && (1..=16).contains(&value),
+        _ => false,
+    }
+}
+
 fn validate_stage_events(report: &Report, host: bool) -> Result<()> {
-    for &(code, _, _, value) in &report.events {
-        let supported = if host {
-            matches!(code, 1..=4 | 11 | 12 | 16..=18 | 20)
+    let received = if host { Vec::new() } else { report.ticks(13)? };
+    for &event in &report.events {
+        let valid = if host {
+            valid_host_native(event) || valid_host_transport(event)
         } else {
-            matches!(code, 5..=10 | 13..=15 | 19 | 21)
+            valid_laptop(event)
         };
-        if !supported {
-            return Err("unsupported event code for report role");
+        if !valid {
+            return Err("invalid event for report role");
         }
-        if code == 1 && value > 1 {
-            return Err("invalid capture marker");
+        // Waiting screens can be recorded before any picture. Other laptop
+        // picture stages must identify a received tick, regardless of order.
+        if !host
+            && matches!(event.0, 5..=8 | 14 | 15 | 19 | 21)
+            && received.binary_search(&event.1).is_err()
+        {
+            return Err("laptop picture stage has no received tick");
         }
     }
     Ok(())
