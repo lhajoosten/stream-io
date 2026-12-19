@@ -338,6 +338,15 @@ pub(crate) fn check_ledgers(
         }
     }
     let Some(cohort) = cohort else { return };
+    check_frame_ledgers(data, window, cohort, gaps);
+}
+
+fn check_frame_ledgers(
+    data: &Value,
+    window: &Window<'_>,
+    cohort: &Cohort<'_>,
+    gaps: &mut Findings,
+) {
     if window.evidence["captured"].as_u64() != cohort.size {
         gaps.insert("cohort_size_mismatch".into());
     }
@@ -425,6 +434,23 @@ pub struct Assessed {
     observations: BTreeMap<&'static str, String>,
 }
 
+fn evidence_qualified(data: &Value, gaps: &Findings, coherent: bool) -> bool {
+    coherent
+        && data["limits"] == limits()
+        && !data["conditions"]["manifest"].is_null()
+        && !data["artifacts"]["calibration"].is_null()
+        && !gaps.contains("clock_probes")
+        && !data["counts"]["timing_error_ns"].is_null()
+        && [
+            "manifest_approved",
+            "conditions_as_declared",
+            "markers_qualified",
+            "clock_qualified",
+        ]
+        .iter()
+        .all(|key| data["attestations"][key] == true)
+}
+
 pub fn assess(
     raw: &[u8],
     mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>>,
@@ -454,20 +480,7 @@ pub fn assess(
     let coherent = contradictions.is_empty();
     gaps.append(&mut contradictions);
     // Keep diagnostic scores but only promote qualifying evidence.
-    let qualified = coherent
-        && data["limits"] == limits()
-        && !data["conditions"]["manifest"].is_null()
-        && !data["artifacts"]["calibration"].is_null()
-        && !gaps.contains("clock_probes")
-        && !data["counts"]["timing_error_ns"].is_null()
-        && [
-            "manifest_approved",
-            "conditions_as_declared",
-            "markers_qualified",
-            "clock_qualified",
-        ]
-        .iter()
-        .all(|key| data["attestations"][key] == true);
+    let qualified = evidence_qualified(&data, &gaps, coherent);
     let client_decisions = client
         .as_ref()
         .into_iter()
@@ -495,6 +508,21 @@ pub fn assess(
     })
 }
 
+fn compare_artifacts(first: &Assessed, second: &Assessed, gaps: &mut Findings) {
+    let (a, b) = (&first.data, &second.data);
+    for name in ARTIFACTS {
+        let matching_input =
+            !a["artifacts"][name].is_null() && a["artifacts"][name] == b["artifacts"][name];
+        let matching_rows = first
+            .observations
+            .get(name)
+            .is_some_and(|first| second.observations.get(name) == Some(first));
+        if matching_input || matching_rows {
+            gaps.insert(format!("{name}_not_distinct"));
+        }
+    }
+}
+
 fn compare(first: &Assessed, second: &Assessed) -> Value {
     let (a, b) = (&first.data, &second.data);
     let mut gaps = Findings::new();
@@ -513,17 +541,7 @@ fn compare(first: &Assessed, second: &Assessed) -> Value {
             gaps.insert(format!("{name}_not_distinct"));
         }
     }
-    for name in ARTIFACTS {
-        let matching_input =
-            !a["artifacts"][name].is_null() && a["artifacts"][name] == b["artifacts"][name];
-        let matching_rows = first
-            .observations
-            .get(name)
-            .is_some_and(|first| second.observations.get(name) == Some(first));
-        if matching_input || matching_rows {
-            gaps.insert(format!("{name}_not_distinct"));
-        }
-    }
+    compare_artifacts(first, second, &mut gaps);
 
     let outcomes = [
         &first.report["conditional_result"],
