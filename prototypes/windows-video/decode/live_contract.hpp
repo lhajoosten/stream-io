@@ -11,7 +11,7 @@ namespace windows_video::decode_fixture::live {
 
 // Only the explicit local launch selects a shared display. Wire data cannot
 // relax the synthetic color and counter checks.
-enum class Source { synthetic, synthetic_d3d11, display, display_session };
+enum class Source { synthetic, synthetic_d3d11, display, display_session, display_1m, display_5m, display_15m, display_60m };
 enum class Presentation { accepted, hidden, superseded, skipped };
 
 constexpr std::optional<Source> parse_source(std::string_view command) {
@@ -22,6 +22,10 @@ constexpr std::optional<Source> parse_source(std::string_view command) {
 #ifndef STREAM_IO_SYNTHETIC_KIT
     if (command == "--live-display") return Source::display;
     if (command == "--live-display-session") return Source::display_session;
+    if (command == "--live-display-1m") return Source::display_1m;
+    if (command == "--live-display-5m") return Source::display_5m;
+    if (command == "--live-display-15m") return Source::display_15m;
+    if (command == "--live-display-60m") return Source::display_60m;
 #endif
     return std::nullopt;
 }
@@ -31,7 +35,9 @@ constexpr bool is_display(Source source) {
     (void)source;
     return false;
 #else
-    return source == Source::display || source == Source::display_session;
+    return source == Source::display || source == Source::display_session ||
+           source == Source::display_1m || source == Source::display_5m ||
+           source == Source::display_15m || source == Source::display_60m;
 #endif
 }
 
@@ -54,13 +60,35 @@ inline std::optional<Launch> parse_launch(int argc, const char* const* argv) {
 }
 
 constexpr ShareDuration duration(Source source) {
-    return is_display(source) && source == Source::display_session
-        ? ShareDuration::session : ShareDuration::trial;
+    if (!is_display(source)) return ShareDuration::trial;
+    switch (source) {
+    case Source::display_session: return ShareDuration::session;
+    case Source::display_1m: return ShareDuration::minutes_1;
+    case Source::display_5m: return ShareDuration::minutes_5;
+    case Source::display_15m: return ShareDuration::minutes_15;
+    case Source::display_60m: return ShareDuration::minutes_60;
+    default: return ShareDuration::trial;
+    }
 }
 
 constexpr const wchar_t* window_title(Source source) {
     if (source == Source::synthetic_d3d11) return L"Stream I/O synthetic player (D3D11)";
     if (!is_display(source)) return L"Stream I/O synthetic player";
+#ifdef STREAM_IO_DESKTOP_120
+#define STREAM_IO_DISPLAY_TITLE L"Stream I/O shared display (experimental 120 fps requested, "
+#elif defined(STREAM_IO_DESKTOP_1440)
+#define STREAM_IO_DISPLAY_TITLE L"Stream I/O shared display (experimental 1440p, "
+#else
+#define STREAM_IO_DISPLAY_TITLE L"Stream I/O shared display ("
+#endif
+    switch (duration(source)) {
+    case ShareDuration::minutes_1: return STREAM_IO_DISPLAY_TITLE L"up to 1 minute)";
+    case ShareDuration::minutes_5: return STREAM_IO_DISPLAY_TITLE L"up to 5 minutes)";
+    case ShareDuration::minutes_15: return STREAM_IO_DISPLAY_TITLE L"up to 15 minutes)";
+    case ShareDuration::minutes_60: return STREAM_IO_DISPLAY_TITLE L"up to 60 minutes)";
+    default: break;
+    }
+#undef STREAM_IO_DISPLAY_TITLE
 #ifdef STREAM_IO_DESKTOP_120
     return duration(source) == ShareDuration::session
         ? L"Stream I/O shared display (experimental 120 fps requested, up to 65 minutes)"
@@ -146,7 +174,7 @@ struct Stream {
             ended = true;
             return false;
         }
-        const auto limit = duration(source_kind) == ShareDuration::session ? session_ticks : tick_limit;
+        const auto limit = extended(duration(source_kind)) ? duration_seconds(duration(source_kind)) * pattern_rate : tick_limit;
         if (ended || std::memcmp(header.data(), "SIO1", 4) != 0 ||
             id >= limit || (count ? id <= tick : id != 0)) {
             throw ReceivedMismatch{"live-sequence"};
@@ -158,8 +186,8 @@ struct Stream {
         const auto size = received_be(header.data() + 28, 4);
         if (!accepted_preset(rate) ||
             finish < start || !size || size > byte_limit ||
-            (count && duration(source_kind) == ShareDuration::session &&
-             !within_session_span(first_source, start)) ||
+            (count && extended(duration(source_kind)) &&
+             !within_session_span(first_source, start, duration(source_kind))) ||
             (count && (rate != bitrate || start < source || finish < encoded))) {
             throw ReceivedMismatch{"live-header"};
         }

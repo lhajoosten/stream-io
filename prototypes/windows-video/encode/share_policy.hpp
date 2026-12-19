@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdio>
 #include <string>
+#include <utility>
 
 namespace windows_video::display::share {
 
@@ -67,11 +68,26 @@ inline std::optional<Request> parse(int argc, const char* const* argv) {
     if (const auto session = parse_selection(argc, argv, "--share-display-session")) {
         return Request{*session, ShareDuration::session, preset};
     }
+    for (const auto& option : {std::pair{"--share-display-1m", ShareDuration::minutes_1},
+                               std::pair{"--share-display-5m", ShareDuration::minutes_5},
+                               std::pair{"--share-display-15m", ShareDuration::minutes_15},
+                               std::pair{"--share-display-60m", ShareDuration::minutes_60}}) {
+        if (const auto selection = parse_selection(argc, argv, option.first))
+            return Request{*selection, option.second, preset};
+    }
     return std::nullopt;
 }
 
 inline constexpr const wchar_t* duration_label(ShareDuration duration) {
-    return duration == ShareDuration::session ? L"up to 65 minutes" : L"up to 15 seconds";
+    switch (duration) {
+    case ShareDuration::trial: return L"up to 15 seconds";
+    case ShareDuration::session: return L"up to 65 minutes";
+    case ShareDuration::minutes_1: return L"up to 1 minute";
+    case ShareDuration::minutes_5: return L"up to 5 minutes";
+    case ShareDuration::minutes_15: return L"up to 15 minutes";
+    case ShareDuration::minutes_60: return L"up to 60 minutes";
+    }
+    return L"invalid duration";
 }
 
 // The trusted local supervisor checks the complete paired certificate over
@@ -79,6 +95,18 @@ inline constexpr const wchar_t* duration_label(ShareDuration duration) {
 inline constexpr std::size_t greeting_size = 6 + 16 + 1;
 inline std::string_view peer_hint(std::string_view greeting,
                                   ShareDuration duration = ShareDuration::trial) {
+    if (duration != ShareDuration::trial && duration != ShareDuration::session) {
+        const char profile = pattern_rate == 120
+            ? (pattern_height == 1440 ? 'C' : pattern_height == 1600 ? 'D' : 'E')
+            : (pattern_height == 1440 ? 'B' : 'A');
+        const auto minutes = duration_seconds(duration) / 60;
+        const char marker[] = {'M', profile, char('0' + minutes / 100),
+                               char('0' + minutes / 10 % 10), char('0' + minutes % 10), ' '};
+        if (greeting.size() != greeting_size || greeting.substr(0, 6) != std::string_view(marker, 6) ||
+            greeting.back() != '\n') return {};
+        const auto hint = greeting.substr(6, 16);
+        return hint.find_first_not_of("0123456789ABCDEF") == hint.npos ? hint : std::string_view{};
+    }
 #ifdef STREAM_IO_DESKTOP_120
     auto marker = duration == ShareDuration::session
         ? (pattern_height == 1440 ? "H1465 " : pattern_height == 1600 ? "H1665 " : "H1865 ")
@@ -112,7 +140,7 @@ public:
     State status(std::uint64_t now) const {
         const auto state = state_.load();
         if (state == State::waiting && now - started_ >= 30'000) return State::failed;
-        const auto limit = duration_ == ShareDuration::session ? session_budget_seconds : 25u;
+        const auto limit = extended(duration_) ? duration_seconds(duration_) + 15 : 25u;
         if (state == State::sharing && now >= approved_ && now - approved_ >= 1000ULL * limit) {
             return State::failed;
         }

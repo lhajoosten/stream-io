@@ -201,9 +201,9 @@ private:
         }
         label_ = child(L"STATIC", prompt, SS_CENTER | SS_NOPREFIX);
         stop_ = child(L"BUTTON", L"Cancel (Esc)", BS_PUSHBUTTON);
-        const auto action = consent_.duration() == ShareDuration::session
-            ? L"Share up to 65 minutes" : L"Share display once";
-        share_ = child(L"BUTTON", action, BS_PUSHBUTTON);
+        const auto action = consent_.duration() == ShareDuration::trial
+            ? std::wstring(L"Share display once") : std::wstring(L"Share ") + duration_label(consent_.duration());
+        share_ = child(L"BUTTON", action.c_str(), BS_PUSHBUTTON);
         layout(prompt);
         SetForegroundWindow(window_);
         SetFocus(stop_); // no default affirmative action

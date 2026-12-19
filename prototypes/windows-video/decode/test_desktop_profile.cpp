@@ -146,7 +146,7 @@ void check_access_units() {
 void check_pipe() {
     const auto accepts = [](const std::string& picture, live::Source mode,
                             unsigned rate, std::uint32_t last_tick, unsigned selected = mbps,
-                            unsigned final_rate = 0) {
+                            unsigned final_rate = 0, std::uint64_t last_source = 0) {
         std::string wire;
         const auto append = [&](std::uint64_t value, unsigned count) {
             while (count) wire += static_cast<char>(value >> (8 * --count));
@@ -158,8 +158,9 @@ void check_pipe() {
             const auto id = tick == fps + 1 ? last_tick : tick;
             append(id, 4);
             append((tick == fps + 1 && final_rate ? final_rate : rate) * 1'000'000, 4);
-            append(stamp(id < fps ? 0 : id), 8);
-            append(stamp(id) + 1, 8);
+            const auto source = tick == fps + 1 && last_source ? last_source : stamp(id < fps ? 0 : id);
+            append(source, 8);
+            append(std::max(stamp(id) + 1, source), 8);
             append(picture.size(), 4);
             wire += picture;
         }
@@ -196,8 +197,33 @@ void check_pipe() {
             return false;
         }
     };
-    for (auto mode : {live::Source::display, live::Source::display_session}) {
-        const auto limit = fps * (mode == live::Source::display ? 15 : 3900);
+    struct DurationCase { const char* command; live::Source source; unsigned seconds; };
+    for (const auto& test : {DurationCase{"--live-display-1m", live::Source::display_1m, 60},
+                             DurationCase{"--live-display-5m", live::Source::display_5m, 300},
+                             DurationCase{"--live-display-15m", live::Source::display_15m, 900},
+                             DurationCase{"--live-display-60m", live::Source::display_60m, 3600}}) {
+        const char* args[] = {"exe", test.command, "0", "--mbps", "240"};
+        const auto launch = live::parse_launch(5, args);
+        require(launch && launch->source == test.source && launch->target_bitrate == 240'000'000 &&
+                duration_seconds(live::duration(test.source)) == test.seconds &&
+                std::wstring_view(live::window_title(test.source)).find(std::to_wstring(test.seconds / 60)) != std::wstring_view::npos,
+                "duration launch or title");
+        const std::wstring_view title(live::window_title(test.source));
+        if constexpr (fps == 120) {
+            require(title.find(L"experimental 120 fps requested") != title.npos, "missing 120 fps title cue");
+        } else if constexpr (experimental) {
+            require(title.find(L"experimental 1440p") != title.npos, "missing 1440p title cue");
+        } else {
+            require(title.find(L"experimental") == title.npos, "unexpected experimental title cue");
+        }
+        ReceivedDeadlines deadlines(ReceivedDeadlines::Clock::time_point{}, live::duration(test.source));
+        deadlines.progress(ReceivedDeadlines::Clock::time_point{});
+        require(deadlines.absolute() == ReceivedDeadlines::Clock::time_point{} + std::chrono::seconds(test.seconds + 15), "duration deadline");
+    }
+    require(!live::parse_source("--live-display-01m") && !live::parse_source("--live-display-65m"), "invalid duration mode");
+    for (auto mode : {live::Source::display, live::Source::display_session, live::Source::display_1m,
+                      live::Source::display_5m, live::Source::display_15m, live::Source::display_60m}) {
+        const auto limit = fps * duration_seconds(live::duration(mode));
         require(accepts(active, mode, mbps, fps + 1) &&
                 accepts(active, mode, mbps, limit - 1) && !accepts(active, mode, mbps, limit) &&
                 !accepts(experimental ? hd : qhd, mode, mbps, fps + 1) &&
@@ -205,6 +231,12 @@ void check_pipe() {
                 !accepts(active, mode, 12, fps + 1) && !accepts(active, mode, 5, fps + 1),
                 "desktop pipe profile");
 
+        if (live::duration(mode) != ShareDuration::trial) {
+            const auto span_end = 100 + duration_seconds(live::duration(mode)) * 1'000'000ULL;
+            require(accepts(active, mode, mbps, limit - 1, mbps, 0, span_end) &&
+                    !accepts(active, mode, mbps, limit - 1, mbps, 0, span_end + 1),
+                    "source span boundary");
+        }
         auto high = active;
         if constexpr (h == 1080) high[7] = 51;
         for (unsigned selected : {120u, 240u}) {

@@ -124,8 +124,9 @@ struct Turnaround {
 // are never extended or recycled. No memory accrues with session length.
 class SessionSchedule {
 public:
+    explicit SessionSchedule(std::uint32_t seconds = session_seconds) : seconds_(seconds) {}
     bool due(std::uint64_t elapsed, std::uint64_t frequency) const {
-        return elapsed < session_seconds * frequency &&
+        return elapsed < seconds_ * frequency &&
                elapsed * pattern_rate >= next_tick_ * frequency;
     }
 
@@ -142,6 +143,7 @@ public:
 
 private:
     static_assert(session_ticks <= UINT64_MAX / max_qpc_frequency);
+    const std::uint32_t seconds_;
     std::uint32_t next_tick_ = 0;
     unsigned submitted_ = 0;
 };
@@ -154,13 +156,13 @@ struct ShareDeadline {};
 class Progress {
 public:
     explicit Progress(std::uint64_t frequency, ShareDuration length = ShareDuration::trial)
-        : frequency_(frequency), schedule_(frequency, warmup_seconds, measured_seconds) {
-        if (length == ShareDuration::session) session_.emplace();
+        : frequency_(frequency), schedule_(frequency, warmup_seconds, measured_seconds), length_(length) {
+        if (extended(length)) session_.emplace(duration_seconds(length));
     }
 
     bool session() const { return session_.has_value(); }
     std::uint64_t duration() const {
-        return session_ ? session_seconds * frequency_ : schedule_.duration();
+        return session_ ? duration_seconds(length_) * frequency_ : schedule_.duration();
     }
 
     bool request() {
@@ -268,7 +270,7 @@ public:
     }
 
     bool expired(std::uint64_t now) const {
-        return now >= (session_ ? session_seconds + 5 : timeout_seconds) * frequency_;
+        return now >= (session_ ? duration_seconds(length_) + 5 : timeout_seconds) * frequency_;
     }
     bool draining() const { return eos_ != 0; }
     std::uint64_t eos() const { return eos_; }
@@ -331,6 +333,7 @@ private:
 
     const std::uint64_t frequency_;
     PatternSchedule schedule_;
+    const ShareDuration length_;
     std::optional<SessionSchedule> session_;
     std::array<InFlight, slots> in_flight_{};
     std::uint64_t latest_ = 0;

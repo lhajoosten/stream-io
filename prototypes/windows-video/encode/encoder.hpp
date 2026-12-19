@@ -534,7 +534,7 @@ struct SustainedReport {
         : progress(frequency, length) {
         if (progress.session()) {
             std::printf("stream=started mode=%s session_seconds=%u slots=%u engine=unverified\n",
-                        mode, session_seconds, sustained::slots);
+                        mode, duration_seconds(length), sustained::slots);
             return;
         }
         std::printf("stream=started mode=%s pid=%lu epoch_qpc=%llu qpc_frequency=%llu "

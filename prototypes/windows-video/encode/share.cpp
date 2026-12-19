@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
         std::fputs("usage: video-share --list-share-displays <adapter> (supervisor pipe)\n"
                    "       video-share --share-display-once|--share-display-session "
 #endif
-                   "<adapter> <output> "
+                   "[or --share-display-1m|--share-display-5m|--share-display-15m|--share-display-60m] <adapter> <output> "
                    "<0xDEVICE> <HIGH8:LOW8> <DISPLAYn> [--mbps 120|240] (approved supervisor only)\n", stderr);
         return static_cast<int>(Exit::usage);
     }
