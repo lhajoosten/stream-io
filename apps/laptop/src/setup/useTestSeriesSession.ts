@@ -46,22 +46,13 @@ export function useTestSeriesSession(role: Role) {
     void request("desktop_stop", { kind: "active", stopping: true });
   }
   return {
-    host,
-    source,
-    select,
-    rate,
-    listing,
-    session,
-    result,
-    unknown,
-    stopping,
-    settings,
-    start,
-    blocked,
-    canAllow,
-    allow,
-    checkStatus,
-    stop,
-    findDisplays,
+    display: {
+      displays: session.kind === "listed" ? session.displays : undefined,
+      source,
+      select,
+      find: findDisplays,
+    },
+    run: { rate, settings, start, canAllow, allow },
+    status: { session, unknown, stopping, listing, blocked, checkStatus, stop },
   };
 }

@@ -9,47 +9,31 @@ import type { Role } from "./live";
 import { useTestSeriesSession } from "./useTestSeriesSession";
 
 export function TestSeries({ role, back }: { role: Role; back: () => void }) {
-  const {
-    host,
-    source,
-    select,
-    rate,
-    listing,
-    session,
-    result,
-    unknown,
-    stopping,
-    settings,
-    start,
-    blocked,
-    canAllow,
-    allow,
-    checkStatus,
-    stop,
-    findDisplays,
-  } = useTestSeriesSession(role);
+  const host = role === "host";
+  const { display, run, status } = useTestSeriesSession(role);
+  const result = status.session.kind === "ended" ? status.session.result : undefined;
   const main = useRef<HTMLElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
   useEffect(() => {
     (picker.current ?? main.current)?.focus();
-  }, [session.kind]);
-  if (unknown || session.kind === "active")
+  }, [status.session.kind]);
+  if (status.unknown || status.session.kind === "active")
     return (
       <Screen ref={main} centered>
         <Heading>
-          {unknown
+          {status.unknown
             ? "Check test status"
-            : stopping
+            : status.stopping
               ? "Stopping"
-              : listing
+              : status.listing
                 ? "Finding displays"
                 : host
                   ? "Laptop tests enabled"
                   : "Running test"}
         </Heading>
-        {host && source && (
+        {host && display.source && (
           <>
-            <strong>{displayName(source.display)}</strong>
+            <strong>{displayName(display.source.display)}</strong>
             <p>
               The paired laptop can start consecutive 15-second tests at 60 or 120 Mbps while this window is
               open. Your whole display is visible during each test. Stop ends permission.
@@ -58,14 +42,14 @@ export function TestSeries({ role, back }: { role: Role; back: () => void }) {
         )}
         {!host && (
           <>
-            <strong>{settings}</strong>
+            <strong>{run.settings}</strong>
             <p>Keep this window open while the player runs and both reports sync.</p>
           </>
         )}
         <Actions>
-          {unknown && <Button onClick={checkStatus}>Check status</Button>}
-          <Button disabled={stopping} onClick={stop}>
-            {host && source ? "Stop allowing tests" : "Stop"}
+          {status.unknown && <Button onClick={status.checkStatus}>Check status</Button>}
+          <Button disabled={status.stopping} onClick={status.stop}>
+            {host && display.source ? "Stop allowing tests" : "Stop"}
           </Button>
         </Actions>
       </Screen>
@@ -86,17 +70,11 @@ export function TestSeries({ role, back }: { role: Role; back: () => void }) {
               : "Test interrupted"
             : "Test your stream"}
       </Heading>
-      {blocked ? (
+      {status.blocked ? (
         <Note>Check that both devices have stopped and reopen Stream I/O before testing again.</Note>
       ) : host && !result ? (
         <>
-          <DisplayPicker
-            ref={picker}
-            displays={session.kind === "listed" ? session.displays : undefined}
-            source={source}
-            select={select}
-            find={findDisplays}
-          />
+          <DisplayPicker ref={picker} {...display} />
           <p>
             Choose a 2560 × 1440 display. The paired laptop can view everything on it, including
             notifications, at 60 or 120 Mbps and collect diagnostics. No audio or input.
@@ -109,7 +87,7 @@ export function TestSeries({ role, back }: { role: Role; back: () => void }) {
           collect diagnostics automatically.
         </p>
       ) : null}
-      {result && session.kind === "ended" && (
+      {result && status.session.kind === "ended" && (
         <>
           {result.reason === "complete" ? (
             <>
@@ -135,43 +113,43 @@ export function TestSeries({ role, back }: { role: Role; back: () => void }) {
                 : "Check the gaming PC has Test series enabled and both apps are paired."}
             </Note>
           )}
-          {!host && <strong>{settings}</strong>}
-          {session.history && (
+          {!host && <strong>{run.settings}</strong>}
+          {status.session.history && (
             <>
               <Note>
-                {session.history.collection === "paired"
+                {status.session.history.collection === "paired"
                   ? "Both reports saved on this laptop."
                   : "Check runs.csv in the ZIP for missing reports."}
               </Note>
               <FrameHistory
-                history={session.history}
+                history={status.session.history}
                 role={role}
-                settings={host ? "Test series" : settings}
+                settings={host ? "Test series" : run.settings}
                 result={result}
               />
             </>
           )}
-          {!blocked && <DiagnosticExport host={host} />}
+          {!status.blocked && <DiagnosticExport host={host} />}
         </>
       )}
-      {!blocked && (
+      {!status.blocked && (
         <Actions align="end">
           <Button variant="secondary" onClick={back}>
             Back to home
           </Button>
           {host
             ? !result && (
-                <Button disabled={!canAllow} onClick={allow}>
+                <Button disabled={!run.canAllow} onClick={run.allow}>
                   Allow laptop tests
                 </Button>
               )
             : ([60, 120] as const).map((value) => (
                 <Button
                   key={value}
-                  variant={value === rate ? "primary" : "secondary"}
-                  onClick={() => start(value)}
+                  variant={value === run.rate ? "primary" : "secondary"}
+                  onClick={() => run.start(value)}
                 >
-                  {result && rate === value ? "Repeat" : "Run"} at {value} Mbps
+                  {result && run.rate === value ? "Repeat" : "Run"} at {value} Mbps
                 </Button>
               ))}
         </Actions>

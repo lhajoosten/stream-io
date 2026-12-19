@@ -5,6 +5,7 @@ import {
   effectiveMbps,
   profiles,
   readDesktop,
+  supports1440,
   type Bitrate,
   type DesktopAction,
   type DesktopSession,
@@ -18,7 +19,6 @@ const lost = { kind: "unknown" } as const;
 const active = { kind: "active", stopping: false } as const;
 export function useDesktopSession(role: Role, collect: boolean, changing: boolean) {
   const host = role === "host";
-  const [series, setSeries] = useState(false);
   const [duration, setDuration] = useState<Duration>("trial");
   const [source, setSource] = useState<Source>();
   const [syncing, setSyncing] = useState(false);
@@ -70,31 +70,18 @@ export function useDesktopSession(role: Role, collect: boolean, changing: boolea
   }
 
   return {
-    host,
-    series,
-    setSeries,
-    duration,
-    setDuration,
-    source,
-    setSource,
-    syncing,
-    profile,
-    setProfile,
-    bitrate,
-    setBitrate,
-    label,
-    fps,
-    mbps,
-    experimental,
-    canStart: !!start && !changing,
-    begin,
-    syncReports,
-    checkStatus,
-    stop,
-    listing,
-    session,
-    displays,
-    stopping,
-    findDisplays,
+    display: { displays, source, select: setSource, find: findDisplays },
+    options: {
+      profile,
+      bitrate,
+      duration,
+      highResolution: supports1440(role, source),
+      changeProfile: setProfile,
+      changeBitrate: setBitrate,
+      changeDuration: setDuration,
+    },
+    summary: { label, fps, mbps, experimental },
+    status: { session, syncing, listing, stopping, checkStatus, stop },
+    commands: { canStart: !!start && !changing, begin, syncReports },
   };
 }
