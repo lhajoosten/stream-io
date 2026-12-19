@@ -1,24 +1,14 @@
 import { TestSeries } from "./TestSeries";
 import { DiagnosticExport } from "./DiagnosticExport";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useSetup } from "./bridge";
+import { useEffect, useRef, type ReactNode } from "react";
+import { useDesktopSession } from "./useDesktopSession";
 import { Actions, Button, Heading, Measurements, Note, Screen } from "./Controls";
 import {
   advice,
-  desktopStart,
   supports1440,
   displayName,
   durationLabels,
-  readDesktop,
-  type DesktopAction,
-  type DesktopSession,
-  type Source,
-  profiles,
-  effectiveMbps,
-  type Bitrate,
-  type Profile,
   type FrameRate,
-  type Duration,
   type Result,
   type History,
 } from "./desktop";
@@ -28,10 +18,6 @@ import { FrameTimings } from "./FrameTimings";
 import { SetupIcon } from "./SetupIcon";
 import { DisplayPicker, StreamOptions } from "./StreamOptions";
 import type { Role } from "./live";
-
-const idle = { kind: "idle" } as const;
-const lost = { kind: "unknown" } as const;
-const active = { kind: "active", stopping: false } as const;
 
 type Props = {
   collect: boolean;
@@ -172,39 +158,34 @@ function DesktopResult({
 }
 
 export function Desktop({ collect, setCollect, role, adapter, changing, controls, motion, back }: Props) {
-  const host = role === "host";
-  const [series, setSeries] = useState(false);
-  const [duration, setDuration] = useState<Duration>("trial");
-  const [source, setSource] = useState<Source>();
-  const [syncing, setSyncing] = useState(false);
-  const [profile, setProfile] = useState<Profile>("1080p");
-  const [bitrate, setBitrate] = useState<Bitrate>("default");
-  const { label, fps } = profiles[profile];
-  const mbps = effectiveMbps(profile, bitrate);
-  const experimental = profile !== "1080p" || bitrate !== "default";
-  const start = desktopStart(role, source, profile, duration, bitrate, collect);
-  const listing = host && !source && !syncing;
-  const read = useCallback(
-    (reply: unknown, action: DesktopAction) =>
-      readDesktop(
-        reply,
-        action,
-        role,
-        duration,
-        (listing && action !== "desktop_sync") || action === "desktop_list",
-        profile,
-      ),
-    [role, duration, listing, profile],
-  );
-  const { session, request } = useSetup<DesktopAction, DesktopSession>({
-    status: "desktop_status",
-    stop: "desktop_stop",
-    read,
-    lost,
-    idle,
-  });
-  const displays = session.kind === "listed" ? session.displays : undefined;
-  const stopping = session.kind === "active" && session.stopping;
+  const {
+    host,
+    series,
+    setSeries,
+    duration,
+    setDuration,
+    source,
+    setSource,
+    syncing,
+    profile,
+    setProfile,
+    bitrate,
+    setBitrate,
+    label,
+    fps,
+    mbps,
+    experimental,
+    canStart,
+    begin,
+    syncReports,
+    checkStatus,
+    stop: stopSession,
+    listing,
+    session,
+    displays,
+    stopping,
+    findDisplays,
+  } = useDesktopSession(role, collect, changing);
   const main = useRef<HTMLElement>(null);
   const displayMenu = useRef<HTMLSelectElement>(null);
   const stop = useRef<HTMLButtonElement>(null);
@@ -212,11 +193,6 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
     window.scrollTo(0, 0);
     (displayMenu.current ?? (stopping ? null : stop.current) ?? main.current)?.focus();
   }, [session.kind, stopping]);
-
-  function findDisplays() {
-    setSource(undefined);
-    void request("desktop_list", active);
-  }
 
   if (series) return <TestSeries role={role} back={back} />;
   if (session.kind === "idle" || session.kind === "listed") {
@@ -257,13 +233,7 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
                 Collect diagnostics
               </label>
               {collect && (
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setSyncing(true);
-                    void request("desktop_sync", active);
-                  }}
-                >
+                <Button variant="secondary" onClick={syncReports}>
                   Sync saved reports
                 </Button>
               )}
@@ -310,11 +280,9 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
             Test series
           </Button>
           <Button
-            disabled={!start || changing}
+            disabled={!canStart}
             aria-describedby="desktop-permission"
-            onClick={(event) => {
-              if (event.detail <= 1 && start) void request(start, active);
-            }}
+            onClick={(event) => begin(event.detail)}
           >
             <span className="flex items-center justify-center gap-3">
               {host ? "Share desktop" : "Watch desktop"}
@@ -363,15 +331,11 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
           </div>
           <Actions align="end">
             {unknown && (
-              <Button variant="secondary" onClick={() => void request("desktop_status")}>
+              <Button variant="secondary" onClick={checkStatus}>
                 Check status
               </Button>
             )}
-            <Button
-              ref={stop}
-              disabled={stopping}
-              onClick={() => void request("desktop_stop", { kind: "active", stopping: true })}
-            >
+            <Button ref={stop} disabled={stopping} onClick={stopSession}>
               {stopping ? "Stopping…" : "Stop"}
             </Button>
           </Actions>

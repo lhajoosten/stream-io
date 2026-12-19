@@ -1,53 +1,38 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Actions, Button, Heading, Measurements, Note, Screen } from "./Controls";
 import { DiagnosticExport } from "./DiagnosticExport";
 import { DisplayPicker } from "./StreamOptions";
 import { FrameHistory } from "./FrameHistory";
 import { FrameTimings } from "./FrameTimings";
-import {
-  displayName,
-  readDesktop,
-  supports1440,
-  type DesktopAction,
-  type DesktopSession,
-  type Source,
-} from "./desktop";
+import { displayName } from "./desktop";
 import type { Role } from "./live";
-import { useSetup } from "./bridge";
-
-const idle = { kind: "idle" } as const;
-const lost = { kind: "unknown" } as const;
-const active = { kind: "active", stopping: false } as const;
+import { useTestSeriesSession } from "./useTestSeriesSession";
 
 export function TestSeries({ role, back }: { role: Role; back: () => void }) {
-  const host = role === "host";
-  const [source, select] = useState<Source>();
-  const [rate, setRate] = useState<60 | 120>(60);
-  const listing = host && !source;
-  const read = useCallback(
-    (reply: unknown, action: DesktopAction) => readDesktop(reply, action, role, "trial", listing, "1440p120"),
-    [role, listing],
-  );
-  const { session, request } = useSetup<DesktopAction, DesktopSession>({
-    status: "desktop_status",
-    stop: "desktop_stop",
-    read,
-    lost,
-    idle,
-  });
+  const {
+    host,
+    source,
+    select,
+    rate,
+    listing,
+    session,
+    result,
+    unknown,
+    stopping,
+    settings,
+    start,
+    blocked,
+    canAllow,
+    allow,
+    checkStatus,
+    stop,
+    findDisplays,
+  } = useTestSeriesSession(role);
   const main = useRef<HTMLElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
   useEffect(() => {
     (picker.current ?? main.current)?.focus();
   }, [session.kind]);
-  const result = session.kind === "ended" ? session.result : undefined;
-  const unknown = session.kind === "unknown";
-  const stopping = session.kind === "active" && session.stopping;
-  const settings = `1440p · 120 fps · ${rate} Mbps · 15 seconds`;
-  const start = (next: 60 | 120) => {
-    setRate(next);
-    void request(next === 60 ? "desktop_test_60" : "desktop_test_120", active);
-  };
   if (unknown || session.kind === "active")
     return (
       <Screen ref={main} centered>
@@ -78,18 +63,13 @@ export function TestSeries({ role, back }: { role: Role; back: () => void }) {
           </>
         )}
         <Actions>
-          {unknown && <Button onClick={() => void request("desktop_status")}>Check status</Button>}
-          <Button
-            disabled={stopping}
-            onClick={() => void request("desktop_stop", { kind: "active", stopping: true })}
-          >
+          {unknown && <Button onClick={checkStatus}>Check status</Button>}
+          <Button disabled={stopping} onClick={stop}>
             {host && source ? "Stop allowing tests" : "Stop"}
           </Button>
         </Actions>
       </Screen>
     );
-  const blocked =
-    result?.reason === "cleanup" || result?.reason === "busy" || result?.reason === "unavailable";
   return (
     <Screen ref={main} centered>
       <p className="font-semibold text-teal-700 dark:text-teal-300">
@@ -115,10 +95,7 @@ export function TestSeries({ role, back }: { role: Role; back: () => void }) {
             displays={session.kind === "listed" ? session.displays : undefined}
             source={source}
             select={select}
-            find={() => {
-              select(undefined);
-              void request("desktop_list", active);
-            }}
+            find={findDisplays}
           />
           <p>
             Choose a 2560 × 1440 display. The paired laptop can view everything on it, including
@@ -184,12 +161,7 @@ export function TestSeries({ role, back }: { role: Role; back: () => void }) {
           </Button>
           {host
             ? !result && (
-                <Button
-                  disabled={!source || !supports1440(role, source)}
-                  onClick={() => {
-                    if (source) void request(`desktop_allow_${source.index}`, active);
-                  }}
-                >
+                <Button disabled={!canAllow} onClick={allow}>
                   Allow laptop tests
                 </Button>
               )

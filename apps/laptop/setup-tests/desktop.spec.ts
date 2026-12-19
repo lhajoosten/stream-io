@@ -1057,3 +1057,18 @@ test("host grants the selected display once and can disarm while idle", async ({
   await expect(page.getByRole("heading")).toHaveText("Laptop tests disabled");
   expect(calls).toEqual([["home_status"], ["desktop_list"], ["desktop_allow_1"], ["desktop_stop"]]);
 });
+
+for (const reason of ["cleanup", "busy", "unavailable"] as const) {
+  test(`test series blocks further commands after ${reason}`, async ({ page }) => {
+    const calls = await home(page, "laptop", ["paired", [reason, null]]);
+    await button(page, "Test series").click();
+    await button(page, "Run at 60 Mbps").click();
+    await expect(
+      page.getByText("Check that both devices have stopped and reopen Stream I/O before testing again."),
+    ).toBeVisible();
+    await expect(button(page, "Run at 60 Mbps")).toHaveCount(0);
+    await expect(button(page, "Run at 120 Mbps")).toHaveCount(0);
+    await expect(button(page, "Back to home")).toHaveCount(0);
+    expect(calls).toEqual([["home_status"], ["desktop_test_60"]]);
+  });
+}
