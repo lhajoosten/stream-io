@@ -17,7 +17,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc,
-        mpsc::{self, RecvTimeoutError, Sender, SyncSender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
     },
     thread,
     time::{Duration, Instant},
@@ -152,7 +152,7 @@ pub(super) fn run_measured(
     };
     let mut status = supervisor.run_loop(&cancel);
     let Supervisor {
-        mut child,
+        child,
         diagnostics,
         monitor,
         activity,
@@ -165,41 +165,36 @@ pub(super) fn run_measured(
         rx,
         ..
     } = supervisor;
-    drop(monitor);
-    status = finish_channels(channels.as_ref(), status, &cancel);
-    record_tcp_end(&trace, socket.as_ref());
-    control.stop();
-    drop(rx);
-    drop(waiting);
-    stop_transport(
-        &mut child,
+    let has_channels = channels.is_some();
+    let (result, finished) = ShutdownOwner {
+        child,
         socket,
-        &worker,
-        host && channels.is_some() && status == Err(Failure::Cancelled),
-    );
-    let cleanup = Instant::now();
-    let mut child_cleanup = ChildCleanup {
-        host,
-        display,
-        window_host,
-        d3d11,
-        trace: &trace,
-        status: &mut status,
-        observation: &mut observation,
-    };
-    child_cleanup.stop(&mut child, cleanup);
-    wait_cleanup(&mut child, &worker, diagnostics.as_ref(), cleanup)?;
-    if let Some(reader) = diagnostics {
-        // Already finished. Diagnostics cannot replace the stream outcome.
-        let _ = reader.join();
+        diagnostics,
+        channels,
+        worker,
+        control,
+        rx,
+        waiting,
+        monitor,
     }
-    let (result, finished) = worker.join().map_err(|_| Failure::Cleanup)?;
+    .finish(
+        &mut ChildCleanup {
+            host,
+            display,
+            window_host,
+            d3d11,
+            trace: &trace,
+            status: &mut status,
+            observation: &mut observation,
+        },
+        &cancel,
+    )?;
     let (profile, mut report, transport) = Outcome {
         status,
         progress: &progress,
         display,
         aborted,
-        channels: channels.is_some(),
+        channels: has_channels,
         started,
         window_host,
         streaming,
@@ -209,6 +204,61 @@ pub(super) fn run_measured(
     finish_report(&profile, &mut report, save, &cancel, &trace)?;
     report.engine_activity = activity;
     Ok((report, transport))
+}
+
+// Own every resource needed to end a run until its worker has been joined.
+struct ShutdownOwner {
+    child: Option<Child>,
+    socket: Option<TcpStream>,
+    diagnostics: Option<thread::JoinHandle<()>>,
+    channels: Option<super::gameplay::Handle>,
+    worker: Worker,
+    control: Arc<Control>,
+    rx: Receiver<Event>,
+    waiting: Option<Sender<()>>,
+    monitor: Option<Monitor>,
+}
+
+impl ShutdownOwner {
+    fn finish(
+        self,
+        child_cleanup: &mut ChildCleanup<'_>,
+        cancel: &impl Fn() -> bool,
+    ) -> std::result::Result<(WorkerResult, Instant), Failure> {
+        let Self {
+            mut child,
+            socket,
+            diagnostics,
+            channels,
+            worker,
+            control,
+            rx,
+            waiting,
+            monitor,
+        } = self;
+        drop(monitor);
+        *child_cleanup.status = finish_channels(channels.as_ref(), *child_cleanup.status, cancel);
+        record_tcp_end(child_cleanup.trace, socket.as_ref());
+        control.stop();
+        drop(rx);
+        drop(waiting);
+        stop_transport(
+            &mut child,
+            socket,
+            &worker,
+            child_cleanup.host
+                && channels.is_some()
+                && *child_cleanup.status == Err(Failure::Cancelled),
+        );
+        let cleanup = Instant::now();
+        child_cleanup.stop(&mut child, cleanup);
+        wait_cleanup(&mut child, &worker, diagnostics.as_ref(), cleanup)?;
+        if let Some(reader) = diagnostics {
+            // Already finished. Diagnostics cannot replace the stream outcome.
+            let _ = reader.join();
+        }
+        worker.join().map_err(|_| Failure::Cleanup)
+    }
 }
 
 fn finish_report(
@@ -699,6 +749,53 @@ mod tests {
             assert_eq!(observer.requested(), requested);
         }
         assert_eq!(finish_channels(None, Ok(()), &|| true), Ok(()));
+    }
+
+    #[test]
+    fn successful_shutdown_waits_for_worker() {
+        let (release, wait) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            wait.recv().unwrap();
+            (Err("worker stopped".into()), Instant::now())
+        });
+        let (_events, rx) = mpsc::sync_channel(2);
+        let shutdown = ShutdownOwner {
+            child: None,
+            socket: None,
+            diagnostics: None,
+            channels: None,
+            worker,
+            control: Control::new(),
+            rx,
+            waiting: None,
+            monitor: None,
+        };
+        let (done, completed) = mpsc::channel();
+        let runner = thread::spawn(move || {
+            let trace = Recorder::default();
+            let mut status = Ok(());
+            let mut observation = EncoderObservation::Interrupted;
+            let result = shutdown.finish(
+                &mut ChildCleanup {
+                    host: false,
+                    display: false,
+                    window_host: false,
+                    d3d11: false,
+                    trace: &trace,
+                    status: &mut status,
+                    observation: &mut observation,
+                },
+                &|| false,
+            );
+            done.send(result.is_ok()).unwrap();
+        });
+        assert!(matches!(
+            completed.recv_timeout(Duration::from_millis(50)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+        release.send(()).unwrap();
+        assert_eq!(completed.recv_timeout(Duration::from_secs(2)), Ok(true));
+        runner.join().unwrap();
     }
 
     #[test]
