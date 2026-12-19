@@ -1,37 +1,15 @@
 import { TestSeries } from "./TestSeries";
 import { DiagnosticExport } from "./DiagnosticExport";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useSetup } from "./bridge";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useDesktopSession } from "./useDesktopSession";
 import { Actions, Button, Heading, Measurements, Note, Screen } from "./Controls";
-import {
-  advice,
-  desktopStart,
-  supports1440,
-  displayName,
-  durationLabels,
-  readDesktop,
-  type DesktopAction,
-  type DesktopSession,
-  type Source,
-  profiles,
-  effectiveMbps,
-  type Bitrate,
-  type Profile,
-  type FrameRate,
-  type Duration,
-  type Result,
-  type History,
-} from "./desktop";
+import { advice, displayName, durationLabels, type FrameRate, type Result, type History } from "./desktop";
 import { DesktopHero } from "./DesktopHero";
 import { FrameHistory } from "./FrameHistory";
 import { FrameTimings } from "./FrameTimings";
 import { SetupIcon } from "./SetupIcon";
 import { DisplayPicker, StreamOptions } from "./StreamOptions";
 import type { Role } from "./live";
-
-const idle = { kind: "idle" } as const;
-const lost = { kind: "unknown" } as const;
-const active = { kind: "active", stopping: false } as const;
 
 type Props = {
   collect: boolean;
@@ -174,79 +152,28 @@ function DesktopResult({
 export function Desktop({ collect, setCollect, role, adapter, changing, controls, motion, back }: Props) {
   const host = role === "host";
   const [series, setSeries] = useState(false);
-  const [duration, setDuration] = useState<Duration>("trial");
-  const [source, setSource] = useState<Source>();
-  const [syncing, setSyncing] = useState(false);
-  const [profile, setProfile] = useState<Profile>("1080p");
-  const [bitrate, setBitrate] = useState<Bitrate>("default");
-  const { label, fps } = profiles[profile];
-  const mbps = effectiveMbps(profile, bitrate);
-  const experimental = profile !== "1080p" || bitrate !== "default";
-  const start = desktopStart(role, source, profile, duration, bitrate, collect);
-  const listing = host && !source && !syncing;
-  const read = useCallback(
-    (reply: unknown, action: DesktopAction) =>
-      readDesktop(
-        reply,
-        action,
-        role,
-        duration,
-        (listing && action !== "desktop_sync") || action === "desktop_list",
-        profile,
-      ),
-    [role, duration, listing, profile],
-  );
-  const { session, request } = useSetup<DesktopAction, DesktopSession>({
-    status: "desktop_status",
-    stop: "desktop_stop",
-    read,
-    lost,
-    idle,
-  });
-  const displays = session.kind === "listed" ? session.displays : undefined;
-  const stopping = session.kind === "active" && session.stopping;
+  const { display, options, summary, status, commands } = useDesktopSession(role, collect, changing);
   const main = useRef<HTMLElement>(null);
   const displayMenu = useRef<HTMLSelectElement>(null);
   const stop = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     window.scrollTo(0, 0);
-    (displayMenu.current ?? (stopping ? null : stop.current) ?? main.current)?.focus();
-  }, [session.kind, stopping]);
-
-  function findDisplays() {
-    setSource(undefined);
-    void request("desktop_list", active);
-  }
+    (displayMenu.current ?? (status.stopping ? null : stop.current) ?? main.current)?.focus();
+  }, [status.session.kind, status.stopping]);
 
   if (series) return <TestSeries role={role} back={back} />;
-  if (session.kind === "idle" || session.kind === "listed") {
+  if (status.session.kind === "idle" || status.session.kind === "listed") {
     return (
       <Screen ref={main} compact="desktop" centered>
-        <DesktopHero host={host} fps={fps} mbps={mbps} />
+        <DesktopHero host={host} fps={summary.fps} mbps={summary.mbps} />
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
           {controls}
           <fieldset
             className="min-w-0 space-y-[calc(0.5rem+var(--desktop-spacing))] px-4 py-[calc(0.5rem+var(--desktop-spacing))] sm:px-5"
             disabled={changing}
           >
-            {host && (
-              <DisplayPicker
-                ref={displayMenu}
-                displays={displays}
-                source={source}
-                select={setSource}
-                find={findDisplays}
-              />
-            )}
-            <StreamOptions
-              profile={profile}
-              bitrate={bitrate}
-              changeBitrate={setBitrate}
-              duration={duration}
-              highResolution={supports1440(role, source)}
-              changeProfile={setProfile}
-              changeDuration={setDuration}
-            />
+            {host && <DisplayPicker ref={displayMenu} {...display} />}
+            <StreamOptions {...options} />
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <label className="flex items-center gap-2">
                 <input
@@ -257,13 +184,7 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
                 Collect diagnostics
               </label>
               {collect && (
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setSyncing(true);
-                    void request("desktop_sync", active);
-                  }}
-                >
+                <Button variant="secondary" onClick={commands.syncReports}>
                   Sync saved reports
                 </Button>
               )}
@@ -310,11 +231,9 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
             Test series
           </Button>
           <Button
-            disabled={!start || changing}
+            disabled={!commands.canStart}
             aria-describedby="desktop-permission"
-            onClick={(event) => {
-              if (event.detail <= 1 && start) void request(start, active);
-            }}
+            onClick={(event) => commands.begin(event.detail)}
           >
             <span className="flex items-center justify-center gap-3">
               {host ? "Share desktop" : "Watch desktop"}
@@ -326,24 +245,24 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
     );
   }
 
-  const unknown = session.kind === "unknown";
+  const unknown = status.session.kind === "unknown";
   return (
     <Screen ref={main} centered>
       <p className="font-semibold text-teal-700 dark:text-teal-300">
-        {syncing ? "Report recovery" : `Adapter ${adapter}`}
-        {source && ` · ${displayName(source.display)}`}
-        {!syncing &&
-          !listing &&
-          ` · ${durationLabels[duration]} · ${label} stream${experimental ? " (experimental)" : ""} · ${fps} fps target · ${mbps} Mbps target`}
+        {status.syncing ? "Report recovery" : `Adapter ${adapter}`}
+        {display.source && ` · ${displayName(display.source.display)}`}
+        {!status.syncing &&
+          !status.listing &&
+          ` · ${durationLabels[options.duration]} · ${summary.label} stream${summary.experimental ? " (experimental)" : ""} · ${summary.fps} fps target · ${summary.mbps} Mbps target`}
       </p>
-      {session.kind === "ended" ? (
+      {status.session.kind === "ended" ? (
         <DesktopResult
-          history={session.history}
+          history={status.session.history}
           role={role}
-          settings={`${label} · ${fps} fps · ${mbps} Mbps target · ${durationLabels[duration]}`}
-          result={session.result}
-          fps={fps}
-          experimental={experimental}
+          settings={`${summary.label} · ${summary.fps} fps · ${summary.mbps} Mbps target · ${durationLabels[options.duration]}`}
+          result={status.session.result}
+          fps={summary.fps}
+          experimental={summary.experimental}
           back={back}
         />
       ) : (
@@ -352,42 +271,38 @@ export function Desktop({ collect, setCollect, role, adapter, changing, controls
             <Heading>
               {unknown
                 ? "Desktop status unavailable"
-                : stopping
+                : status.stopping
                   ? "Stopping"
-                  : syncing
+                  : status.syncing
                     ? "Syncing saved reports"
-                    : listing
+                    : status.listing
                       ? "Finding displays"
                       : "Desktop session in progress"}
             </Heading>
           </div>
           <Actions align="end">
             {unknown && (
-              <Button variant="secondary" onClick={() => void request("desktop_status")}>
+              <Button variant="secondary" onClick={status.checkStatus}>
                 Check status
               </Button>
             )}
-            <Button
-              ref={stop}
-              disabled={stopping}
-              onClick={() => void request("desktop_stop", { kind: "active", stopping: true })}
-            >
-              {stopping ? "Stopping…" : "Stop"}
+            <Button ref={stop} disabled={status.stopping} onClick={status.stop}>
+              {status.stopping ? "Stopping…" : "Stop"}
             </Button>
           </Actions>
-          {unknown || stopping ? (
+          {unknown || status.stopping ? (
             <p>
               Decline open prompts. Check both devices and verify that capture, the player and the listener
               have stopped.
             </p>
-          ) : syncing ? (
+          ) : status.syncing ? (
             <p>
               {host
                 ? "Select Sync saved reports on the laptop within 30 seconds."
                 : "Start sync on the gaming PC first."}{" "}
               Screen sharing stays off.
             </p>
-          ) : listing ? (
+          ) : status.listing ? (
             <p>Checking display information only. Capture stays off.</p>
           ) : (
             <>
