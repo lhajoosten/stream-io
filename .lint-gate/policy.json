@@ -1,5 +1,5 @@
 {
-  "mode": "report-only",
+  "mode": "strict",
   "include": [
     "apps/**",
     "crates/**",
@@ -10,7 +10,8 @@
     "**/target/**",
     "**/dist/**"
   ],
+  "limits": { "rust": 12, "typescript": 12, "tsx": 12 },
   "nesting_limits": { "rust": 3, "typescript": 3, "tsx": 3 },
   "parameter_limits": { "rust": 5, "typescript": 5, "tsx": 5 },
-  "severities": { "nesting-depth": "warn", "parameter-count": "warn" }
+  "severities": { "nesting-depth": "error", "parameter-count": "error", "cyclomatic-complexity": "error", "cognitive-complexity": "error" }
 }
