@@ -8,11 +8,11 @@ use std::process::Command;
 use anyhow::{Context, Result, ensure};
 use first_run_kit::{
     DESKTOP_120_HEIGHTS, DESKTOP_PINS, Environment, Output, VIDEO, build_decoder,
-    build_environment, build_programs, extract_sources, program_path, publish, read_program,
-    require_new_destination,
+    build_environment, build_programs, cargo_release_build, extract_sources, program_path, publish,
+    read_program, require_new_destination,
 };
 use windows_packages::{
-    CHECKSUMS, SourceCrates, TARGET, check_executable, checksums, digest, git, source_archive,
+    CHECKSUMS, SourceCrates, check_executable, checksums, digest, git, source_archive,
     source_crates,
 };
 
@@ -143,20 +143,7 @@ pub fn build(
     build_programs(work, crates, env.clone(), true, run)?;
 
     let cargo = |directory: &str, args: &[&str]| {
-        let mut cargo = command(&work.join(directory), env, "cargo");
-        cargo
-            .args([
-                "build",
-                "--frozen",
-                "--release",
-                "--target",
-                TARGET,
-                "--target-dir",
-            ])
-            .arg(work.join("target"))
-            .arg("--no-default-features")
-            .args(args);
-        cargo
+        cargo_release_build(&work.join(directory), &work.join("target"), env, args)
     };
     run(
         &mut cargo(
