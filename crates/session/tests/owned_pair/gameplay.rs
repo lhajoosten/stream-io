@@ -3,8 +3,9 @@
 use super::*;
 use std::cell::RefCell;
 use stream_io_native_session::live::{
-    Display, EncoderObservation, Endpoint, Failure, Limit, Share, ShareLength, Stage,
-    gameplay::{Action, Handle, PadEvent, Phase, Reason, Session},
+    BitrateSelection, Display, EncoderObservation, Endpoint, Failure, Limit, Share, ShareLength,
+    Stage, WindowSelection,
+    gameplay::{Action, Handle, PadEvent, Phase, Reason, Session, Status},
 };
 
 fn request(dir: &Path, role: Role, adapter: &str) -> Share {
@@ -43,38 +44,72 @@ struct Owner {
     interrupted: bool,
 }
 
+struct OwnerContext<'a> {
+    case: &'a str,
+    role: Role,
+    dir: &'a Path,
+    handle: &'a Handle,
+}
+
+impl OwnerContext<'_> {
+    fn host(&self) -> bool {
+        self.role == Role::Host
+    }
+}
+
 impl Owner {
-    fn poll(&mut self, case: &str, role: Role, dir: &Path, handle: &Handle) {
+    fn poll(&mut self, context: &OwnerContext<'_>) {
+        let OwnerContext { case, handle, .. } = *context;
+        let host = context.host();
         let status = handle.poll();
-        let host = role == Role::Host;
         if case == "pending" && host && codecs().join("encoded").exists() {
             handle.stop();
             return;
         }
-        if status.phase != Phase::Live {
+        if status.phase != Phase::Live || self.activate(&status, context) {
             return;
         }
+        self.observe(&status, context);
+        self.interrupt(&status, context);
+        self.release(&status, context);
+    }
+
+    fn activate(&mut self, status: &Status, context: &OwnerContext<'_>) -> bool {
+        let handle = context.handle;
+        let host = context.host();
         if !self.approved {
             assert!(!status.audio && !status.input && !status.local_input && !status.local_audio);
             assert!(!handle.pad_event(PadEvent::Focus));
             if host && status.tick < 2 {
-                return;
+                return true;
             }
             self.approved = handle.set_audio(true) && handle.set_input(true);
-            return;
+            return true;
         }
         if !self.active && status.input && status.audio {
-            self.active = if host {
-                handle.push_timed_audio_at(status.audio_epoch, [7; 480], 1_000)
-                    && handle.push_timed_audio_at(status.audio_epoch, [-3; 480], 11_000)
-            } else {
-                handle.pad_event(PadEvent::Focus)
-                    && handle.pad_event(PadEvent::Pointer(1919, 1079))
-                    && handle.pad_event(PadEvent::Input(Action::Right))
-                    && handle.pad_event(PadEvent::Input(Action::A(true)))
-            };
-            return;
+            self.active = Self::activate_channels(status, context);
+            return true;
         }
+        false
+    }
+
+    fn activate_channels(status: &Status, context: &OwnerContext<'_>) -> bool {
+        let handle = context.handle;
+        let host = context.host();
+        if host {
+            handle.push_timed_audio_at(status.audio_epoch, [7; 480], 1_000)
+                && handle.push_timed_audio_at(status.audio_epoch, [-3; 480], 11_000)
+        } else {
+            handle.pad_event(PadEvent::Focus)
+                && handle.pad_event(PadEvent::Pointer(1919, 1079))
+                && handle.pad_event(PadEvent::Input(Action::Right))
+                && handle.pad_event(PadEvent::Input(Action::A(true)))
+        }
+    }
+
+    fn observe(&mut self, status: &Status, context: &OwnerContext<'_>) {
+        let handle = context.handle;
+        let host = context.host();
         if host && status.a && status.pointer == Some((1919, 1079)) && status.position == 1 {
             self.observed = true;
         }
@@ -94,6 +129,16 @@ impl Owner {
             assert_eq!(first.source_us, 1_000 + u64::from(first.tick));
             self.observed = true;
         }
+    }
+
+    fn interrupt(&mut self, status: &Status, context: &OwnerContext<'_>) {
+        let OwnerContext {
+            case,
+            role,
+            dir,
+            handle,
+        } = *context;
+        let host = context.host();
         if self.observed && !self.interrupted && status.tick >= 7 {
             match (case, host) {
                 ("host-stop", true) | ("laptop-stop", false) => handle.stop(),
@@ -108,19 +153,29 @@ impl Owner {
             }
             self.interrupted = true;
         }
+    }
+
+    fn release(&mut self, status: &Status, context: &OwnerContext<'_>) {
+        let handle = context.handle;
+        let host = context.host();
         if status.audio_revoked && status.input && status.a {
             self.lost_audio = true;
         }
         if status.tick >= 15 && !host && self.lost_audio && !self.released {
             self.released = handle.pad_event(PadEvent::Blur);
         }
+        self.release_host(status, context);
+        self.revoked_input |= status.input_revoked;
+    }
+    fn release_host(&mut self, status: &Status, context: &OwnerContext<'_>) {
+        let handle = context.handle;
+        let host = context.host();
         if host && self.observed && !status.a && !status.pad_focused && status.pointer.is_none() {
             self.released = true;
         }
         if host && status.tick >= 24 && self.released && status.input {
             assert!(handle.set_input(false));
         }
-        self.revoked_input |= status.input_revoked;
     }
 }
 
@@ -199,9 +254,82 @@ fn named_codec(mut request: Share, suffix: &str) -> Share {
 
 // Use the same isolated pair and codecs to cover the app's public API
 // without constructing a gameplay session or granting optional channels.
-fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Option<u32>) {
-    use stream_io_native_session::live::{Presenter, Preset};
+#[derive(Clone, Copy)]
+struct WindowCase<'a> {
+    case: &'a str,
+    host: bool,
+    length: ShareLength,
+}
 
+fn run_window_case(
+    request: Share,
+    scenario: WindowCase<'_>,
+    selection: WindowSelection,
+    stop: &dyn Fn() -> bool,
+    trace: &mut stream_io_native_session::live::DesktopTrace,
+) -> std::result::Result<stream_io_native_session::live::Report, Failure> {
+    let WindowCase { host, length, .. } = scenario;
+    let WindowSelection { height, fps, mbps } = selection;
+    match mbps {
+        _ if height == 1440 && fps == 60 => request
+            .run_window_traced(length, WindowSelection { height, fps, mbps }, stop, trace)
+            .map(|(report, _)| report),
+        _ if fps == 120 && height == 1440 => request
+            .run_window_traced(length, WindowSelection { height, fps, mbps }, stop, trace)
+            .map(|(report, transport)| {
+                verify_transport(host, &report, &transport);
+                report
+            }),
+        _ => run_untraced_window(request, length, selection, stop),
+    }
+}
+
+fn run_untraced_window(
+    request: Share,
+    length: ShareLength,
+    selection: WindowSelection,
+    stop: &dyn Fn() -> bool,
+) -> std::result::Result<stream_io_native_session::live::Report, Failure> {
+    let WindowSelection { height, fps, mbps } = selection;
+    match mbps {
+        Some(rate) => request.run_window_bitrate(
+            length,
+            BitrateSelection {
+                height,
+                fps,
+                mbps: rate,
+            },
+            stop,
+        ),
+        None if fps == 120 => request.run_window_120(length, height, stop),
+        None if height == 1440 => request.run_window_1440(length, stop),
+        None => request.run_window(length, stop),
+    }
+}
+
+fn verify_transport(
+    host: bool,
+    report: &stream_io_native_session::live::Report,
+    transport: &stream_io_native_session::live::TransportMeasurements,
+) {
+    if host {
+        assert!(
+            transport
+                .writes()
+                .map(|(tick, _)| tick)
+                .eq(report.frames.iter().map(|frame| frame.tick))
+        );
+        // The first ACK may arrive before the second send. Only
+        // tick zero can have blocked the two-picture window.
+        let waits: Vec<_> = transport.ack_waits().collect();
+        assert!(matches!(waits.as_slice(), [] | [(0, _)]));
+    } else {
+        assert_eq!(transport.writes().count(), 0);
+        assert_eq!(transport.ack_waits().count(), 0);
+    }
+}
+
+fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Option<u32>) {
     let cancel_here = matches!(
         (case, host),
         ("window-pending", true) | ("window-stop" | "window-120-stop", false)
@@ -233,36 +361,25 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
         (request, 1080, 60)
     };
     let mut trace = stream_io_native_session::live::DesktopTrace::collecting();
-    let result = match mbps {
-        _ if height == 1440 && fps == 60 => request
-            .run_window_traced(length, height, fps, mbps, stop, &mut trace)
-            .map(|(report, _)| report),
-        _ if fps == 120 && height == 1440 => request
-            .run_window_traced(length, height, fps, mbps, stop, &mut trace)
-            .map(|(report, transport)| {
-                if host {
-                    assert!(
-                        transport
-                            .writes()
-                            .map(|(tick, _)| tick)
-                            .eq(report.frames.iter().map(|frame| frame.tick))
-                    );
-                    // The first ACK may arrive before the second send. Only
-                    // tick zero can have blocked the two-picture window.
-                    let waits: Vec<_> = transport.ack_waits().collect();
-                    assert!(matches!(waits.as_slice(), [] | [(0, _)]));
-                } else {
-                    assert_eq!(transport.writes().count(), 0);
-                    assert_eq!(transport.ack_waits().count(), 0);
-                }
-                report
-            }),
-        Some(rate) => request.run_window_bitrate(length, height, fps, rate, stop),
-        None if fps == 120 => request.run_window_120(length, height, stop),
-        None if height == 1440 => request.run_window_1440(length, stop),
-        None => request.run_window(length, stop),
-    };
+    let selection = WindowSelection { height, fps, mbps };
+    let result = run_window_case(
+        request,
+        WindowCase { case, host, length },
+        selection,
+        &stop,
+        &mut trace,
+    );
     assert_eq!(revoked.get(), revoke);
+    verify_window_trace(height, host, &result, &trace);
+    verify_window_result(WindowCase { case, host, length }, result, &trace);
+}
+
+fn verify_window_trace(
+    height: u32,
+    host: bool,
+    result: &std::result::Result<stream_io_native_session::live::Report, Failure>,
+    trace: &stream_io_native_session::live::DesktopTrace,
+) {
     if height == 1440 && result.is_ok() {
         assert_eq!(trace.incident(), None);
     }
@@ -285,6 +402,22 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
             }
         }
     }
+}
+
+fn verify_window_result(
+    scenario: WindowCase<'_>,
+    result: std::result::Result<stream_io_native_session::live::Report, Failure>,
+    trace: &stream_io_native_session::live::DesktopTrace,
+) {
+    use stream_io_native_session::live::{Presenter, Preset};
+    let WindowCase { case, host, length } = scenario;
+    let mismatched = case.starts_with("window-mismatch-");
+    let stop_after_peer = mismatched && host;
+    let output = target_120(case, host);
+    let cancel_here = matches!(
+        (case, host),
+        ("window-pending", true) | ("window-stop" | "window-120-stop", false)
+    );
     if stop_after_peer {
         assert_eq!(result.unwrap_err(), Failure::Cancelled);
     } else if mismatched {
@@ -295,40 +428,7 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
             "window-1440-exit" | "window-1440-stall" | "window-1440-truncated"
         )
     {
-        use stream_io_native_session::live::{Cause, EncoderCategory, EncoderStage, Operation};
-        let incident = trace.incident().expect("missing failure evidence");
-        if case == "window-1440-truncated" {
-            assert_eq!(incident.operation, Operation::EncoderRead);
-            assert_eq!(incident.cause, Cause::UnexpectedEof);
-            assert_eq!(incident.last_ack, Some(0));
-        } else if case == "window-1440-stall" {
-            assert_eq!(incident.operation, Operation::EncoderRead);
-            assert_eq!(incident.cause, Cause::IdleDeadline);
-        } else {
-            assert_eq!(incident.helper_exit, Some(1));
-            assert_eq!(incident.encoder_category, Some(EncoderCategory::Error));
-            assert_eq!(incident.encoder_stage, Some(EncoderStage::ProcessDxgiInput));
-        }
-        let observation = match case {
-            "window-1440-exit" => EncoderObservation::ExitError,
-            "window-1440-stall" => EncoderObservation::Deadline(Limit::Inactivity),
-            _ => EncoderObservation::Interrupted,
-        };
-        if case == "window-1440-exit" {
-            assert_eq!(trace.total(), 0);
-        } else {
-            // Both the stalled process and truncated stream fail after a
-            // successful first picture. Its completed ACK must survive.
-            assert!(trace.events().any(|e| e.0 == 12 && e.1 == 0));
-            assert!(trace.events().any(|e| e == (1, 0, 345, 0)));
-        }
-        assert_eq!(
-            result.unwrap_err(),
-            Failure::DesktopEncode {
-                streaming: case != "window-1440-exit",
-                observation,
-            }
-        );
+        verify_encoder_failure(case, result.unwrap_err(), trace);
     } else if case == "window-wrong-bitrate" {
         assert_ne!(result.unwrap_err(), Failure::Cleanup);
     } else if output.is_some() && !matches!(case, "window-120-stop" | "window-120-revoke") {
@@ -362,6 +462,72 @@ fn window(request: Share, case: &str, host: bool, length: ShareLength, mbps: Opt
     }
 }
 
+fn verify_encoder_failure(
+    case: &str,
+    failure: Failure,
+    trace: &stream_io_native_session::live::DesktopTrace,
+) {
+    use stream_io_native_session::live::{Cause, EncoderCategory, EncoderStage, Operation};
+    let incident = trace.incident().expect("missing failure evidence");
+    if case == "window-1440-truncated" {
+        assert_eq!(incident.operation, Operation::EncoderRead);
+        assert_eq!(incident.cause, Cause::UnexpectedEof);
+        assert_eq!(incident.last_ack, Some(0));
+    } else if case == "window-1440-stall" {
+        assert_eq!(incident.operation, Operation::EncoderRead);
+        assert_eq!(incident.cause, Cause::IdleDeadline);
+    } else {
+        assert_eq!(incident.helper_exit, Some(1));
+        assert_eq!(incident.encoder_category, Some(EncoderCategory::Error));
+        assert_eq!(incident.encoder_stage, Some(EncoderStage::ProcessDxgiInput));
+    }
+    let observation = match case {
+        "window-1440-exit" => EncoderObservation::ExitError,
+        "window-1440-stall" => EncoderObservation::Deadline(Limit::Inactivity),
+        _ => EncoderObservation::Interrupted,
+    };
+    if case == "window-1440-exit" {
+        assert_eq!(trace.total(), 0);
+    } else {
+        // Both the stalled process and truncated stream fail after a
+        // successful first picture. Its completed ACK must survive.
+        assert!(trace.events().any(|e| e.0 == 12 && e.1 == 0));
+        assert!(trace.events().any(|e| e == (1, 0, 345, 0)));
+    }
+    assert_eq!(
+        failure,
+        Failure::DesktopEncode {
+            streaming: case != "window-1440-exit",
+            observation,
+        }
+    );
+}
+
+fn failed_encoder_adapter(case: &str) -> Option<&'static str> {
+    match case {
+        "window-1440-exit" => Some("15"), // failed exit before first frame
+        "window-1440-stall" => Some("3"), // blocks after first frame
+        "window-1440-truncated" => Some("9"), // successful exit without END
+        _ => None,
+    }
+}
+
+fn adapter_for_case(case: &str, host: bool) -> &'static str {
+    if let Some(adapter) = failed_encoder_adapter(case) {
+        return adapter;
+    }
+    match case {
+        "pending" | "window-pending" if host => "13",
+        "window-trial" | "window-1440-trial" => "0",
+        "window-wrong-bitrate" => "41",
+        "window-long" | "window-1440-long" => "17",
+        "window-stop" | "window-120-stop" | "window-120-revoke" => "16",
+        _ if target_120(case, host).is_some() => "0",
+        "timeout" => "21",
+        _ => "20",
+    }
+}
+
 fn endpoint(case: &str, host: bool) {
     let role = if host { Role::Host } else { Role::Laptop };
     let suffix = if host { "server" } else { "client" };
@@ -372,19 +538,7 @@ fn endpoint(case: &str, host: bool) {
     } else {
         ShareLength::Trial
     };
-    let adapter = match case {
-        "pending" | "window-pending" if host => "13",
-        "window-trial" | "window-1440-trial" => "0",
-        "window-1440-exit" => "15",     // failed exit before first frame
-        "window-1440-stall" => "3",     // blocks after first frame
-        "window-1440-truncated" => "9", // successful exit without END
-        "window-wrong-bitrate" => "41",
-        "window-long" | "window-1440-long" => "17",
-        "window-stop" | "window-120-stop" | "window-120-revoke" => "16",
-        _ if target_120(case, host).is_some() => "0",
-        "timeout" => "21",
-        _ => "20",
-    };
+    let adapter = adapter_for_case(case, host);
     let request = request(&dir, role, adapter);
     if case.starts_with("window-") {
         return window(request, case, host, length, mbps);
@@ -397,7 +551,12 @@ fn endpoint(case: &str, host: bool) {
     let owner = RefCell::new(Owner::default());
     assert!(!handle.set_audio(true) && !handle.set_input(true));
     let result = request.run_gameplay(length, session, || {
-        owner.borrow_mut().poll(case, role, &dir, &handle);
+        owner.borrow_mut().poll(&OwnerContext {
+            case,
+            role,
+            dir: &dir,
+            handle: &handle,
+        });
         false
     });
     let owner = owner.into_inner();
@@ -406,6 +565,28 @@ fn endpoint(case: &str, host: bool) {
     assert!(!status.input && !status.audio && !status.pad_focused && !status.a && !status.b);
     assert_eq!(status.pointer, None);
     assert!(!handle.set_input(true) && !handle.set_audio(true));
+    verify_gameplay_result(
+        result,
+        &owner,
+        &status,
+        &OwnerContext {
+            case,
+            role,
+            dir: &dir,
+            handle: &handle,
+        },
+    );
+}
+
+fn verify_gameplay_result(
+    result: std::result::Result<stream_io_native_session::live::Report, Failure>,
+    owner: &Owner,
+    status: &Status,
+    context: &OwnerContext<'_>,
+) {
+    let case = context.case;
+    let host = context.host();
+    let handle = context.handle;
     if matches!(case, "trial" | "long") {
         let report = result.unwrap();
         assert_eq!(report.frames.len(), 48);
@@ -651,7 +832,15 @@ fn window_rejects_cross_resolution_codec_names_and_wrong_hashes_before_connectin
             (1080, 60, 121),
             (1440, 120, u32::MAX),
         ] {
-            let failure = low().run_window_bitrate(trial, height, fps, rate, || false);
+            let failure = low().run_window_bitrate(
+                trial,
+                BitrateSelection {
+                    height,
+                    fps,
+                    mbps: rate,
+                },
+                || false,
+            );
             assert_eq!(failure.unwrap_err(), Failure::At(Stage::Approval));
         }
         let fast = || named_codec(low(), "1440-120");

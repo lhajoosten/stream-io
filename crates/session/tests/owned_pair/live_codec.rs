@@ -179,152 +179,216 @@ fn gameplay(encoder: bool, long: bool, case: &str) {
     }
 }
 
-fn main() {
-    let mut args: Vec<_> = env::args_os().skip(1).collect();
-    let exe = env::current_exe().unwrap();
-    let high = exe.ends_with("video-share-1440.exe") || exe.ends_with("video-decode-1440.exe");
-    assert_eq!(high, env::var_os("STREAM_IO_FIXTURE_1440").is_some());
-    let output = env::var("STREAM_IO_FIXTURE_120").ok();
-    let sharing = if let Some(height) = &output {
-        let host = exe.ends_with(format!("video-share-{height}-120.exe"));
-        assert!(host || exe.ends_with(format!("video-decode-{height}-120.exe")));
-        host
-    } else {
-        exe.ends_with("video-share.exe") || exe.ends_with("video-share-1440.exe")
-    };
-    let display_rate = if let Ok(rate) = env::var("STREAM_IO_FIXTURE_MBPS") {
+fn display_rate(args: &mut Vec<std::ffi::OsString>, fast: bool) -> u32 {
+    if let Ok(rate) = env::var("STREAM_IO_FIXTURE_MBPS") {
         assert!(matches!(rate.as_str(), "120" | "240"));
         assert_eq!(args.pop().unwrap(), rate.as_str());
         assert_eq!(args.pop().unwrap(), "--mbps");
         rate.parse::<u32>().unwrap() * 1_000_000
-    } else if output.is_some() {
+    } else if fast {
         60_000_000
     } else {
         8_000_000
-    };
-    let encoder = sharing || exe.ends_with("video-encode.exe");
-    let case = args[1].to_str().unwrap();
-    let session = env::var_os("STREAM_IO_FIXTURE_SESSION").is_some();
-    let last = match case {
-        _ if output.is_some() => {
-            if session {
-                467_999
-            } else {
-                1_799
-            }
-        }
-        "17" => 233_999,
-        "18" => 234_000,
-        _ => 4,
-    };
-    if sharing {
-        assert_eq!(
-            args[0],
-            if session {
-                "--share-display-session"
-            } else {
-                "--share-display-once"
-            }
-        );
-        assert_eq!(&args[2..], ["2", "0x2704", "00000000:0000ABCD", "DISPLAY3"]);
-        let expected = env::var("STREAM_IO_FIXTURE_HINT").unwrap();
-        let mut bytes = [0; 23];
-        io::stdin().read_exact(&mut bytes).unwrap();
-        let tag = match (output.as_deref(), high, session) {
-            (Some("1440"), false, false) => "H1415",
-            (Some("1440"), false, true) => "H1465",
-            (Some("1600"), false, false) => "H1615",
-            (Some("1600"), false, true) => "H1665",
-            (Some("1800"), false, false) => "H1815",
-            (Some("1800"), false, true) => "H1865",
-            (None, false, false) => "VIEW1",
-            (None, false, true) => "PLAY1",
-            (None, true, false) => "QHD15",
-            (None, true, true) => "QHD65",
-            _ => panic!(),
+    }
+}
+
+fn greeting(output: Option<&str>, high: bool, session: bool) -> &'static str {
+    match (output, high, session) {
+        (Some("1440"), false, false) => "H1415",
+        (Some("1440"), false, true) => "H1465",
+        (Some("1600"), false, false) => "H1615",
+        (Some("1600"), false, true) => "H1665",
+        (Some("1800"), false, false) => "H1815",
+        (Some("1800"), false, true) => "H1865",
+        (None, false, false) => "VIEW1",
+        (None, false, true) => "PLAY1",
+        (None, true, false) => "QHD15",
+        (None, true, true) => "QHD65",
+        _ => panic!(),
+    }
+}
+
+struct CodecFixture {
+    args: Vec<std::ffi::OsString>,
+    high: bool,
+    output: Option<String>,
+    sharing: bool,
+    display_rate: u32,
+    encoder: bool,
+    session: bool,
+    last: u32,
+}
+
+impl CodecFixture {
+    fn new() -> Self {
+        let mut args: Vec<_> = env::args_os().skip(1).collect();
+        let exe = env::current_exe().unwrap();
+        let high = exe.ends_with("video-share-1440.exe") || exe.ends_with("video-decode-1440.exe");
+        assert_eq!(high, env::var_os("STREAM_IO_FIXTURE_1440").is_some());
+        let output = env::var("STREAM_IO_FIXTURE_120").ok();
+        let sharing = if let Some(height) = &output {
+            let host = exe.ends_with(format!("video-share-{height}-120.exe"));
+            assert!(host || exe.ends_with(format!("video-decode-{height}-120.exe")));
+            host
+        } else {
+            exe.ends_with("video-share.exe") || exe.ends_with("video-share-1440.exe")
         };
-        assert!(bytes == format!("{tag} {expected}\n").as_bytes());
-    } else if env::var_os("STREAM_IO_FIXTURE_HINT").is_some() {
-        assert!(!encoder);
-        assert_eq!(
-            args[0],
-            if session {
-                "--live-display-session"
-            } else {
-                "--live-display"
+        let display_rate = display_rate(&mut args, output.is_some());
+        let encoder = sharing || exe.ends_with("video-encode.exe");
+        let case = args[1].to_str().unwrap();
+        let session = env::var_os("STREAM_IO_FIXTURE_SESSION").is_some();
+        let last = match case {
+            _ if output.is_some() => {
+                if session {
+                    467_999
+                } else {
+                    1_799
+                }
             }
-        );
-    } else if !encoder
-        && matches!(
-            case,
-            "27" | "28" | "29" | "31" | "32" | "33" | "34" | "35" | "36" | "37"
-        )
-    {
-        assert_eq!(args[0], "--live-synthetic-d3d11");
-    } else {
-        assert_eq!(args[0], "--live-synthetic");
+            "17" => 233_999,
+            "18" => 234_000,
+            _ => 4,
+        };
+        Self {
+            args,
+            high,
+            output,
+            sharing,
+            display_rate,
+            encoder,
+            session,
+            last,
+        }
     }
-    let marker = fs::File::create(if encoder { "encoded" } else { "decoded" }).unwrap();
-    marker.lock().unwrap();
-    if env::var_os("STREAM_IO_DESKTOP_TRACE").is_some() && case != "15" {
-        assert!(high || output.as_deref() == Some("1440"));
-        // Force concurrent draining. Oversized lines containing a valid
-        // suffix and a transport event from the child must be discarded.
-        let mut errors = io::stderr().lock();
-        errors.write_all(&[b'x'; 100_000]).unwrap();
-        writeln!(errors, "SIO1 1 0 999 0\nSIO1 12 0 999 0").unwrap();
-        if encoder {
-            writeln!(errors, "SIO1 1 0 345 0").unwrap();
+
+    fn case(&self) -> &str {
+        self.args[1].to_str().unwrap()
+    }
+
+    fn validate(&self) {
+        let Self {
+            args,
+            high,
+            output,
+            sharing,
+            encoder,
+            session,
+            ..
+        } = self;
+        let (high, sharing, encoder, session) = (*high, *sharing, *encoder, *session);
+        let case = self.case();
+        if sharing {
+            assert_eq!(
+                args[0],
+                if session {
+                    "--share-display-session"
+                } else {
+                    "--share-display-once"
+                }
+            );
+            assert_eq!(&args[2..], ["2", "0x2704", "00000000:0000ABCD", "DISPLAY3"]);
+            let expected = env::var("STREAM_IO_FIXTURE_HINT").unwrap();
+            let mut bytes = [0; 23];
+            io::stdin().read_exact(&mut bytes).unwrap();
+            let tag = greeting(output.as_deref(), high, session);
+            assert!(bytes == format!("{tag} {expected}\n").as_bytes());
+        } else if env::var_os("STREAM_IO_FIXTURE_HINT").is_some() {
+            assert!(!encoder);
+            assert_eq!(
+                args[0],
+                if session {
+                    "--live-display-session"
+                } else {
+                    "--live-display"
+                }
+            );
+        } else if !encoder
+            && matches!(
+                case,
+                "27" | "28" | "29" | "31" | "32" | "33" | "34" | "35" | "36" | "37"
+            )
+        {
+            assert_eq!(args[0], "--live-synthetic-d3d11");
         } else {
-            writeln!(errors, "SIO1 9 0 0 0\nSIO1 10 0 456 0").unwrap();
+            assert_eq!(args[0], "--live-synthetic");
         }
     }
-    if case == "10" {
-        return burst(encoder);
-    }
-    if matches!(case, "24" | "25" | "26") {
-        return delayed_decoder(encoder, case);
-    }
-    if case == "22" {
-        let single = [packet(0, 8_000_000), b"END1\0\0\0\x01".to_vec()].concat();
-        if encoder {
-            io::stdout().write_all(&single).unwrap();
-        } else {
-            let mut bytes = Vec::new();
-            io::stdin().take(200).read_to_end(&mut bytes).unwrap();
-            assert_eq!(bytes, single);
-            println!("FRAME 0 2000 2100");
-            println!("DONE 1");
+
+    fn trace(&self) {
+        let Self {
+            high,
+            output,
+            encoder,
+            ..
+        } = self;
+        let (high, encoder) = (*high, *encoder);
+        let case = self.case();
+        if env::var_os("STREAM_IO_DESKTOP_TRACE").is_some() && case != "15" {
+            assert!(high || output.as_deref() == Some("1440"));
+            // Force concurrent draining. Oversized lines containing a valid
+            // suffix and a transport event from the child must be discarded.
+            let mut errors = io::stderr().lock();
+            errors.write_all(&[b'x'; 100_000]).unwrap();
+            writeln!(errors, "SIO1 1 0 999 0\nSIO1 12 0 999 0").unwrap();
+            if encoder {
+                writeln!(errors, "SIO1 1 0 345 0").unwrap();
+            } else {
+                writeln!(errors, "SIO1 9 0 0 0\nSIO1 10 0 456 0").unwrap();
+            }
         }
-        return;
     }
-    if case == "23" {
-        if encoder {
-            // The first picture exceeds the decoder's pipe capacity.
-            // A second picture fills the host window without an ACK.
-            let mut out = io::stdout().lock();
-            out.write_all(&burst_packet(0)).unwrap();
-            out.write_all(&burst_packet(1)).unwrap();
-            out.write_all(b"END1\0\0\0\x02").unwrap();
-        } else {
-            thread::sleep(Duration::from_secs(30));
+
+    fn special(&self) -> bool {
+        let encoder = self.encoder;
+        let session = self.session;
+        let case = self.case();
+        if case == "10" {
+            burst(encoder);
+            return true;
         }
-        return;
-    }
-    if matches!(case, "20" | "21" | "40") {
-        return gameplay(encoder, session, case);
-    }
-    let second = |rate| {
-        let mut bytes = packet(last, rate);
-        if case == "39" {
-            // A new picture tick from the original desktop acquisition.
-            bytes[12..20].copy_from_slice(&1000u64.to_be_bytes());
+        if matches!(case, "24" | "25" | "26") {
+            delayed_decoder(encoder, case);
+            return true;
         }
-        bytes
-    };
-    let end = b"END1\0\0\0\x02";
-    if encoder {
-        let rate = if sharing {
+        if case == "22" {
+            let single = [packet(0, 8_000_000), b"END1\0\0\0\x01".to_vec()].concat();
+            if encoder {
+                io::stdout().write_all(&single).unwrap();
+            } else {
+                let mut bytes = Vec::new();
+                io::stdin().take(200).read_to_end(&mut bytes).unwrap();
+                assert_eq!(bytes, single);
+                println!("FRAME 0 2000 2100");
+                println!("DONE 1");
+            }
+            return true;
+        }
+        if case == "23" {
+            if encoder {
+                // The first picture exceeds the decoder's pipe capacity.
+                // A second picture fills the host window without an ACK.
+                let mut out = io::stdout().lock();
+                out.write_all(&burst_packet(0)).unwrap();
+                out.write_all(&burst_packet(1)).unwrap();
+                out.write_all(b"END1\0\0\0\x02").unwrap();
+            } else {
+                thread::sleep(Duration::from_secs(30));
+            }
+            return true;
+        }
+        if matches!(case, "20" | "21" | "40") {
+            gameplay(encoder, session, case);
+            return true;
+        }
+        false
+    }
+
+    fn encoding_rate(&self) -> u32 {
+        let args = &self.args;
+        let sharing = self.sharing;
+        let display_rate = self.display_rate;
+        let case = self.case();
+        if sharing {
             match case {
                 "12" => process::exit(5), // explicit local refusal
                 "13" => thread::sleep(Duration::from_secs(30)),
@@ -345,7 +409,15 @@ fn main() {
                 "High Quality" => 12_000_000,
                 _ => panic!(),
             }
-        };
+        }
+    }
+
+    fn encode(&self) {
+        let last = self.last;
+        let case = self.case();
+        let second = |rate| second_packet(case, last, rate);
+        let end = b"END1\0\0\0\x02";
+        let rate = self.encoding_rate();
         let mut out = io::stdout().lock();
         out.write_all(&packet(0, rate)).unwrap();
         out.flush().unwrap();
@@ -376,7 +448,44 @@ fn main() {
         if case == "8" {
             process::exit(5);
         }
-    } else {
+    }
+
+    fn decoder_receipt(&self) {
+        let args = &self.args;
+        let case = self.case();
+        let last = self.last;
+        if args[0] == "--live-synthetic-d3d11" && case != "34" {
+            match case {
+                "33" => println!("GPU 0 2000 0 hidden"), // no accepted picture
+                "35" => println!("GPU 0 2000 2100 busy"), // contradictory receipt
+                _ => println!("GPU 0 2000 2100 accepted"),
+            }
+            println!("GPU {last} 3000 0 readiness");
+            match case {
+                "33" => println!("STATS 1200 1 0 0 0 0"),
+                "36" => (), // previous decoder without statistics
+                "37" => println!("STATS 1200 1 0 2 1 1"), // only one acceptance
+                _ => println!("STATS 1200 1 0 1 0 0"),
+            }
+        } else {
+            // Case 34 simulates an outdated D3D11 decoder.
+            println!("FRAME 0 2000 2100");
+            println!("FRAME {} 3000 0", if case == "4" { 3 } else { last });
+        }
+        println!("DONE 2");
+    }
+
+    fn decode(&self) {
+        let Self {
+            args,
+            display_rate,
+            last,
+            ..
+        } = self;
+        let (display_rate, last) = (*display_rate, *last);
+        let case = self.case();
+        let second = |rate| second_packet(case, last, rate);
+        let end = b"END1\0\0\0\x02";
         assert_eq!(args.len(), 2);
         if matches!(case, "11" | "32") {
             process::exit(5);
@@ -418,30 +527,42 @@ fn main() {
         if case == "31" {
             process::exit(4);
         }
-        if args[0] == "--live-synthetic-d3d11" && case != "34" {
-            match case {
-                "33" => println!("GPU 0 2000 0 hidden"), // no accepted picture
-                "35" => println!("GPU 0 2000 2100 busy"), // contradictory receipt
-                _ => println!("GPU 0 2000 2100 accepted"),
-            }
-            println!("GPU {last} 3000 0 readiness");
-            match case {
-                "33" => println!("STATS 1200 1 0 0 0 0"),
-                "36" => (), // previous decoder without statistics
-                "37" => println!("STATS 1200 1 0 2 1 1"), // only one acceptance
-                _ => println!("STATS 1200 1 0 1 0 0"),
-            }
-        } else {
-            // Case 34 simulates an outdated D3D11 decoder.
-            println!("FRAME 0 2000 2100");
-            println!("FRAME {} 3000 0", if case == "4" { 3 } else { last });
-        }
-        println!("DONE 2");
+        self.decoder_receipt();
         if case == "29" {
             process::exit(7); // even a full receipt must not override device loss
         }
         if case == "5" {
             process::exit(5);
         }
+    }
+}
+
+fn second_packet(case: &str, last: u32, rate: u32) -> Vec<u8> {
+    let mut bytes = packet(last, rate);
+    if case == "39" {
+        // A new picture tick from the original desktop acquisition.
+        bytes[12..20].copy_from_slice(&1000u64.to_be_bytes());
+    }
+    bytes
+}
+
+fn main() {
+    let fixture = CodecFixture::new();
+    fixture.validate();
+    let marker = fs::File::create(if fixture.encoder {
+        "encoded"
+    } else {
+        "decoded"
+    })
+    .unwrap();
+    marker.lock().unwrap();
+    fixture.trace();
+    if fixture.special() {
+        return;
+    }
+    if fixture.encoder {
+        fixture.encode();
+    } else {
+        fixture.decode();
     }
 }

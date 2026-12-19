@@ -29,19 +29,18 @@ Choose the same resolution, target frame rate, bitrate and duration on both
 machines. All display paths use the GDI reference viewer. **Profile default**
 uses Balanced at 8 Mbps for 60 fps and 60 Mbps for 120 fps.
 
-- **1080p** calls `live::Share::run_window(length, cancel)`. The host
-  sends a 1920 × 1080 stream from a 1920 × 1080 source or scales down a
-  2560 × 1440 source.
-- **1440p (experimental)** calls `run_window_1440(length, cancel)`. It
-  requires an exact 2560 × 1440 source, sends 2560 × 1440 and uses
+- **1080p** sends a 1920 × 1080 stream. The host uses a 1920 × 1080
+  source or scales down a 2560 × 1440 source.
+- **1440p (experimental)** requires an exact 2560 × 1440 source,
+  sends 2560 × 1440 and uses
   separately pinned `video-share-1440.exe` and `video-decode-1440.exe`.
   The viewer fits the picture to its window. There is no source upscaling
   or automatic fallback. A mismatch ends the attempt before either
   codec starts. Check both choices before starting again. This option
   does not establish hardware qualification or sustained frame rate.
-- **120 fps (experimental)** calls `run_window_120(length, height, cancel)`
-  with height 1440, 1600 or 1800. Use only a 2560 × 1440 source. The
-  H.264 Main outputs are 2560 × 1440 (level 5.2), 2880 × 1600 or
+- **120 fps (experimental)** supports heights 1440, 1600 or 1800. Use
+  only a 2560 × 1440 source. The H.264 Main outputs are
+  2560 × 1440 (level 5.2), 2880 × 1600 or
   2880 × 1800 (level 6). The host fits the entire desktop into the
   chosen frame, centered with even dimensions and black padding as
   needed. Windows display settings stay unchanged. These modes use
@@ -50,13 +49,19 @@ uses Balanced at 8 Mbps for 60 fps and 60 Mbps for 120 fps.
   fail without fallback. A 120 fps target does not establish capture,
   decode, paint or physical refresh cadence.
 
-With **120 Mbps** or **240 Mbps** selected, the installed app calls
-`run_window_bitrate(length, height, fps, mbps, cancel)` for that same
-profile. The two owners must agree on the exact rate for each attempt.
-These rates can overload a link or exceed codec capabilities. They are
-requests, with no automatic downgrade. The 1080p60 overrides require
-H.264 Main level 5.1. Neither the console, synthetic test nor gameplay
-can opt into an override.
+With **120 Mbps** or **240 Mbps** selected, both owners must agree on the
+exact rate for each attempt. These rates can overload a link or exceed codec
+capabilities. They are requests, with no automatic downgrade. The 1080p60
+overrides require H.264 Main level 5.1. Neither the console, synthetic test nor
+gameplay can opt into an override.
+
+The installed app runs its resolved selection with `Share::run_selected_traced`.
+For Rust callers, `run_window_bitrate(length, BitrateSelection { height, fps,
+mbps }, cancel)` is the explicit-rate entry point. Callers migrating
+`run_window_measured` or `run_window_traced` should pass a `WindowSelection {
+height, fps, mbps }` in place of the separate format and rate arguments.
+`mbps: None` selects the profile default. Both methods retain their existing
+measurement and trace behavior.
 
 Each attempt opens a local
 **Review display share** dialog on each machine before listening or
@@ -262,7 +267,7 @@ hardware use. Keep the approved numeric evidence private.
 
 ## Installed desktop history
 
-The setup app uses `Share::run_window_traced` to return a fresh in-memory
+The setup app uses `Share::run_selected_traced` to return a fresh in-memory
 history on completion or interruption. The untraced entry points remain
 available. Neither the video connection nor the codec media pipe carries this
 history. The supervisor requests fixed numeric lines on the helper's

@@ -28,7 +28,7 @@ Pairing establishes the peer's identity. Each share also requires permission. Fo
 
 | Mode | Owner action | Code path |
 | --- | --- | --- |
-| [Manual sharing](../apps/laptop/src/setup/DesktopHome.tsx) | Both users approve each session. The host confirms the monitor. | `attempt` → [Share::run_window_traced](../crates/session/src/live/share.rs) |
+| [Manual sharing](../apps/laptop/src/setup/DesktopHome.tsx) | Both users approve each session. The host confirms the monitor. | `attempt` → [Share::run_selected_traced](../crates/session/src/live/share.rs) |
 | [Test series](../apps/laptop/src/setup/TestSeries.tsx) | The host grants one paired laptop access to one selected display while the app stays open. The laptop chooses 60 or 120 Mbps for each view-only 15-second 1440p120 test. | `series` → [authenticated request](../crates/session/src/live/series.rs) → host display check → `attempt` → `Share::run_test` |
 
 The host worker holds the grant in memory. Each request creates a single-use ticket. [Approval checks](../crates/session/src/live/approval.rs) bind it to the pair, role, trial and installed helper. Only a completed host attempt can return to waiting. Stop, closing the host app, revocation, display mismatch or a failed host run ends permission. Audio and input require separate approval.

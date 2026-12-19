@@ -224,7 +224,15 @@ impl Request {
         #[cfg(all(windows, not(feature = "loopback-fixture")))]
         if let Mode::Display(endpoint, length, surface) = &mode {
             if !matches!(surface, Surface::Test(_)) {
-                endpoint.confirm(&profile, &self.expected_sha256, *length, surface, _stopped)?;
+                endpoint.confirm(
+                    &profile,
+                    &self.expected_sha256,
+                    super::share::DisplayReview {
+                        length: *length,
+                        surface,
+                    },
+                    _stopped,
+                )?;
             }
         } else if let Mode::Synthetic(MotionReview::Native) = mode {
             let (action, prompt) = self.trial_prompt(preset);

@@ -33,7 +33,10 @@ pub use engine::EngineActivity;
 pub use inventory::{DisplayChoice, list_displays};
 pub use network::NetworkMetrics;
 pub use recovery::{Recovery, Retry};
-pub use share::{DesktopSelection, Display, Endpoint, Panel as DesktopProfile, Share, ShareLength};
+pub use share::{
+    BitrateSelection, DesktopSelection, Display, Endpoint, Panel as DesktopProfile, Share,
+    ShareLength, WindowSelection,
+};
 use std::time::Duration;
 pub use timing::{Probe, Timing};
 pub use trace::DesktopTrace;
