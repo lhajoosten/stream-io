@@ -134,6 +134,11 @@ Before frozen Cargo tests, fetch each manifest's dependencies with
 native C compiler for `ring`. On Windows, run from an x64 MSVC 14.44 developer
 prompt with SDK 10.0.26100.0.
 
+The Linux Quality workflow runs the four standalone tests below for the replay
+contract, audio clock, audio output and input fixture. It fetches each manifest
+with `--target x86_64-unknown-linux-gnu`. These portable tests do not replace
+native Windows or hardware checks.
+
 ```text
 cargo +1.100.1 test --frozen --manifest-path prototypes/lan-video-contract/rust/Cargo.toml
 cargo +1.100.1 test --frozen --manifest-path crates/session/Cargo.toml --lib --features loopback-fixture

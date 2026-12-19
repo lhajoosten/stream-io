@@ -57,6 +57,30 @@ jobs:
           cmake --build .swarm/build/portable --config Release
           ctest --test-dir .swarm/build/portable --build-config Release --output-on-failure --parallel 2
 
+  portable-media:
+    name: Portable media and input Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust and fetch locked Linux dependencies
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path prototypes/lan-video-contract/rust/Cargo.toml
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path prototypes/windows-audio/Cargo.toml
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path prototypes/windows-audio/output/Cargo.toml
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path prototypes/windows-input/Cargo.toml
+      - name: Run portable media and input tests
+        run: |
+          cargo test --frozen --manifest-path prototypes/lan-video-contract/rust/Cargo.toml
+          cargo test --frozen --manifest-path prototypes/windows-audio/Cargo.toml
+          cargo test --frozen --manifest-path prototypes/windows-audio/output/Cargo.toml --bin stream-io-audio-output
+          cargo test --frozen --manifest-path prototypes/windows-input/Cargo.toml --bin stream-io-input-fixture
+
   laptop:
     name: Laptop TypeScript
     runs-on: ubuntu-24.04
